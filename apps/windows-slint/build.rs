@@ -4,6 +4,7 @@ use std::process::Command;
 fn main() {
     let version_path = Path::new("../../VERSION");
     println!("cargo:rerun-if-changed={}", version_path.display());
+    println!("cargo:rerun-if-env-changed=LP_VERSION");
 
     // 版本号唯一权威是仓库根的 VERSION,不写死字面量(见 docs/VERSIONING.md)。
     let ver = std::env::var("LP_VERSION").unwrap_or_else(|_| {

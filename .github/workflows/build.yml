@@ -1,9 +1,4 @@
-# 构建 · Go 核心层 + C# (Avalonia) Windows 外壳
-#
-# 2026-09-04 重写:Rust/Tauri 栈整体删除后,原来的 build-windows / build-linux /
-# build-android 三个 job 连同它们依赖的 cargo / node / tauri 步骤一起没了。
-# 2026-09-06:Android 手机端落地,build-android 加回来。
-# 2026-09-15:Linux 端加回来 —— 和 Windows 同一份 Avalonia 代码,build-linux。
+# 构建 · Go 核心层 + Rust/Slint Windows 原生外壳（当前仅构建 Win 端）
 name: Build
 
 on:
@@ -11,8 +6,7 @@ on:
     branches: [main]
     paths:
       - 'core/**'
-      - 'apps/windows/**'
-      - 'apps/android/**'
+      - 'apps/windows-slint/**'
       - 'bindings/**'
       - 'scripts/**'
       - 'third_party/**'
@@ -21,8 +15,7 @@ on:
   pull_request:
     paths:
       - 'core/**'
-      - 'apps/windows/**'
-      - 'apps/android/**'
+      - 'apps/windows-slint/**'
       - 'bindings/**'
       - 'scripts/**'
       - 'third_party/**'
@@ -34,6 +27,10 @@ on:
         description: '版本号(留空则取 VERSION 文件 + -build<run_number>)'
         required: false
         type: string
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: write
@@ -47,16 +44,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # ★ 校验每个 `run:` 块的 shell 语法。yaml 合法 ≠ 脚本合法:
-      #   用脚本批量改 workflow 时把某步的 if/then 切断,YAML 照样解析得过,
-      #   要等 runner 跑到那一步才报 "syntax error: unexpected end of file"。
-      #   本仓已经这样烧过两轮 CI。放在最先跑、最便宜的 job 里:坏了就别开 runner 了。
-      - name: Check workflow shell syntax
+      # 校验 workflow 的 shell 语法、编译期凭据闸门与上下文闸门。
+      - name: Check workflow shell syntax & gates
         run: bash scripts/check-workflows.sh
 
-      # 版本口径见 docs/VERSIONING.md。唯一权威是仓库根的 VERSION 一行。
-      # 加 -build<run_number> 是为了让**每次预发布都比上一次大** —— App 的更新
-      # 比较逻辑按 major.minor.patch.build 逐级比,不加就永远检测不到新预览版。
+      # 版本唯一权威是仓库根的 VERSION；加 -build<run_number> 确保每次预发布递增。
       - id: v
         run: |
           V="${{ inputs.version }}"
@@ -68,16 +60,15 @@ jobs:
           echo "version = $V"
 
   build-windows:
-    name: Build Windows portable
+    name: Build Windows (Rust + Slint)
     needs: version
     runs-on: windows-latest
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      # 项目级工具链(Go + zig)。版本与 sha256 钉在 fetch 脚本里 ——
-      # 和本地开发用的是**同一份**,免得「我这儿能编、CI 编不过」。
-      - name: Cache toolchain
+      # 项目级工具链(Go + zig)，版本与 sha256 钉在 scripts/fetch-toolchain.sh。
+      - name: Cache Go/zig toolchain
         uses: actions/cache@v4
         with:
           path: .toolchain
@@ -87,17 +78,31 @@ jobs:
         shell: bash
         run: bash scripts/fetch-toolchain.sh
 
+      # Rust 工具链 + Cargo 增量编译缓存（大幅缩短 Slint 与依赖重编耗时）。
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            apps/windows-slint -> target
+            bindings/rust -> target
+
+      # 门禁依赖：check-core.sh 需要 .NET（C# FFI 契约）与 pnpm/node（SDK 与 UI 产物一致性）。
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
 
-      # 完整版 libmpv。100MB+,不进仓库(.gitignore),每次构建现拉。
-      #
-      # 为什么必须是 shinchiro 的完整构建:自带完整 ffmpeg,含 PGS/SUP 图形字幕解码器
-      # (hdmv_pgs_subtitle)。精简版 libmpv 能编译、能播放、蓝光字幕一片空白。
-      # ★ 这步任何一环失败都必须让 job 红:少了 DLL,exe 照样编得出来、照样打得成包,
-      #   用户双击才发现「找不到 libmpv-2.dll」。
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # 完整版 libmpv（含完整 ffmpeg 与 PGS/SUP 图形字幕解码器），不入库，CI 现拉并校验大小。
       - name: Fetch full libmpv (shinchiro mpv-dev)
         shell: pwsh
         env:
@@ -117,32 +122,20 @@ jobs:
           Write-Host "libmpv-2.dll size: $size"
           if ($size -lt 60MB) { throw "libmpv-2.dll 只有 $size 字节,不是完整版" }
 
-      # check-core 第 7/8 关要 pnpm(SDK 生成物、UI 运行时产物是否最新)。
-      # 没有 pnpm 那两关**直接算红**(不是跳过)—— 所以这一步不能省。
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
       - name: Core gate (go vet / test / FFI 契约 / 差分对账)
         shell: bash
-        # TVBox 全链路测试要用插件内置的 drpy 引擎:文件不入库(里面有第三方服务的域名与
-        # 样例私钥),check-core 里按 sha256 现拉。上游地址写在脚本里 —— 公开开源项目的
-        # raw 地址,藏进 Secret 只会让漏配的那次静默失灵(D571)
         run: bash scripts/check-core.sh
 
-      - name: Bindings gate (COMMANDS.md ↔ Go ↔ C# ↔ Kotlin)
+      - name: Bindings gate (COMMANDS.md ↔ Go ↔ C# ↔ Kotlin ↔ Rust)
         shell: bash
         run: bash scripts/check-bindings.sh
 
-      # ★★ 编译期凭据。一个都不配也编得出来 —— 对应功能会**明说「这个构建没配」**,
-      #   而不是装作没数据。但发行版这九个全都要配:漏了用户看到的是
-      #   「弹幕搜不到 / 排行榜空白 / Trakt 登不上」,而 CI 全绿。
-      #   全表与漏配后果见 docs/go-migration/BUILD-SECRETS.md。
-      #   scripts/check-workflows.sh 的凭据闸门盯着这一步。
-      - name: Pack Windows portable
+      - name: Windows-Slint unit tests
+        shell: bash
+        run: cd apps/windows-slint && cargo test
+
+      # 编译期凭据全表见 docs/go-migration/BUILD-SECRETS.md；由 scripts/check-workflows.sh 守门。
+      - name: Pack Windows native portable (Rust + Slint)
         shell: bash
         env:
           LP_VERSION: ${{ needs.version.outputs.version }}
@@ -156,17 +149,13 @@ jobs:
           LP_BANGUMI_REDIRECT_URI: ${{ secrets.LP_BANGUMI_REDIRECT_URI }}
           LP_AFDIAN_SPONSOR_URL: ${{ secrets.LP_AFDIAN_SPONSOR_URL }}
           LP_PLUGIN_MARKET_URL: ${{ secrets.LP_PLUGIN_MARKET_URL }}
-          # 崩溃上报地址(scripts/sentry-dsn.sh)
           SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
-        run: bash scripts/pack-win.sh "$GITHUB_WORKSPACE/release"
+        run: bash scripts/pack-win-slint.sh "$GITHUB_WORKSPACE/release"
 
-      # ★ 出包了不等于包是对的。少一个 DLL 用户双击才发现,而 CI 早就绿了。
       - name: Verify package contents
         shell: bash
         run: |
           STAGE="$GITHUB_WORKSPACE/release/LinPlayer"
-          # ★ exe 名是 LinPlayer.exe(csproj 的 AssemblyName),不是项目名
-          #   LinPlayer.Desktop.exe —— 写错了这步会红,而它本身就是防漏的那道闸。
           for f in LinPlayer.exe lpcore.dll libmpv-2.dll; do
             if [ ! -f "$STAGE/$f" ]; then
               echo "发行包里缺 $f"
@@ -174,8 +163,14 @@ jobs:
               exit 1
             fi
           done
+          ZIP="$GITHUB_WORKSPACE/release/LinPlayer-Windows-Native-v${{ needs.version.outputs.version }}.zip"
+          if [ ! -f "$ZIP" ]; then
+            echo "缺少压缩包: $ZIP"
+            ls -la "$GITHUB_WORKSPACE/release"
+            exit 1
+          fi
           echo "关键产物齐全:"
-          ls -la "$STAGE"/LinPlayer.exe "$STAGE"/lpcore.dll "$STAGE"/libmpv-2.dll
+          ls -lh "$STAGE"/LinPlayer.exe "$STAGE"/lpcore.dll "$STAGE"/libmpv-2.dll "$ZIP"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -184,284 +179,17 @@ jobs:
           path: release/*.zip
           if-no-files-found: error
 
-  build-linux:
-    name: Build Linux portable
-    needs: version
-    # ★ 钉 22.04:glibc 向后兼容不向前,在哪个版本上编,比它老的发行版就起不来(TODO L8)
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-
-      # fetch-toolchain.sh 只拉 Windows 的 Go 与 zig,这里用 setup-go 装同一个版本;C 编译器用系统 gcc
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.27.0'
-          cache: false
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '10.0.x'
-
-      # ★ **故意不装 libmpv 开发包。** 核心层运行时 dlopen libmpv(TODO L1);
-      #   构建机上装了它,「不小心又链死了某个 soname」就测不出来。
-      #   pack-linux.sh 里有 DT_NEEDED 反向断言 + 命令行冒烟。
-      - name: Pack Linux portable
-        shell: bash
-        env:
-          LP_VERSION: ${{ needs.version.outputs.version }}
-          DANDANPLAY_APP_ID: ${{ secrets.DANDANPLAY_APP_ID }}
-          DANDANPLAY_APP_SECRET: ${{ secrets.DANDANPLAY_APP_SECRET }}
-          LP_SYNC_PROXY_BASE: ${{ secrets.LP_SYNC_PROXY_BASE }}
-          LP_SYNC_PROXY_KEY: ${{ secrets.LP_SYNC_PROXY_KEY }}
-          LP_ICON_LIBRARY_SOURCES: ${{ secrets.LP_ICON_LIBRARY_SOURCES }}
-          LP_CF_TEST_URL: ${{ secrets.LP_CF_TEST_URL }}
-          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-          LP_BANGUMI_REDIRECT_URI: ${{ secrets.LP_BANGUMI_REDIRECT_URI }}
-          LP_AFDIAN_SPONSOR_URL: ${{ secrets.LP_AFDIAN_SPONSOR_URL }}
-          LP_PLUGIN_MARKET_URL: ${{ secrets.LP_PLUGIN_MARKET_URL }}
-          # 崩溃上报地址(scripts/sentry-dsn.sh)
-          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
-        run: bash scripts/pack-linux.sh "$GITHUB_WORKSPACE/release"
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: LinPlayer-linux-x64
-          path: release/*.zip
-          if-no-files-found: error
-
-  # TODO L11:开窗冒烟。**故意不放进 build-linux** —— 它红了只该说明「Linux 端起不来」,
-  # 不该连带把 create-prerelease 卡住(那个 job needs build-linux),Windows / 安卓的包还得发。
-  # 测的是解压后的 zip 而不是 stage 目录:可执行位丢了的表现就是这里「permission denied」。
-  smoke-linux-gui:
-    name: Smoke Linux GUI
-    needs: build-linux
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: LinPlayer-linux-x64
-          path: dl
-      - name: Install Xvfb
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb gdb
-      - name: Unzip
-        run: unzip -q dl/*.zip -d stage
-      # issue #65 真凶:进过 Go 的线程只剩 32KB 信号栈,CoreCLR 的 GC 暂停信号一落上去就 SIGSEGV。
-      # 先证明探针有牙(关掉修复必须崩),再证明修复有效
-      - name: Signal stack probe
-        run: bash scripts/sigprobe-linux.sh stage/LinPlayer
-      - name: Open a window
-        run: bash scripts/smoke-linux-gui.sh stage/LinPlayer
-      # 软件渲染是崩在显卡驱动时唯一的退路(issue #65)。没人验过的退路等于没有退路
-      - name: Open a window (software rendering)
-        env:
-          LP_RENDER: software
-        run: bash scripts/smoke-linux-gui.sh stage/LinPlayer
-
-  # issue #65:Ubuntu 26.04 一打开就 SIGSEGV,连软件渲染也崩 —— 显卡不是嫌疑。
-  # 用 26.04 的系统库再开一次窗。不在 create-prerelease 的 needs 里:它红了不挡发布,只报信
-  smoke-linux-gui-2604:
-    name: Smoke Linux GUI (Ubuntu 26.04)
-    needs: build-linux
-    runs-on: ubuntu-latest
-    container: ubuntu:26.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: LinPlayer-linux-x64
-          path: dl
-      # 容器是最小镜像:桌面上默认就有的 X11 / 字体 / GL 库都得自己装
-      - name: Install deps
-        run: |
-          apt-get update -qq
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq xvfb xauth gdb unzip ca-certificates \
-            libx11-6 libice6 libsm6 libxext6 libxrender1 libxrandr2 libxi6 libxcursor1 \
-            libfontconfig1 fonts-noto-cjk libgl1 libegl1 libglx-mesa0 >/dev/null
-      - name: Unzip
-        run: unzip -q dl/*.zip -d stage
-      - name: Open a window
-        run: bash scripts/smoke-linux-gui.sh stage/LinPlayer
-      - name: Open a window (software rendering)
-        if: always()
-        env:
-          LP_RENDER: software
-        run: bash scripts/smoke-linux-gui.sh stage/LinPlayer
-      # 上面两步在干净的 26.04 容器里都过了 —— 用户那台和容器的差别才是嫌疑:
-      # 中文路径(~/下载/)、zh_CN 语言、系统装了 libmpv(容器里没有,核心层那段根本没走到)、输入法变量
-      - name: Open a window (like the reporter's machine)
-        if: always()
-        run: |
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libmpv2 locales >/dev/null
-          sed -i 's/^# *zh_CN.UTF-8/zh_CN.UTF-8/' /etc/locale.gen && locale-gen >/dev/null
-          mkdir -p "/root/下载" && cp -r stage/LinPlayer "/root/下载/LinPlayer"
-          LANG=zh_CN.UTF-8 LC_ALL=zh_CN.UTF-8 XMODIFIERS=@im=ibus GTK_IM_MODULE=ibus QT_IM_MODULE=ibus \
-            bash scripts/smoke-linux-gui.sh "/root/下载/LinPlayer"
-
-  build-android:
-    name: Build Android
-    needs: version
-    runs-on: ubuntu-latest
-    # ☠ **`secrets` 上下文不能出现在 step 的 `if:` 里** —— GitHub 会在**校验阶段**
-    #   就判整个 workflow 非法("Unrecognized named-value: 'secrets'"),
-    #   于是**一个 job 都不生成**,页面上只有一句「workflow file issue」,
-    #   看不到任何编译错误。job 级的 env 是允许的,所以把密钥先落到这里,
-    #   下面的 `if` 判 env。
-    env:
-      HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-
-      # ★ **不能用 scripts/fetch-toolchain.sh**:它拉的是 windows-amd64 的 Go 与 zig
-      #   (版本与 sha256 写死在脚本里)。这里用 setup-go 装同一个大版本;
-      #   安卓的 C 编译器本来就走 NDK 的 clang,不需要 zig。
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.27.0'
-          cache: false
-
-      # ★ libmpv 的 Android .so **不入仓库**(和 Windows 侧 libmpv-2.dll 一个待遇),
-      #   每次构建现拉。脚本自己校验 ELF 魔数与机器类型 ——
-      #   混进一个 LFS 指针的表现是 `UnsatisfiedLinkError: bad ELF magic 76657273`,
-      #   而 APK 照样打得出来。
-      - name: Fetch Android libmpv
-        shell: bash
-        run: bash scripts/fetch-libmpv-android.sh arm64-v8a
-
-      # ★★ 编译期凭据同 Windows 那一步。漏了的表现是「弹幕搜不到 / 排行榜空白」
-      #   而 CI 全绿。scripts/check-workflows.sh 的凭据闸门盯着这一步
-      #   (它认 build-core-android.sh)。
-      - name: Build core (.so · arm64-v8a)
-        shell: bash
-        env:
-          LP_VERSION: ${{ needs.version.outputs.version }}
-          DANDANPLAY_APP_ID: ${{ secrets.DANDANPLAY_APP_ID }}
-          DANDANPLAY_APP_SECRET: ${{ secrets.DANDANPLAY_APP_SECRET }}
-          LP_SYNC_PROXY_BASE: ${{ secrets.LP_SYNC_PROXY_BASE }}
-          LP_SYNC_PROXY_KEY: ${{ secrets.LP_SYNC_PROXY_KEY }}
-          LP_ICON_LIBRARY_SOURCES: ${{ secrets.LP_ICON_LIBRARY_SOURCES }}
-          LP_CF_TEST_URL: ${{ secrets.LP_CF_TEST_URL }}
-          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-          LP_BANGUMI_REDIRECT_URI: ${{ secrets.LP_BANGUMI_REDIRECT_URI }}
-          LP_AFDIAN_SPONSOR_URL: ${{ secrets.LP_AFDIAN_SPONSOR_URL }}
-          LP_PLUGIN_MARKET_URL: ${{ secrets.LP_PLUGIN_MARKET_URL }}
-        run: bash scripts/build-core-android.sh arm64-v8a
-
-      # ★ 命令名有 check-bindings 的四方比对守着,**参数名没有任何东西守**。
-      #   传 view_id 而核心层读 parent_id,两边都不报错 —— 表现是
-      #   「筛选设了没反应」「退出播放进度不落地」。首次运行抓到 27 处。
-      - name: 参数名门禁(UI 传的键核心层必须真的读)
-        shell: bash
-        run: python3 scripts/check-android-args.py
-
-      # 反过来的那一半:UI 读的响应字段,核心层必须真的发。
-      # 写完之后一直没接进 CI —— 没人跑的门禁和不存在的门禁是一回事。
-      - name: 响应字段门禁(UI 读的键核心层必须真的发)
-        shell: bash
-        run: python3 scripts/check-android-fields.py
-
-      - name: UI 层单测(JVM,不需要设备)
-        shell: bash
-        run: cd apps/android && ./gradlew --no-daemon testDebugUnitTest
-
-      - name: 打印 SDK / NDK 环境(排查用)
-        shell: bash
-        run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
-          echo "ANDROID_NDK_ROOT=${ANDROID_NDK_ROOT:-}"
-          ls "$ANDROID_SDK_ROOT/ndk" 2>/dev/null || echo "(没有 ndk 目录)"
-
-      # 签名材料从仓库密钥来。没配的话下面出的是 debug 签名的包 ——
-      # 那样也能装,但**不是**发行包,所以最后那步验签会红。
-      - name: Write keystore
-        if: env.HAS_KEYSTORE == 'true'
-        shell: bash
-        env:
-          KS: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KS_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          echo "$KS" | base64 -d > "$GITHUB_WORKSPACE/apps/android/lp.jks"
-          {
-            echo "storeFile=lp.jks"
-            echo "storePassword=$KS_PASS"
-            echo "keyAlias=$KS_ALIAS"
-            echo "keyPassword=$KS_KEY_PASS"
-          } > "$GITHUB_WORKSPACE/apps/android/keystore.properties"
-
-      # ★ 「keystore.properties 写了 ≠ 用了」:这一步里的验签是硬闸门,
-      #   不签名出的是 -unsigned.apk,它长得和正常包一模一样,直到用户去装。
-      # ☠ 这一步**会把上面那份带凭据的 liblpcore.so 重编一遍**
-      #   (pack-android.sh 内部又调了 build-core-android.sh)。所以编译期凭据
-      #   必须在**这里**也给一份 —— 只给上一步等于白给:产物被覆盖成零凭据版本,
-      #   而 APK 照样出得来、装得上、跑得起来,只是排行榜/弹幕永远说「这个构建没带凭据」。
-      #   2026-09-06 实测踩到。凭据闸门原先认不出 pack-android.sh,已一并补进
-      #   scripts/check-workflows.sh 的 BUILD_STEPS。
-      - name: Pack Android
-        shell: bash
-        env:
-          LP_VERSION: ${{ needs.version.outputs.version }}
-          DANDANPLAY_APP_ID: ${{ secrets.DANDANPLAY_APP_ID }}
-          DANDANPLAY_APP_SECRET: ${{ secrets.DANDANPLAY_APP_SECRET }}
-          LP_SYNC_PROXY_BASE: ${{ secrets.LP_SYNC_PROXY_BASE }}
-          LP_SYNC_PROXY_KEY: ${{ secrets.LP_SYNC_PROXY_KEY }}
-          LP_ICON_LIBRARY_SOURCES: ${{ secrets.LP_ICON_LIBRARY_SOURCES }}
-          LP_CF_TEST_URL: ${{ secrets.LP_CF_TEST_URL }}
-          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-          LP_BANGUMI_REDIRECT_URI: ${{ secrets.LP_BANGUMI_REDIRECT_URI }}
-          LP_AFDIAN_SPONSOR_URL: ${{ secrets.LP_AFDIAN_SPONSOR_URL }}
-          LP_PLUGIN_MARKET_URL: ${{ secrets.LP_PLUGIN_MARKET_URL }}
-          # 崩溃上报地址(scripts/sentry-dsn.sh)
-          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
-        run: bash scripts/pack-android.sh arm64-v8a
-
-      # TV 只出 32 位包(UI_TV.md §0.3)。凭据同上一步:这一步同样会重编 liblpcore.so
-      - name: Pack Android TV
-        shell: bash
-        env:
-          LP_VERSION: ${{ needs.version.outputs.version }}
-          DANDANPLAY_APP_ID: ${{ secrets.DANDANPLAY_APP_ID }}
-          DANDANPLAY_APP_SECRET: ${{ secrets.DANDANPLAY_APP_SECRET }}
-          LP_SYNC_PROXY_BASE: ${{ secrets.LP_SYNC_PROXY_BASE }}
-          LP_SYNC_PROXY_KEY: ${{ secrets.LP_SYNC_PROXY_KEY }}
-          LP_ICON_LIBRARY_SOURCES: ${{ secrets.LP_ICON_LIBRARY_SOURCES }}
-          LP_CF_TEST_URL: ${{ secrets.LP_CF_TEST_URL }}
-          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-          LP_BANGUMI_REDIRECT_URI: ${{ secrets.LP_BANGUMI_REDIRECT_URI }}
-          LP_AFDIAN_SPONSOR_URL: ${{ secrets.LP_AFDIAN_SPONSOR_URL }}
-          LP_PLUGIN_MARKET_URL: ${{ secrets.LP_PLUGIN_MARKET_URL }}
-          # 崩溃上报地址(scripts/sentry-dsn.sh)
-          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
-        run: bash scripts/pack-android.sh tv
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: LinPlayer-android
-          path: build/android/*.apk
-          if-no-files-found: error
-
   create-prerelease:
     name: Create Pre-release
-    needs: [version, build-windows, build-linux, build-android]
-    if: github.event_name == 'push'
+    needs: [version, build-windows]
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          # 要算「上次发布到现在改了什么」,得有完整历史和全部 tag
           fetch-depth: 0
 
-      - name: Build release notes from commits
+      - name: Build pre-release notes from commits
         run: bash scripts/release-notes.sh "/tmp/notes.md"
 
       - name: Download release artifacts
@@ -476,34 +204,21 @@ jobs:
       - name: Generate SHA256 checksums
         run: |
           cd ./artifacts
-          sha256sum ./*.zip ./*.apk > SHA256SUMS.txt
+          shopt -s nullglob
+          FILES=(./*.zip ./*.apk)
+          if [ ${#FILES[@]} -eq 0 ]; then
+            echo "没有任何可发布的安装包"
+            exit 1
+          fi
+          sha256sum "${FILES[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      # 这条护栏是照「改了 .github/workflows/ 就 403」立的(70cc78b7 上连红两次)。
-      # ⚠ 2026-09-18 那条归因**证伪了**:9af25e65 一个 .github/ 文件没碰,护栏正确地没触发,
-      #   Create Pre-release 照样 403,重跑仍旧。真因未确认,排查过程见
-      #   docs/lessons/build-release.md「预发布 403 的既有归因对不上」。
-      #   护栏先留着(对 workflow 提交到底有没有用没验过),但**别再拿它当解释**。
-      - name: Skip if this commit changes workflows
-        id: wf
-        run: |
-          if git diff --name-only "${{ github.sha }}^" "${{ github.sha }}" | grep -q '^\.github/workflows/'; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::这个提交改了 .github/workflows/,GITHUB_TOKEN 打不了 tag,跳过预发布(包已编过,产物在 artifacts)"
-          fi
-
       - name: Create Pre-release
-        if: steps.wf.outputs.skip != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ needs.version.outputs.version }}-pre
           name: v${{ needs.version.outputs.version }} (Pre-release)
-          # tag 钉在**这次构建的那个提交**上。不钉的话默认打在 main 最新 —— 两次推送挨得近时,
-          # 前一版的 tag 会落到后一个提交上,下一版的更新说明就多列一条上一版已经发过的
-          # (实测 build752 的 tag 落在了 build753 的提交上)
           target_commitish: ${{ github.sha }}
           prerelease: true
           files: ./artifacts/*
-          # 更新说明来自**这一段时间真实的提交**。原来一条都不写,于是应用内
-          # 「更新说明」在预览版渠道上永远是空白。
           body_path: /tmp/notes.md

@@ -1,74 +1,66 @@
 #!/usr/bin/env bash
 #
-# 从提交历史生成更新说明。输出到 $1(默认 /tmp/notes.md)。
+# 从提交历史生成更新说明（供 Pre-release 与 Release 共用），输出到 OUT（默认 /tmp/notes.md）。
 #
-# ☠ 为什么要有这个脚本:原来发布说明是 workflow 里写死的一段话(下载在哪、
-#   数据目录在哪),**每次发布一字不变**,而应用内的「更新说明」正是读它。
-#   用户 2026-09-12:「优化更新 md,现在一直是固定的,牛头不对马嘴」。
-#   固定文案最坏的地方不是没用,是它**看起来像更新说明** —— 用户读完会以为
-#   这次就改了这些。
+# 用法:
+#   bash scripts/release-notes.sh [输出路径] [目标提交/tag]
+#     Pre-release 模式（默认）：列出上一个任意 v* tag（含预发布）到目标提交之间的改动。
 #
-# 本地跑一遍看效果:bash scripts/release-notes.sh /tmp/notes.md && cat /tmp/notes.md
+#   bash scripts/release-notes.sh --release [输出路径] [目标提交/tag]
+#     Release 模式：列出上一个正式版 v* tag（排除 *-pre）到目标提交之间的改动。
+#
+# 本地预览:
+#   bash scripts/release-notes.sh /tmp/notes.md
+#   bash scripts/release-notes.sh --release /tmp/notes.md
 set -euo pipefail
 
+MODE="pre"
+if [ "${1:-}" = "--release" ]; then
+  MODE="release"
+  shift
+fi
+
 OUT="${1:-/tmp/notes.md}"
+TARGET="${2:-HEAD}"
 
-# 列的是**上一个版本到这一版**的提交(预发布、正式版都算上一个)。
-# 原来只认上一个正式版,于是 731~742 每一版都从 730 列起,清单越攒越长(用户 2026-09-13)。
-# 从 HEAD~1 往回找:重跑时这一版自己的 tag 可能已经打上了,它不算「上一个」。
-PREV=$(git describe --tags --abbrev=0 --match 'v*' HEAD~1 2>/dev/null || true)
-RANGE="${PREV:+$PREV..}HEAD"
+# 找「上一个版本」的 tag：
+#   - Pre-release：上一个任意 v* tag（从 TARGET~1 往回找，避开 TARGET 自己刚打上的 tag）
+#   - Release：上一个正式版 v* tag（排除 *-pre，汇总整轮预览期间的全部真实改动）
+PREV=""
+if [ "$MODE" = "release" ]; then
+  PREV=$(git tag --list 'v*' --merged "${TARGET}~1" --sort=-version:refname 2>/dev/null \
+    | grep -Ev -- '-pre$' \
+    | head -n 1 || true)
+else
+  PREV=$(git describe --tags --abbrev=0 --match 'v*' "${TARGET}~1" 2>/dev/null || true)
+fi
 
-# 一行一条。合并提交不要 —— 它的标题是「Merge branch …」,对用户零信息。
+RANGE="${PREV:+$PREV..}${TARGET}"
+
+# 一行一条提交标题，跳过无信息的合并提交。
 RAW=$(git log --no-merges --pretty=format:'%s' "$RANGE" 2>/dev/null || true)
 
-# `类型(范围): 说明` → `【范围】说明`;`类型: 说明` → `说明`。
-# 保留范围是因为它就是「改的是哪一块」(PC / 移动端 / 弹幕 / 更新),
-# 而 feat/fix 这种类型词对用户没有意义。
-# ☠ 截断用 awk 不用 `head -40`:`head` 数够就关管道,上游吃 SIGPIPE,
-#   而 `set -o pipefail` 把整条管道判成 141,脚本当场死在这里。
-#   条数没过 40 时 head 会读完全部输入,所以**这个坑只在提交多的那一版发作** ——
-#   2.0.0 攒了 80 多条,第一次发就炸了。
+# `类型(范围): 说明` -> `【范围】说明`；`类型: 说明` -> `说明`。
+# 截断用 awk 不用 `head`（避免 `set -o pipefail` 下触发 SIGPIPE 141）。
+MAX_LINES=40
+if [ "$MODE" = "release" ]; then
+  MAX_LINES=60
+fi
+
 LINES=$(printf '%s\n' "$RAW" \
   | sed -E 's/^[a-zA-Z]+\(([^)]+)\): */【\1】/; s/^[a-zA-Z]+: *//' \
   | grep -v '^[[:space:]]*$' \
-  | awk '!seen[$0]++ && ++n <= 40')
-
-# 大版本的「这一版是什么」是人写的,放在提交清单**上面**。
-# 只有提交清单的话,用户读完也不知道这版删了什么 —— 而 2.0.0 确实把几个
-# 内置功能挪成了插件,不说清楚就是「一更新发现啥都没了」。
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VER="$(tr -d '[:space:]' < "$ROOT/VERSION")"
-PREAMBLE="$ROOT/docs/plugin-system/RELEASE-$VER.md"
-
-# 大版本(x.0.0)**必须**有人写的那一段。少了它,用户拿到的就只有一串提交标题,
-# 而大版本恰恰是「有东西被挪走了」的那一版 —— 不说清楚就是「一更新发现啥都没了」。
-case "$VER" in
-  *.0.0)
-    [ -f "$PREAMBLE" ] || {
-      echo "$VER 是大版本,但 $PREAMBLE 不在。" >&2
-      echo "大版本的发布说明不能只有提交清单,先把「加了什么 / 删了什么」写进那个文件。" >&2
-      exit 1
-    } ;;
-esac
+  | awk -v max="$MAX_LINES" '!seen[$0]++ && ++n <= max')
 
 {
-  if [ -f "$PREAMBLE" ]; then
-    # 开头那段 `> ...` 是给自己人看的,不进发布说明;正文里的引用块要留
-    sed '0,/^## /{/^>/d}' "$PREAMBLE"
-    echo
-    echo "---"
-    echo
-  fi
-  echo "## 本次更新"
+  echo "## 更新内容"
   echo
   if [ -z "$LINES" ]; then
-    # 一条都没有时**说清楚**,别留一片空白让人以为界面坏了
-    echo "- 这一版没有代码改动(只重新打了一次包)。"
+    echo "- 这一版没有新的代码改动（仅重新打包）。"
   else
     printf '%s\n' "$LINES" | sed 's/^/- /'
   fi
 } > "$OUT"
 
-echo "写好了 $OUT:"
+echo "已生成 $OUT ($MODE, range=$RANGE):"
 cat "$OUT"

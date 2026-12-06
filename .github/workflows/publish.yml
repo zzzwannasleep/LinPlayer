@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '要发布的版本号(如 1.0.0，需对应已存在的 *-pre 预发布)；留空=自动取最新 pre'
+        description: '要发布的版本号(如 2.0.0-build100，需对应已存在的 *-pre 预发布)；留空=自动取最新 pre'
         required: false
         type: string
 
@@ -17,6 +17,11 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Checkout repository (for commit-based release notes)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Resolve version (input or latest pre-release)
         id: resolve
         env:
@@ -26,13 +31,6 @@ jobs:
           VER="${{ inputs.version }}"
           if [ -z "$VER" ]; then
             echo "未指定版本，自动选取版本号最大的预发布(*-pre)…"
-            # ★ 不能用 `.[0].tagName` —— GitHub 返回的顺序**不可依赖**,没写进文档也不自洽。
-            #   2026-07-19 实测反证:v1.0.0-build557-pre 排第 1,而 v0.1.0-build566-pre
-            #   的 id / created_at / published_at 三个键都更大更晚,却排在后面。
-            #   照抄顺序 = 把更旧的包提升成正式版,**降级伪装成升级**,而且一发就是全量用户。
-            #   crates/core/src/update.rs 里的 pick_newest_release 早就因为同一个坑改成
-            #   「按版本号取最大」了,这里是同一条链路上漏掉的另一半。
-            #   排序键:major/minor/patch/build 各补零到 10 位后字典序倒排。
             TAG=$(gh release list --repo "${{ github.repository }}" --limit 100 \
               --json tagName,isPrerelease \
               --jq 'map(select(.isPrerelease))|.[].tagName' \
@@ -67,16 +65,8 @@ jobs:
       - name: Verify assets (informational)
         run: |
           VER="${{ steps.resolve.outputs.version }}"
-          # 只列**真的会被构建出来**的产物。把不存在的平台留在这儿只会让每次发布
-          # 刷一串假「缺少 xxx」,久了没人看这段输出。
-          #
-          # ★ APK 的名字由安卓出包脚本决定,应用内更新按 `.apk` + ABI 认包
-          #   (core/system/update.go 的 assetKeywordSets),改名前先改那儿。
           EXPECTED=(
-            "LinPlayer-Windows-v$VER.zip"
-            "LinPlayer-Linux-v$VER.zip"
-            "app-arm64-v8a-release.apk"
-            "app-tv-armeabi-v7a-release.apk"
+            "LinPlayer-Windows-Native-v$VER.zip"
           )
           MISSING=0
           for f in "${EXPECTED[@]}"; do
@@ -89,53 +79,38 @@ jobs:
           done
           echo "缺失 $MISSING 个平台产物（不阻断发布）"
 
-      - name: Carry over the pre-release notes
+      - name: Build release notes from commits
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          VER="${{ steps.resolve.outputs.version }}"
-          # 预发布的说明就是**这一版真实的提交清单**(build.yml 生成的),
-          # 提升成正式版时原样带过来。在这儿重新算一遍反而会算错:
-          # 这个 job 根本没 checkout 仓库,拿不到历史。
-          gh release view "${{ steps.resolve.outputs.pretag }}"             --repo "${{ github.repository }}" --json body --jq .body > /tmp/notes.md || true
-          if [ ! -s /tmp/notes.md ]; then
-            echo "## 本次更新" > /tmp/notes.md
-            echo "" >> /tmp/notes.md
-            echo "- 预发布里没有更新说明,这一版的改动请看提交历史。" >> /tmp/notes.md
+          PRETAG="${{ steps.resolve.outputs.pretag }}"
+          # 优先基于提交历史生成正式版更新说明（汇总上一正式版到当前预发布 tag 间的提交）；
+          # 若预发布 tag 不在 git 历史中，则原样继承预发布里的提交说明，不附加固定模板。
+          if git rev-parse --verify "refs/tags/$PRETAG" >/dev/null 2>&1; then
+            bash scripts/release-notes.sh --release /tmp/notes.md "$PRETAG"
+          else
+            gh release view "$PRETAG" --repo "${{ github.repository }}" --json body --jq .body > /tmp/notes.md || true
+            if [ ! -s /tmp/notes.md ]; then
+              bash scripts/release-notes.sh --release /tmp/notes.md HEAD
+            fi
           fi
-          # 下载与说明放在**更新说明后面**。放前面的话应用内弹窗第一屏全是
-          # 每次都一样的下载指引,用户看不到这次到底改了什么。
-          cat >> /tmp/notes.md <<EOF
-
-          ### 下载
-          - **Windows**:\`LinPlayer-Windows-v$VER.zip\`(免安装绿色包,解压即用)
-          - **Linux**:\`LinPlayer-Linux-v$VER.zip\`(x86_64 绿色包,解压后运行 \`./LinPlayer\`;需要系统装有 libmpv)
-          - **安卓手机**:\`app-arm64-v8a-release.apk\`
-          - **安卓 TV**:\`app-tv-armeabi-v7a-release.apk\`(32 位,电视盒子;装之前在电视上确认支持 armeabi-v7a)
-
-          ### 说明
-          - 应用内「设置 → 更新 → 检查更新」可以一路走完下载和安装,不用手动下包。
-          - Windows 端内置完整版 libmpv(支持 PGS/SUP 图形字幕)。
-          - Linux 端不带 libmpv,用系统的:Debian/Ubuntu 装 \`libmpv2\`(22.04 是 \`libmpv1\`),Fedora 装 \`mpv-libs\`,Arch 装 \`mpv\`。
-            也能在终端里调:\`./LinPlayer call <命令> '<JSON>'\`,\`./LinPlayer commands\` 列出全部命令。
-          - Linux 上打开就崩(SIGSEGV)的话,先试 \`LP_RENDER=software ./LinPlayer\` ——
-            那是绕开显卡驱动的 GL 上下文、整张界面交给 CPU 画。能起来就说明崩在驱动那一侧,
-            请把 \`coredumpctl info LinPlayer\` 的输出贴进 issue。
-          - 绿色包的全部数据(账号/缓存/下载)都写在主程序同级的 \`userdata/\`,
-            整个文件夹拷走即完成迁移;删掉文件夹即卸载干净。
-          EOF
-          sed -i 's/^          //' /tmp/notes.md
-          echo "---- 最终发布说明 ----"; cat /tmp/notes.md
+          echo "---- 最终发布说明 ----"
+          cat /tmp/notes.md
 
       - name: Generate SHA256 checksums
         run: |
-          # 重新为最终发布产物生成汇总校验文件（覆盖预发布里旧的同名文件），
-          # 随 files: /tmp/assets/* 一起上传，供 App 端校验安装包完整性。
           cd /tmp/assets
-          rm -f SHA256SUMS
-          for f in *; do [ -f "$f" ] && sha256sum "$f"; done > SHA256SUMS
-          echo "Generated SHA256SUMS:"; cat SHA256SUMS
+          rm -f SHA256SUMS SHA256SUMS.txt
+          shopt -s nullglob
+          FILES=(./*.zip ./*.apk)
+          if [ ${#FILES[@]} -eq 0 ]; then
+            echo "没有任何可发布的安装包"
+            exit 1
+          fi
+          sha256sum "${FILES[@]}" > SHA256SUMS.txt
+          echo "Generated SHA256SUMS.txt:"
+          cat SHA256SUMS.txt
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
