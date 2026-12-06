@@ -17,9 +17,8 @@ STAGE="$OUT/LinPlayer"
 source "$ROOT/scripts/env.sh"
 source "$ROOT/scripts/sentry-dsn.sh"
 
-# 版本口径:CI 传 LP_VERSION;本地回落到仓库根的 VERSION 加 -dev。
-# 唯一权威是 VERSION 一处 —— 见 docs/VERSIONING.md(写死字面量害过三次)。
-export LP_VERSION="${LP_VERSION:-$(tr -d '[:space:]' < "$ROOT/VERSION")-dev}"
+BASE_VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT/apps/windows-slint/Cargo.toml" | head -n 1)"
+export LP_VERSION="${LP_VERSION:-${BASE_VER:-2.0.0}-dev}"
 echo "版本: $LP_VERSION"
 
 rm -rf "$STAGE"

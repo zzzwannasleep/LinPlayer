@@ -40,10 +40,9 @@ if [ -n "$SEAL" ]; then
 fi
 
 echo "== 编 $LIB =="
-# 版本号注进核心层(system.Version,更新检查拿它和线上比)。
-# 唯一权威是仓库根的 VERSION,见 docs/VERSIONING.md ——
-# 写死字面量会让老用户静默收不到更新,本仓踩过三次。
-LP_VER="${LP_VERSION:-$(tr -d '[:space:]' < "$ROOT/VERSION")-dev}"
+# 版本号注进核心层(system.Version,更新检查拿它和线上比)，默认取 apps/windows-slint/Cargo.toml。
+BASE_VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT/apps/windows-slint/Cargo.toml" | head -n 1)"
+LP_VER="${LP_VERSION:-${BASE_VER:-2.0.0}-dev}"
 VER_FLAG="-X linplayer/core/system.Version=$LP_VER"
 echo "  版本: $LP_VER"
 ( cd "$ROOT/core" && go build -buildmode=c-shared -ldflags "-s -w $SEAL $VER_FLAG" -o "$OUT/$LIB" ./ffi )

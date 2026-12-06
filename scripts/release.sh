@@ -12,7 +12,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 source "$ROOT/scripts/env.sh" >/dev/null 2>&1 || true
 
-VER="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT/apps/windows-slint/Cargo.toml" | head -n 1)"
+VER="${VER:-2.0.0}"
 PACK=1
 [ "${1:-}" = "--no-pack" ] && PACK=""
 
@@ -35,9 +36,8 @@ step "4/6 风格门禁"
 run bash "$ROOT/scripts/check-style.sh"
 
 if [ -n "$PACK" ]; then
-  step "5/6 出包(Windows 先,安卓后)"
-  # 三端都要出:报「编译通过」就收工是本仓最常犯的错(CLAUDE.md §7)
-  run bash "$ROOT/scripts/pack-win.sh"
+  step "5/6 出包(Windows 原生端)"
+  run bash "$ROOT/scripts/pack-win-slint.sh"
   run bash "$ROOT/scripts/pack-android.sh"
 else
   step "5/6 出包(--no-pack,跳过)"

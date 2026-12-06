@@ -1,19 +1,12 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
-    let version_path = Path::new("../../VERSION");
-    println!("cargo:rerun-if-changed={}", version_path.display());
     println!("cargo:rerun-if-env-changed=LP_VERSION");
 
-    // 版本号唯一权威是仓库根的 VERSION,不写死字面量(见 docs/VERSIONING.md)。
-    let ver = std::env::var("LP_VERSION").unwrap_or_else(|_| {
-        let base = std::fs::read_to_string(version_path)
-            .unwrap_or_else(|_| "0.0.0".to_string())
-            .trim()
-            .to_string();
-        format!("{base}-dev")
-    });
+    // 优先使用 CI 注入的 LP_VERSION，本地开发默认取 Cargo.toml 的包版本加 -dev。
+    let ver = std::env::var("LP_VERSION")
+        .unwrap_or_else(|_| format!("{}-dev", env!("CARGO_PKG_VERSION")));
     println!("cargo:rustc-env=LP_VERSION={ver}");
 
     println!("cargo:rerun-if-changed=ui");

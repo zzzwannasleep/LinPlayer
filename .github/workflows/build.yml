@@ -10,7 +10,6 @@ on:
       - 'bindings/**'
       - 'scripts/**'
       - 'third_party/**'
-      - 'VERSION'
       - '.github/workflows/build.yml'
   pull_request:
     paths:
@@ -19,12 +18,11 @@ on:
       - 'bindings/**'
       - 'scripts/**'
       - 'third_party/**'
-      - 'VERSION'
       - '.github/workflows/build.yml'
   workflow_dispatch:
     inputs:
       version:
-        description: '版本号(留空则取 VERSION 文件 + -build<run_number>)'
+        description: '版本号(留空则取 Cargo.toml 版本 + -build<run_number>)'
         required: false
         type: string
 
@@ -48,12 +46,13 @@ jobs:
       - name: Check workflow shell syntax & gates
         run: bash scripts/check-workflows.sh
 
-      # 版本唯一权威是仓库根的 VERSION；加 -build<run_number> 确保每次预发布递增。
+      # 主版本取自 apps/windows-slint/Cargo.toml；加 -build<run_number> 确保每次预发布递增。
       - id: v
         run: |
           V="${{ inputs.version }}"
           if [ -z "$V" ]; then
-            BASE=$(tr -d '[:space:]' < VERSION)
+            BASE=$(sed -n 's/^version = "\([^"]*\)"/\1/p' apps/windows-slint/Cargo.toml | head -n 1)
+            BASE="${BASE:-2.0.0}"
             V="$BASE-build${{ github.run_number }}"
           fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
@@ -142,6 +141,9 @@ jobs:
 
       - name: Bindings gate (COMMANDS.md ↔ Go ↔ C# ↔ Kotlin ↔ Rust)
         shell: bash
+        env:
+          # 关闭 Gradle 常驻进程，防止 Post Cache Gradle 打包缓存时文件被锁报错。
+          GRADLE_OPTS: -Dorg.gradle.daemon=false
         run: bash scripts/check-bindings.sh
 
       # 使用 --release 与下方 pack-win-slint.sh 复用同一套 target/release 依赖编译产物，

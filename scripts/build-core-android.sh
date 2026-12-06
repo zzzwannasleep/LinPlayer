@@ -62,7 +62,8 @@ SEAL="$( cd "$ROOT/core" && go run ./cmd/sealsecrets )"
 #   还是运行时解不开,**三者在日志里长得一模一样**(都是一片安静)。
 #   这行把第一种当场排掉。值绝不能打 —— CI 日志是公开的。
 echo "编译期凭据: $(sed -E 's/=[^ ]*//g; s/-X //g' <<< "$SEAL" | tr ' ' '\n' | sed 's/.*\.//' | paste -sd' ' -)"
-LP_VER="${LP_VERSION:-$(tr -d '[:space:]' < "$ROOT/VERSION")-dev}"
+BASE_VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT/apps/windows-slint/Cargo.toml" | head -n 1)"
+LP_VER="${LP_VERSION:-${BASE_VER:-2.0.0}-dev}"
 VER_FLAG="-X linplayer/core/system.Version=$LP_VER"
 echo "版本: $LP_VER"
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 构建插件开发者 CLI `lp`(SPEC 16.3)。版本号 = 应用版本号(D411),从仓库根 VERSION 注入。
+# 构建插件开发者 CLI `lp`(SPEC 16.3)。版本号默认取 apps/windows-slint/Cargo.toml。
 #
 #   bash scripts/build-lp.sh              # 本机平台 → build/lp/lp(.exe)
 #   bash scripts/build-lp.sh all          # windows/linux/darwin × amd64/arm64,给 GitHub Releases 与 pnpm 包用
@@ -7,7 +7,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT/scripts/env.sh" >/dev/null
-VER="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT/apps/windows-slint/Cargo.toml" | head -n 1)"
+VER="${VER:-2.0.0}"
 OUT="$ROOT/build/lp"
 mkdir -p "$OUT"
 

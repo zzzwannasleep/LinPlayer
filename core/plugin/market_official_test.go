@@ -33,7 +33,18 @@ func TestOfficialIndexInstallableAtShippedVersion(t *testing.T) {
 		t.Fatal("官方索引是空的 —— 用户打开插件商店会看到一片空白")
 	}
 
-	app := strings.TrimSpace(string(readRepoFile(t, "VERSION")))
+	cargoToml := string(readRepoFile(t, "apps/windows-slint/Cargo.toml"))
+	app := ""
+	for _, ln := range strings.Split(cargoToml, "\n") {
+		ln = strings.TrimSpace(ln)
+		if strings.HasPrefix(ln, "version = \"") {
+			app = strings.TrimSuffix(strings.TrimPrefix(ln, "version = \""), "\"")
+			break
+		}
+	}
+	if app == "" {
+		t.Fatal("未能从 apps/windows-slint/Cargo.toml 解析应用版本号")
+	}
 
 	// 每个端至少要有一个插件能装。只在 windows 上验等于没验:
 	// 手机/TV 专用主题的 platforms 写错时 windows 照样绿。

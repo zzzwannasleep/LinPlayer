@@ -26,20 +26,27 @@ import (
 	"linplayer/core/plugin/rt"
 )
 
-// version SDK 版本 = 应用版本(D411),构建时 -ldflags "-X main.version=$(cat VERSION)" 注入。
+// version SDK 版本 = 应用版本(D411),构建时 -ldflags "-X main.version=..." 注入。
 var version string
 
 func sdkVersion() string {
 	if version != "" {
 		return version
 	}
-	// go run 开发时:从仓库根的 VERSION 读(版本号唯一权威)
+	// go run 开发时：从仓库里的 apps/windows-slint/Cargo.toml 读取包版本号
 	for dir, _ := os.Getwd(); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-		if b, err := os.ReadFile(filepath.Join(dir, "VERSION")); err == nil {
-			return strings.TrimSpace(string(b))
+		if b, err := os.ReadFile(filepath.Join(dir, "apps", "windows-slint", "Cargo.toml")); err == nil {
+			for _, ln := range strings.Split(string(b), "\n") {
+				ln = strings.TrimSpace(ln)
+				if strings.HasPrefix(ln, "version = \"") {
+					if v := strings.TrimSuffix(strings.TrimPrefix(ln, "version = \""), "\""); v != "" {
+						return v
+					}
+				}
+			}
 		}
 	}
-	return ""
+	return "2.0.0"
 }
 
 func main() {

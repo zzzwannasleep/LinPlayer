@@ -16,7 +16,8 @@ if [ -f "$ROOT/scripts/env.sh" ] && [ -d "$ROOT/.toolchain/go" ]; then
 fi
 [ -f "$ROOT/scripts/sentry-dsn.sh" ] && source "$ROOT/scripts/sentry-dsn.sh" || true
 
-export LP_VERSION="${LP_VERSION:-$(tr -d '[:space:]' < "$ROOT/VERSION")-dev}"
+BASE_VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT/apps/windows-slint/Cargo.toml" | head -n 1)"
+export LP_VERSION="${LP_VERSION:-${BASE_VER:-2.0.0}-dev}"
 echo "版本: $LP_VERSION"
 
 rm -rf "$STAGE"

@@ -7,10 +7,11 @@ plugins {
     id("io.github.takahirom.roborazzi")
 }
 
-// 版本号唯一权威是仓库根的 VERSION(docs/VERSIONING.md)。写死字面量害过三次:
-// 版本一退,更新检查判「已是最新」并**静默**卡死所有老用户。
+// 从 apps/windows-slint/Cargo.toml 读取主版本号（与桌面端保持统一），未命中时回落 2.0.0。
 val repoRoot = rootDir.parentFile.parentFile
-val lpVersion = File(repoRoot, "VERSION").readText().trim()
+val lpVersion = Regex("""^version\s*=\s*"([^"]+)"""", RegexOption.MULTILINE)
+    .find(File(repoRoot, "apps/windows-slint/Cargo.toml").readText())
+    ?.groupValues?.get(1)?.trim() ?: "2.0.0"
 
 // 签名材料从**不进版本库**的 keystore.properties 读(全局红线)。
 // ★ 「写了 ≠ 用了」:下面 buildTypes.release 必须真的挂上 signingConfig,
