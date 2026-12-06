@@ -935,10 +935,24 @@ mod tests {
         let png = tiny_png();
         let seen = Arc::new(Mutex::new(Vec::<String>::new()));
         let seen_c = Arc::clone(&seen);
+        // 用同步闸门卡住首个占槽任务，确保 6 个不同优先级的测试任务全部进入队列后再放行，
+        // 消除慢速 CI 机器上 worker 线程抢跑导致的非确定性排序抖动。
+        let (blocker_started_tx, blocker_started_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let blocker_started_tx = Arc::new(Mutex::new(Some(blocker_started_tx)));
+
         let (base_url, max_concurrent) = spawn_mock_img_server(move |path| {
             let tag = path.to_string();
-            seen_c.lock().unwrap().push(tag);
-            std::thread::sleep(Duration::from_millis(25));
+            seen_c.lock().unwrap().push(tag.clone());
+            if tag.contains("blocker") {
+                if let Some(tx) = blocker_started_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let _ = release_rx.lock().unwrap().recv_timeout(Duration::from_secs(5));
+            } else {
+                std::thread::sleep(Duration::from_millis(15));
+            }
             (200, "X-LP-Cache: miss\r\n", png.clone())
         });
 
@@ -950,8 +964,27 @@ mod tests {
         });
         sched.set_active_scope(Some(Scope::Home));
 
-        // 故意先入队低优先级尾项，再入队高优先级与前排项
         let (tx, rx) = mpsc::channel();
+        {
+            let tx_c = tx.clone();
+            sched.enqueue(
+                base_url.clone(),
+                "tok".into(),
+                Scope::Home,
+                Priority::Low,
+                "http://img.test/blocker".into(),
+                330,
+                move |res| {
+                    let _ = tx_c.send(("blocker", res.is_some()));
+                },
+            );
+        }
+        // 等单 worker 确实已经领走 blocker 并停在闸门前，此时后续入队项必定同时在队列里竞争优先级
+        blocker_started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("blocker worker should start");
+
+        // 故意先入队低优先级尾项，再入队高优先级与前排项
         for name in ["low-0", "low-1"] {
             let tx_c = tx.clone();
             sched.enqueue(
@@ -995,8 +1028,11 @@ mod tests {
             );
         }
 
+        // 全部 6 项入队完毕，放行 blocker
+        let _ = release_tx.send(());
+
         let mut done = Vec::new();
-        for _ in 0..6 {
+        for _ in 0..7 {
             let (name, ok) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
             assert!(ok, "image {name} should load");
             done.push(name);
@@ -1004,13 +1040,11 @@ mod tests {
         sched.shutdown();
 
         assert!(max_concurrent.load(AtomicOrdering::SeqCst) <= 1);
-        // 首个正在跑的可能是 low-0（已被 worker 立刻领走），其余剩余必须严格满足 Hero -> Primary(0,1,2) -> Low
-        let pri0 = done.iter().position(|&x| x == "pri-0").unwrap();
-        let pri1 = done.iter().position(|&x| x == "pri-1").unwrap();
-        let pri2 = done.iter().position(|&x| x == "pri-2").unwrap();
-        let low1 = done.iter().position(|&x| x == "low-1").unwrap();
-        let hero = done.iter().position(|&x| x == "hero-0").unwrap();
-        assert!(hero < pri0 && pri0 < pri1 && pri1 < pri2 && pri2 < low1, "order was {done:?}");
+        // 首个是 blocker，其余 6 项必须严格按 Hero -> Primary(0,1,2) -> Low(0,1) 顺序完成
+        assert_eq!(
+            done,
+            vec!["blocker", "hero-0", "pri-0", "pri-1", "pri-2", "low-0", "low-1"]
+        );
     }
 
     #[test]

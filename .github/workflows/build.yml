@@ -67,12 +67,26 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      # 项目级工具链(Go + zig)，版本与 sha256 钉在 scripts/fetch-toolchain.sh。
+      # 项目级工具链(Go + zig)及 Go 模块/编译缓存。
       - name: Cache Go/zig toolchain
         uses: actions/cache@v4
         with:
           path: .toolchain
-          key: toolchain-${{ runner.os }}-${{ hashFiles('scripts/fetch-toolchain.sh') }}
+          key: toolchain-${{ runner.os }}-${{ hashFiles('scripts/fetch-toolchain.sh', 'core/go.sum') }}
+          restore-keys: |
+            toolchain-${{ runner.os }}-${{ hashFiles('scripts/fetch-toolchain.sh') }}
+            toolchain-${{ runner.os }}-
+
+      # Gradle 缓存，避免每次 Bindings gate 重复下载 Gradle 8.14 与 Kotlin 依赖。
+      - name: Cache Gradle (Bindings gate)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('bindings/kotlin/**') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
 
       - name: Fetch toolchain (Go + zig)
         shell: bash
@@ -130,9 +144,11 @@ jobs:
         shell: bash
         run: bash scripts/check-bindings.sh
 
-      - name: Windows-Slint unit tests
+      # 使用 --release 与下方 pack-win-slint.sh 复用同一套 target/release 依赖编译产物，
+      # 避免 Slint 等 300+ crate 在 debug 和 release 下重复编译两遍（冷构建立省 ~5 分钟）。
+      - name: Windows-Slint unit tests (release profile)
         shell: bash
-        run: cd apps/windows-slint && cargo test
+        run: cd apps/windows-slint && cargo test --release
 
       # 编译期凭据全表见 docs/go-migration/BUILD-SECRETS.md；由 scripts/check-workflows.sh 守门。
       - name: Pack Windows native portable (Rust + Slint)
