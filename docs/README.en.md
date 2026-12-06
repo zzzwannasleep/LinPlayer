@@ -9,8 +9,6 @@
   <a href="https://github.com/zzzwannasleep/LinPlayer/blob/main/LICENSE"><img src="https://img.shields.io/github/license/zzzwannasleep/LinPlayer" alt="License"></a>
   <img src="https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white" alt="Go">
   <img src="https://img.shields.io/badge/Rust-Slint-DEA584?logo=rust&logoColor=white" alt="Rust + Slint">
-  <img src="https://img.shields.io/badge/C%23-.NET%2010-512BD4?logo=dotnet&logoColor=white" alt="C#">
-  <img src="https://img.shields.io/badge/Avalonia-11-8B44AC" alt="Avalonia">
   <img src="https://img.shields.io/badge/Kotlin-Compose-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin">
   <a href="https://github.com/zzzwannasleep/LinPlayer/actions"><img src="https://img.shields.io/github/actions/workflow/status/zzzwannasleep/LinPlayer/build.yml?branch=main&label=build&logo=github" alt="Build"></a>
   <a href="https://t.me/MikudesuChannels"><img src="https://img.shields.io/badge/Telegram-MikudesuChannels-26A5E4?logo=telegram&logoColor=white" alt="Telegram"></a>
@@ -23,7 +21,7 @@
 </p>
 
 **LinPlayer** is a cross-platform third-party **Emby** client: one shared **Go core** (handling Emby protocol, libmpv playback control, danmaku, real-time frame interpolation, image enhancement, multi-threaded prefetching, downloads, and the plugin runtime) paired with a native UI on each platform.
-It supports **Windows / Linux / Android phone & tablet / Android TV**, with an extensible v2.0 plugin system. Apple platforms are not planned.
+It supports **Windows / Android phone & tablet / Android TV**, with an extensible v2.0 plugin system.
 
 ---
 
@@ -31,13 +29,9 @@ It supports **Windows / Linux / Android phone & tablet / Android TV**, with an e
 
 | Platform | UI Stack | Status |
 |:--|:--|:--|
-| **Windows (Native · New)** | Rust + Slint (`apps/windows-slint/`) | Active development. Zero .NET runtime dependency, GPU-rendered spring-smooth scrolling, native embedded libmpv video surface, and right-docked animated OSD drawer; build standalone portable zips via `scripts/pack-win-slint.sh` |
-| **Windows (Desktop)** | C# + Avalonia (`apps/windows/`) | Stable, default CI release target. Portable zip with all data stored in `userdata/` next to the executable |
-| **Linux** | C# + Avalonia (shared with `apps/windows/`) | Packaging, CLI, and GUI smoke tests verified in CI; loads the system `libmpv` dynamically at runtime |
-| **Android phone / tablet** | Kotlin + Jetpack Compose (`apps/android/`) | Stable. Dual playback engines (**mpv / ExoPlayer**) switchable in Settings |
+| **Windows** | Rust + Slint (`apps/windows-slint/`) | Native desktop app with zero external runtime dependency, GPU-rendered spring-smooth scrolling, embedded libmpv video surface, and a right-docked animated OSD drawer; portable zip with all data stored in `userdata/` next to the executable |
+| **Android phone / tablet** | Kotlin + Jetpack Compose (`apps/android/`) | Stable, with dual playback engines (**mpv / ExoPlayer**) switchable in Settings |
 | **Android TV** | Kotlin + Compose for TV (`apps/android/`) | Every page wired to the Go core, full remote-control focus navigation, and LAN phone web remote; ships a 32-bit build for TV boxes |
-
-> Since 2026-09-04 the project runs on a **Go core + native UI per platform** instead of the legacy Rust + React/Tauri stack; the last legacy commit is archived at tag [`rust-final`](https://github.com/zzzwannasleep/LinPlayer/tree/rust-final).
 
 ---
 
@@ -45,25 +39,25 @@ It supports **Windows / Linux / Android phone & tablet / Android TV**, with an e
 
 Business logic lives in a single shared Go core (`lpcore` shared library) while each platform provides a native UI. A ⬜ below means **implemented in the core, not yet wired to that platform's UI**.
 
-| Feature | Notes | Windows | Linux | Phone / tablet | TV |
-|:--|:--|:--:|:--:|:--:|:--:|
-| **mpv full-format core** | Hardware decode; HDR / Dolby Vision software-decode fallback; PGS/SUP graphic subtitles; full libass effects; external player launch with resume position | ✅ | ✅ | ✅ | ✅ |
-| **ExoPlayer second engine** | Android only, switchable in Settings | — | — | ✅ | ✅ |
-| **Frame interpolation** | Built-in mpv GPU temporal smoothing (zero extra downloads); Windows VapourSynth + DRBA / RIFE 2x–4x AI interpolation (DirectML / **NVIDIA TensorRT acceleration pack**); Android OpenCL optical flow | ✅ | ⬜ | ✅ | ✅ |
-| **Image enhancement** | Six official Anime4K presets (Mode A / B / C / A+A / B+B / C+A), usable on any resolution | ✅ | ✅ | ✅ | ✅ |
-| **Danmaku** | DanDanPlay and multiple sources, smart episode matching, block words, speed, opacity and display-area controls | ✅ | ✅ | ✅ | ✅ |
-| **Subtitles** | Embedded / external Emby subtitles, track switching, delay, styling; AI translation & Whisper transcription via official plugin | ✅ | ✅ | ✅ | ✅ |
-| **Discover & Airing Calendar** | TMDB / Bangumi rankings; Bangumi / Bilibili weekly schedule with automatic matching against playable Emby items (open to all users) | ✅ | ✅ | ✅ | ✅ |
-| **Cross-server resume & aggregation** | Emby progress reporting where the furthest position across servers wins; aggregated favorites, global watch history & multi-source search | ✅ | ✅ | ✅ | ✅ |
-| **Multi-threaded prefetch & downloads** | Local concurrent Range prefetch proxy for fast startup/seeking; multi-threaded ranged & whole-season downloads | ✅ | ✅ | ✅ | ✅ |
-| **Rate-limit protection & networking** | Per-origin Emby request throttling, HTTP 429 cooldown & paging cap; multi-line management and Cloudflare best-IP speed test | ✅ | ✅ | ✅ | ✅ |
-| **Custom network proxy** | Configurable proxy rules | ✅ | ⬜ | ⬜ | ✅ |
-| **Plugin system v2.0** | Sandboxed goja JS runtime, plugin marketplace, crash safe-mode; supports sources, live TV, subtitle translation, sync & themes | ✅ | ✅ | ✅ | ✅ |
-| **Local folder playback** | Pick any local directory to browse and play directly | ✅ | ✅ | ✅ | ✅ |
-| **Bulk import & QR migration** | Paste multi-line server configs for one-pass import; LAN QR config transfer (credentials included, no cloud) | ✅ | ✅ | ⬜ | ⬜ |
-| **Phone remote** | Scan the TV QR code to control, search, and add servers from a LAN web page | — | — | — | ✅ |
-| **Shortcuts & CLI** | Full keyboard shortcuts + cheat sheet; windowless CLI (`LinPlayer call <command> '<JSON>'`) | ✅ | ✅ | — | — |
-| **In-app updates** | Dual channels (stable / pre-release), picks the matching platform & ABI automatically | ✅ | ✅ | ✅ | ✅ |
+| Feature | Notes | Windows | Phone / tablet | TV |
+|:--|:--|:--:|:--:|:--:|
+| **mpv full-format core** | Hardware decode; HDR / Dolby Vision software-decode fallback; PGS/SUP graphic subtitles; full libass effects; external player launch with resume position | ✅ | ✅ | ✅ |
+| **ExoPlayer second engine** | Android only, switchable in Settings | — | ✅ | ✅ |
+| **Frame interpolation** | Built-in mpv GPU temporal smoothing (zero extra downloads); Windows VapourSynth + DRBA / RIFE 2x–4x AI interpolation (DirectML / **NVIDIA TensorRT acceleration pack**); Android OpenCL optical flow | ✅ | ✅ | ✅ |
+| **Image enhancement** | Six official Anime4K presets (Mode A / B / C / A+A / B+B / C+A), usable on any resolution | ✅ | ✅ | ✅ |
+| **Danmaku** | DanDanPlay and multiple sources, smart episode matching, block words, speed, opacity and display-area controls | ✅ | ✅ | ✅ |
+| **Subtitles** | Embedded / external Emby subtitles, track switching, delay, styling; AI translation & Whisper transcription via official plugin | ✅ | ✅ | ✅ |
+| **Discover & Airing Calendar** | TMDB / Bangumi rankings; Bangumi / Bilibili weekly schedule with automatic matching against playable Emby items (open to all users) | ✅ | ✅ | ✅ |
+| **Cross-server resume & aggregation** | Emby progress reporting where the furthest position across servers wins; aggregated favorites, global watch history & multi-source search | ✅ | ✅ | ✅ |
+| **Multi-threaded prefetch & downloads** | Local concurrent Range prefetch proxy for fast startup/seeking; multi-threaded ranged & whole-season downloads | ✅ | ✅ | ✅ |
+| **Rate-limit protection & networking** | Per-origin Emby request throttling, HTTP 429 cooldown & paging cap; multi-line management and Cloudflare best-IP speed test | ✅ | ✅ | ✅ |
+| **Custom network proxy** | Configurable proxy rules | ✅ | ⬜ | ✅ |
+| **Plugin system v2.0** | Sandboxed goja JS runtime, plugin marketplace, crash safe-mode; supports sources, live TV, subtitle translation, sync & themes | ✅ | ✅ | ✅ |
+| **Local folder playback** | Pick any local directory to browse and play directly | ✅ | ✅ | ✅ |
+| **Bulk import & QR migration** | Paste multi-line server configs for one-pass import; LAN QR config transfer (credentials included, no cloud) | ✅ | ⬜ | ⬜ |
+| **Phone remote** | Scan the TV QR code to control, search, and add servers from a LAN web page | — | — | ✅ |
+| **Keyboard shortcuts** | Full player keyboard controls with an on-screen cheat sheet | ✅ | — | — |
+| **In-app updates** | Dual channels (stable / pre-release), picks the matching platform & ABI automatically | ✅ | ✅ | ✅ |
 
 <sub>✅ wired and usable · ⬜ in the core, UI not wired on this platform · — not applicable</sub>
 
@@ -71,8 +65,7 @@ Business logic lives in a single shared Go core (`lpcore` shared library) while 
 
 ## Plugin Ecosystem
 
-The LinPlayer host focuses strictly on **Emby + local folders**; cloud drives, LAN protocols (SMB / WebDAV / FTP), and Ani-RSS are not built in.
-Additional features live in the **v2.0 plugin system** (see [`plugin-system/SPEC.md`](plugin-system/SPEC.md), Chinese). Official plugins in `plugins/` (**none bundle any media sources**):
+The LinPlayer host focuses on **Emby + local folders**, while additional capabilities install on demand through the **v2.0 plugin system** (see [`plugin-system/SPEC.md`](plugin-system/SPEC.md), Chinese). Official plugins in `plugins/` (**none bundle any media sources**):
 
 | Plugin | Description |
 |:--|:--|
@@ -82,7 +75,7 @@ Additional features live in the **v2.0 plugin system** (see [`plugin-system/SPEC
 | `linplayer/sync` | Trakt / Bangumi watch progress & collection sync |
 | `linplayer/uhd` | Traffic quota, media requests, and line speed test helper for UHD sites |
 | `linplayer/rule-editor` | Interactive drpy rule editor with an isolated test sandbox |
-| `linplayer/theme-midnight` | Official theme plugin examples (Desktop / Phone / TV) |
+| `linplayer/theme-midnight` | Official theme plugin examples |
 | `linplayer/devtools` | Plugin developer inspector (logs, network, UI tree, and storage) |
 
 ---
@@ -93,40 +86,11 @@ Grab release builds from [**Releases**](https://github.com/zzzwannasleep/LinPlay
 
 | Platform | File | Notes |
 |:--|:--|:--|
-| Windows | `LinPlayer-Windows-v*.zip` | Portable zip, no registry writes; overwrite the same folder to upgrade while keeping `userdata/` |
-| Linux | `LinPlayer-Linux-v*.zip` | x86_64 portable zip; unzip and run `./LinPlayer`. Requires system `libmpv` (see below) |
+| Windows | `LinPlayer-Windows-*.zip` | Portable zip, no registry writes; overwrite the same folder to upgrade while keeping `userdata/` |
 | Android phone / tablet | `app-arm64-v8a-release.apk` | arm64-v8a |
 | Android TV | `app-tv-armeabi-v7a-release.apk` | armeabi-v7a (32-bit); verify your TV box supports this ABI |
 
 Two update channels: **stable** and **pre-release**. Use *Settings → Check for updates* to upgrade in place.
-To try the new native **Rust + Slint Windows** client from source, run `bash scripts/pack-win-slint.sh` to build `LinPlayer-Windows-Native-v*.zip`.
-
-### Linux needs libmpv
-
-The Linux package does not bundle `libmpv`. At runtime it searches for `libmpv.so.2 → libmpv.so.1 → libmpv.so`:
-
-| Distro | Install |
-|:--|:--|
-| Debian / Ubuntu 24.04+ | `sudo apt install libmpv2` |
-| Ubuntu 22.04 | `sudo apt install libmpv1` |
-| Fedora | `sudo dnf install mpv-libs` |
-| Arch Linux | `sudo pacman -S mpv` |
-
-Without it the UI still opens; starting playback reports missing `libmpv` along with the commands above.
-
-### Command line
-
-The desktop executable includes a windowless CLI that calls core commands directly and prints JSON, sharing the same `userdata/` as the UI:
-
-```bash
-./LinPlayer commands                                     # list every command
-./LinPlayer call system.capabilities                     # call one command
-./LinPlayer call emby.listResume '{"limit": 5}'          # JSON args; emby.* auto-attaches current session
-echo '{"limit": 5}' | ./LinPlayer call emby.listResume - # read arguments from stdin
-./LinPlayer version
-```
-
-Exit codes: `0` success, `1` command failed (error on stderr), `2` usage error, `130` interrupted. On Windows (`LinPlayer.exe`), read stdout via redirect or pipe.
 
 ---
 
@@ -134,7 +98,7 @@ Exit codes: `0` success, `1` command failed (error on stderr), `2` usage error, 
 
 ### Desktop (Windows)
 
-> Content shown courtesy of [**UHD MEDIA**](https://www.uhdnow.com). The Linux UI matches the Avalonia desktop edition.
+> Content shown courtesy of [**UHD MEDIA**](https://www.uhdnow.com).
 
 <table>
   <tr>
@@ -196,12 +160,11 @@ See the **[development docs](DEVELOPMENT.md)** (Chinese) for local builds, toolc
 ```text
 core/                Go core, compiled to the lpcore shared library via C ABI
 apps/
-  windows-slint/     New native Rust + Slint Windows client
-  windows/           C# + Avalonia desktop client (Windows & Linux)
+  windows-slint/     Native Rust + Slint Windows client
   android/           Kotlin + Compose client (phone, tablet & TV)
-bindings/            Generated C# / Kotlin / Rust command bindings from docs/go-migration/COMMANDS.md
+bindings/            Generated Rust / Kotlin command bindings from docs/go-migration/COMMANDS.md
 plugins/             Official plugins (tvbox, live, subtitle-translate, sync, uhd, themes, etc.)
-scripts/             Build, packaging, and gate scripts (pack-win.sh / pack-win-slint.sh / pack-linux.sh / pack-android.sh)
+scripts/             Build, packaging, and gate scripts (pack-win-slint.sh / pack-android.sh)
 docs/                Architecture specs, command contracts, plugin docs, and engineering notes
 ```
 
@@ -218,7 +181,7 @@ docs/                Architecture specs, command contracts, plugin docs, and eng
 
 ### About Telemetry & Privacy
 
-- **Releases (Windows / Linux / Android / Android TV) include anonymous crash reporting (Sentry)**: on a crash they send the stack trace, OS and app version, and a randomly generated anonymous install ID (used only to count active devices). Your home-folder path is replaced with `~` and tokens / api_keys in URLs are stripped before anything leaves the device; no performance tracing, no screen recording. Builds you compile yourself carry no reporting address and report nothing.
+- **Releases (Windows / Android / Android TV) include anonymous crash reporting (Sentry)**: on a crash they send the stack trace, OS and app version, and a randomly generated anonymous install ID (used only to count active devices). Your home-folder path is replaced with `~` and tokens / api_keys in URLs are stripped before anything leaves the device; no performance tracing, no screen recording. Builds you compile yourself carry no reporting address and report nothing.
 - **After a crash, the next launch automatically sends the crash details and recent logs to the developer**; the feedback action on errors and Settings use the same path. Server addresses, accounts, tokens, and your username are stripped first.
 - We **never collect any information that can identify you personally**: no accounts, passwords, cookies, tokens, server addresses, library contents, watch history, or IP addresses. **No screen recording, no behavior tracking.**
 - Crash data **is never sold, shared, or used for advertising or any commercial purpose**, and is deleted per Sentry's retention policy (up to 90 days by default).
@@ -249,11 +212,9 @@ LinPlayer stands on the shoulders of these open-source projects, media services,
 ### UI & Runtimes
 
 - [Go](https://go.dev) — shared business core across all platforms
-- [Rust](https://www.rust-lang.org) / [Slint](https://github.com/slint-ui/slint) — new native Windows UI framework
-- [.NET 10](https://dotnet.microsoft.com) / [Avalonia](https://avaloniaui.net) — Windows and Linux desktop app
+- [Rust](https://www.rust-lang.org) / [Slint](https://github.com/slint-ui/slint) — native Windows UI framework
 - [Kotlin](https://kotlinlang.org) / [Jetpack Compose](https://developer.android.com/compose) / Compose for TV — Android phone and TV apps
 - [goja](https://github.com/dop251/goja) — embedded JavaScript runtime for the plugin system
-- [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons) (MIT) — glyph source for the Linux icon font
 
 ### Services & Data Sources
 
