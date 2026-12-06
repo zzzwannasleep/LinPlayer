@@ -1,0 +1,206 @@
+import { Theme, DownloadItemData } from "../tokens.slint";
+import { GlassButton, AccentButton, CircleIconButton, PillChip, SmoothScroll } from "../components.slint";
+
+// 下载管理页(并发线程数 pill · 实时进度 · 已完成可直播 · 清除记录不删文件, UI_PC.md §7.9)
+export component DownloadsPage inherits Rectangle {
+    in property <[DownloadItemData]> tasks;
+    in property <int> threads: 2;
+
+    callback refresh();
+    callback set-threads(int);
+    callback play-downloaded(string);
+    callback pause-task(string);
+    callback resume-task(string);
+    callback remove-task(string);
+    callback clear-completed();
+
+    background: Theme.bg;
+
+    SmoothScroll {
+        width: 100%;
+        height: 100%;
+        content-width: root.width;
+        content-height: body.preferred-height + 80px;
+
+        body := VerticalLayout {
+            x: max(0px, (root.width - 1200px) / 2);
+            width: min(root.width, 1200px);
+            padding-top: Theme.topbar-h + 24px;
+            padding-left: 48px;
+            padding-right: 48px;
+            padding-bottom: 56px;
+            spacing: 22px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                height: 44px;
+
+                VerticalLayout {
+                    spacing: 2px;
+                    Text {
+                        text: "离线下载";
+                        color: Theme.text;
+                        font-size: 26px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: "支持断点续传与离线播放（播放时自动同步进度回服务器）";
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: end;
+
+                    // 并发分段数 pill(1~4)
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "分段线程";
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                        for n in [1, 2, 3, 4]: PillChip {
+                            label: n + "x";
+                            active: root.threads == n;
+                            clicked => { root.set-threads(n); }
+                        }
+                    }
+
+                    GlassButton {
+                        label: "清除已完成记录";
+                        btn-height: 34px;
+                        clicked => { root.clear-completed(); }
+                    }
+
+                    CircleIconButton {
+                        icon: @image-url("../icons/refresh.svg");
+                        size: 34px;
+                        icon-size: 15px;
+                        clicked => { root.refresh(); }
+                    }
+                }
+            }
+
+            if root.tasks.length == 0: Rectangle {
+                height: 200px;
+                border-radius: Theme.radius-md;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                Text {
+                    text: "暂无离线下载任务，可在影片详情页或卡片右键点击「离线下载 / 下载整季」";
+                    color: Theme.text-muted;
+                    font-size: 13.5px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            if root.tasks.length > 0: VerticalLayout {
+                spacing: 10px;
+                for task in root.tasks: Rectangle {
+                    height: 82px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface-card;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    HorizontalLayout {
+                        padding-left: 18px;
+                        padding-right: 16px;
+                        spacing: 16px;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 6px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text {
+                                    text: task.title;
+                                    color: Theme.text;
+                                    font-size: 14px;
+                                    font-weight: 600;
+                                    overflow: elide;
+                                }
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    if task.speed != "": Text {
+                                        text: task.speed;
+                                        color: Theme.gold;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                    }
+                                    Text {
+                                        text: task.size-text != "" ? task.size-text : task.status;
+                                        color: Theme.text-muted;
+                                        font-size: 12px;
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                height: 4px;
+                                border-radius: 2px;
+                                background: Theme.progress-track;
+                                Rectangle {
+                                    x: 0;
+                                    y: 0;
+                                    height: 100%;
+                                    width: parent.width * clamp(task.progress, 0, 1);
+                                    border-radius: 2px;
+                                    background: task.completed ? Theme.success : Theme.primary-bg;
+                                    animate width { duration: 180ms; }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+
+                            if task.completed: VerticalLayout {
+                                alignment: center;
+                                AccentButton {
+                                    label: "播放";
+                                    btn-height: 32px;
+                                    clicked => { root.play-downloaded(task.id); }
+                                }
+                            }
+                            if !task.completed && task.status == "downloading": VerticalLayout {
+                                alignment: center;
+                                GlassButton {
+                                    label: "暂停";
+                                    btn-height: 32px;
+                                    clicked => { root.pause-task(task.id); }
+                                }
+                            }
+                            if !task.completed && task.status != "downloading": VerticalLayout {
+                                alignment: center;
+                                GlassButton {
+                                    label: "继续";
+                                    btn-height: 32px;
+                                    clicked => { root.resume-task(task.id); }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                GlassButton {
+                                    label: "删除";
+                                    danger: true;
+                                    btn-height: 32px;
+                                    clicked => { root.remove-task(task.id); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

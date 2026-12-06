@@ -1,0 +1,560 @@
+import { Theme, CalendarDayTabData, CalendarEntryData, CalendarTimelineGroup } from "../tokens.slint";
+import { CircleIconButton, CinemaToggle, SmoothScroll } from "../components.slint";
+
+// ── 仿 Bilibili 新番时间表的单条番剧卡片（2:3 高清封面 + 时刻/评分 + 本服已入库直达） ──
+component TimelineShowCard inherits Rectangle {
+    in property <CalendarEntryData> entry;
+    in property <bool> show-inline-time: false;
+    callback clicked(string, string);
+
+    height: 112px;
+    border-radius: Theme.radius-md;
+    background: ta.has-hover ? Theme.surface-hover : Theme.surface-card;
+    border-width: 1px;
+    border-color: root.entry.in-library
+        ? (ta.has-hover ? Theme.success : Theme.gold-border)
+        : (ta.has-hover ? Theme.border-strong : Theme.border);
+    animate background { duration: Theme.dur-fast; }
+    animate border-color { duration: Theme.dur-fast; }
+
+    HorizontalLayout {
+        padding: 10px;
+        spacing: 12px;
+
+        // 左侧 2:3 清晰封面
+        Rectangle {
+            width: 66px;
+            height: 92px;
+            border-radius: 8px;
+            clip: true;
+            background: Theme.placeholder-bg;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+
+            if root.entry.has-poster: Image {
+                source: root.entry.poster;
+                width: 100%;
+                height: 100%;
+                image-fit: cover;
+            }
+            if !root.entry.has-poster: Text {
+                text: root.entry.weekday == 0 ? "一" : (root.entry.weekday == 1 ? "二" : (root.entry.weekday == 2 ? "三" : (root.entry.weekday == 3 ? "四" : (root.entry.weekday == 4 ? "五" : (root.entry.weekday == 5 ? "六" : "日")))));
+                color: Theme.text-muted;
+                font-size: 18px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        // 右侧番剧详情
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: space-between;
+            spacing: 4px;
+
+            VerticalLayout {
+                spacing: 4px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: root.entry.title;
+                        color: Theme.text;
+                        font-size: 14.5px;
+                        font-weight: 700;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    if root.entry.rating != "": Text {
+                        text: "★ " + root.entry.rating;
+                        color: Theme.gold;
+                        font-size: 12px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+                Text {
+                    text: root.entry.subtitle != ""
+                        ? root.entry.subtitle
+                        : (root.entry.air-date != "" ? root.entry.air-date : "本周更新");
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                    overflow: elide;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    if root.show-inline-time && root.entry.air-time != "": Rectangle {
+                        height: 22px;
+                        width: tm-row.preferred-width;
+                        border-radius: 5px;
+                        background: Theme.surface-pill-h;
+                        tm-row := HorizontalLayout {
+                            padding-left: 7px;
+                            padding-right: 7px;
+                            Text {
+                                text: root.entry.air-time;
+                                color: Theme.text;
+                                font-size: 11px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    Rectangle {
+                        height: 22px;
+                        width: src-row.preferred-width;
+                        border-radius: 5px;
+                        background: Theme.surface-pill;
+                        src-row := HorizontalLayout {
+                            padding-left: 7px;
+                            padding-right: 7px;
+                            Text {
+                                text: root.entry.source == "trakt"
+                                    ? "Trakt"
+                                    : (root.entry.source == "bilibili" ? "Bilibili" : "Bangumi");
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                if root.entry.in-library: Rectangle {
+                    height: 23px;
+                    width: lib-row.preferred-width;
+                    border-radius: Theme.radius-pill;
+                    background: Theme.success-soft;
+                    lib-row := HorizontalLayout {
+                        padding-left: 9px;
+                        padding-right: 9px;
+                        Text {
+                            text: "已入库 · 直达";
+                            color: Theme.success;
+                            font-size: 11px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                if !root.entry.in-library: Text {
+                    text: "搜本服 →";
+                    color: ta.has-hover ? Theme.text : Theme.text-muted;
+                    font-size: 11.5px;
+                    vertical-alignment: center;
+                    animate color { duration: Theme.dur-fast; }
+                }
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(root.entry.library-item-id, root.entry.title); }
+    }
+}
+
+// ── 时间轴右侧响应式多列卡片网格（按窗口宽度自动 2~4 列铺满） ──
+component TimelineShowGrid inherits Rectangle {
+    in property <[CalendarEntryData]> items;
+    in property <bool> show-inline-time: false;
+    callback clicked(string, string);
+
+    property <length> gap: 12px;
+    property <int> cols: max(2, min(4, floor((root.width + root.gap) / (304px + root.gap))));
+    property <length> card-w: (root.width - root.gap * (root.cols - 1)) / root.cols;
+    property <length> card-h: 112px;
+    property <int> rows: root.items.length > 0 ? floor((root.items.length + root.cols - 1) / root.cols) : 0;
+
+    height: root.rows > 0 ? (root.rows * root.card-h + (root.rows - 1) * root.gap) : 0px;
+    background: transparent;
+
+    for entry[idx] in root.items: TimelineShowCard {
+        entry: entry;
+        show-inline-time: root.show-inline-time;
+        x: mod(idx, root.cols) * (root.card-w + root.gap);
+        y: floor(idx / root.cols) * (root.card-h + root.gap);
+        width: root.card-w;
+        clicked(iid, title) => { root.clicked(iid, title); }
+    }
+}
+
+// ── 仿 Bilibili 新番时间表主页面（无需解锁直接可用：横向 7 日日期导航条 + 左侧时间轴轨 + 多列番剧网格） ──
+export component CalendarPage inherits Rectangle {
+    in property <[CalendarDayTabData]> calendar-days;
+    in property <[CalendarTimelineGroup]> timeline-groups;
+    in property <int> selected-day: 0;      // -1=全部一周, 0..6=周一..周日
+    in property <int> total-count: 0;
+    in property <bool> only-in-library: false;
+    in property <bool> calendar-only-mine: false;
+    in property <string> calendar-error: "";
+    in property <bool> loading: false;
+    in-out property <length> scroll-y: 0px;
+
+    callback select-day(int);
+    callback toggle-only-in-library(bool);
+    callback toggle-calendar-only-mine(bool);
+    callback open-calendar-item(string, string);
+    callback refresh();
+
+    background: Theme.bg;
+
+    SmoothScroll {
+        width: 100%;
+        height: 100%;
+        content-y <=> root.scroll-y;
+        content-width: root.width;
+        content-height: body.preferred-height + 64px;
+
+        body := VerticalLayout {
+            width: root.width;
+            padding-top: Theme.topbar-h + 20px;
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-bottom: 56px;
+            spacing: 18px;
+
+            // 顶部标题与筛选控制栏
+            HorizontalLayout {
+                alignment: space-between;
+                height: 42px;
+
+                HorizontalLayout {
+                    spacing: 14px;
+                    Text {
+                        text: "新番时间表";
+                        color: Theme.text;
+                        font-size: 26px;
+                        font-weight: 800;
+                        vertical-alignment: center;
+                    }
+                    if root.total-count > 0: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 26px;
+                            width: cnt-row.preferred-width;
+                            border-radius: Theme.radius-pill;
+                            background: Theme.surface-pill;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            cnt-row := HorizontalLayout {
+                                padding-left: 11px;
+                                padding-right: 11px;
+                                Text {
+                                    text: "本周 " + root.total-count + " 部放送 · 已核对本服库存";
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 18px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "仅看已入库";
+                            color: Theme.text-secondary;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            CinemaToggle {
+                                checked: root.only-in-library;
+                                toggled(v) => { root.toggle-only-in-library(v); }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "仅看我追的";
+                            color: Theme.text-secondary;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            CinemaToggle {
+                                checked: root.calendar-only-mine;
+                                toggled(v) => { root.toggle-calendar-only-mine(v); }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        CircleIconButton {
+                            icon: @image-url("../icons/refresh.svg");
+                            size: 34px;
+                            icon-size: 15px;
+                            clicked => { root.refresh(); }
+                        }
+                    }
+                }
+            }
+
+            // ── 仿 Bilibili 横向一周日期导航条（全部一周 + 周一~周日等宽卡片，高亮「今天」） ──
+            Rectangle {
+                height: 76px;
+                border-radius: Theme.radius-md;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+
+                HorizontalLayout {
+                    padding: 6px;
+                    spacing: 6px;
+
+                    // 左侧「全部一周」快捷总览键
+                    Rectangle {
+                        property <bool> active: root.selected-day == -1;
+                        width: 92px;
+                        height: 100%;
+                        border-radius: Theme.radius-sm;
+                        background: active
+                            ? Theme.primary-bg
+                            : (all-ta.has-hover ? Theme.surface-hover : transparent);
+                        animate background { duration: Theme.dur-fast; }
+
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 3px;
+                            Text {
+                                text: "全部一周";
+                                color: active ? Theme.primary-text : Theme.text;
+                                font-size: 13.5px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                            }
+                            Text {
+                                text: root.total-count + " 部";
+                                color: active ? Theme.primary-text : Theme.text-muted;
+                                font-size: 11.5px;
+                                horizontal-alignment: center;
+                                opacity: active ? 0.8 : 1.0;
+                            }
+                        }
+
+                        all-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.select-day(-1); }
+                        }
+                    }
+
+                    Rectangle {
+                        width: 1px;
+                        height: 44px;
+                        y: 10px;
+                        background: Theme.border;
+                    }
+
+                    // 7 天等宽日期栏（MM-DD + 今天/周几 + 当日部数）
+                    for day in root.calendar-days: Rectangle {
+                        property <bool> active: root.selected-day == day.weekday;
+                        horizontal-stretch: 1;
+                        height: 100%;
+                        border-radius: Theme.radius-sm;
+                        background: active
+                            ? Theme.primary-bg
+                            : (day-ta.has-hover ? Theme.surface-hover : transparent);
+                        border-width: !active && day.is-today ? 1px : 0px;
+                        border-color: Theme.border-strong;
+                        animate background { duration: Theme.dur-fast; }
+
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+
+                            Text {
+                                text: day.date-label;
+                                color: active ? Theme.primary-text : Theme.text-muted;
+                                font-size: 11px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                opacity: active ? 0.78 : 1.0;
+                            }
+
+                            HorizontalLayout {
+                                alignment: center;
+                                spacing: 5px;
+                                if day.is-today: VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 6px;
+                                        height: 6px;
+                                        border-radius: 3px;
+                                        background: active ? Theme.primary-text : Theme.success;
+                                    }
+                                }
+                                Text {
+                                    text: day.is-today ? "今天" : day.week-label;
+                                    color: active ? Theme.primary-text : Theme.text;
+                                    font-size: 15px;
+                                    font-weight: day.is-today || active ? 800 : 600;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Text {
+                                text: day.count > 0 ? (day.count + " 部") : "暂无";
+                                color: active ? Theme.primary-text : Theme.text-muted;
+                                font-size: 11px;
+                                horizontal-alignment: center;
+                                opacity: active ? 0.78 : 1.0;
+                            }
+                        }
+
+                        day-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.select-day(day.weekday); }
+                        }
+                    }
+                }
+            }
+
+            if root.calendar-error != "": Rectangle {
+                height: 44px;
+                border-radius: Theme.radius-sm;
+                background: Theme.danger-soft;
+                border-width: 1px;
+                border-color: Theme.danger;
+                HorizontalLayout {
+                    padding-left: 14px;
+                    Text {
+                        text: root.calendar-error;
+                        color: Theme.danger;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            if root.loading && root.timeline-groups.length == 0: Rectangle {
+                height: 180px;
+                border-radius: Theme.radius-md;
+                background: Theme.surface-card;
+                border-width: 1px;
+                border-color: Theme.border;
+                Text {
+                    text: "正在同步本周新番时间表与本服库存...";
+                    color: Theme.text-muted;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            // ── 仿 Bilibili 左侧纵向时间轴 + 右侧多列番剧卡片网格 ──
+            if root.timeline-groups.length > 0: VerticalLayout {
+                spacing: 0px;
+
+                for grp[gidx] in root.timeline-groups: HorizontalLayout {
+                    spacing: 14px;
+                    alignment: stretch;
+
+                    // 左侧时间轴轨道（连续竖线 + 节点圆点 + 粗体时刻/星期标签）
+                    Rectangle {
+                        width: 108px;
+                        background: transparent;
+
+                        // 上半连接线
+                        if gidx > 0: Rectangle {
+                            x: 15px;
+                            y: 0px;
+                            width: 2px;
+                            height: 16px;
+                            background: Theme.border-strong;
+                        }
+
+                        // 下半连接线
+                        if gidx < root.timeline-groups.length - 1: Rectangle {
+                            x: 15px;
+                            y: 26px;
+                            width: 2px;
+                            height: max(0px, parent.height - 26px);
+                            background: Theme.border-strong;
+                        }
+
+                        // 时间轴节点圆点
+                        Rectangle {
+                            x: 10px;
+                            y: 12px;
+                            width: 12px;
+                            height: 12px;
+                            border-radius: 6px;
+                            background: grp.is-today || grp.has-exact-time ? Theme.primary-bg : Theme.bg;
+                            border-width: 2px;
+                            border-color: grp.is-today ? Theme.success : (grp.has-exact-time ? Theme.primary-bg : Theme.border-strong);
+                        }
+
+                        // 时刻 / 日期文本
+                        VerticalLayout {
+                            x: 30px;
+                            y: 6px;
+                            width: parent.width - 32px;
+                            spacing: 2px;
+                            alignment: start;
+
+                            Text {
+                                text: grp.time-label;
+                                color: grp.is-today ? Theme.success : Theme.text;
+                                font-size: 16px;
+                                font-weight: 800;
+                                overflow: elide;
+                            }
+                            if grp.sub-label != "": Text {
+                                text: grp.sub-label;
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                                overflow: elide;
+                            }
+                        }
+                    }
+
+                    // 右侧番剧网格
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        padding-bottom: 24px;
+                        TimelineShowGrid {
+                            items: grp.items;
+                            show-inline-time: root.selected-day == -1;
+                            clicked(iid, title) => { root.open-calendar-item(iid, title); }
+                        }
+                    }
+                }
+            }
+
+            if root.timeline-groups.length == 0 && !root.loading: Rectangle {
+                height: 180px;
+                border-radius: Theme.radius-md;
+                background: Theme.surface-card;
+                border-width: 1px;
+                border-color: Theme.border;
+                Text {
+                    text: root.only-in-library
+                        ? "当天暂无已入库的更新番剧，可关闭「仅看已入库」查看完整放送表"
+                        : (root.calendar-only-mine
+                            ? "未获取到你在追的番剧日历，请先在「设置 → 同步与记录」连接 Bangumi / Trakt"
+                            : "当天暂无放送排期");
+                    color: Theme.text-muted;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}

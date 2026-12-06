@@ -1,0 +1,703 @@
+import { Theme, ServerItemData, ServerLineItem, BatchPreviewItem } from "../tokens.slint";
+import {
+    CinemaInput, AccentButton, GlassButton, SegmentedControl, CinemaToggle, CircleIconButton, SmoothScroll
+} from "../components.slint";
+
+// 服务器管理 + 添加服务器 + 线路测速/同步 + 编辑重登 + 批量添加(UI_PC.md §7.5 & §7.6)
+export component ServersPage inherits Rectangle {
+    in property <[ServerItemData]> servers;
+    in property <string> status-text: "";
+    in property <bool> busy: false;
+
+    // 线路弹窗状态
+    in-out property <bool> lines-modal-open: false;
+    in property <string> lines-modal-server-id: "";
+    in property <string> lines-modal-server-name: "";
+    in property <[ServerLineItem]> lines-modal-items;
+
+    // 批量添加弹窗状态
+    in-out property <bool> batch-modal-open: false;
+    in property <[BatchPreviewItem]> batch-preview-items;
+
+    private property <int> source-tab: 0; // 0 = Emby, 1 = 本地文件夹
+    private property <string> form-name: "";
+    private property <string> form-url: "";
+    private property <string> form-user: "";
+    private property <string> form-pass: "";
+
+    // 编辑服务器弹窗状态(UI_PC.md §7.5: 名称 / 账号 / 密码 / 备注 / TLS, 无地址行)
+    private property <bool> edit-modal-open: false;
+    private property <string> edit-server-id: "";
+    private property <string> edit-name: "";
+    private property <string> edit-user: "";
+    private property <string> edit-pass: "";
+    private property <string> edit-remark: "";
+    private property <bool> edit-tls: false;
+
+    // 添加线路输入
+    private property <string> new-line-name: "";
+    private property <string> new-line-url: "";
+
+    // 批量添加输入
+    private property <string> batch-text: "";
+    private property <string> batch-fallback-user: "";
+    private property <string> batch-fallback-pass: "";
+
+    callback add-server(string, string, string, string);
+    callback test-connection(string);
+    callback select-server(string);
+    callback remove-server(string);
+    callback move-server(int, int);
+    callback probe-accounts();
+    callback save-edit-server(string, string, string, string, string, bool);
+    callback pick-server-icon(string);
+    callback clear-server-icon(string);
+
+    callback open-lines(string);
+    callback probe-lines(string);
+    callback sync-lines(string);
+    callback set-active-line(string, int);
+    callback add-line(string, string, string);
+    callback remove-line(string, int);
+
+    callback parse-batch(string);
+    callback commit-batch(string, string, string);
+
+    callback open-local-folder();
+
+    background: Theme.bg;
+
+    SmoothScroll {
+        width: 100%;
+        height: 100%;
+        content-width: root.width;
+        content-height: col.preferred-height + 80px;
+
+        col := VerticalLayout {
+            x: max(0px, (root.width - 680px) / 2);
+            width: min(root.width - 48px, 680px);
+            padding-top: Theme.topbar-h + 28px;
+            padding-bottom: 56px;
+            spacing: 24px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                VerticalLayout {
+                    spacing: 4px;
+                    Text {
+                        text: "添加与管理服务器";
+                        color: Theme.text;
+                        font-size: 26px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: "支持多 Emby 账号、多线路测速切换、批量导入与本机文件夹";
+                        color: Theme.text-muted;
+                        font-size: 12.5px;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    GlassButton {
+                        label: "批量添加";
+                        btn-height: 34px;
+                        clicked => { root.batch-modal-open = true; }
+                    }
+                    if root.servers.length > 0: CircleIconButton {
+                        icon: @image-url("../icons/refresh.svg");
+                        size: 34px;
+                        icon-size: 15px;
+                        clicked => { root.probe-accounts(); }
+                    }
+                }
+            }
+
+            // ── 添加服务器表单卡片 ─────────────────────────────────────
+            Rectangle {
+                border-radius: Theme.radius-lg;
+                background: Theme.surface-card;
+                border-width: 1px;
+                border-color: Theme.border;
+
+                VerticalLayout {
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    padding-top: 20px;
+                    padding-bottom: 22px;
+                    spacing: 16px;
+
+                    SegmentedControl {
+                        options: ["Emby 服务器", "本地文件夹"];
+                        active-index: root.source-tab;
+                        selected(i) => { root.source-tab = i; }
+                    }
+
+                    if root.source-tab == 0: VerticalLayout {
+                        spacing: 12px;
+
+                        VerticalLayout {
+                            spacing: 5px;
+                            Text { text: "服务器地址"; color: Theme.text-secondary; font-size: 12px; font-weight: 500; }
+                            CinemaInput {
+                                text <=> root.form-url;
+                                placeholder: "https://example.com:8920";
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 5px;
+                                Text { text: "用户名"; color: Theme.text-secondary; font-size: 12px; font-weight: 500; }
+                                CinemaInput { text <=> root.form-user; placeholder: "Emby 用户名"; }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 5px;
+                                Text { text: "密码"; color: Theme.text-secondary; font-size: 12px; font-weight: 500; }
+                                CinemaInput {
+                                    text <=> root.form-pass;
+                                    placeholder: "登录密码";
+                                    password: true;
+                                    accepted => {
+                                        root.add-server(root.form-name, root.form-url, root.form-user, root.form-pass);
+                                    }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 5px;
+                            Text { text: "显示名称（可选）"; color: Theme.text-secondary; font-size: 12px; font-weight: 500; }
+                            CinemaInput { text <=> root.form-name; placeholder: "留空自动使用服务器名称"; }
+                        }
+
+                        if root.status-text != "": Text {
+                            text: root.status-text;
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+
+                        HorizontalLayout {
+                            padding-top: 4px;
+                            spacing: 10px;
+                            AccentButton {
+                                label: root.busy ? "正在连接..." : "连接并登录";
+                                enabled: !root.busy && root.form-url != "" && root.form-user != "";
+                                horizontal-stretch: 1;
+                                btn-height: 38px;
+                                clicked => {
+                                    root.add-server(root.form-name, root.form-url, root.form-user, root.form-pass);
+                                }
+                            }
+                            GlassButton {
+                                label: "测试连接";
+                                btn-height: 38px;
+                                clicked => { root.test-connection(root.form-url); }
+                            }
+                        }
+                    }
+
+                    if root.source-tab == 1: VerticalLayout {
+                        spacing: 14px;
+                        Text {
+                            text: "直接浏览并播放本机硬盘中的视频目录，无需部署媒体服务器；也可直接把视频文件拖入窗口立即播放。";
+                            color: Theme.text-secondary;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                        AccentButton {
+                            label: "选择本地文件夹";
+                            btn-height: 38px;
+                            clicked => { root.open-local-folder(); }
+                        }
+                    }
+                }
+            }
+
+            // ── 已保存服务器列表(含连通状态点 / 备注 / 线路 / 编辑 / 排序 / 删除) ──
+            if root.servers.length > 0: VerticalLayout {
+                spacing: 10px;
+
+                Text {
+                    text: "已保存的服务器 (" + root.servers.length + ")";
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    font-weight: 600;
+                }
+
+                for srv[idx] in root.servers: Rectangle {
+                    height: 82px;
+                    border-radius: Theme.radius-md;
+                    background: srv.active ? Theme.surface-hover : Theme.surface-card;
+                    border-width: 1px;
+                    border-color: srv.active ? Theme.border-strong : Theme.border;
+                    animate background { duration: Theme.dur-fast; }
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 14px;
+                        spacing: 12px;
+
+                        // 连通状态点(严格区分 up=绿 / down=红 / unknown=灰)
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 9px;
+                                height: 9px;
+                                border-radius: 5px;
+                                background: srv.status == "up" ? Theme.success
+                                    : (srv.status == "down" ? Theme.danger : Theme.text-muted);
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 3px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: srv.name;
+                                    color: Theme.text;
+                                    font-size: 14.5px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                                if srv.active: Rectangle {
+                                    height: 19px;
+                                    y: 1px;
+                                    width: self.preferred-width;
+                                    border-radius: Theme.radius-pill;
+                                    background: Theme.primary-bg;
+                                    HorizontalLayout {
+                                        padding-left: 7px;
+                                        padding-right: 7px;
+                                        Text {
+                                            text: "当前";
+                                            color: Theme.primary-text;
+                                            font-size: 10px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                                if srv.remark != "": Text {
+                                    text: "· " + srv.remark;
+                                    color: Theme.text-muted;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                            Text {
+                                text: (srv.username != "" ? (srv.username + " · ") : "") + srv.line-count + " 条线路 · " + srv.status-tip;
+                                color: srv.status == "down" ? Theme.danger : Theme.text-muted;
+                                font-size: 11.5px;
+                                overflow: elide;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: end;
+
+                            if !srv.active: VerticalLayout {
+                                alignment: center;
+                                AccentButton {
+                                    label: "切换";
+                                    btn-height: 30px;
+                                    clicked => { root.select-server(srv.id); }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                GlassButton {
+                                    label: "线路";
+                                    btn-height: 30px;
+                                    clicked => { root.open-lines(srv.id); }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                GlassButton {
+                                    label: "编辑";
+                                    btn-height: 30px;
+                                    clicked => {
+                                        root.edit-server-id = srv.id;
+                                        root.edit-name = srv.name;
+                                        root.edit-user = srv.username;
+                                        root.edit-pass = "";
+                                        root.edit-remark = srv.remark;
+                                        root.edit-tls = srv.allow-insecure-tls;
+                                        root.edit-modal-open = true;
+                                    }
+                                }
+                            }
+
+                            if idx > 0: VerticalLayout {
+                                alignment: center;
+                                GlassButton {
+                                    label: "↑";
+                                    btn-height: 30px;
+                                    clicked => { root.move-server(idx, -1); }
+                                }
+                            }
+
+                            if idx + 1 < root.servers.length: VerticalLayout {
+                                alignment: center;
+                                GlassButton {
+                                    label: "↓";
+                                    btn-height: 30px;
+                                    clicked => { root.move-server(idx, 1); }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                GlassButton {
+                                    label: "移除";
+                                    danger: true;
+                                    btn-height: 30px;
+                                    clicked => { root.remove-server(srv.id); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // 弹窗 1: 编辑服务器(字段顺序严格对齐 UI_PC.md §7.5: 名称 / 账号 / 密码 / 备注 / TLS, 无地址行)
+    // ═══════════════════════════════════════════════════════════════
+    if root.edit-modal-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000088;
+        TouchArea { clicked => { root.edit-modal-open = false; } }
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 480px;
+            height: edit-col.preferred-height + 44px;
+            border-radius: Theme.radius-lg;
+            background: Theme.surface-card;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            TouchArea { width: 100%; height: 100%; }
+
+            edit-col := VerticalLayout {
+                x: 24px;
+                y: 22px;
+                width: parent.width - 48px;
+                height: parent.height - 44px;
+                spacing: 14px;
+
+                Text {
+                    text: "编辑服务器";
+                    color: Theme.text;
+                    font-size: 18px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: "服务器地址请在「线路」中管理；修改密码会自动重新登录换取新令牌。";
+                    color: Theme.text-muted;
+                    font-size: 11.5px;
+                    wrap: word-wrap;
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+                    Text { text: "服务器名称"; color: Theme.text-secondary; font-size: 12px; }
+                    CinemaInput { text <=> root.edit-name; }
+                }
+                VerticalLayout {
+                    spacing: 4px;
+                    Text { text: "账号"; color: Theme.text-secondary; font-size: 12px; }
+                    CinemaInput { text <=> root.edit-user; }
+                }
+                VerticalLayout {
+                    spacing: 4px;
+                    Text { text: "新密码（留空则不修改登录态）"; color: Theme.text-secondary; font-size: 12px; }
+                    CinemaInput { text <=> root.edit-pass; password: true; placeholder: "留空保持原登录令牌"; }
+                }
+                VerticalLayout {
+                    spacing: 4px;
+                    Text { text: "备注"; color: Theme.text-secondary; font-size: 12px; }
+                    CinemaInput { text <=> root.edit-remark; placeholder: "例如：主库 / 备用服"; }
+                }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    height: 32px;
+                    Text { text: "允许自签名 / 不安全 TLS 证书"; color: Theme.text-secondary; font-size: 12.5px; vertical-alignment: center; }
+                    VerticalLayout {
+                        alignment: center;
+                        CinemaToggle {
+                            checked: root.edit-tls;
+                            toggled(v) => { root.edit-tls = v; }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    GlassButton {
+                        label: "上传自定义图标";
+                        btn-height: 32px;
+                        clicked => { root.pick-server-icon(root.edit-server-id); }
+                    }
+                    GlassButton {
+                        label: "清除图标";
+                        btn-height: 32px;
+                        clicked => { root.clear-server-icon(root.edit-server-id); }
+                    }
+                }
+
+                HorizontalLayout {
+                    padding-top: 6px;
+                    spacing: 10px;
+                    alignment: end;
+                    GlassButton {
+                        label: "取消";
+                        btn-height: 34px;
+                        clicked => { root.edit-modal-open = false; }
+                    }
+                    AccentButton {
+                        label: "保存修改";
+                        btn-height: 34px;
+                        clicked => {
+                            root.save-edit-server(root.edit-server-id, root.edit-name, root.edit-user, root.edit-pass, root.edit-remark, root.edit-tls);
+                            root.edit-modal-open = false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // 弹窗 2: 服务器线路管理(不展示线路地址, 只显名称 + 三态延迟, UI_PC.md §7.5)
+    // ═══════════════════════════════════════════════════════════════
+    if root.lines-modal-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000088;
+        TouchArea { clicked => { root.lines-modal-open = false; } }
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 540px;
+            height: min(root.height - 96px, ln-col.preferred-height + 44px);
+            border-radius: Theme.radius-lg;
+            background: Theme.surface-card;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            TouchArea { width: 100%; height: 100%; }
+
+            ln-col := VerticalLayout {
+                x: 24px;
+                y: 22px;
+                width: parent.width - 48px;
+                height: parent.height - 44px;
+                spacing: 14px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text {
+                            text: "服务器线路 · " + root.lines-modal-server-name;
+                            color: Theme.text;
+                            font-size: 17px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: "点击任意线路即时切换生效；为保护隐私界面不展示线路原始地址";
+                            color: Theme.text-muted;
+                            font-size: 11.5px;
+                        }
+                    }
+                    GlassButton {
+                        label: "关闭";
+                        btn-height: 30px;
+                        clicked => { root.lines-modal-open = false; }
+                    }
+                }
+
+                // 同步线路 与 测延迟 是两个独立按钮(UI_PC.md §7.5)
+                HorizontalLayout {
+                    spacing: 10px;
+                    GlassButton {
+                        label: "同步线路";
+                        btn-height: 34px;
+                        clicked => { root.sync-lines(root.lines-modal-server-id); }
+                    }
+                    AccentButton {
+                        label: "测延迟";
+                        btn-height: 34px;
+                        clicked => { root.probe-lines(root.lines-modal-server-id); }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 6px;
+                    for ln in root.lines-modal-items: Rectangle {
+                        height: 46px;
+                        border-radius: Theme.radius-sm;
+                        background: ln.active ? Theme.surface-hover : Theme.surface;
+                        border-width: 1px;
+                        border-color: ln.active ? Theme.border-strong : Theme.border;
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            Text {
+                                text: ln.active ? (ln.name + "  ·  当前使用") : ln.name;
+                                color: Theme.text;
+                                font-size: 13px;
+                                font-weight: ln.active ? 700 : 500;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            Text {
+                                text: ln.latency-text;
+                                color: ln.latency-tier == "good" ? Theme.success
+                                    : (ln.latency-tier == "dead" ? Theme.danger
+                                    : (ln.latency-tier == "mid" ? Theme.gold : Theme.text-muted));
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                            if root.lines-modal-items.length > 1: VerticalLayout {
+                                alignment: center;
+                                GlassButton {
+                                    label: "删";
+                                    danger: true;
+                                    btn-height: 26px;
+                                    clicked => { root.remove-line(root.lines-modal-server-id, ln.index); }
+                                }
+                            }
+                        }
+                        TouchArea {
+                            width: parent.width - 52px;
+                            mouse-cursor: pointer;
+                            clicked => { root.set-active-line(root.lines-modal-server-id, ln.index); }
+                        }
+                    }
+                }
+
+                Rectangle { height: 1px; background: Theme.border; }
+
+                Text { text: "手动新增备用线路"; color: Theme.text-secondary; font-size: 12px; font-weight: 600; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    CinemaInput { text <=> root.new-line-name; placeholder: "线路名称(如 电信直连)"; width: 150px; }
+                    CinemaInput { text <=> root.new-line-url; placeholder: "https://..."; horizontal-stretch: 1; }
+                    AccentButton {
+                        label: "添加";
+                        btn-height: 36px;
+                        clicked => {
+                            root.add-line(root.lines-modal-server-id, root.new-line-name, root.new-line-url);
+                            root.new-line-name = "";
+                            root.new-line-url = "";
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // 弹窗 3: 批量添加服务器(account.batchParse + batchAddServers)
+    // ═══════════════════════════════════════════════════════════════
+    if root.batch-modal-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000088;
+        TouchArea { clicked => { root.batch-modal-open = false; } }
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 560px;
+            height: min(root.height - 96px, ba-col.preferred-height + 44px);
+            border-radius: Theme.radius-lg;
+            background: Theme.surface-card;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            TouchArea { width: 100%; height: 100%; }
+
+            ba-col := VerticalLayout {
+                x: 24px;
+                y: 22px;
+                width: parent.width - 48px;
+                height: parent.height - 44px;
+                spacing: 12px;
+
+                Text { text: "批量添加 Emby 服务器"; color: Theme.text; font-size: 18px; font-weight: 700; }
+                Text {
+                    text: "粘贴包含地址/账号/密码的多段服务器文本（自动识别多线路），点解析预览后一键登录。";
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+
+                CinemaInput { text <=> root.batch-text; placeholder: "粘贴服务器配置文本..."; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    CinemaInput { text <=> root.batch-fallback-user; placeholder: "默认用户名(可选)"; horizontal-stretch: 1; }
+                    CinemaInput { text <=> root.batch-fallback-pass; placeholder: "默认密码(可选)"; password: true; horizontal-stretch: 1; }
+                }
+
+                if root.batch-preview-items.length > 0: VerticalLayout {
+                    spacing: 4px;
+                    Text { text: "解析预览 (" + root.batch-preview-items.length + " 台)"; color: Theme.text-secondary; font-size: 12px; }
+                    for p in root.batch-preview-items: Rectangle {
+                        height: 32px;
+                        border-radius: Theme.radius-xs;
+                        background: Theme.surface;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            alignment: space-between;
+                            Text { text: p.name + (p.username != "" ? (" · " + p.username) : ""); color: Theme.text; font-size: 12px; vertical-alignment: center; }
+                            Text { text: p.line-count + " 条线路"; color: Theme.text-muted; font-size: 11px; vertical-alignment: center; }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: end;
+                    GlassButton {
+                        label: "解析预览";
+                        btn-height: 34px;
+                        clicked => { root.parse-batch(root.batch-text); }
+                    }
+                    GlassButton {
+                        label: "取消";
+                        btn-height: 34px;
+                        clicked => { root.batch-modal-open = false; }
+                    }
+                    AccentButton {
+                        label: "开始批量登录";
+                        enabled: root.batch-text != "";
+                        btn-height: 34px;
+                        clicked => {
+                            root.commit-batch(root.batch-text, root.batch-fallback-user, root.batch-fallback-pass);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

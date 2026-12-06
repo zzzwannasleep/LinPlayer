@@ -1,0 +1,1421 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+// 双显卡笔记本首帧即请求独显渲染（NVIDIA Optimus / AMD PowerXpress），
+// 避免首次启动时 Slint OpenGL 与 mpv D3D11 落在核显上导致 180Hz 浏览掉帧或超分卡顿。
+#[unsafe(no_mangle)]
+pub static NvOptimusEnablement: u32 = 1;
+#[unsafe(no_mangle)]
+pub static AmdPowerXpressRequestHighPerformance: u32 = 1;
+
+mod core;
+mod pages;
+mod player;
+mod shortcuts;
+mod win_chrome;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+
+use anyhow::{Context, Result};
+use linplayer_core::LinPlayerCommands;
+use serde_json::{Value, json};
+use slint::{ComponentHandle, LogicalSize};
+
+use crate::core::CoreClient;
+use crate::pages::{
+    AppCtx, ContextTarget, detail, downloads, favorites, home, library, player::PlayerController,
+    plugins, search, servers, settings,
+};
+use crate::shortcuts::ShortcutRegistry;
+
+slint::include_modules!();
+
+const LP_VERSION: &str = env!("LP_VERSION");
+
+fn find_core_dll() -> Result<PathBuf> {
+    let exe_dir = std::env::current_exe()?
+        .parent()
+        .context("无法解析可执行文件目录")?
+        .to_path_buf();
+
+    let candidates = [
+        exe_dir.join("lpcore.dll"),
+        PathBuf::from("build/core/lpcore.dll"),
+        PathBuf::from("../../build/core/lpcore.dll"),
+    ];
+    for p in candidates {
+        if p.exists() {
+            return Ok(p);
+        }
+    }
+    anyhow::bail!("找不到 lpcore.dll,请先运行 bash scripts/build-core.sh")
+}
+
+fn resolve_data_dir() -> Result<PathBuf> {
+    let exe_dir = std::env::current_exe()?
+        .parent()
+        .context("无法解析可执行文件目录")?
+        .to_path_buf();
+    Ok(exe_dir.join("userdata"))
+}
+
+fn main() -> Result<()> {
+    // 将 Windows 系统定时器精度提至 1ms，让 Slint 180Hz/144Hz/120Hz 高刷帧调度不被默认 15.6ms 节流卡成 ~30fps
+    let _high_res_timer = win_chrome::enable_high_res_timer();
+    let core_dll = find_core_dll()?;
+    let data_dir = resolve_data_dir()?;
+    let core = CoreClient::start(&core_dll, &data_dir, LP_VERSION)?;
+
+    let main_ui = MainWindow::new()?;
+    let overlay_ui = PlayerOverlayWindow::new()?;
+
+    let ctx = AppCtx {
+        core: core.clone(),
+        session: Arc::new(RwLock::new(None)),
+        ui: main_ui.as_weak(),
+        nav_stack: Arc::new(RwLock::new(Vec::new())),
+        selected_media_source_id: Arc::new(RwLock::new(String::new())),
+        selected_tracks_for_item: Arc::new(RwLock::new(String::new())),
+        selected_audio_index: Arc::new(RwLock::new(None)),
+        selected_sub_index: Arc::new(RwLock::new(None)),
+        local_progress: Arc::new(RwLock::new(HashMap::new())),
+        data_dir: data_dir.clone(),
+        detail_item_type: Arc::new(RwLock::new(String::new())),
+        hero_slides: Arc::new(RwLock::new(Vec::new())),
+        hero_index: Arc::new(RwLock::new(0)),
+        home_loaded_server: Arc::new(RwLock::new(String::new())),
+        calendar_cache: Arc::new(RwLock::new(Vec::new())),
+        calendar_day_initialized: Arc::new(RwLock::new(false)),
+        shortcuts: Arc::new(RwLock::new(ShortcutRegistry::default())),
+        detail_cache: Arc::new(RwLock::new(HashMap::new())),
+        library_sort_default: Arc::new(RwLock::new("DateCreated".into())),
+        library_sort_by_view: Arc::new(RwLock::new(HashMap::new())),
+        is_admin: Arc::new(RwLock::new(false)),
+        can_download: Arc::new(RwLock::new(true)),
+        context_target: Arc::new(RwLock::new(ContextTarget::default())),
+        app_version: LP_VERSION.to_string(),
+    };
+
+    ctx.load_local_progress_from_disk();
+    let player_ctrl = PlayerController::new(&ctx, &overlay_ui);
+
+    // 订阅核心层全局下行事件(data.invalidate / download.progress / update.available / player.interpInstall)
+    {
+        let c = ctx.clone();
+        core.subscribe(move |ev| match ev.name.as_str() {
+            "data.invalidate" => {
+                let scope = ev.data.get("scope").and_then(Value::as_str).unwrap_or("all");
+                c.clear_caches();
+                match scope {
+                    "accounts" => servers::refresh_accounts_silent(&c),
+                    "library" => {
+                        library::load_views_only(&c);
+                        home::load(&c);
+                    }
+                    "all" => {
+                        servers::refresh_accounts_silent(&c);
+                        home::load(&c);
+                    }
+                    _ => {}
+                }
+            }
+            "download.progress" => {
+                let ui_weak = c.ui.clone();
+                let c2 = c.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        if ui.get_current_route().as_str() == "downloads" {
+                            downloads::refresh(&c2);
+                        }
+                    }
+                });
+            }
+            "update.available" => {
+                let ver = ev
+                    .data
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let notes = ev
+                    .data
+                    .get("notes")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let ui_weak = c.ui.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_update_available_badge(true);
+                        ui.set_pref_update_has_new(true);
+                        ui.set_pref_update_status(format!("发现新版本 v{ver}（后台可下载）").into());
+                        ui.set_pref_update_notes(notes.into());
+                    }
+                });
+            }
+            "player.interpInstall" => {
+                let stage = ev.data.get("stage").and_then(Value::as_str).unwrap_or("");
+                let msg = match stage {
+                    "download" => {
+                        let done = ev.data.get("done").and_then(Value::as_f64).unwrap_or(0.0);
+                        let total = ev.data.get("total").and_then(Value::as_f64).unwrap_or(0.0);
+                        if total > 0.0 {
+                            let pct = (done / total * 100.0).clamp(0.0, 100.0);
+                            format!(
+                                "正在下载补帧组件：{pct:.0}%（{:.1} MB / {:.1} MB）",
+                                done / 1_048_576.0,
+                                total / 1_048_576.0
+                            )
+                        } else {
+                            "正在下载补帧组件...".to_string()
+                        }
+                    }
+                    "extract" => "下载完成，正在解压 N 卡加速包（约 1~2 分钟）...".to_string(),
+                    "prepare" => {
+                        let step = ev.data.get("step").and_then(Value::as_i64).unwrap_or(0);
+                        let steps = ev.data.get("steps").and_then(Value::as_i64).unwrap_or(4);
+                        let algo = ev.data.get("algo").and_then(Value::as_str).unwrap_or("");
+                        let height = ev.data.get("height").and_then(Value::as_i64).unwrap_or(0);
+                        if !algo.is_empty() && height > 0 {
+                            format!("正在预建 TensorRT 引擎（{step}/{steps} · {algo} {height}p），请稍候...")
+                        } else {
+                            format!("正在预建 TensorRT 引擎（{step}/{steps}），请稍候...")
+                        }
+                    }
+                    "done" | "error" => String::new(),
+                    _ => String::new(),
+                };
+                let ui_weak = c.ui.clone();
+                let is_done = stage == "done" || stage == "error";
+                let is_preparing = stage == "prepare";
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_pref_interp_progress(msg.into());
+                        if is_preparing {
+                            ui.set_pref_interp_trt_preparing(true);
+                        } else if is_done {
+                            ui.set_pref_interp_installing(false);
+                            ui.set_pref_interp_trt_preparing(false);
+                        }
+                    }
+                });
+                if is_done {
+                    settings::refresh_interp(&c);
+                }
+            }
+            _ => {}
+        });
+    }
+
+    // 无边框窗口原生控制回调
+    {
+        let ui_weak = main_ui.as_weak();
+        main_ui.on_window_drag(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                win_chrome::begin_drag(ui.window());
+            }
+        });
+    }
+    {
+        let ui_weak = main_ui.as_weak();
+        main_ui.on_window_minimize(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                win_chrome::minimize(ui.window());
+            }
+        });
+    }
+    {
+        let ui_weak = main_ui.as_weak();
+        main_ui.on_window_toggle_maximize(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                let maxed = win_chrome::toggle_maximize(ui.window());
+                ui.set_is_maximized(maxed);
+            }
+        });
+    }
+    {
+        let c = ctx.clone();
+        let pc = Arc::clone(&player_ctrl);
+        main_ui.on_window_close(move || {
+            pc.shutdown_app(&c);
+        });
+    }
+    // 统一接管主窗口与播放浮层的系统关闭请求（Alt+F4 / 任务栏右键关闭 / WM_CLOSE），
+    // 确保任意入口关闭都同步清理播放浮层与视频层并干净退出，绝不留下孤立按钮或后台声音。
+    {
+        let c = ctx.clone();
+        let pc = Arc::clone(&player_ctrl);
+        main_ui.window().on_close_requested(move || {
+            pc.shutdown_app(&c);
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
+    {
+        let c = ctx.clone();
+        let pc = Arc::clone(&player_ctrl);
+        overlay_ui.window().on_close_requested(move || {
+            pc.shutdown_app(&c);
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
+
+    // 全局快捷键 & 右键菜单 & Ctrl+K 快捷搜索
+    {
+        let c = ctx.clone();
+        let ui_weak = main_ui.as_weak();
+        main_ui.on_global_shortcut(move |combo| match combo.as_str() {
+            "f5" => {
+                let route = ui_weak
+                    .upgrade()
+                    .map(|u| u.get_current_route().to_string())
+                    .unwrap_or_else(|| "home".into());
+                match route.as_str() {
+                    "home" => home::load(&c),
+                    "library" => library::open_overview(&c),
+                    "discover" => favorites::load_rankings(&c, true),
+                    "favorites" => favorites::load_favorites(&c),
+                    "calendar" => favorites::load_calendar(&c),
+                    "aggregate" => favorites::load_aggregate(&c),
+                    "downloads" => downloads::refresh(&c),
+                    "plugins" => plugins::refresh(&c),
+                    "servers" => servers::refresh_accounts(&c),
+                    "settings" => settings::load(&c, LP_VERSION),
+                    _ => {}
+                }
+                c.toast("已刷新当前页面", false);
+            }
+            "alt+left" => {
+                let route = ui_weak
+                    .upgrade()
+                    .map(|u| u.get_current_route().to_string())
+                    .unwrap_or_default();
+                if route == "detail" {
+                    detail::go_back(&c);
+                } else {
+                    c.go_back();
+                }
+            }
+            _ => {}
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_open_context_menu(move |kind, id, title, x, y, blocked| {
+            c.open_context_menu(&kind, id.into(), title.into(), x, y, blocked);
+        });
+    }
+    {
+        let c = ctx.clone();
+        let pc = Arc::clone(&player_ctrl);
+        main_ui.on_run_context_action(move |act| {
+            let c2 = c.clone();
+            let pc2 = Arc::clone(&pc);
+            c.run_context_action(&act, move |item_id| pc2.play_item(&c2, item_id));
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_quick_search_edited(move |q| search::quick_search(&c, q.into()));
+    }
+    {
+        let c = ctx.clone();
+        let ui_weak = main_ui.as_weak();
+        main_ui.on_quick_search_submit(move |q| {
+            let q_str = q.to_string();
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_search_query(q_str.clone().into());
+            }
+            c.navigate("search");
+            search::run(&c, q_str, "all".into());
+        });
+    }
+
+    // 导航路由：先切路由让顶栏滑块丝滑过渡，90ms 后再在后台拉取页面数据避免帧卡顿
+    {
+        let c = ctx.clone();
+        let ui_weak = main_ui.as_weak();
+        main_ui.on_navigate(move |route| {
+            let r = route.to_string();
+            let already_on = ui_weak
+                .upgrade()
+                .map(|u| u.get_current_route().as_str() == r.as_str())
+                .unwrap_or(false);
+            if already_on {
+                return;
+            }
+            c.navigate(&r);
+            // 切回首页 0ms 秒显：若当前服首页已加载则直接恢复视图，绝不重复加载整页与重新解码图片
+            if r == "home" {
+                home::ensure_loaded(&c);
+                return;
+            }
+            let c_bg = c.clone();
+            let ui_chk = ui_weak.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(90));
+                let c_run = c_bg.clone();
+                let r_run = r.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    let still_on = ui_chk
+                        .upgrade()
+                        .map(|u| u.get_current_route().as_str() == r_run.as_str())
+                        .unwrap_or(false);
+                    if !still_on {
+                        return;
+                    }
+                    match r_run.as_str() {
+                        "home" => home::ensure_loaded(&c_run),
+                        "library" => library::open_overview(&c_run),
+                        "discover" => favorites::load_rankings(&c_run, false),
+                        "favorites" => favorites::load_favorites(&c_run),
+                        "calendar" => favorites::load_calendar(&c_run),
+                        "aggregate" => favorites::load_aggregate(&c_run),
+                        "search" => search::load_history(&c_run),
+                        "downloads" => downloads::refresh(&c_run),
+                        "plugins" => plugins::refresh(&c_run),
+                        "servers" => servers::refresh_accounts_silent(&c_run),
+                        "settings" => settings::load(&c_run, LP_VERSION),
+                        _ => {}
+                    }
+                });
+            });
+        });
+    }
+
+    // 首页 Hero 轮播 & 跳转
+    {
+        let c = ctx.clone();
+        main_ui.on_hero_prev(move || home::step_hero(&c, -1));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_hero_next(move || home::step_hero(&c, 1));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_hero_select(move |i| home::select_side_hero(&c, i.max(0) as usize));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_refresh_home(move || home::load(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_open_library_from_home(move |id| {
+            let pid: String = id.into();
+            let sort = c.sort_for_view(&pid);
+            c.navigate("library");
+            library::open_view(&c, pid, sort);
+        });
+    }
+
+    // 服务器、线路、编辑与批量添加
+    {
+        let c = ctx.clone();
+        main_ui.on_add_server(move |name, url, user, pass| {
+            servers::add_server(&c, name.into(), url.into(), user.into(), pass.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_test_connection(move |url| servers::test_connection(&c, url.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_select_server(move |id| servers::select_server(&c, id.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_remove_server(move |id| servers::remove_server(&c, id.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_move_server(move |from, delta| servers::move_server(&c, from, delta));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_probe_accounts(move || servers::probe_all_accounts(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_save_edit_server(move |sid, n, u, p, rm, tls| {
+            servers::save_edit_server(&c, sid.into(), n.into(), u.into(), p.into(), rm.into(), tls);
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_pick_server_icon(move |sid| servers::pick_server_icon(&c, sid.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_clear_server_icon(move |sid| servers::clear_server_icon(&c, sid.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_open_server_lines(move |sid| servers::open_lines_modal(&c, sid.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_probe_server_lines(move |sid| servers::probe_server_lines(&c, sid.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_sync_server_lines(move |sid| servers::sync_server_lines(&c, sid.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_set_active_server_line(move |sid, idx| {
+            servers::set_active_line(&c, sid.into(), idx);
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_add_server_line(move |sid, n, u| {
+            servers::add_server_line(&c, sid.into(), n.into(), u.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_remove_server_line(move |sid, idx| {
+            servers::remove_server_line(&c, sid.into(), idx);
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_parse_batch_servers(move |t| servers::parse_batch_text(&c, t.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_commit_batch_servers(move |t, u, p| {
+            servers::commit_batch_add(&c, t.into(), u.into(), p.into());
+        });
+    }
+
+    // 媒体库(总览 / 7 档排序持久化记忆 / 全分面筛选 / 分页 / 本地目录浏览)
+    {
+        let c = ctx.clone();
+        main_ui.on_select_library_view(move |id| {
+            let pid: String = id.into();
+            let sort = c.sort_for_view(&pid);
+            library::open_view(&c, pid, sort);
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_back_library_overview(move || library::open_overview(&c));
+    }
+    {
+        let c = ctx.clone();
+        let ui_weak = main_ui.as_weak();
+        main_ui.on_change_library_sort(move |sort| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let view_id = ui.get_library_active_view().to_string();
+                let sort_str = sort.to_string();
+                c.remember_sort_for_view(&view_id, &sort_str);
+                ui.set_library_sort_by(sort);
+                ui.set_library_scroll_y(0.0);
+                library::query_current(&c, 0, false);
+            }
+        });
+    }
+    {
+        let c = ctx.clone();
+        let ui_weak = main_ui.as_weak();
+        main_ui.on_change_library_played_filter(move |f| {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_library_played_filter(f);
+                library::query_current(&c, 0, false);
+            }
+        });
+    }
+    {
+        let c = ctx.clone();
+        let ui_weak = main_ui.as_weak();
+        main_ui.on_change_library_rating_min(move |r| {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_library_rating_min(r);
+                library::query_current(&c, 0, false);
+            }
+        });
+    }
+    {
+        let c = ctx.clone();
+        let ui_weak = main_ui.as_weak();
+        main_ui.on_change_library_genre(move |g| {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_library_active_genre(g);
+                library::query_current(&c, 0, false);
+            }
+        });
+    }
+    {
+        let c = ctx.clone();
+        let ui_weak = main_ui.as_weak();
+        main_ui.on_change_library_year(move |y| {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_library_active_year(y);
+                library::query_current(&c, 0, false);
+            }
+        });
+    }
+    {
+        let c = ctx.clone();
+        let ui_weak = main_ui.as_weak();
+        main_ui.on_change_library_tag(move |t| {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_library_active_tag(t);
+                library::query_current(&c, 0, false);
+            }
+        });
+    }
+    {
+        let c = ctx.clone();
+        let ui_weak = main_ui.as_weak();
+        main_ui.on_reset_library_filters(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_library_played_filter("all".into());
+                ui.set_library_rating_min(0);
+                ui.set_library_active_genre("".into());
+                ui.set_library_active_year("".into());
+                ui.set_library_active_tag("".into());
+                library::query_current(&c, 0, false);
+            }
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_load_more_library(move || library::load_more(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_open_local_folder(move || library::pick_local_folder(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_open_local_dir(move |d| library::open_local_dir(&c, d.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_local_dir_up(move || library::local_dir_up(&c));
+    }
+    {
+        let c = ctx.clone();
+        let pc = Arc::clone(&player_ctrl);
+        main_ui.on_play_local_file(move |p| pc.play_local_file(&c, p.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_reset_local_progress(move |p| library::reset_local_progress(&c, p.into()));
+    }
+    {
+        main_ui.on_detail_open_trailer(move |url| {
+            let u = url.to_string();
+            if !u.is_empty() {
+                win_chrome::open_external(&u);
+            }
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_search_in_library(move |id, name| {
+            search::open_library_search(&c, id.into(), name.into());
+        });
+    }
+
+    // 探索榜单 / 收藏 / 日历 / 跨服聚合 4 个独立页面回调
+    {
+        let c = ctx.clone();
+        main_ui.on_change_favorites_sort(move |s| favorites::change_favorites_sort(&c, s.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_select_ranking_cat(move |cid, force| {
+            favorites::select_ranking_category(&c, cid.into(), force);
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_select_calendar_day(move |d| favorites::select_calendar_day(&c, d));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_toggle_calendar_only_in_library(move |v| {
+            favorites::toggle_calendar_only_in_library(&c, v);
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_toggle_calendar_only_mine(move |v| favorites::toggle_calendar_only_mine(&c, v));
+    }
+    {
+        let c = ctx.clone();
+        let ui_weak = main_ui.as_weak();
+        main_ui.on_open_calendar_item(move |iid, title| {
+            if !iid.is_empty() {
+                detail::open(&c, iid.into(), "calendar");
+            } else {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_search_query(title.clone());
+                }
+                c.navigate("search");
+                search::run(&c, title.into(), "all".into());
+            }
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_open_agg_resume_item(move |sid, iid| {
+            favorites::open_aggregate_resume_item(&c, sid.into(), iid.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_refresh_discover(move || favorites::load_rankings(&c, true));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_refresh_favorites(move || favorites::load_favorites(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_refresh_calendar(move || favorites::refresh_calendar(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_refresh_aggregate(move || favorites::load_aggregate(&c));
+    }
+
+    // 下载管理
+    {
+        let c = ctx.clone();
+        main_ui.on_refresh_downloads(move || downloads::refresh(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_set_download_threads(move |n| downloads::set_threads(&c, n));
+    }
+    {
+        let c = ctx.clone();
+        let pc = Arc::clone(&player_ctrl);
+        main_ui.on_play_downloaded(move |id| pc.play_downloaded(&c, id.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_pause_download(move |id| downloads::pause(&c, id.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_resume_download(move |id| downloads::resume(&c, id.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_remove_download(move |id| downloads::remove(&c, id.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_clear_completed_downloads(move || downloads::clear_completed(&c));
+    }
+
+    // 插件中心
+    {
+        let c = ctx.clone();
+        main_ui.on_refresh_plugins(move || plugins::refresh(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_load_plugin_market(move |f| plugins::load_market(&c, f));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_install_plugin_file(move || plugins::install_local_file(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_install_plugin_repo(move |r, id| {
+            plugins::install_from_repo(&c, r.into(), id.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_toggle_plugin(move |id, en| plugins::set_enabled(&c, id.into(), en));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_toggle_plugins_disable_all(move |d| plugins::toggle_disable_all(&c, d));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_uninstall_plugin(move |id| plugins::uninstall(&c, id.into(), false));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_rollback_plugin(move |id| plugins::rollback(&c, id.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_update_all_plugins(move || plugins::update_all(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_open_plugin_settings(move |id| plugins::open_plugin_settings(&c, id.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_save_plugin_setting_text(move |id, k, v| {
+            plugins::save_plugin_setting_text(&c, id.into(), k.into(), v.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_save_plugin_setting_bool(move |id, k, v| {
+            plugins::save_plugin_setting_bool(&c, id.into(), k.into(), v);
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_add_plugin_repo(move |u| plugins::add_repo(&c, u.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_remove_plugin_repo(move |u| plugins::remove_repo(&c, u.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_set_plugin_github_prefix(move |p| plugins::set_github_prefix(&c, p.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_set_plugin_auto_update(move |on| plugins::set_auto_update(&c, on));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_dev_load_plugin_dir(move || plugins::dev_load_dir(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_dev_unload_plugin(move |id| plugins::dev_unload(&c, id.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_open_plugin_surface(move |id| plugins::open_surface(&c, id.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_trigger_plugin_action(move |act| plugins::trigger_action(&c, act.into()));
+    }
+
+    // 详情 / 播放 / 搜索 / 人物详情
+    {
+        let c = ctx.clone();
+        let ui_weak = main_ui.as_weak();
+        main_ui.on_open_item(move |id| {
+            let id_str = id.to_string();
+            // 榜单条目 id 为 "rank:<片名>", 点击直接在本服搜索定位
+            if let Some(rank_title) = id_str.strip_prefix("rank:") {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_search_query(rank_title.into());
+                }
+                c.navigate("search");
+                search::run(&c, rank_title.to_string(), "all".into());
+                return;
+            }
+            let from = ui_weak
+                .upgrade()
+                .map(|u| u.get_current_route().to_string())
+                .unwrap_or_else(|| "home".into());
+            // UI_PC.md §7.4: 只有真正点开搜索结果才记入搜索历史
+            if from == "search" {
+                if let Some(ui) = ui_weak.upgrade() {
+                    search::record_history(&c, ui.get_search_query().to_string());
+                }
+            }
+            detail::open(&c, id_str, &from);
+        });
+    }
+    {
+        let c = ctx.clone();
+        let pc = Arc::clone(&player_ctrl);
+        main_ui.on_play_item(move |id| pc.play_item(&c, id.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_detail_back(move || detail::go_back(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_detail_select_season(move |id| detail::load_season_episodes(&c, id.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_detail_select_version(move |id| detail::select_version(&c, id.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_detail_select_line(move |id| detail::select_line(&c, id.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_detail_select_audio(move |id| detail::select_audio(&c, id.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_detail_select_subtitle(move |id| detail::select_subtitle(&c, id.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_detail_toggle_favorite(move || detail::toggle_favorite(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_detail_toggle_played(move || detail::toggle_played(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_detail_download(move || detail::enqueue_download(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_detail_block_item(move || detail::block_current(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_detail_refresh_metadata(move || detail::refresh_metadata(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_open_person(move |id, name| search::open_person_works(&c, id.into(), name.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_search(move |q, t| search::run(&c, q.into(), t.into()));
+    }
+    {
+        // UI_PC.md §7.4: 「包括集」一拨就重搜
+        let c = ctx.clone();
+        let ui_weak = main_ui.as_weak();
+        main_ui.on_toggle_search_include_episodes(move |v| {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_search_include_episodes(v);
+                let q = ui.get_search_query().to_string();
+                let ft = ui.get_search_filter_type().to_string();
+                if !q.trim().is_empty() {
+                    search::run(&c, q, ft);
+                }
+            }
+        });
+    }
+    {
+        // UI_PC.md §7.4: 「聚合」一拨不重搜
+        let ui_weak = main_ui.as_weak();
+        main_ui.on_toggle_search_aggregate(move |v| {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_search_aggregate(v);
+            }
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_clear_search_scope(move || search::clear_scope(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_clear_search_history(move || search::clear_history(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_clear_person_search(move || search::clear_person_mode(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_open_agg_item(move |sid, iid| {
+            search::open_aggregate_item(&c, sid.into(), iid.into());
+        });
+    }
+
+    // 主题 & 设置页全量回调
+    {
+        main_ui.on_settings_tab_matches(move |tab_id, q| settings::tab_matches(tab_id, q.as_str()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_set_dark_theme(move |dark| settings::set_dark_theme(&c, dark));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_set_detail_blur(move |v| settings::set_detail_blur(&c, v));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_set_calendar_notify(move |v| settings::set_calendar_notify(&c, v));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_toggle_home_collections(move |s, v| {
+            settings::toggle_home_server_collections(&c, s.into(), v);
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_toggle_danmaku_pref(move |v| settings::set_danmaku_enabled(&c, v));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_update_danmaku_num(move |k, v| settings::update_danmaku_num(&c, k.into(), v));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_update_danmaku_int(move |k, v| settings::update_danmaku_int(&c, k.into(), v));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_update_danmaku_bool(move |k, v| settings::update_danmaku_bool(&c, k.into(), v));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_add_danmaku_source(move |n, u| settings::add_danmaku_source(&c, n.into(), u.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_remove_danmaku_source(move |id| settings::remove_danmaku_source(&c, id.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_save_danmaku_blockwords(move |w| settings::save_danmaku_blockwords(&c, w.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_import_danmaku_blocklist(move || settings::import_danmaku_blocklist(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_select_shader_pref(move |p| settings::set_shader_level(&c, p.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_select_hwdec_pref(move |m| settings::set_hwdec(&c, m.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_select_default_speed_pref(move |s| settings::set_default_speed(&c, s.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_set_watched_threshold(move |v| settings::set_watched_threshold(&c, v));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_update_playback_bool(move |k, v| settings::update_playback_bool(&c, k.into(), v));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_save_lang_prefs(move |en, al, sl| {
+            settings::save_lang_prefs(&c, en, al.into(), sl.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_update_sub_style(move |sc, pos, bdr, bld, sbw, bg| {
+            settings::update_sub_style(&c, sc, pos, bdr, bld, sbw, bg);
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_save_track_regexes(move |v, a, s| {
+            settings::save_track_regexes(&c, v.into(), a.into(), s.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_pick_screenshot_dir(move || settings::pick_screenshot_dir(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_pick_external_player(move || settings::pick_external_player(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_set_external_player(move |p| settings::set_external_player(&c, p.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_save_mpv_conf(move |t| settings::save_mpv_conf(&c, t.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_toggle_cross_server_resume_pref(move |v| {
+            settings::set_cross_server_resume(&c, v);
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_select_interp_level(move |id| settings::select_interp_level(&c, id.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_install_interp(move |pack| settings::install_interp(&c, pack.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_refresh_interp(move || settings::refresh_interp(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_update_shortcut(move |id, combo| {
+            settings::update_shortcut(&c, id.into(), combo.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_reset_shortcuts(move || settings::reset_shortcuts(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_clear_danmaku_cache(move || settings::clear_danmaku_cache(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_run_cf_test(move |line| settings::run_cf_speed_test(&c, line.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_enable_cf_ip(move |line, ip| settings::enable_cf_ip(&c, line.into(), ip.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_disable_cf_proxy(move |line| settings::disable_cf_proxy(&c, line.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_save_prefetch(move |t, mb| settings::save_prefetch(&c, t, mb));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_toggle_prefetch_line(move |line, en| {
+            settings::toggle_prefetch_line(&c, line.into(), en);
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_save_preload(move |en, mb| settings::save_preload(&c, en, mb));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_save_proxy(move |t, h, p, u, pw| {
+            settings::save_proxy(&c, t.into(), h.into(), p.into(), u.into(), pw.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_save_writeback(move |en, r, p| settings::save_writeback(&c, en, r.into(), p));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_start_trakt_auth(move || settings::start_trakt_auth(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_logout_trakt(move || settings::logout_trakt(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_login_bangumi_token(move |t| settings::login_bangumi_token(&c, t.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_logout_bangumi(move || settings::logout_bangumi(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_delete_watch_history(move |id| settings::delete_watch_history(&c, id.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_clear_watch_history(move || settings::clear_watch_history(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_scan_restore_history(move || settings::scan_restore_watch_history(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_unblock_item(move |id, n| settings::unblock_item(&c, id.into(), n.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_clear_system_cache(move || settings::clear_system_cache(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_open_data_dir(move || settings::open_data_dir(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_fix_desktop_shortcut(move || settings::fix_desktop_shortcut(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_save_update_settings(move |ch, auto, px| {
+            settings::save_update_settings(&c, ch.into(), auto, px.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_check_update(move || settings::check_update(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_download_install_update(move || settings::download_and_install_update(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_export_backup(move || settings::export_backup_file(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_import_backup(move || settings::import_backup_file(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_export_qr_payload(move || settings::export_qr_payload(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_import_qr_payload(move |p| settings::import_qr_payload(&c, p.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_copy_diagnostics(move || settings::copy_diagnostics(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_send_feedback(move |t| settings::send_feedback(&c, t.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_refresh_diagnostics(move || settings::load(&c, LP_VERSION));
+    }
+
+    // 恢复上次记住的媒体库排序与窗口尺寸/最大化态(#38/#61 + UI_PC.md §3.3)
+    let mut want_max = false;
+    if let Ok(p) = core.prefs_get_prefs(json!({})) {
+        ctx.load_library_sort_prefs(&p);
+        main_ui.set_library_sort_by(ctx.sort_for_view("").into());
+        if std::env::var("LP_START_ROUTE").is_err() {
+            let ww = p.get("window_w").and_then(Value::as_i64).unwrap_or(0);
+            let wh = p.get("window_h").and_then(Value::as_i64).unwrap_or(0);
+            want_max = p.get("window_max").and_then(Value::as_bool).unwrap_or(false);
+            if ww >= 1024 && wh >= 640 && ww <= 4096 && wh <= 2560 {
+                main_ui
+                    .window()
+                    .set_size(LogicalSize::new(ww as f32, wh as f32));
+            }
+        }
+    }
+
+    // 显示无边框窗口 + 注入 Win11 圆角 / rcWork 防溢出 / 8向缩放 / 最大化态回读 / 拖放本地视频 / 任务栏大图标
+    main_ui.show()?;
+    {
+        let install_once = |ui: &MainWindow,
+                            c_drop: AppCtx,
+                            pc_drop: Arc<PlayerController>,
+                            want_max: bool|
+         -> bool {
+            let ui_weak_max = ui.as_weak();
+            let ok = win_chrome::install_frameless_chrome(
+                ui.window(),
+                move |zoomed| {
+                    let ui_w = ui_weak_max.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_w.upgrade() {
+                            ui.set_is_maximized(zoomed);
+                        }
+                    });
+                },
+                move |dropped| {
+                    let c2 = c_drop.clone();
+                    let pc2 = Arc::clone(&pc_drop);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        pc2.handle_dropped_file(&c2, dropped);
+                    });
+                },
+            );
+            if ok && want_max {
+                win_chrome::set_maximized(ui.window(), true);
+                ui.set_is_maximized(true);
+            }
+            ok
+        };
+        // Slint + winit 0.30 在 run_event_loop() 触发 resumed 时才创建真实 HWND,
+        // 因此 show() 立即调用可能拿不到 HWND; 若失败则在事件循环首帧补装并兜底重试。
+        if !install_once(&main_ui, ctx.clone(), Arc::clone(&player_ctrl), want_max) {
+            let ui_weak = main_ui.as_weak();
+            let c_drop = ctx.clone();
+            let pc_drop = Arc::clone(&player_ctrl);
+            std::thread::spawn(move || {
+                for _ in 0..40 {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let uw = ui_weak.clone();
+                    let cd = c_drop.clone();
+                    let pd = Arc::clone(&pc_drop);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let done = if let Some(ui) = uw.upgrade() {
+                            let ui_weak_max = ui.as_weak();
+                            let ok = win_chrome::install_frameless_chrome(
+                                ui.window(),
+                                move |zoomed| {
+                                    let ui_w = ui_weak_max.clone();
+                                    let _ = slint::invoke_from_event_loop(move || {
+                                        if let Some(ui) = ui_w.upgrade() {
+                                            ui.set_is_maximized(zoomed);
+                                        }
+                                    });
+                                },
+                                move |dropped| {
+                                    let c2 = cd.clone();
+                                    let pc2 = Arc::clone(&pd);
+                                    let _ = slint::invoke_from_event_loop(move || {
+                                        pc2.handle_dropped_file(&c2, dropped);
+                                    });
+                                },
+                            );
+                            if ok && want_max {
+                                win_chrome::set_maximized(ui.window(), true);
+                                ui.set_is_maximized(win_chrome::is_maximized(ui.window()));
+                            }
+                            ok
+                        } else {
+                            true
+                        };
+                        let _ = tx.send(done);
+                    });
+                    if rx.recv().unwrap_or(true) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            });
+        }
+    }
+
+    let initial_dark = match std::env::var("LP_THEME").as_deref() {
+        Ok("light") => false,
+        Ok("dark") => true,
+        _ => settings::load_persisted_dark_theme(&data_dir),
+    };
+    if !initial_dark {
+        settings::set_dark_theme(&ctx, false);
+    }
+
+    servers::refresh_accounts(&ctx);
+    settings::load(&ctx, LP_VERSION);
+    search::load_history(&ctx);
+
+    // 自动轮播首页 Hero(每 8 秒轻柔切换,仅在首页且未播放时)
+    {
+        let c = ctx.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(8));
+            let ui_weak = c.ui.clone();
+            let c2 = c.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    if ui.get_current_route().as_str() == "home"
+                        && !ui.get_playing_active()
+                        && ui.get_home_hero_count() > 1
+                        && ui.get_home_scroll_y() > -280.0
+                    {
+                        home::step_hero(&c2, 1);
+                    }
+                }
+            });
+        });
+    }
+
+    // 自检/截图模式支持直接跳转到任意路由并导出真实 GPU 渲染帧
+    if let Ok(route) = std::env::var("LP_START_ROUTE") {
+        let c = ctx.clone();
+        let snap_out = std::env::var("LP_SNAP_OUT").ok();
+        std::thread::spawn(move || {
+            for _ in 0..30 {
+                if c.current_session().is_some()
+                    || route == "servers"
+                    || route == "settings"
+                    || route == "plugins"
+                    || route == "downloads"
+                {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            if let Some(item_id) = route.strip_prefix("detail:") {
+                detail::open(&c, item_id.to_string(), "home");
+            } else if let Some(lib_id) = route.strip_prefix("lib:") {
+                c.navigate("library");
+                library::load_views_only(&c);
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                library::open_view(&c, lib_id.to_string(), "DateCreated".into());
+            } else if let Some(tab_idx) = route.strip_prefix("settings:") {
+                c.navigate("settings");
+                settings::load(&c, LP_VERSION);
+                if let Ok(idx) = tab_idx.parse::<i32>() {
+                    let ui_w = c.ui.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_w.upgrade() {
+                            ui.set_settings_active_tab(idx);
+                        }
+                    });
+                }
+            } else {
+                let target_route = if route == "rankings" { "discover" } else { route.as_str() };
+                c.navigate(target_route);
+                match target_route {
+                    "library" => library::open_overview(&c),
+                    "discover" => favorites::load_rankings(&c, false),
+                    "favorites" => favorites::load_favorites(&c),
+                    "calendar" => favorites::load_calendar(&c),
+                    "aggregate" => favorites::load_aggregate(&c),
+                    "search" => search::load_history(&c),
+                    "downloads" => downloads::refresh(&c),
+                    "plugins" => plugins::refresh(&c),
+                    "servers" => servers::refresh_accounts_silent(&c),
+                    "settings" => settings::load(&c, LP_VERSION),
+                    _ => home::load(&c),
+                }
+            }
+            if let Some(out_path) = snap_out {
+                std::thread::sleep(std::time::Duration::from_millis(2600));
+                let ui_weak = c.ui.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        if let Ok(buf) = ui.window().take_snapshot() {
+                            let _ = image::save_buffer(
+                                &out_path,
+                                buf.as_bytes(),
+                                buf.width(),
+                                buf.height(),
+                                image::ColorType::Rgba8,
+                            );
+                        }
+                    }
+                    let _ = slint::quit_event_loop();
+                });
+            }
+        });
+    }
+
+    slint::run_event_loop()?;
+
+    // 退出前记忆窗口几何(滤掉 -32000 最小化哨兵) + 停播落盘进度 + 核心层安全落盘(UI_PC.md §3.5)
+    if let Some((w, h, maxed)) = win_chrome::read_window_memory(main_ui.window()) {
+        let _ = core.prefs_set_prefs(json!({
+            "window_w": w,
+            "window_h": h,
+            "window_max": maxed,
+        }));
+    }
+    win_chrome::set_keep_awake_on_current_thread(false);
+    player_ctrl.stop_for_exit(&ctx);
+    core.shutdown();
+    Ok(())
+}

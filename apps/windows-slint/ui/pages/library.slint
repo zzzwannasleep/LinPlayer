@@ -1,0 +1,1045 @@
+import { Theme, MediaItemData, LibraryViewData, LocalFileEntry } from "../tokens.slint";
+import {
+    GlassButton, CircleIconButton, SegmentedControl, CinemaLibraryBanner, ResponsivePosterGrid, SmoothScroll
+} from "../components.slint";
+
+// Emby 风格单行紧凑工具栏 + 排序下拉 / 筛选浮层 + 本地文件夹浏览(UI_PC.md §7.2 & §7.7)
+export component LibraryPage inherits Rectangle {
+    in property <[LibraryViewData]> views;
+    in property <string> active-view-id: "";
+    in property <string> active-view-name: "";
+    in property <string> counts-text: "";
+    in property <[MediaItemData]> items;
+    in property <int> total-count: 0;
+    in property <string> sort-by: "DateCreated";
+    in property <string> played-filter: "all";
+    in property <int> rating-min: 0;
+    in property <[string]> genre-options;
+    in property <[string]> year-options;
+    in property <[string]> tag-options;
+    in property <string> active-genre: "";
+    in property <string> active-year: "";
+    in property <string> active-tag: "";
+    in property <string> filter-error: "";
+    in property <bool> loading: false;
+    in property <bool> can-load-more: false;
+
+    // 本地文件夹浏览模式
+    in property <string> local-dir: "";
+    in property <[LocalFileEntry]> local-entries;
+    in-out property <length> scroll-y: 0px;
+
+    private property <bool> sort-menu-open: false;
+    private property <bool> filter-panel-open: false;
+    private property <int> active-filter-count:
+        (root.played-filter != "all" ? 1 : 0)
+        + (root.rating-min > 0 ? 1 : 0)
+        + (root.active-genre != "" ? 1 : 0)
+        + (root.active-year != "" ? 1 : 0)
+        + (root.active-tag != "" ? 1 : 0);
+
+    callback select-view(string);
+    callback back-overview();
+    callback change-sort(string);
+    callback change-played-filter(string);
+    callback change-rating-min(int);
+    callback change-genre(string);
+    callback change-year(string);
+    callback change-tag(string);
+    callback reset-filters();
+    callback load-more();
+    callback open-item(string);
+    callback play-item(string);
+    callback open-local-folder();
+    callback open-local-dir(string);
+    callback local-dir-up();
+    callback play-local-file(string);
+    callback reset-local-progress(string);
+    callback search-in-library(string, string);
+    callback context-requested(string, string, string, length, length, bool);
+
+    background: Theme.bg;
+
+    // ═══════════════════════════════════════════════════════════════
+    // 视图 A: 本地文件夹浏览(UI_PC.md §7.7)
+    // ═══════════════════════════════════════════════════════════════
+    if root.local-dir != "": SmoothScroll {
+        width: 100%;
+        height: 100%;
+        content-width: root.width;
+        content-height: local-wrap.preferred-height + 80px;
+
+        local-wrap := VerticalLayout {
+            x: 0px;
+            width: root.width;
+            padding-top: Theme.topbar-h + 24px;
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-bottom: 48px;
+            spacing: 20px;
+
+            HorizontalLayout {
+                height: 44px;
+                alignment: space-between;
+                HorizontalLayout {
+                    spacing: 12px;
+                    CircleIconButton {
+                        icon: @image-url("../icons/back.svg");
+                        size: 36px;
+                        icon-size: 16px;
+                        clicked => { root.back-overview(); }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: "本地文件夹";
+                            color: Theme.text;
+                            font-size: 20px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: root.local-dir;
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            overflow: elide;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    GlassButton {
+                        label: "上一级";
+                        btn-height: 36px;
+                        clicked => { root.local-dir-up(); }
+                    }
+                    GlassButton {
+                        label: "更换目录";
+                        icon: @image-url("../icons/folder.svg");
+                        has-icon: true;
+                        btn-height: 36px;
+                        clicked => { root.open-local-folder(); }
+                    }
+                }
+            }
+
+            if root.local-entries.length == 0: Rectangle {
+                height: 180px;
+                border-radius: Theme.radius-md;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                Text {
+                    text: "该文件夹下没有子目录或支持的视频文件";
+                    color: Theme.text-muted;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            if root.local-entries.length > 0: Rectangle {
+                border-radius: Theme.radius-md;
+                background: Theme.surface-card;
+                border-width: 1px;
+                border-color: Theme.border;
+
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 4px;
+                    for entry in root.local-entries: Rectangle {
+                        height: 46px;
+                        border-radius: Theme.radius-sm;
+                        background: lf-ta.has-hover ? Theme.surface-hover : transparent;
+                        animate background { duration: 120ms; }
+                        lf-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if entry.is-dir {
+                                    root.open-local-dir(entry.id);
+                                } else {
+                                    root.play-local-file(entry.id);
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            spacing: 12px;
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    source: entry.is-dir ? @image-url("../icons/folder.svg") : @image-url("../icons/play.svg");
+                                    width: 16px;
+                                    height: 16px;
+                                    colorize: entry.is-dir ? Theme.gold : Theme.text;
+                                }
+                            }
+                            Text {
+                                text: entry.name;
+                                color: Theme.text;
+                                font-size: 13.5px;
+                                font-weight: entry.is-dir ? 600 : 500;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                            if !entry.is-dir && entry.modified-text != "": Rectangle {
+                                height: 22px;
+                                width: lp-row.preferred-width;
+                                border-radius: Theme.radius-pill;
+                                background: Theme.surface-pill;
+                                border-width: 1px;
+                                border-color: Theme.border;
+                                lp-row := HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    Text {
+                                        text: entry.modified-text;
+                                        color: Theme.text-secondary;
+                                        font-size: 11px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            Text {
+                                text: entry.size-text;
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                            if !entry.is-dir && entry.modified-text != "": VerticalLayout {
+                                alignment: center;
+                                GlassButton {
+                                    label: "重置进度";
+                                    btn-height: 26px;
+                                    clicked => { root.reset-local-progress(entry.id); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // 视图 B: 媒体库总览(含已屏蔽的库, 支持右键屏蔽/解除屏蔽/扫描)
+    // ═══════════════════════════════════════════════════════════════
+    if root.local-dir == "" && root.active-view-id == "": SmoothScroll {
+        width: 100%;
+        height: 100%;
+        content-width: root.width;
+        content-height: overview-wrap.preferred-height + 80px;
+
+        overview-wrap := VerticalLayout {
+            x: 0px;
+            width: root.width;
+            padding-top: Theme.topbar-h + 24px;
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-bottom: 48px;
+            spacing: 22px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                height: 44px;
+
+                VerticalLayout {
+                    spacing: 4px;
+                    Text {
+                        text: "媒体库";
+                        color: Theme.text;
+                        font-size: 26px;
+                        font-weight: 700;
+                    }
+                    if root.counts-text != "": Text {
+                        text: root.counts-text + " · 右键库卡片可屏蔽或解除屏蔽";
+                        color: Theme.text-muted;
+                        font-size: 12.5px;
+                    }
+                }
+
+                GlassButton {
+                    label: "打开本地目录";
+                    icon: @image-url("../icons/folder.svg");
+                    has-icon: true;
+                    pill: true;
+                    btn-height: 36px;
+                    clicked => { root.open-local-folder(); }
+                }
+            }
+
+            if root.views.length == 0 && !root.loading: Rectangle {
+                height: 200px;
+                border-radius: Theme.radius-md;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                Text {
+                    text: "当前服务器暂无可见媒体库，请先连接 Emby 服务器或打开本地目录";
+                    color: Theme.text-muted;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            if root.views.length > 0: Rectangle {
+                property <length> gap: 18px;
+                property <int> cols: max(2, min(4, floor((self.width + gap) / (360px + gap))));
+                property <length> card-w: (self.width - gap * (cols - 1)) / cols;
+                property <length> card-h: card-w * 0.56;
+                property <int> rows: floor((root.views.length + cols - 1) / cols);
+                height: rows * (card-h + 6px) + max(0, rows - 1) * 18px;
+                background: transparent;
+
+                for v[idx] in root.views: CinemaLibraryBanner {
+                    view: v;
+                    card-width: parent.card-w;
+                    card-height: parent.card-h;
+                    x: mod(idx, parent.cols) * (parent.card-w + parent.gap);
+                    y: floor(idx / parent.cols) * (parent.card-h + 24px);
+                    clicked(id) => { root.select-view(id); }
+                    context-requested(id, name, mx, my) => {
+                        root.context-requested("library", id, name, mx, my, v.blocked);
+                    }
+                }
+            }
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // 视图 C: 媒体库详情(Emby 风格单行工具栏 + 排序下拉 + 全分面筛选浮层)
+    // ═══════════════════════════════════════════════════════════════
+    if root.local-dir == "" && root.active-view-id != "": Rectangle {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+
+        SmoothScroll {
+            width: 100%;
+            height: 100%;
+            content-y <=> root.scroll-y;
+            content-width: root.width;
+            content-height: browse-wrap.preferred-height + 80px;
+            flicked => {
+                if root.can-load-more && !root.loading
+                    && (self.content-height - self.height + self.content-y) < 420px {
+                    root.load-more();
+                }
+            }
+
+            browse-wrap := VerticalLayout {
+                x: 0px;
+                width: root.width;
+                padding-top: Theme.topbar-h + 22px;
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-bottom: 56px;
+                spacing: 20px;
+
+                HorizontalLayout {
+                    height: 44px;
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        CircleIconButton {
+                            icon: @image-url("../icons/back.svg");
+                            size: 36px;
+                            icon-size: 16px;
+                            clicked => {
+                                root.sort-menu-open = false;
+                                root.filter-panel-open = false;
+                                root.back-overview();
+                            }
+                        }
+                        Text {
+                            text: root.active-view-name != "" ? root.active-view-name : "媒体库";
+                            color: Theme.text;
+                            font-size: 24px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        if root.total-count > 0: Rectangle {
+                            height: 24px;
+                            y: 10px;
+                            width: self.preferred-width;
+                            border-radius: Theme.radius-pill;
+                            background: Theme.surface-pill;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                alignment: center;
+                                Text {
+                                    text: root.total-count + " 项";
+                                    color: Theme.text-muted;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: end;
+
+                        // 库内搜索入口
+                        CircleIconButton {
+                            icon: @image-url("../icons/search.svg");
+                            size: 36px;
+                            icon-size: 15px;
+                            clicked => {
+                                root.sort-menu-open = false;
+                                root.filter-panel-open = false;
+                                root.search-in-library(root.active-view-id, root.active-view-name);
+                            }
+                        }
+
+                        // 1) 排序按钮(7 档服务端排序)
+                        Rectangle {
+                            height: 36px;
+                            y: 4px;
+                            width: sort-btn-row.preferred-width;
+                            border-radius: Theme.radius-sm;
+                            background: sort-btn-ta.pressed
+                                ? Theme.surface-hover
+                                : (root.sort-menu-open || sort-btn-ta.has-hover ? Theme.surface-pill-h : Theme.surface);
+                            border-width: 1px;
+                            border-color: root.sort-menu-open ? Theme.border-strong : Theme.border;
+                            animate background { duration: Theme.dur-fast; }
+
+                            sort-btn-row := HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 10px;
+                                spacing: 7px;
+                                alignment: center;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Image {
+                                        source: @image-url("../icons/sort.svg");
+                                        width: 14px;
+                                        height: 14px;
+                                        colorize: Theme.text-secondary;
+                                    }
+                                }
+                                Text {
+                                    text: root.sort-by == "DateCreated" ? "最新加入"
+                                        : (root.sort-by == "DateLastContentAdded" ? "最近更新"
+                                        : (root.sort-by == "PremiereDate" ? "上映日期"
+                                        : (root.sort-by == "CommunityRating" ? "最高评分"
+                                        : (root.sort-by == "ProductionYear" ? "发行年份"
+                                        : (root.sort-by == "SortNameDesc" ? "名称 Z→A" : "名称 A→Z")))));
+                                    color: Theme.text;
+                                    font-size: 12.5px;
+                                    font-weight: 500;
+                                    vertical-alignment: center;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Image {
+                                        source: @image-url("../icons/chevron-down.svg");
+                                        width: 12px;
+                                        height: 12px;
+                                        colorize: Theme.text-muted;
+                                    }
+                                }
+                            }
+                            sort-btn-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.filter-panel-open = false;
+                                    root.sort-menu-open = !root.sort-menu-open;
+                                }
+                            }
+                        }
+
+                        // 2) 筛选浮层按钮(带生效筛选数量圆点)
+                        Rectangle {
+                            height: 36px;
+                            y: 4px;
+                            width: flt-btn-row.preferred-width;
+                            border-radius: Theme.radius-sm;
+                            background: root.active-filter-count > 0
+                                ? Theme.primary-bg
+                                : (flt-btn-ta.pressed ? Theme.surface-hover : (root.filter-panel-open || flt-btn-ta.has-hover ? Theme.surface-pill-h : Theme.surface));
+                            border-width: 1px;
+                            border-color: root.active-filter-count > 0 ? Theme.primary-bg : (root.filter-panel-open ? Theme.border-strong : Theme.border);
+                            animate background { duration: Theme.dur-fast; }
+
+                            flt-btn-row := HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                spacing: 7px;
+                                alignment: center;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Image {
+                                        source: @image-url("../icons/filter.svg");
+                                        width: 14px;
+                                        height: 14px;
+                                        colorize: root.active-filter-count > 0 ? Theme.primary-text : Theme.text-secondary;
+                                    }
+                                }
+                                Text {
+                                    text: root.active-filter-count > 0 ? ("筛选 · " + root.active-filter-count) : "筛选";
+                                    color: root.active-filter-count > 0 ? Theme.primary-text : Theme.text;
+                                    font-size: 12.5px;
+                                    font-weight: root.active-filter-count > 0 ? 700 : 500;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            flt-btn-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.sort-menu-open = false;
+                                    root.filter-panel-open = !root.filter-panel-open;
+                                }
+                            }
+                        }
+
+                        if root.active-filter-count > 0: Rectangle {
+                            height: 36px;
+                            y: 4px;
+                            width: clr-row.preferred-width;
+                            border-radius: Theme.radius-sm;
+                            background: clr-ta.has-hover ? Theme.surface-pill-h : transparent;
+                            clr-row := HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                Text {
+                                    text: "清除筛选";
+                                    color: Theme.text-muted;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            clr-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.reset-filters(); }
+                            }
+                        }
+                    }
+                }
+
+                // 已激活筛选摘要条
+                if root.active-filter-count > 0: HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    if root.played-filter != "all": Rectangle {
+                        height: 26px;
+                        width: self.preferred-width;
+                        border-radius: Theme.radius-pill;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            Text {
+                                text: root.played-filter == "unplayed" ? "状态: 未观看  ×" : "状态: 已看完  ×";
+                                color: Theme.text-secondary;
+                                font-size: 11.5px;
+                                vertical-alignment: center;
+                            }
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.change-played-filter("all"); }
+                        }
+                    }
+                    if root.rating-min > 0: Rectangle {
+                        height: 26px;
+                        width: self.preferred-width;
+                        border-radius: Theme.radius-pill;
+                        background: Theme.gold-soft;
+                        border-width: 1px;
+                        border-color: Theme.gold-border;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            Text {
+                                text: "评分: " + root.rating-min + "分以上  ×";
+                                color: Theme.gold;
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.change-rating-min(0); }
+                        }
+                    }
+                    if root.active-genre != "": Rectangle {
+                        height: 26px;
+                        width: self.preferred-width;
+                        border-radius: Theme.radius-pill;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            Text {
+                                text: "类型: " + root.active-genre + "  ×";
+                                color: Theme.text-secondary;
+                                font-size: 11.5px;
+                                vertical-alignment: center;
+                            }
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.change-genre(""); }
+                        }
+                    }
+                    if root.active-year != "": Rectangle {
+                        height: 26px;
+                        width: self.preferred-width;
+                        border-radius: Theme.radius-pill;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            Text {
+                                text: "年份: " + root.active-year + "  ×";
+                                color: Theme.text-secondary;
+                                font-size: 11.5px;
+                                vertical-alignment: center;
+                            }
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.change-year(""); }
+                        }
+                    }
+                    if root.active-tag != "": Rectangle {
+                        height: 26px;
+                        width: self.preferred-width;
+                        border-radius: Theme.radius-pill;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            Text {
+                                text: "标签: " + root.active-tag + "  ×";
+                                color: Theme.text-secondary;
+                                font-size: 11.5px;
+                                vertical-alignment: center;
+                            }
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.change-tag(""); }
+                        }
+                    }
+                }
+
+                // 海报多列网格(含右键菜单)
+                if root.items.length > 0: ResponsivePosterGrid {
+                    items: root.items;
+                    min-card-width: 210px;
+                    max-cols: 7;
+                    open-item(id) => { root.open-item(id); }
+                    play-item(id) => { root.play-item(id); }
+                    context-requested(id, title, mx, my) => {
+                        root.context-requested("media", id, title, mx, my, false);
+                    }
+                }
+
+                // 空态(区分筛选为空 vs 库本身为空)
+                if root.items.length == 0 && !root.loading: Rectangle {
+                    height: 180px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 12px;
+                        Text {
+                            text: root.active-filter-count > 0 ? "当前筛选条件没有匹配结果" : "这个媒体库里还没有内容";
+                            color: Theme.text-muted;
+                            font-size: 14px;
+                            horizontal-alignment: center;
+                        }
+                        if root.active-filter-count > 0: HorizontalLayout {
+                            alignment: center;
+                            GlassButton {
+                                label: "重置所有筛选条件";
+                                pill: true;
+                                btn-height: 34px;
+                                clicked => { root.reset-filters(); }
+                            }
+                        }
+                    }
+                }
+
+                if root.can-load-more: HorizontalLayout {
+                    alignment: center;
+                    padding-top: 8px;
+                    GlassButton {
+                        label: root.loading ? "正在加载更多..." : "加载更多 (" + root.items.length + " / " + root.total-count + ")";
+                        pill: true;
+                        btn-height: 38px;
+                        clicked => { if !root.loading { root.load-more(); } }
+                    }
+                }
+            }
+        }
+
+        if root.sort-menu-open || root.filter-panel-open: TouchArea {
+            width: 100%;
+            height: 100%;
+            clicked => {
+                root.sort-menu-open = false;
+                root.filter-panel-open = false;
+            }
+        }
+
+        // 排序下拉浮层(7 档服务端排序)
+        if root.sort-menu-open: Rectangle {
+            x: max(16px, root.width - 310px);
+            y: Theme.topbar-h + 76px;
+            width: 186px;
+            height: sort-pop.preferred-height + 14px;
+            border-radius: Theme.radius-md;
+            background: Theme.surface-glass;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: 28px;
+            drop-shadow-offset-y: 10px;
+            drop-shadow-color: Theme.shadow-card;
+
+            sort-pop := VerticalLayout {
+                x: 7px;
+                y: 7px;
+                width: parent.width - 14px;
+                height: parent.height - 14px;
+                spacing: 2px;
+                for opt in [
+                    { id: "DateCreated", label: "最新加入" },
+                    { id: "DateLastContentAdded", label: "最近更新 (追更)" },
+                    { id: "PremiereDate", label: "上映日期" },
+                    { id: "CommunityRating", label: "最高评分" },
+                    { id: "ProductionYear", label: "发行年份" },
+                    { id: "SortNameAsc", label: "名称 A → Z" },
+                    { id: "SortNameDesc", label: "名称 Z → A" },
+                ]: Rectangle {
+                    height: 34px;
+                    border-radius: Theme.radius-xs;
+                    background: root.sort-by == opt.id
+                        ? Theme.accent-soft
+                        : (sm-ta.has-hover ? Theme.surface-pill-h : transparent);
+                    animate background { duration: 110ms; }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 10px;
+                        alignment: space-between;
+                        Text {
+                            text: opt.label;
+                            color: root.sort-by == opt.id ? Theme.text : Theme.text-secondary;
+                            font-size: 12.5px;
+                            font-weight: root.sort-by == opt.id ? 600 : 400;
+                            vertical-alignment: center;
+                        }
+                        if root.sort-by == opt.id: VerticalLayout {
+                            alignment: center;
+                            Image {
+                                source: @image-url("../icons/check.svg");
+                                width: 13px;
+                                height: 13px;
+                                colorize: Theme.text;
+                            }
+                        }
+                    }
+                    sm-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.sort-menu-open = false;
+                            root.change-sort(opt.id);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Emby 风格筛选浮层面板(观看状态 + 评分下限 + 类型/年代/标签分面 + 错误明示)
+        if root.filter-panel-open: Rectangle {
+            x: max(16px, root.width - 414px);
+            y: Theme.topbar-h + 76px;
+            width: 398px;
+            height: min(root.height - Theme.topbar-h - 104px, flt-pop.preferred-height + 28px);
+            border-radius: Theme.radius-md;
+            background: Theme.surface-glass;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: 32px;
+            drop-shadow-offset-y: 12px;
+            drop-shadow-color: Theme.shadow-card;
+
+            Flickable {
+                x: 16px;
+                y: 14px;
+                width: parent.width - 32px;
+                height: parent.height - 28px;
+                content-height: flt-pop.preferred-height;
+
+                flt-pop := VerticalLayout {
+                    width: parent.width;
+                    spacing: 16px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: "筛选条件";
+                            color: Theme.text;
+                            font-size: 14px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            height: 24px;
+                            width: rst-r.preferred-width;
+                            border-radius: Theme.radius-xs;
+                            background: rst-ta.has-hover ? Theme.surface-pill-h : transparent;
+                            rst-r := HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                Text {
+                                    text: "全部重置";
+                                    color: Theme.text-muted;
+                                    font-size: 11.5px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            rst-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.reset-filters(); }
+                            }
+                        }
+                    }
+
+                    if root.filter-error != "": Rectangle {
+                        height: 36px;
+                        border-radius: Theme.radius-xs;
+                        background: Theme.danger-soft;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            Text {
+                                text: root.filter-error;
+                                color: Theme.danger;
+                                font-size: 11.5px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+
+                    // 1) 观看状态
+                    VerticalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "观看状态";
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            font-weight: 600;
+                        }
+                        SegmentedControl {
+                            options: ["全部", "未观看", "已看完"];
+                            active-index: root.played-filter == "unplayed" ? 1 : (root.played-filter == "played" ? 2 : 0);
+                            selected(i) => {
+                                root.change-played-filter(i == 1 ? "unplayed" : (i == 2 ? "played" : "all"));
+                            }
+                        }
+                    }
+
+                    // 2) 评分下限
+                    VerticalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "最低评分";
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            font-weight: 600;
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            for r in [
+                                { val: 0, label: "不限" },
+                                { val: 9, label: "9+" },
+                                { val: 8, label: "8+" },
+                                { val: 7, label: "7+" },
+                                { val: 6, label: "6+" },
+                            ]: Rectangle {
+                                height: 30px;
+                                horizontal-stretch: 1;
+                                border-radius: Theme.radius-xs;
+                                background: root.rating-min == r.val
+                                    ? Theme.primary-bg
+                                    : (rt-ta.has-hover ? Theme.surface-pill-h : Theme.surface);
+                                border-width: 1px;
+                                border-color: root.rating-min == r.val ? Theme.primary-bg : Theme.border;
+                                animate background { duration: Theme.dur-fast; }
+                                Text {
+                                    text: r.label;
+                                    color: root.rating-min == r.val ? Theme.primary-text : Theme.text-secondary;
+                                    font-size: 12px;
+                                    font-weight: root.rating-min == r.val ? 700 : 500;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                rt-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.change-rating-min(r.val); }
+                                }
+                            }
+                        }
+                    }
+
+                    // 3) 类型分面(3 列整齐网格)
+                    if root.genre-options.length > 0: VerticalLayout {
+                        spacing: 8px;
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: "影片类型";
+                                color: Theme.text-secondary;
+                                font-size: 12px;
+                                font-weight: 600;
+                            }
+                            if root.active-genre != "": Text {
+                                text: "已选: " + root.active-genre;
+                                color: Theme.text;
+                                font-size: 11px;
+                            }
+                        }
+                        Rectangle {
+                            property <int> rows: floor((root.genre-options.length + 2) / 3);
+                            height: rows * 34px;
+                            background: transparent;
+                            for g[idx] in root.genre-options: Rectangle {
+                                property <bool> sel: root.active-genre == g;
+                                x: mod(idx, 3) * (parent.width / 3);
+                                y: floor(idx / 3) * 34px;
+                                width: parent.width / 3 - 5px;
+                                height: 28px;
+                                border-radius: Theme.radius-xs;
+                                background: sel
+                                    ? Theme.primary-bg
+                                    : (gn-ta.has-hover ? Theme.surface-pill-h : Theme.surface);
+                                border-width: 1px;
+                                border-color: sel ? Theme.primary-bg : Theme.border;
+                                animate background { duration: Theme.dur-fast; }
+                                Text {
+                                    text: g;
+                                    color: sel ? Theme.primary-text : Theme.text-secondary;
+                                    font-size: 11.5px;
+                                    font-weight: sel ? 600 : 400;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                gn-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.change-genre(sel ? "" : g); }
+                                }
+                            }
+                        }
+                    }
+
+                    // 4) 年代分面(4 列网格)
+                    if root.year-options.length > 0: VerticalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "发行年份";
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            font-weight: 600;
+                        }
+                        Rectangle {
+                            property <int> rows: floor((root.year-options.length + 3) / 4);
+                            height: rows * 32px;
+                            background: transparent;
+                            for yv[idx] in root.year-options: Rectangle {
+                                property <bool> sel: root.active-year == yv;
+                                x: mod(idx, 4) * (parent.width / 4);
+                                y: floor(idx / 4) * 32px;
+                                width: parent.width / 4 - 5px;
+                                height: 26px;
+                                border-radius: Theme.radius-xs;
+                                background: sel
+                                    ? Theme.primary-bg
+                                    : (yr-ta.has-hover ? Theme.surface-pill-h : Theme.surface);
+                                border-width: 1px;
+                                border-color: sel ? Theme.primary-bg : Theme.border;
+                                Text {
+                                    text: yv;
+                                    color: sel ? Theme.primary-text : Theme.text-secondary;
+                                    font-size: 11.5px;
+                                    font-weight: sel ? 600 : 400;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                yr-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.change-year(sel ? "" : yv); }
+                                }
+                            }
+                        }
+                    }
+
+                    // 5) 标签分面(3 列网格)
+                    if root.tag-options.length > 0: VerticalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "标签";
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            font-weight: 600;
+                        }
+                        Rectangle {
+                            property <int> rows: floor((root.tag-options.length + 2) / 3);
+                            height: rows * 32px;
+                            background: transparent;
+                            for tg[idx] in root.tag-options: Rectangle {
+                                property <bool> sel: root.active-tag == tg;
+                                x: mod(idx, 3) * (parent.width / 3);
+                                y: floor(idx / 3) * 32px;
+                                width: parent.width / 3 - 5px;
+                                height: 26px;
+                                border-radius: Theme.radius-xs;
+                                background: sel
+                                    ? Theme.primary-bg
+                                    : (tg-ta.has-hover ? Theme.surface-pill-h : Theme.surface);
+                                border-width: 1px;
+                                border-color: sel ? Theme.primary-bg : Theme.border;
+                                Text {
+                                    text: tg;
+                                    color: sel ? Theme.primary-text : Theme.text-secondary;
+                                    font-size: 11px;
+                                    font-weight: sel ? 600 : 400;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                tg-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.change-tag(sel ? "" : tg); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

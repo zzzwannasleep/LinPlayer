@@ -1,0 +1,458 @@
+import {
+    Theme, PluginItemData, PluginMarketItem, PluginRepoItem, PluginTakeoverSlot,
+    PluginSettingField, PluginSurfaceNode
+} from "../tokens.slint";
+import {
+    SegmentedControl, GlassButton, AccentButton, CircleIconButton, CinemaToggle, CinemaInput, SmoothScroll
+} from "../components.slint";
+
+// 插件中心(四标签: 已安装 / 市场 / 仓库与接管位 / 开发模式, 对齐 docs/plugin-system/SPEC.md §14)
+export component PluginsPage inherits Rectangle {
+    in property <[PluginItemData]> plugins;
+    in property <string> safe-banner: "";
+    in property <bool> disabled-all: false;
+    in property <[PluginMarketItem]> market-items;
+    in property <[PluginRepoItem]> repos;
+    in-out property <string> github-prefix: "";
+    in property <bool> auto-update: false;
+    in property <[PluginTakeoverSlot]> takeovers;
+    in property <[PluginRepoItem]> dev-list;
+
+    in property <string> settings-plugin-id: "";
+    in property <string> settings-plugin-title: "";
+    in property <[PluginSettingField]> settings-fields;
+
+    in property <string> active-surface-title: "";
+    in property <[PluginSurfaceNode]> surface-nodes;
+
+    private property <int> active-tab: 0; // 0=已安装 1=插件市场 2=仓库与接管 3=开发模式
+    private property <string> new-repo-url: "";
+
+    callback refresh();
+    callback load-market(bool);
+    callback install-local-file();
+    callback install-from-repo(string, string);
+    callback toggle-plugin(string, bool);
+    callback toggle-disable-all(bool);
+    callback uninstall-plugin(string);
+    callback rollback-plugin(string);
+    callback update-all-plugins();
+    callback open-plugin-settings(string);
+    callback save-plugin-setting-text(string, string, string);
+    callback save-plugin-setting-bool(string, string, bool);
+    callback add-repo(string);
+    callback remove-repo(string);
+    callback set-github-prefix(string);
+    callback set-auto-update(bool);
+    callback dev-load-dir();
+    callback dev-unload(string);
+    callback open-surface(string);
+    callback trigger-action(string);
+
+    background: Theme.bg;
+
+    SmoothScroll {
+        width: 100%;
+        height: 100%;
+        content-width: root.width;
+        content-height: body.preferred-height + 80px;
+
+        body := VerticalLayout {
+            x: max(0px, (root.width - 1200px) / 2);
+            width: min(root.width, 1200px);
+            padding-top: Theme.topbar-h + 24px;
+            padding-left: 48px;
+            padding-right: 48px;
+            padding-bottom: 56px;
+            spacing: 22px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                height: 44px;
+
+                HorizontalLayout {
+                    spacing: 16px;
+                    Text {
+                        text: "插件中心";
+                        color: Theme.text;
+                        font-size: 26px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        SegmentedControl {
+                            width: 380px;
+                            options: ["已安装", "插件市场", "仓库与接管", "开发模式"];
+                            active-index: root.active-tab;
+                            selected(i) => {
+                                root.active-tab = i;
+                                if i == 1 {
+                                    root.load-market(false);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    GlassButton {
+                        label: "安装 .lpplugin";
+                        btn-height: 34px;
+                        clicked => { root.install-local-file(); }
+                    }
+                    CircleIconButton {
+                        icon: @image-url("../icons/refresh.svg");
+                        size: 34px;
+                        icon-size: 15px;
+                        clicked => {
+                            root.refresh();
+                            if root.active-tab == 1 { root.load-market(true); }
+                        }
+                    }
+                }
+            }
+
+            if root.safe-banner != "": Rectangle {
+                height: 48px;
+                border-radius: Theme.radius-md;
+                background: Theme.danger-soft;
+                border-width: 1px;
+                border-color: Theme.danger;
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    Text {
+                        text: "安全模式：" + root.safe-banner;
+                        color: Theme.danger;
+                        font-size: 12.5px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // ═══════════════════════════════════════════════════════════
+            // TAB 0: 已安装插件
+            // ═══════════════════════════════════════════════════════════
+            if root.active-tab == 0: VerticalLayout {
+                spacing: 14px;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    GlassButton {
+                        label: "检查并更新全部";
+                        btn-height: 32px;
+                        clicked => { root.update-all-plugins(); }
+                    }
+                    GlassButton {
+                        label: root.disabled-all ? "恢复全部插件" : "一键停用全部";
+                        danger: !root.disabled-all;
+                        btn-height: 32px;
+                        clicked => { root.toggle-disable-all(!root.disabled-all); }
+                    }
+                }
+
+                if root.plugins.length == 0: Rectangle {
+                    height: 160px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    Text {
+                        text: "尚未安装插件，可切换到「插件市场」在线浏览，或点击右上角安装本地 .lpplugin 包";
+                        color: Theme.text-muted;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                for p in root.plugins: Rectangle {
+                    height: 82px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface-card;
+                    border-width: 1px;
+                    border-color: p.error-text != "" ? Theme.danger : Theme.border;
+
+                    HorizontalLayout {
+                        padding-left: 18px;
+                        padding-right: 16px;
+                        spacing: 14px;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 4px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: p.name; color: Theme.text; font-size: 14.5px; font-weight: 600; vertical-alignment: center; }
+                                Text { text: "v" + p.version; color: Theme.text-muted; font-size: 11.5px; vertical-alignment: center; }
+                                if p.has-update: Text { text: "→ v" + p.latest-version + " 可更新"; color: Theme.gold; font-size: 11.5px; font-weight: 700; vertical-alignment: center; }
+                            }
+                            Text {
+                                text: p.error-text != "" ? ("错误：" + p.error-text) : p.description;
+                                color: p.error-text != "" ? Theme.danger : Theme.text-muted;
+                                font-size: 12px;
+                                overflow: elide;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+                            VerticalLayout { alignment: center; GlassButton { label: "设置"; btn-height: 30px; clicked => { root.open-plugin-settings(p.id); } } }
+                            VerticalLayout { alignment: center; GlassButton { label: "打开视图"; btn-height: 30px; clicked => { root.open-surface(p.id); } } }
+                            VerticalLayout { alignment: center; GlassButton { label: "回退"; btn-height: 30px; clicked => { root.rollback-plugin(p.id); } } }
+                            VerticalLayout { alignment: center; GlassButton { label: "卸载"; danger: true; btn-height: 30px; clicked => { root.uninstall-plugin(p.id); } } }
+                            VerticalLayout {
+                                alignment: center;
+                                CinemaToggle {
+                                    checked: p.enabled;
+                                    toggled(v) => { root.toggle-plugin(p.id, v); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 动态插件设置面板
+                if root.settings-plugin-id != "" && root.settings-fields.length > 0: Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface-card;
+                    border-width: 1px;
+                    border-color: Theme.border-strong;
+                    VerticalLayout {
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        padding-top: 16px;
+                        padding-bottom: 16px;
+                        spacing: 12px;
+                        Text { text: "插件设置 · " + root.settings-plugin-title; color: Theme.text; font-size: 15px; font-weight: 700; }
+                        for f in root.settings-fields: HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 12px;
+                            Text { text: f.label; color: Theme.text-secondary; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
+                            if f.kind == "bool": VerticalLayout {
+                                alignment: center;
+                                CinemaToggle {
+                                    checked: f.value-bool;
+                                    toggled(v) => { root.save-plugin-setting-bool(root.settings-plugin-id, f.key, v); }
+                                }
+                            }
+                            if f.kind != "bool": CinemaInput {
+                                text: f.value-text;
+                                width: 260px;
+                                input-height: 32px;
+                                accepted => { root.save-plugin-setting-text(root.settings-plugin-id, f.key, self.text); }
+                            }
+                        }
+                    }
+                }
+
+                // 插件扩展 UI 挂载画布
+                if root.active-surface-title != "": Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface-card;
+                    border-width: 1px;
+                    border-color: Theme.border-strong;
+                    VerticalLayout {
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        padding-top: 16px;
+                        padding-bottom: 16px;
+                        spacing: 10px;
+                        Text { text: root.active-surface-title; color: Theme.text; font-size: 15px; font-weight: 700; }
+                        for n in root.surface-nodes: HorizontalLayout {
+                            spacing: 10px;
+                            if n.kind == "button": AccentButton {
+                                label: n.title;
+                                btn-height: 32px;
+                                clicked => { root.trigger-action(n.action); }
+                            }
+                            if n.kind != "button": VerticalLayout {
+                                spacing: 2px;
+                                Text {
+                                    text: n.title;
+                                    color: n.kind == "heading" ? Theme.text : Theme.text-secondary;
+                                    font-size: n.kind == "heading" ? 14px : 13px;
+                                    font-weight: n.kind == "heading" ? 700 : 400;
+                                    wrap: word-wrap;
+                                }
+                                if n.subtitle != "": Text { text: n.subtitle; color: Theme.text-muted; font-size: 11.5px; }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ═══════════════════════════════════════════════════════════
+            // TAB 1: 插件市场
+            // ═══════════════════════════════════════════════════════════
+            if root.active-tab == 1: VerticalLayout {
+                spacing: 12px;
+                if root.market-items.length == 0: Rectangle {
+                    height: 150px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface;
+                    Text {
+                        text: "暂无在线插件目录，请检查网络或在「仓库与接管」中添加插件仓库索引";
+                        color: Theme.text-muted;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                for m in root.market-items: Rectangle {
+                    height: 76px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface-card;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    HorizontalLayout {
+                        padding-left: 18px;
+                        padding-right: 16px;
+                        spacing: 12px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 3px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: m.name; color: Theme.text; font-size: 14px; font-weight: 600; }
+                                Text { text: "v" + m.version + (m.author != "" ? (" · " + m.author) : ""); color: Theme.text-muted; font-size: 11.5px; vertical-alignment: center; }
+                            }
+                            Text { text: m.description; color: Theme.text-muted; font-size: 12px; overflow: elide; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            AccentButton {
+                                label: m.installed ? "已安装" : "安装";
+                                enabled: !m.installed;
+                                btn-height: 32px;
+                                clicked => { root.install-from-repo(m.repo, m.id); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ═══════════════════════════════════════════════════════════
+            // TAB 2: 仓库、镜像与接管位
+            // ═══════════════════════════════════════════════════════════
+            if root.active-tab == 2: VerticalLayout {
+                spacing: 16px;
+                Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface-card;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    VerticalLayout {
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        padding-top: 16px;
+                        padding-bottom: 16px;
+                        spacing: 12px;
+                        Text { text: "插件仓库索引"; color: Theme.text; font-size: 15px; font-weight: 700; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            CinemaInput { text <=> root.new-repo-url; placeholder: "粘贴仓库 index.json 地址..."; horizontal-stretch: 1; input-height: 34px; }
+                            AccentButton {
+                                label: "添加仓库";
+                                btn-height: 34px;
+                                clicked => {
+                                    root.add-repo(root.new-repo-url);
+                                    root.new-repo-url = "";
+                                }
+                            }
+                        }
+                        for r in root.repos: Rectangle {
+                            height: 40px;
+                            border-radius: 8px;
+                            background: Theme.surface;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 10px;
+                                spacing: 10px;
+                                Text { text: r.name + " (" + r.count + " 个插件)"; color: Theme.text; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
+                                Text { text: r.url; color: Theme.text-muted; font-size: 11.5px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                VerticalLayout { alignment: center; GlassButton { label: "移除"; danger: true; btn-height: 26px; clicked => { root.remove-repo(r.url); } } }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            CinemaInput { text <=> root.github-prefix; placeholder: "GitHub 加速镜像前缀（可选）"; horizontal-stretch: 1; input-height: 34px; }
+                            GlassButton { label: "保存前缀"; btn-height: 34px; clicked => { root.set-github-prefix(root.github-prefix); } }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Text { text: "自动更新"; color: Theme.text-secondary; font-size: 12px; vertical-alignment: center; }
+                                VerticalLayout { alignment: center; CinemaToggle { checked: root.auto-update; toggled(v) => { root.set-auto-update(v); } } }
+                            }
+                        }
+                    }
+                }
+
+                if root.takeovers.length > 0: Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface-card;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    VerticalLayout {
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        padding-top: 16px;
+                        padding-bottom: 16px;
+                        spacing: 10px;
+                        Text { text: "宿主接管位分配"; color: Theme.text; font-size: 15px; font-weight: 700; }
+                        for t in root.takeovers: HorizontalLayout {
+                            alignment: space-between;
+                            Text { text: t.label; color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                            Text { text: t.plugin-name; color: Theme.text-muted; font-size: 12.5px; vertical-alignment: center; }
+                        }
+                    }
+                }
+            }
+
+            // ═══════════════════════════════════════════════════════════
+            // TAB 3: 开发模式(本地目录热挂)
+            // ═══════════════════════════════════════════════════════════
+            if root.active-tab == 3: Rectangle {
+                border-radius: Theme.radius-md;
+                background: Theme.surface-card;
+                border-width: 1px;
+                border-color: Theme.border;
+                VerticalLayout {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    padding-top: 16px;
+                    padding-bottom: 16px;
+                    spacing: 14px;
+                    HorizontalLayout {
+                        alignment: space-between;
+                        VerticalLayout {
+                            spacing: 2px;
+                            Text { text: "插件开发模式"; color: Theme.text; font-size: 15px; font-weight: 700; }
+                            Text { text: "直接加载本地插件源码目录进行调试，无需反复打包 .lpplugin"; color: Theme.text-muted; font-size: 12px; }
+                        }
+                        AccentButton { label: "加载本地插件目录"; btn-height: 34px; clicked => { root.dev-load-dir(); } }
+                    }
+                    if root.dev-list.length == 0: Text { text: "当前未挂载开发目录"; color: Theme.text-muted; font-size: 12.5px; }
+                    for d in root.dev-list: Rectangle {
+                        height: 42px;
+                        border-radius: 8px;
+                        background: Theme.surface;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            Text { text: d.name; color: Theme.text; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                            Text { text: d.url; color: Theme.text-muted; font-size: 11.5px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                            VerticalLayout { alignment: center; GlassButton { label: "卸载"; danger: true; btn-height: 28px; clicked => { root.dev-unload(d.name); } } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

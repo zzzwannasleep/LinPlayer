@@ -1,0 +1,1683 @@
+import {
+    Theme, TrackItemData, DanmakuLineData, ChapterMarkData, EpisodeItemData,
+    StreamChoiceData, ServerLineItem, InterpLevelData, DanmakuSearchHit, DanmakuEpisodeHit
+} from "../tokens.slint";
+import { SmoothScroll } from "../components.slint";
+
+// ── 统一播放页视觉刻度（无圆形，统一圆角矩形：小件 8px / 面板与控制条 12px / 缩略图 6px）──
+
+component OsdIconBtn inherits Rectangle {
+    in property <image> icon;
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    in property <length> btn-size: 36px;
+    in property <length> icon-size: 18px;
+    callback clicked();
+    callback hovered-move();
+
+    width: root.btn-size;
+    height: root.btn-size;
+    border-radius: 8px;
+    background: root.active
+        ? #FFFFFF28
+        : (ta.pressed
+            ? (root.danger ? #FF453ACC : #FFFFFF2E)
+            : (ta.has-hover
+                ? (root.danger ? #FF453AA6 : #FFFFFF1C)
+                : transparent));
+    border-width: root.active ? 1px : 0px;
+    border-color: #FFFFFF38;
+    animate background { duration: 120ms; }
+
+    Image {
+        source: root.icon;
+        width: root.icon-size;
+        height: root.icon-size;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        colorize: root.active || ta.has-hover ? #FFFFFF : #E5E5EA;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.move {
+                root.hovered-move();
+            }
+        }
+    }
+}
+
+component OsdChipBtn inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    in property <bool> active: false;
+    in property <length> btn-height: 34px;
+    callback clicked();
+    callback hovered-move();
+
+    height: root.btn-height;
+    width: row.preferred-width;
+    border-radius: 8px;
+    background: root.active
+        ? #FFFFFF
+        : (ta.pressed ? #FFFFFF2C : (ta.has-hover ? #FFFFFF1E : #FFFFFF10));
+    border-width: 1px;
+    border-color: root.active ? #FFFFFF : (ta.has-hover ? #FFFFFF36 : #FFFFFF1C);
+    animate background { duration: 120ms; }
+    animate border-color { duration: 120ms; }
+
+    row := HorizontalLayout {
+        padding-left: root.has-icon ? 10px : 12px;
+        padding-right: 12px;
+        spacing: 6px;
+        alignment: center;
+        if root.has-icon: VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 14px;
+                height: 14px;
+                colorize: root.active ? #0E1016 : (ta.has-hover ? #FFFFFF : #E5E5EA);
+            }
+        }
+        Text {
+            text: root.label;
+            color: root.active ? #0E1016 : (ta.has-hover ? #FFFFFF : #F2F2F7);
+            font-size: 12.5px;
+            font-weight: root.active ? 700 : 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.move {
+                root.hovered-move();
+            }
+        }
+    }
+}
+
+component OsdTabBtn inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> active: false;
+    callback clicked();
+    callback hovered-move();
+
+    height: 36px;
+    width: row.preferred-width;
+    border-radius: 8px;
+    background: root.active
+        ? #FFFFFF
+        : (ta.pressed ? #FFFFFF2C : (ta.has-hover ? #FFFFFF1C : transparent));
+    border-width: 1px;
+    border-color: root.active ? #FFFFFF : transparent;
+    animate background { duration: 120ms; }
+    animate border-color { duration: 120ms; }
+
+    row := HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 11px;
+        spacing: 5px;
+        alignment: center;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 15px;
+                height: 15px;
+                colorize: root.active ? #0E1016 : (ta.has-hover ? #FFFFFF : #D8D8DF);
+            }
+        }
+        Text {
+            text: root.label;
+            color: root.active ? #0E1016 : (ta.has-hover ? #FFFFFF : #EBEBF0);
+            font-size: 12.5px;
+            font-weight: root.active ? 700 : 500;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.move {
+                root.hovered-move();
+            }
+        }
+    }
+}
+
+/// 统一右侧列表项（选中态一致：半透明亮底 + 左侧强调竖条 + 勾选图标 + 平滑悬停过渡）
+component DrawerListRow inherits Rectangle {
+    in property <string> label;
+    in property <string> badge: "";
+    in property <color> badge-color: #A1A1A6;
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    in property <bool> active: false;
+    callback clicked();
+    callback hovered-move();
+
+    height: 42px;
+    border-radius: 8px;
+    background: root.active
+        ? #FFFFFF24
+        : (ta.pressed ? #FFFFFF22 : (ta.has-hover ? #FFFFFF16 : #FFFFFF0A));
+    border-width: 1px;
+    border-color: root.active ? #FFFFFF48 : (ta.has-hover ? #FFFFFF24 : #FFFFFF10);
+    animate background { duration: 120ms; }
+    animate border-color { duration: 120ms; }
+
+    // 左侧选中强调条
+    if root.active: Rectangle {
+        x: 3px;
+        y: 9px;
+        width: 3px;
+        height: parent.height - 18px;
+        border-radius: 2px;
+        background: #FFFFFF;
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 9px;
+        alignment: space-between;
+
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: 9px;
+            if root.has-icon || root.active: VerticalLayout {
+                alignment: center;
+                Image {
+                    source: root.active ? @image-url("../icons/check.svg") : root.icon;
+                    width: 15px;
+                    height: 15px;
+                    colorize: root.active ? #FFFFFF : #C7C7CC;
+                }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: root.label;
+                color: root.active ? #FFFFFF : #EBEBF0;
+                font-size: 13px;
+                font-weight: root.active ? 700 : 500;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        if root.badge != "": Text {
+            text: root.badge;
+            color: root.badge-color;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.move {
+                root.hovered-move();
+            }
+        }
+    }
+}
+
+// ── 影院悬浮控制岛 OSD（非全局置顶，绑定主窗 Owned Popup；右侧滑出列表面板 + 统一圆角矩形）──
+export component PlayerOverlayWindow inherits Window {
+    title: "LinPlayer";
+    icon: @image-url("../../assets/logo.png");
+    no-frame: true;
+    background: transparent;
+    default-font-family: "Microsoft YaHei UI";
+
+    in-out property <string> media-title: "";
+    in-out property <string> media-subtitle: "";
+    in-out property <float> position-secs: 0;
+    in-out property <float> buffered-secs: 0;
+    in-out property <float> duration-secs: 0;
+    in-out property <bool> paused: false;
+    in-out property <bool> muted: false;
+    in-out property <float> volume: 100;
+    in-out property <float> speed: 1.0;
+    in-out property <bool> boost-active: false;
+    in-out property <string> boost-speed-text: "2.0x";
+    in-out property <bool> is-fullscreen: false;
+    in-out property <bool> is-maximized: false;
+    in-out property <bool> danmaku-enabled: true;
+    in-out property <float> danmaku-opacity: 0.85;
+    in-out property <string> time-text: "00:00 / 00:00";
+    in-out property <string> net-speed-text: "";
+    in-out property <string> skip-prompt-text: "";
+    in-out property <string> resume-prompt-text: "";
+    in-out property <bool> osd-visible: true;
+    in-out property <string> drawer-tab: ""; // "" | episodes | versions | lines | audio | subtitle | danmaku | quality | more | keys | speed
+    in-out property <string> active-aspect: "auto";
+    in-out property <string> active-shader: "off";
+    in-out property <string> active-secondary-sub: "no";
+    in-out property <string> audio-delay-text: "+0.0s";
+    in-out property <string> sub-delay-text: "+0.0s";
+    in-out property <float> sub-scale: 1.0;
+    in-out property <int> sub-position: 100;
+
+    in-out property <[TrackItemData]> audio-tracks;
+    in-out property <[TrackItemData]> subtitle-tracks;
+    in-out property <[DanmakuLineData]> danmaku-lines;
+    in-out property <[ChapterMarkData]> chapters;
+    in-out property <[EpisodeItemData]> drawer-episodes;
+    in-out property <[StreamChoiceData]> version-choices;
+    in-out property <[ServerLineItem]> drawer-lines;
+    in-out property <[InterpLevelData]> drawer-interp-levels;
+    in-out property <[DanmakuSearchHit]> dm-search-hits;
+    in-out property <[DanmakuEpisodeHit]> dm-episode-hits;
+
+    private property <string> dm-search-input: "";
+    // 记住最近一次打开的 tab，让右侧面板收起滑出动画期间内容不瞬间消失
+    private property <string> last-drawer-tab: "episodes";
+    private property <string> shown-tab: root.drawer-tab != "" ? root.drawer-tab : root.last-drawer-tab;
+    private property <bool> drawer-open: root.drawer-tab != "";
+    // 画面拖拽挪窗状态（左键按下移动超 6px 触发窗口拖动，单击仍为暂停/播放）
+    private property <bool> canvas-drag-armed: false;
+    private property <bool> canvas-drag-fired: false;
+    private property <length> canvas-down-x: 0px;
+    private property <length> canvas-down-y: 0px;
+
+    changed drawer-tab => {
+        if root.drawer-tab != "" {
+            root.last-drawer-tab = root.drawer-tab;
+        }
+    }
+
+    callback toggle-pause();
+    callback seek(float);
+    callback seek-relative(float);
+    callback set-volume(float);
+    callback toggle-mute();
+    callback set-speed(float);
+    callback set-temp-boost(bool);
+    callback step-episode(int);
+    callback play-episode-id(string);
+    callback select-track(string, string);
+    callback select-secondary-sub(string);
+    callback add-external-sub();
+    callback adjust-audio-delay(float);
+    callback adjust-sub-delay(float);
+    callback adjust-sub-scale(float);
+    callback adjust-sub-pos(int);
+    callback forward-key-to-mpv(string, bool, bool, bool);
+    callback select-version(string);
+    callback select-line(int);
+    callback select-aspect(string);
+    callback select-shader(string);
+    callback select-interp(string);
+    callback take-screenshot();
+    callback copy-current-time();
+    callback mark-skip-point(string);
+    callback trigger-skip-prompt();
+    callback restart-from-beginning();
+    callback toggle-danmaku();
+    callback search-danmaku(string);
+    callback select-danmaku-anime(string, string, string);
+    callback load-danmaku-episode(string, string);
+    callback load-local-danmaku();
+    callback open-drawer(string);
+    callback toggle-fullscreen();
+    callback window-drag();
+    callback window-minimize();
+    callback window-toggle-maximize();
+    callback window-close();
+    callback close-player();
+    callback exit-player();
+    callback pointer-activity();
+
+    // ── 完整键盘快捷键监听(对齐 UI_PC.md §5.1) ──────────────────────
+    FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(ev) => {
+            root.pointer-activity();
+            if ev.text == " " || ev.text == "k" || ev.text == "K" {
+                root.toggle-pause();
+                return accept;
+            }
+            if ev.text == Key.LeftArrow {
+                root.seek-relative(ev.modifiers.shift ? -60.0 : -10.0);
+                return accept;
+            }
+            if ev.text == Key.RightArrow {
+                root.seek-relative(ev.modifiers.shift ? 60.0 : 10.0);
+                return accept;
+            }
+            if ev.text == Key.UpArrow {
+                root.set-volume(root.volume + 5);
+                return accept;
+            }
+            if ev.text == Key.DownArrow {
+                root.set-volume(root.volume - 5);
+                return accept;
+            }
+            if ev.text == Key.Backspace {
+                root.set-speed(1.0);
+                return accept;
+            }
+            if ev.text == "[" {
+                root.set-speed(max(0.25, root.speed - 0.25));
+                return accept;
+            }
+            if ev.text == "]" {
+                root.set-speed(min(4.0, root.speed + 0.25));
+                return accept;
+            }
+            if ev.text == "m" || ev.text == "M" {
+                root.toggle-mute();
+                return accept;
+            }
+            if ev.text == "f" || ev.text == "F" {
+                root.toggle-fullscreen();
+                return accept;
+            }
+            if ev.text == "p" || ev.text == "P" {
+                root.step-episode(-1);
+                return accept;
+            }
+            if ev.text == "n" || ev.text == "N" {
+                root.step-episode(1);
+                return accept;
+            }
+            if ev.text == "s" || ev.text == "S" {
+                root.take-screenshot();
+                return accept;
+            }
+            if ev.modifiers.control && ev.modifiers.shift && (ev.text == "c" || ev.text == "C") {
+                root.copy-current-time();
+                return accept;
+            }
+            if ev.modifiers.shift && (ev.text == "d" || ev.text == "D") {
+                root.open-drawer(root.drawer-tab == "danmaku" ? "" : "danmaku");
+                return accept;
+            }
+            if ev.text == "d" || ev.text == "D" {
+                root.toggle-danmaku();
+                return accept;
+            }
+            if ev.text == "e" || ev.text == "E" {
+                root.open-drawer(root.drawer-tab == "episodes" ? "" : "episodes");
+                return accept;
+            }
+            if ev.text == "a" || ev.text == "A" {
+                root.open-drawer(root.drawer-tab == "audio" ? "" : "audio");
+                return accept;
+            }
+            if ev.text == "c" || ev.text == "C" {
+                root.open-drawer(root.drawer-tab == "subtitle" ? "" : "subtitle");
+                return accept;
+            }
+            if ev.text == "u" || ev.text == "U" {
+                root.open-drawer(root.drawer-tab == "quality" ? "" : "quality");
+                return accept;
+            }
+            if ev.text == "l" || ev.text == "L" {
+                root.open-drawer(root.drawer-tab == "lines" ? "" : "lines");
+                return accept;
+            }
+            if ev.text == "v" || ev.text == "V" {
+                root.open-drawer(root.drawer-tab == "versions" ? "" : "versions");
+                return accept;
+            }
+            if ev.text == "r" || ev.text == "R" {
+                root.open-drawer(root.drawer-tab == "speed" ? "" : "speed");
+                return accept;
+            }
+            if ev.text == "o" || ev.text == "O" {
+                root.open-drawer(root.drawer-tab == "more" ? "" : "more");
+                return accept;
+            }
+            if ev.text == Key.Escape {
+                root.close-player();
+                return accept;
+            }
+            root.forward-key-to-mpv(ev.text, ev.modifiers.control, ev.modifiers.alt, ev.modifiers.shift);
+            accept
+        }
+
+        // ── 全画面鼠标手势区（单击暂停/收抽屉、双击全屏、按住拖动超 6px 挪动窗口）──
+        canvas-ta := TouchArea {
+            width: 100%;
+            height: 100%;
+            moved => {
+                root.pointer-activity();
+                if root.canvas-drag-armed && !root.canvas-drag-fired && !root.is-fullscreen {
+                    if abs(self.mouse-x - root.canvas-down-x) > 6px
+                        || abs(self.mouse-y - root.canvas-down-y) > 6px {
+                        root.canvas-drag-fired = true;
+                        root.canvas-drag-armed = false;
+                        root.window-drag();
+                    }
+                }
+            }
+            clicked => {
+                root.pointer-activity();
+                if root.canvas-drag-fired {
+                    root.canvas-drag-fired = false;
+                    return;
+                }
+                if root.drawer-tab != "" {
+                    root.open-drawer("");
+                } else {
+                    root.toggle-pause();
+                }
+            }
+            double-clicked => {
+                root.canvas-drag-armed = false;
+                root.canvas-drag-fired = false;
+                root.toggle-fullscreen();
+            }
+            scroll-event(ev) => {
+                root.pointer-activity();
+                if ev.delta-y > 0px {
+                    root.set-volume(root.volume + 5);
+                } else if ev.delta-y < 0px {
+                    root.set-volume(root.volume - 5);
+                }
+                accept
+            }
+            pointer-event(ev) => {
+                if ev.kind == PointerEventKind.move {
+                    root.pointer-activity();
+                }
+                if ev.button == PointerEventButton.left {
+                    if ev.kind == PointerEventKind.down {
+                        root.canvas-down-x = self.mouse-x;
+                        root.canvas-down-y = self.mouse-y;
+                        root.canvas-drag-armed = !root.is-fullscreen && root.drawer-tab == "";
+                        root.canvas-drag-fired = false;
+                    } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                        root.canvas-drag-armed = false;
+                    }
+                } else if ev.button == PointerEventButton.right {
+                    if ev.kind == PointerEventKind.down {
+                        root.set-temp-boost(true);
+                    } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                        root.set-temp-boost(false);
+                    }
+                } else if ev.button == PointerEventButton.middle && ev.kind == PointerEventKind.down {
+                    root.toggle-mute();
+                }
+            }
+        }
+
+        // ── 顶部常驻窗口拖拽带（窗口态非全屏下直接按住顶部任意空白即可拖动/双击最大化）──
+        if !root.is-fullscreen: TouchArea {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: 62px;
+            pointer-event(ev) => {
+                if ev.kind == PointerEventKind.move {
+                    root.pointer-activity();
+                }
+                if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
+                    root.window-drag();
+                }
+            }
+        }
+
+        // ── 自适应高刷硬件弹幕叠加层 ──────────────────────────────────
+        if root.danmaku-enabled: Rectangle {
+            width: 100%;
+            height: 75%;
+            background: transparent;
+            opacity: root.danmaku-opacity;
+            for dm in root.danmaku-lines: Text {
+                x: dm.x-frac * parent.width;
+                y: 22px + dm.row * 32px;
+                text: dm.text;
+                color: dm.color;
+                font-size: 21px;
+                font-weight: 700;
+            }
+        }
+
+        // ── 右键长按倍速快进顶部提示（带平滑淡入淡出，统一 10px 圆角）────
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: root.boost-active ? 20px : 10px;
+            height: 36px;
+            width: bst-r.preferred-width;
+            border-radius: 10px;
+            background: #0E1016EA;
+            border-width: 1px;
+            border-color: #FFFFFF2E;
+            opacity: root.boost-active ? 1.0 : 0.0;
+            visible: self.opacity > 0.02;
+            animate opacity { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            animate y { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            bst-r := HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                spacing: 8px;
+                alignment: center;
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        source: @image-url("../icons/speed.svg");
+                        width: 15px;
+                        height: 15px;
+                        colorize: #FFFFFF;
+                    }
+                }
+                Text {
+                    text: root.boost-speed-text + " 倍速快进中（松开右键还原）";
+                    color: #FFFFFF;
+                    font-size: 12.5px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // ── 断点续播提示条（左下角滑入淡出，统一圆角矩形）─────────────
+        Rectangle {
+            property <bool> shown: root.resume-prompt-text != "";
+            x: 20px;
+            y: shown ? (parent.height - 144px) : (parent.height - 132px);
+            height: 44px;
+            width: res-r.preferred-width;
+            border-radius: 10px;
+            background: #0E1016EC;
+            border-width: 1px;
+            border-color: #FFFFFF28;
+            drop-shadow-blur: 18px;
+            drop-shadow-color: #00000099;
+            opacity: shown ? 1.0 : 0.0;
+            visible: self.opacity > 0.02;
+            animate opacity { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            animate y { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            res-r := HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 8px;
+                spacing: 12px;
+                alignment: center;
+                Text {
+                    text: root.resume-prompt-text;
+                    color: #EBEBF0;
+                    font-size: 13px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    height: 30px;
+                    width: rs-btn.preferred-width;
+                    border-radius: 8px;
+                    background: rs-ta.has-hover ? #FFFFFF : #FFFFFFE2;
+                    animate background { duration: 120ms; }
+                    rs-btn := HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        Text {
+                            text: "从头播放";
+                            color: #0E1016;
+                            font-size: 12.5px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                    rs-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.restart-from-beginning(); }
+                    }
+                }
+            }
+        }
+
+        // ── 实时跳过片头 / 片尾提示条（右下角滑入淡出，风格与全页暗色玻璃统一）──
+        Rectangle {
+            property <bool> shown: root.skip-prompt-text != "";
+            x: parent.width - self.width - (root.drawer-open ? 380px : 20px);
+            y: shown ? (parent.height - 144px) : (parent.height - 132px);
+            height: 44px;
+            width: sk-r.preferred-width;
+            border-radius: 10px;
+            background: sk-ta.has-hover ? #1B1E28F2 : #0E1016EC;
+            border-width: 1px;
+            border-color: #FFFFFF3D;
+            drop-shadow-blur: 18px;
+            drop-shadow-color: #00000099;
+            opacity: shown ? 1.0 : 0.0;
+            visible: self.opacity > 0.02;
+            animate opacity { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            animate y { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            animate x { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            animate background { duration: 120ms; }
+            sk-r := HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 8px;
+                alignment: center;
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        source: @image-url("../icons/skip-next.svg");
+                        width: 15px;
+                        height: 15px;
+                        colorize: #FFFFFF;
+                    }
+                }
+                Text {
+                    text: root.skip-prompt-text;
+                    color: #FFFFFF;
+                    font-size: 13px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+            sk-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.trigger-skip-prompt(); }
+            }
+        }
+
+        // ── 顶部左侧标题条（统一 12px 圆角矩形，空白处支持直接拖动窗口）────
+        Rectangle {
+            x: 16px;
+            y: root.osd-visible ? 14px : 6px;
+            height: 44px;
+            width: min(parent.width - 320px, top-left.preferred-width);
+            border-radius: 12px;
+            background: #0E1016E4;
+            border-width: 1px;
+            border-color: #FFFFFF22;
+            opacity: root.osd-visible ? 1.0 : 0.0;
+            visible: self.opacity > 0.02;
+            animate opacity { duration: 200ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            animate y { duration: 200ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                pointer-event(ev) => {
+                    if ev.kind == PointerEventKind.move { root.pointer-activity(); }
+                    if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down && !root.is-fullscreen {
+                        root.window-drag();
+                    }
+                }
+            }
+
+            top-left := HorizontalLayout {
+                padding-left: 4px;
+                padding-right: 16px;
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    OsdIconBtn {
+                        icon: @image-url("../icons/back.svg");
+                        btn-size: 34px;
+                        icon-size: 17px;
+                        clicked => { root.exit-player(); }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                }
+                Text {
+                    text: root.media-subtitle != "" ? (root.media-title + " · " + root.media-subtitle) : root.media-title;
+                    color: #FFFFFF;
+                    font-size: 14px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+
+        // ── 顶部右侧功能与窗口控制条（网速 / 截图 / 全屏 + 非全屏最小化/最大化/关闭）──
+        Rectangle {
+            x: parent.width - self.width - 16px;
+            y: root.osd-visible ? 14px : 6px;
+            height: 44px;
+            width: top-right.preferred-width;
+            border-radius: 12px;
+            background: #0E1016E4;
+            border-width: 1px;
+            border-color: #FFFFFF22;
+            opacity: root.osd-visible ? 1.0 : 0.0;
+            visible: self.opacity > 0.02;
+            animate opacity { duration: 200ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            animate y { duration: 200ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                pointer-event(ev) => {
+                    if ev.kind == PointerEventKind.move { root.pointer-activity(); }
+                    if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down && !root.is-fullscreen {
+                        root.window-drag();
+                    }
+                }
+            }
+
+            top-right := HorizontalLayout {
+                padding-left: root.net-speed-text != "" ? 12px : 5px;
+                padding-right: 5px;
+                spacing: 4px;
+                if root.net-speed-text != "": Text {
+                    text: root.net-speed-text;
+                    color: #E5BC6E;
+                    font-size: 12.5px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    OsdIconBtn {
+                        icon: @image-url("../icons/camera.svg");
+                        btn-size: 34px;
+                        icon-size: 17px;
+                        clicked => { root.take-screenshot(); }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    OsdIconBtn {
+                        icon: @image-url("../icons/fullscreen.svg");
+                        btn-size: 34px;
+                        icon-size: 17px;
+                        active: root.is-fullscreen;
+                        clicked => { root.toggle-fullscreen(); }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                }
+                if !root.is-fullscreen: Rectangle {
+                    width: 1px;
+                    height: 18px;
+                    y: (parent.height - self.height) / 2;
+                    background: #FFFFFF22;
+                }
+                if !root.is-fullscreen: VerticalLayout {
+                    alignment: center;
+                    OsdIconBtn {
+                        icon: @image-url("../icons/win-min.svg");
+                        btn-size: 34px;
+                        icon-size: 14px;
+                        clicked => { root.window-minimize(); }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                }
+                if !root.is-fullscreen: VerticalLayout {
+                    alignment: center;
+                    OsdIconBtn {
+                        icon: root.is-maximized ? @image-url("../icons/win-restore.svg") : @image-url("../icons/win-max.svg");
+                        btn-size: 34px;
+                        icon-size: 14px;
+                        clicked => { root.window-toggle-maximize(); }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                }
+                if !root.is-fullscreen: VerticalLayout {
+                    alignment: center;
+                    OsdIconBtn {
+                        icon: @image-url("../icons/win-close.svg");
+                        btn-size: 34px;
+                        icon-size: 14px;
+                        danger: true;
+                        clicked => { root.window-close(); }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                }
+            }
+        }
+
+        // ── 右侧贴边滑出选项列表窗口（常驻树内 + 220ms 滑入/滑出 + 淡入/淡出动画）──
+        Rectangle {
+            property <length> panel-w: min(360px, parent.width - 28px);
+            x: root.drawer-open ? (parent.width - self.panel-w - 12px) : (parent.width + 24px);
+            y: 68px;
+            width: self.panel-w;
+            height: max(220px, parent.height - 182px);
+            border-radius: 12px;
+            background: #0E1016F2;
+            border-width: 1px;
+            border-color: #FFFFFF26;
+            drop-shadow-blur: 28px;
+            drop-shadow-color: #000000BB;
+            clip: true;
+            opacity: root.drawer-open ? 1.0 : 0.0;
+            visible: self.opacity > 0.02;
+            animate x { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            animate opacity { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                scroll-event(ev) => {
+                    root.pointer-activity();
+                    accept
+                }
+                pointer-event(ev) => {
+                    if ev.kind == PointerEventKind.move { root.pointer-activity(); }
+                }
+            }
+
+            // 顶栏固定不随内容滚动
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: 50px;
+                background: #FFFFFF08;
+
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 10px;
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                source: root.shown-tab == "episodes" ? @image-url("../icons/list.svg")
+                                    : root.shown-tab == "versions" ? @image-url("../icons/layers.svg")
+                                    : root.shown-tab == "lines" ? @image-url("../icons/signal.svg")
+                                    : root.shown-tab == "audio" ? @image-url("../icons/audio-track.svg")
+                                    : root.shown-tab == "subtitle" ? @image-url("../icons/subtitles.svg")
+                                    : root.shown-tab == "danmaku" ? @image-url("../icons/danmaku.svg")
+                                    : root.shown-tab == "quality" ? @image-url("../icons/sparkles.svg")
+                                    : root.shown-tab == "speed" ? @image-url("../icons/speed.svg")
+                                    : root.shown-tab == "keys" ? @image-url("../icons/keyboard.svg")
+                                    : @image-url("../icons/sliders.svg");
+                                width: 16px;
+                                height: 16px;
+                                colorize: #FFFFFF;
+                            }
+                        }
+                        Text {
+                            text: root.shown-tab == "episodes" ? "选集列表 (E)"
+                                : root.shown-tab == "versions" ? "片源版本 (V)"
+                                : root.shown-tab == "lines" ? "线路切换 (L)"
+                                : root.shown-tab == "audio" ? "音轨与延迟 (A)"
+                                : root.shown-tab == "subtitle" ? "字幕设置 (C)"
+                                : root.shown-tab == "danmaku" ? "弹幕设置 (Shift+D)"
+                                : root.shown-tab == "quality" ? "画质与补帧 (U)"
+                                : root.shown-tab == "speed" ? "播放倍速 (R)"
+                                : root.shown-tab == "keys" ? "快捷键与手势"
+                                : "更多控制 (O)";
+                            color: #FFFFFF;
+                            font-size: 14px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        OsdIconBtn {
+                            icon: @image-url("../icons/close.svg");
+                            btn-size: 30px;
+                            icon-size: 14px;
+                            clicked => { root.open-drawer(""); }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    y: parent.height - 1px;
+                    width: parent.width;
+                    height: 1px;
+                    background: #FFFFFF1A;
+                }
+            }
+
+            SmoothScroll {
+                x: 12px;
+                y: 58px;
+                width: parent.width - 24px;
+                height: parent.height - 68px;
+                content-width: self.width;
+                content-height: pop-col.preferred-height + 8px;
+
+                pop-col := VerticalLayout {
+                    width: parent.width;
+                    spacing: 10px;
+
+                    // 1) 选集（16:9 封面小列表行）
+                    if root.shown-tab == "episodes": VerticalLayout {
+                        spacing: 6px;
+                        if root.drawer-episodes.length == 0: Text {
+                            text: "当前影片没有更多分集";
+                            color: #8E8E93;
+                            font-size: 13px;
+                        }
+                        for ep in root.drawer-episodes: Rectangle {
+                            height: 64px;
+                            border-radius: 8px;
+                            background: ep.current ? #FFFFFF24 : (ep-ta.has-hover ? #FFFFFF16 : #FFFFFF0A);
+                            border-width: 1px;
+                            border-color: ep.current ? #FFFFFF48 : (ep-ta.has-hover ? #FFFFFF24 : #FFFFFF10);
+                            animate background { duration: 120ms; }
+                            animate border-color { duration: 120ms; }
+                            HorizontalLayout {
+                                padding: 6px;
+                                spacing: 10px;
+                                Rectangle {
+                                    width: 90px;
+                                    height: 50px;
+                                    border-radius: 6px;
+                                    clip: true;
+                                    background: #1C1E26;
+                                    if ep.has-thumb: Image {
+                                        source: ep.thumb;
+                                        width: 100%;
+                                        height: 100%;
+                                        image-fit: cover;
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 3px;
+                                    Text {
+                                        text: ep.index-label + " · " + ep.name;
+                                        color: #FFFFFF;
+                                        font-size: 13px;
+                                        font-weight: ep.current ? 700 : 500;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: ep.current ? "正在播放" : ep.duration;
+                                        color: ep.current ? #E5BC6E : #A1A1A6;
+                                        font-size: 11.5px;
+                                    }
+                                }
+                                if ep.current: VerticalLayout {
+                                    alignment: center;
+                                    padding-right: 6px;
+                                    Image {
+                                        source: @image-url("../icons/play.svg");
+                                        width: 14px;
+                                        height: 14px;
+                                        colorize: #E5BC6E;
+                                    }
+                                }
+                            }
+                            ep-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.play-episode-id(ep.id);
+                                    root.open-drawer("");
+                                }
+                                pointer-event(ev) => {
+                                    if ev.kind == PointerEventKind.move { root.pointer-activity(); }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2) 片源版本
+                    if root.shown-tab == "versions": VerticalLayout {
+                        spacing: 6px;
+                        if root.version-choices.length == 0: Text {
+                            text: "当前仅有一个片源版本";
+                            color: #8E8E93;
+                            font-size: 13px;
+                        }
+                        for mv in root.version-choices: DrawerListRow {
+                            label: mv.label;
+                            icon: @image-url("../icons/layers.svg");
+                            has-icon: true;
+                            active: mv.active;
+                            clicked => {
+                                root.select-version(mv.id);
+                                root.open-drawer("");
+                            }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
+
+                    // 3) 线路测速
+                    if root.shown-tab == "lines": VerticalLayout {
+                        spacing: 6px;
+                        for ln in root.drawer-lines: DrawerListRow {
+                            label: ln.active ? (ln.name + " · 当前") : ln.name;
+                            badge: ln.latency-text;
+                            badge-color: ln.latency-tier == "good" ? #30D158 : (ln.latency-tier == "dead" ? #FF453A : #E5BC6E);
+                            icon: @image-url("../icons/signal.svg");
+                            has-icon: true;
+                            active: ln.active;
+                            clicked => {
+                                root.select-line(ln.index);
+                                root.open-drawer("");
+                            }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
+
+                    // 4) 音轨 + 音频延迟
+                    if root.shown-tab == "audio": VerticalLayout {
+                        spacing: 8px;
+                        Rectangle {
+                            height: 44px;
+                            border-radius: 8px;
+                            background: #FFFFFF0A;
+                            border-width: 1px;
+                            border-color: #FFFFFF14;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 8px;
+                                alignment: space-between;
+                                Text {
+                                    text: "音频延迟 " + root.audio-delay-text;
+                                    color: #D1D1D6;
+                                    font-size: 12.5px;
+                                    vertical-alignment: center;
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: center;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        OsdChipBtn { label: "-0.1s"; btn-height: 28px; clicked => { root.adjust-audio-delay(-0.1); } hovered-move => { root.pointer-activity(); } }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        OsdChipBtn { label: "+0.1s"; btn-height: 28px; clicked => { root.adjust-audio-delay(0.1); } hovered-move => { root.pointer-activity(); } }
+                                    }
+                                }
+                            }
+                        }
+                        Text { text: "可选音轨"; color: #8E8E93; font-size: 12px; font-weight: 600; }
+                        for tr in root.audio-tracks: DrawerListRow {
+                            label: tr.title + (tr.lang != "" ? (" (" + tr.lang + ")") : "");
+                            icon: @image-url("../icons/audio-track.svg");
+                            has-icon: true;
+                            active: tr.selected;
+                            clicked => { root.select-track("audio", tr.id); }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
+
+                    // 5) 字幕（主/副双字幕 + 外挂 + 延迟 + 字号 + 位置，全部纵向适配 360px 列表）
+                    if root.shown-tab == "subtitle": VerticalLayout {
+                        spacing: 10px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            OsdChipBtn {
+                                label: "加载本地字幕";
+                                icon: @image-url("../icons/folder.svg");
+                                has-icon: true;
+                                active: true;
+                                clicked => { root.add-external-sub(); }
+                                hovered-move => { root.pointer-activity(); }
+                            }
+                            OsdChipBtn {
+                                label: "关闭字幕";
+                                icon: @image-url("../icons/close.svg");
+                                has-icon: true;
+                                clicked => { root.select-track("sub", "no"); }
+                                hovered-move => { root.pointer-activity(); }
+                            }
+                        }
+
+                        // 延迟 / 字号 / 位置紧凑三行
+                        Rectangle {
+                            border-radius: 8px;
+                            background: #FFFFFF0A;
+                            border-width: 1px;
+                            border-color: #FFFFFF14;
+                            VerticalLayout {
+                                padding: 10px;
+                                spacing: 8px;
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text { text: "延迟 " + root.sub-delay-text; color: #D1D1D6; font-size: 12.5px; vertical-alignment: center; }
+                                    HorizontalLayout {
+                                        spacing: 4px;
+                                        OsdChipBtn { label: "-0.5"; btn-height: 28px; clicked => { root.adjust-sub-delay(-0.5); } hovered-move => { root.pointer-activity(); } }
+                                        OsdChipBtn { label: "-0.1"; btn-height: 28px; clicked => { root.adjust-sub-delay(-0.1); } hovered-move => { root.pointer-activity(); } }
+                                        OsdChipBtn { label: "+0.1"; btn-height: 28px; clicked => { root.adjust-sub-delay(0.1); } hovered-move => { root.pointer-activity(); } }
+                                        OsdChipBtn { label: "+0.5"; btn-height: 28px; clicked => { root.adjust-sub-delay(0.5); } hovered-move => { root.pointer-activity(); } }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text { text: "字号 " + round(root.sub-scale * 100) + "%"; color: #D1D1D6; font-size: 12.5px; vertical-alignment: center; }
+                                    HorizontalLayout {
+                                        spacing: 4px;
+                                        OsdChipBtn { label: "-5%"; btn-height: 28px; clicked => { root.adjust-sub-scale(root.sub-scale - 0.05); } hovered-move => { root.pointer-activity(); } }
+                                        OsdChipBtn { label: "100%"; btn-height: 28px; active: round(root.sub-scale * 100) == 100; clicked => { root.adjust-sub-scale(1.0); } hovered-move => { root.pointer-activity(); } }
+                                        OsdChipBtn { label: "+5%"; btn-height: 28px; clicked => { root.adjust-sub-scale(root.sub-scale + 0.05); } hovered-move => { root.pointer-activity(); } }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text { text: "位置 " + root.sub-position; color: #D1D1D6; font-size: 12.5px; vertical-alignment: center; }
+                                    HorizontalLayout {
+                                        spacing: 4px;
+                                        OsdChipBtn { label: "上移"; btn-height: 28px; clicked => { root.adjust-sub-pos(root.sub-position - 5); } hovered-move => { root.pointer-activity(); } }
+                                        OsdChipBtn { label: "100"; btn-height: 28px; active: root.sub-position == 100; clicked => { root.adjust-sub-pos(100); } hovered-move => { root.pointer-activity(); } }
+                                        OsdChipBtn { label: "下移"; btn-height: 28px; clicked => { root.adjust-sub-pos(root.sub-position + 5); } hovered-move => { root.pointer-activity(); } }
+                                    }
+                                }
+                            }
+                        }
+
+                        Text { text: "主字幕"; color: #8E8E93; font-size: 12px; font-weight: 600; }
+                        VerticalLayout {
+                            spacing: 6px;
+                            for tr in root.subtitle-tracks: DrawerListRow {
+                                label: tr.title;
+                                icon: @image-url("../icons/subtitles.svg");
+                                has-icon: true;
+                                active: tr.selected;
+                                clicked => { root.select-track("sub", tr.id); }
+                                hovered-move => { root.pointer-activity(); }
+                            }
+                        }
+                        if root.subtitle-tracks.length > 1: VerticalLayout {
+                            spacing: 6px;
+                            Text { text: "副字幕（双语显示）"; color: #8E8E93; font-size: 12px; font-weight: 600; }
+                            DrawerListRow {
+                                label: "关闭副字幕";
+                                icon: @image-url("../icons/close.svg");
+                                has-icon: true;
+                                active: root.active-secondary-sub == "no";
+                                clicked => { root.select-secondary-sub("no"); }
+                                hovered-move => { root.pointer-activity(); }
+                            }
+                            for tr in root.subtitle-tracks: DrawerListRow {
+                                label: tr.title;
+                                icon: @image-url("../icons/subtitles.svg");
+                                has-icon: true;
+                                active: root.active-secondary-sub == tr.id;
+                                clicked => { root.select-secondary-sub(tr.id); }
+                                hovered-move => { root.pointer-activity(); }
+                            }
+                        }
+                    }
+
+                    // 6) 弹幕
+                    if root.shown-tab == "danmaku": VerticalLayout {
+                        spacing: 10px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            OsdChipBtn {
+                                label: root.danmaku-enabled ? "弹幕：已开" : "弹幕：已关";
+                                icon: @image-url("../icons/danmaku.svg");
+                                has-icon: true;
+                                active: root.danmaku-enabled;
+                                clicked => { root.toggle-danmaku(); }
+                                hovered-move => { root.pointer-activity(); }
+                            }
+                            OsdChipBtn {
+                                label: "导入本地弹幕";
+                                icon: @image-url("../icons/folder.svg");
+                                has-icon: true;
+                                clicked => { root.load-local-danmaku(); }
+                                hovered-move => { root.pointer-activity(); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Rectangle {
+                                height: 34px;
+                                horizontal-stretch: 1;
+                                border-radius: 8px;
+                                background: #FFFFFF12;
+                                border-width: 1px;
+                                border-color: dm-in.has-focus ? #FFFFFF66 : #FFFFFF24;
+                                animate border-color { duration: 120ms; }
+                                if root.dm-search-input == "": Text {
+                                    x: 10px;
+                                    width: parent.width - 20px;
+                                    height: 100%;
+                                    text: "输入番剧名搜索弹幕...";
+                                    color: #8E8E93;
+                                    font-size: 12.5px;
+                                    vertical-alignment: center;
+                                }
+                                dm-in := TextInput {
+                                    x: 10px;
+                                    width: parent.width - 20px;
+                                    height: 100%;
+                                    text <=> root.dm-search-input;
+                                    color: #FFFFFF;
+                                    font-size: 12.5px;
+                                    vertical-alignment: center;
+                                    single-line: true;
+                                    accepted => { root.search-danmaku(root.dm-search-input); }
+                                }
+                            }
+                            OsdChipBtn {
+                                label: "搜索";
+                                icon: @image-url("../icons/search.svg");
+                                has-icon: true;
+                                active: true;
+                                btn-height: 34px;
+                                clicked => { root.search-danmaku(root.dm-search-input); }
+                                hovered-move => { root.pointer-activity(); }
+                            }
+                        }
+                        for h in root.dm-search-hits: DrawerListRow {
+                            label: h.title;
+                            badge: h.source-name;
+                            clicked => { root.select-danmaku-anime(h.source-id, h.anime-id, h.title); }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                        for ep in root.dm-episode-hits: DrawerListRow {
+                            label: "载入：" + ep.title;
+                            badge-color: #E5BC6E;
+                            clicked => {
+                                root.load-danmaku-episode(ep.source-id, ep.episode-id);
+                                root.open-drawer("");
+                            }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
+
+                    // 7) 画质（Anime4K + GPU 补帧 + 画面比例，全部清晰纵向列表）
+                    if root.shown-tab == "quality": VerticalLayout {
+                        spacing: 12px;
+                        VerticalLayout {
+                            spacing: 6px;
+                            Text { text: "画面增强 · Anime4K"; color: #8E8E93; font-size: 12px; font-weight: 600; }
+                            for sh in [
+                                { id: "off", label: "关闭超分" },
+                                { id: "ak_a", label: "Mode A · 清晰" },
+                                { id: "ak_b", label: "Mode B · 柔化" },
+                                { id: "ak_c", label: "Mode C · 降噪" },
+                                { id: "ak_aa", label: "Mode A+A · 深度清晰" },
+                                { id: "ak_bb", label: "Mode B+B · 深度柔化" },
+                                { id: "ak_ca", label: "Mode C+A · 极致增强" },
+                            ]: DrawerListRow {
+                                label: sh.label;
+                                icon: @image-url("../icons/sparkles.svg");
+                                has-icon: true;
+                                active: root.active-shader == sh.id;
+                                clicked => { root.select-shader(sh.id); }
+                                hovered-move => { root.pointer-activity(); }
+                            }
+                        }
+
+                        if root.drawer-interp-levels.length > 0: VerticalLayout {
+                            spacing: 6px;
+                            Text { text: "GPU 视频补帧"; color: #8E8E93; font-size: 12px; font-weight: 600; }
+                            for lv in root.drawer-interp-levels: DrawerListRow {
+                                label: lv.requires-runtime && lv.group != "" ? (lv.group + " · " + lv.name) : lv.name;
+                                badge: lv.note;
+                                icon: @image-url("../icons/speed.svg");
+                                has-icon: true;
+                                active: lv.selected;
+                                clicked => { root.select-interp(lv.id); }
+                                hovered-move => { root.pointer-activity(); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 6px;
+                            Text { text: "画面比例"; color: #8E8E93; font-size: 12px; font-weight: 600; }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                for ar in ["auto", "16:9", "4:3", "21:9"]: OsdChipBtn {
+                                    label: ar == "auto" ? "原始" : ar;
+                                    active: root.active-aspect == ar;
+                                    clicked => { root.select-aspect(ar); }
+                                    hovered-move => { root.pointer-activity(); }
+                                }
+                            }
+                        }
+                    }
+
+                    // 8) 倍速列表 + 精细步进
+                    if root.shown-tab == "speed": VerticalLayout {
+                        spacing: 10px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            OsdChipBtn { label: "-0.05x"; clicked => { root.set-speed(max(0.25, root.speed - 0.05)); } hovered-move => { root.pointer-activity(); } }
+                            OsdChipBtn { label: "重置 1.0x"; icon: @image-url("../icons/refresh.svg"); has-icon: true; clicked => { root.set-speed(1.0); } hovered-move => { root.pointer-activity(); } }
+                            OsdChipBtn { label: "+0.05x"; clicked => { root.set-speed(min(4.0, root.speed + 0.05)); } hovered-move => { root.pointer-activity(); } }
+                        }
+                        VerticalLayout {
+                            spacing: 6px;
+                            for s in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0]: DrawerListRow {
+                                label: s + "x 倍速" + (s == 1.0 ? "（正常）" : "");
+                                icon: @image-url("../icons/speed.svg");
+                                has-icon: true;
+                                active: abs(root.speed - s) < 0.03;
+                                clicked => { root.set-speed(s); }
+                                hovered-move => { root.pointer-activity(); }
+                            }
+                        }
+                    }
+
+                    // 9) 更多操作
+                    if root.shown-tab == "more": VerticalLayout {
+                        spacing: 6px;
+                        Text { text: "片头片尾标记（按剧集记忆）"; color: #8E8E93; font-size: 12px; font-weight: 600; }
+                        DrawerListRow { label: "设此处为片头结束"; icon: @image-url("../icons/skip-next.svg"); has-icon: true; clicked => { root.mark-skip-point("intro"); } hovered-move => { root.pointer-activity(); } }
+                        DrawerListRow { label: "设此处为片尾开始"; icon: @image-url("../icons/skip-next.svg"); has-icon: true; clicked => { root.mark-skip-point("outro"); } hovered-move => { root.pointer-activity(); } }
+                        DrawerListRow { label: "清除片头片尾标记"; icon: @image-url("../icons/trash.svg"); has-icon: true; clicked => { root.mark-skip-point("clear"); } hovered-move => { root.pointer-activity(); } }
+                        Text { text: "实用工具"; color: #8E8E93; font-size: 12px; font-weight: 600; }
+                        DrawerListRow { label: "复制当前时间"; badge: "Ctrl+Shift+C"; icon: @image-url("../icons/info.svg"); has-icon: true; clicked => { root.copy-current-time(); } hovered-move => { root.pointer-activity(); } }
+                        DrawerListRow { label: "画面截图"; badge: "S"; icon: @image-url("../icons/camera.svg"); has-icon: true; clicked => { root.take-screenshot(); } hovered-move => { root.pointer-activity(); } }
+                        DrawerListRow { label: "快捷键与手势一览"; icon: @image-url("../icons/keyboard.svg"); has-icon: true; clicked => { root.open-drawer("keys"); } hovered-move => { root.pointer-activity(); } }
+                    }
+
+                    // 10) 快捷键一览
+                    if root.shown-tab == "keys": VerticalLayout {
+                        spacing: 6px;
+                        for kv in [
+                            { k: "Space / K", v: "播放 / 暂停" },
+                            { k: "← / →", v: "快退 / 快进 10 秒" },
+                            { k: "Shift + ←/→", v: "快退 / 快进 60 秒" },
+                            { k: "↑ / ↓", v: "音量 ±5%" },
+                            { k: "M / F", v: "静音 / 全屏切换" },
+                            { k: "P / N", v: "上一集 / 下一集" },
+                            { k: "[ / ] / Backspace", v: "倍速 ∓0.25x / 重置 1.0x" },
+                            { k: "S / D", v: "截图 / 弹幕开关" },
+                            { k: "E / V / L / A / C", v: "选集 / 版本 / 线路 / 音轨 / 字幕" },
+                            { k: "U / R / O", v: "画质 / 倍速 / 更多面板" },
+                            { k: "顶部 / 画面拖动", v: "调整窗口位置（双击全屏）" },
+                            { k: "长按右键", v: "临时 2.0x 倍速快进" },
+                        ]: Rectangle {
+                            height: 34px;
+                            border-radius: 8px;
+                            background: #FFFFFF08;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                alignment: space-between;
+                                Text { text: kv.v; color: #EBEBF0; font-size: 12.5px; vertical-alignment: center; }
+                                Text { text: kv.k; color: #E5BC6E; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── 底部影院悬浮控制岛（统一 12px 圆角矩形 · 无圆形 · 82px 高）──
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: root.osd-visible ? (parent.height - 98px) : (parent.height - 82px);
+            width: min(1160px, parent.width - 32px);
+            height: 82px;
+            border-radius: 12px;
+            background: #0E1016EC;
+            border-width: 1px;
+            border-color: #FFFFFF24;
+            drop-shadow-blur: 28px;
+            drop-shadow-color: #000000BB;
+            opacity: root.osd-visible ? 1.0 : 0.0;
+            visible: self.opacity > 0.02;
+            animate opacity { duration: 200ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            animate y { duration: 200ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                scroll-event(ev) => {
+                    root.pointer-activity();
+                    accept
+                }
+                pointer-event(ev) => {
+                    if ev.kind == PointerEventKind.move { root.pointer-activity(); }
+                }
+            }
+
+            // 宽大进度条热区（22px 高，轨道 4px -> 悬停 7px + 圆角方形滑块 + 章节刻度）
+            Rectangle {
+                x: 16px;
+                y: 4px;
+                width: parent.width - 32px;
+                height: 22px;
+                background: transparent;
+
+                Rectangle {
+                    x: 0;
+                    y: seek-ta.has-hover || seek-ta.pressed ? 7.5px : 9px;
+                    width: parent.width;
+                    height: seek-ta.has-hover || seek-ta.pressed ? 7px : 4px;
+                    border-radius: 3px;
+                    background: #FFFFFF2C;
+                    animate height { duration: 120ms; }
+                    animate y { duration: 120ms; }
+
+                    Rectangle {
+                        x: 0;
+                        y: 0;
+                        width: root.duration-secs > 0 ? parent.width * clamp(root.buffered-secs / root.duration-secs, 0, 1) : 0px;
+                        height: 100%;
+                        border-radius: 3px;
+                        background: #FFFFFF50;
+                    }
+
+                    Rectangle {
+                        x: 0;
+                        y: 0;
+                        width: root.duration-secs > 0 ? parent.width * clamp(root.position-secs / root.duration-secs, 0, 1) : 0px;
+                        height: 100%;
+                        border-radius: 3px;
+                        background: #FFFFFF;
+                    }
+
+                    for ch in root.chapters: Rectangle {
+                        x: ch.start-frac * parent.width - 1px;
+                        y: 0px;
+                        width: 2.5px;
+                        height: parent.height;
+                        background: #000000BB;
+                    }
+                }
+
+                // 悬停/拖动时渐显的圆角矩形进度块（非圆形，与播放页风格统一）
+                Rectangle {
+                    property <float> prog: root.duration-secs > 0 ? clamp(root.position-secs / root.duration-secs, 0, 1) : 0;
+                    width: seek-ta.has-hover || seek-ta.pressed ? 12px : 0px;
+                    height: seek-ta.has-hover || seek-ta.pressed ? 14px : 0px;
+                    border-radius: 4px;
+                    background: #FFFFFF;
+                    x: clamp(parent.width * prog - self.width / 2, 0px, max(0px, parent.width - self.width));
+                    y: (parent.height - self.height) / 2;
+                    animate width { duration: 120ms; }
+                    animate height { duration: 120ms; }
+                }
+
+                seek-ta := TouchArea {
+                    enabled: root.duration-secs > 0;
+                    mouse-cursor: root.duration-secs > 0 ? pointer : default;
+                    clicked => {
+                        root.pointer-activity();
+                        if root.duration-secs > 0 {
+                            root.seek(clamp(self.mouse-x / self.width, 0, 1) * root.duration-secs);
+                        }
+                    }
+                    moved => {
+                        root.pointer-activity();
+                        if self.pressed && root.duration-secs > 0 {
+                            root.seek(clamp(self.mouse-x / self.width, 0, 1) * root.duration-secs);
+                        }
+                    }
+                    pointer-event(ev) => {
+                        if ev.kind == PointerEventKind.move {
+                            root.pointer-activity();
+                        }
+                    }
+                }
+            }
+
+            // 岛内主控行（左：统一 8px 圆角播控键 + 时间；右：9 项右侧面板入口）
+            HorizontalLayout {
+                x: 14px;
+                y: 28px;
+                width: parent.width - 28px;
+                height: 46px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 4px;
+                    alignment: start;
+                    VerticalLayout {
+                        alignment: center;
+                        OsdIconBtn {
+                            icon: @image-url("../icons/skip-prev.svg");
+                            btn-size: 36px;
+                            icon-size: 17px;
+                            clicked => { root.step-episode(-1); }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        OsdIconBtn {
+                            icon: root.paused ? @image-url("../icons/play.svg") : @image-url("../icons/pause.svg");
+                            active: true;
+                            btn-size: 40px;
+                            icon-size: 19px;
+                            clicked => { root.toggle-pause(); }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        OsdIconBtn {
+                            icon: @image-url("../icons/skip-next.svg");
+                            btn-size: 36px;
+                            icon-size: 17px;
+                            clicked => { root.step-episode(1); }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        OsdIconBtn {
+                            icon: root.muted ? @image-url("../icons/volume-mute.svg") : @image-url("../icons/volume.svg");
+                            active: root.muted;
+                            btn-size: 36px;
+                            icon-size: 17px;
+                            clicked => { root.toggle-mute(); }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
+                    Rectangle { width: 4px; }
+                    Text {
+                        text: root.time-text;
+                        color: #F2F2F7;
+                        font-size: 13px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 3px;
+                    alignment: end;
+                    VerticalLayout {
+                        alignment: center;
+                        OsdTabBtn {
+                            icon: @image-url("../icons/speed.svg");
+                            label: root.speed + "x";
+                            active: root.drawer-tab == "speed";
+                            clicked => { root.open-drawer(root.drawer-tab == "speed" ? "" : "speed"); }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        OsdTabBtn {
+                            icon: @image-url("../icons/list.svg");
+                            label: "选集";
+                            active: root.drawer-tab == "episodes";
+                            clicked => { root.open-drawer(root.drawer-tab == "episodes" ? "" : "episodes"); }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        OsdTabBtn {
+                            icon: @image-url("../icons/layers.svg");
+                            label: "版本";
+                            active: root.drawer-tab == "versions";
+                            clicked => { root.open-drawer(root.drawer-tab == "versions" ? "" : "versions"); }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        OsdTabBtn {
+                            icon: @image-url("../icons/signal.svg");
+                            label: "线路";
+                            active: root.drawer-tab == "lines";
+                            clicked => { root.open-drawer(root.drawer-tab == "lines" ? "" : "lines"); }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        OsdTabBtn {
+                            icon: @image-url("../icons/audio-track.svg");
+                            label: "音轨";
+                            active: root.drawer-tab == "audio";
+                            clicked => { root.open-drawer(root.drawer-tab == "audio" ? "" : "audio"); }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        OsdTabBtn {
+                            icon: @image-url("../icons/subtitles.svg");
+                            label: "字幕";
+                            active: root.drawer-tab == "subtitle";
+                            clicked => { root.open-drawer(root.drawer-tab == "subtitle" ? "" : "subtitle"); }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        OsdTabBtn {
+                            icon: @image-url("../icons/danmaku.svg");
+                            label: root.danmaku-enabled ? "弹幕" : "弹幕关";
+                            active: root.drawer-tab == "danmaku";
+                            clicked => { root.open-drawer(root.drawer-tab == "danmaku" ? "" : "danmaku"); }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        OsdTabBtn {
+                            icon: @image-url("../icons/sparkles.svg");
+                            label: "画质";
+                            active: root.drawer-tab == "quality";
+                            clicked => { root.open-drawer(root.drawer-tab == "quality" ? "" : "quality"); }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        OsdTabBtn {
+                            icon: @image-url("../icons/more-horiz.svg");
+                            label: "更多";
+                            active: root.drawer-tab == "more";
+                            clicked => { root.open-drawer(root.drawer-tab == "more" ? "" : "more"); }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

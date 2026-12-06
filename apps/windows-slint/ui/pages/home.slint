@@ -1,0 +1,791 @@
+import { Theme, MediaItemData, HeroSlideData, LibraryViewData, HomeShelfData } from "../tokens.slint";
+import {
+    CinemaPlayButton, GlassButton, CircleIconButton, MetaTag,
+    CinemaPosterCard, CinemaContinueCard, CinemaLibraryBanner, ShelfHeader, SmoothScroll
+} from "../components.slint";
+
+component LibraryPosterShelf inherits VerticalLayout {
+    in property <HomeShelfData> shelf;
+    callback open-library(string);
+    callback open-item(string);
+    callback play-item(string);
+    callback context-item(string, string, length, length);
+
+    height: 356px;
+    spacing: 12px;
+
+    ShelfHeader {
+        title: root.shelf.title;
+        clickable: true;
+        show-arrows: root.shelf.items.length > 5;
+        title-clicked => { root.open-library(root.shelf.id); }
+        scroll-left => {
+            fl.content-x = min(0px, fl.content-x + 680px);
+        }
+        scroll-right => {
+            fl.content-x = max(-(max(0px, fl.content-width - fl.width)), fl.content-x - 680px);
+        }
+    }
+
+    fl := Flickable {
+        height: 312px;
+        width: 100%;
+        interactive: true;
+        content-height: 312px;
+        content-width: row.preferred-width;
+        animate content-x { duration: Theme.dur-slow; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+        row := HorizontalLayout {
+            spacing: 16px;
+            alignment: start;
+            for item in root.shelf.items: CinemaPosterCard {
+                item: item;
+                card-width: 168px;
+                clicked(id) => { root.open-item(id); }
+                play-clicked(id) => { root.play-item(id); }
+                context-requested(id, title, mx, my) => { root.context-item(id, title, mx, my); }
+            }
+        }
+    }
+}
+
+export component HomePage inherits Rectangle {
+    in property <bool> has-server: false;
+    in property <string> server-name: "";
+    in property <bool> loading: false;
+    in property <string> error-text: "";
+    in property <HeroSlideData> hero;
+    in property <HeroSlideData> prev-hero;
+    in property <bool> hero-flip: false;
+    in property <int> hero-from-slot: 0;
+    in property <int> hero-dir: 1;
+    in property <[HeroSlideData]> hero-slides;
+    in property <int> hero-count: 0;
+    in property <int> hero-index: 0;
+
+    // ── Hero 双阶段影院动效引擎（920ms，清晰可见「右侧起飞 → 移至左侧中央 → 满幅展开」+ 右侧卡片顺滑上移补位）──
+    private property <float> hero-raw: root.hero-flip ? 1.0 : 0.0;
+    animate hero-raw { duration: 920ms; easing: linear; }
+    private property <float> hero-p: root.hero-flip ? root.hero-raw : (1.0 - root.hero-raw);
+    private property <bool> hero-animating: root.hero-p < 0.999 && root.hero.has-backdrop && root.hero-slides.length > 0;
+
+    // 阶段 1 (0%→48%，约 440ms)：右侧原槽位平滑启程，带轻微抛物线弧度飞向左侧主舞台正中央，同时微微浮大
+    private property <float> hero-u: clamp(root.hero-p / 0.48, 0.0, 1.0);
+    private property <float> hero-iu: 1.0 - root.hero-u;
+    private property <float> hero-e-move: root.hero-u < 0.5
+        ? 4.0 * root.hero-u * root.hero-u * root.hero-u
+        : 1.0 - 4.0 * root.hero-iu * root.hero-iu * root.hero-iu;
+
+    // 阶段 2 (44%→100%，约 515ms)：停稳在左侧中心后，丝滑四次方缓出展开铺满整个 16:9 主 Hero 舞台
+    private property <float> hero-v: clamp((root.hero-p - 0.44) / 0.56, 0.0, 1.0);
+    private property <float> hero-iv: 1.0 - root.hero-v;
+    private property <float> hero-e-scale: 1.0 - root.hero-iv * root.hero-iv * root.hero-iv * root.hero-iv;
+
+    // 阶段 3 (64%→100%，约 330ms)：新片标题/Logo/操作按钮自下而上轻盈淡入
+    private property <float> hero-text-t: clamp((root.hero-p - 0.64) / 0.36, 0.0, 1.0);
+    private property <float> hero-text-ease: 1.0 - (1.0 - root.hero-text-t) * (1.0 - root.hero-text-t);
+
+    // 右侧轮换轨道顺滑上移/下移补位曲线 (0%→68%，约 625ms，三次方缓出)
+    private property <float> rail-t: clamp(root.hero-p / 0.68, 0.0, 1.0);
+    private property <float> rail-it: 1.0 - root.rail-t;
+    private property <float> rail-ease: 1.0 - root.rail-it * root.rail-it * root.rail-it;
+    in property <[MediaItemData]> resume-items;
+    in property <[LibraryViewData]> libraries;
+    in property <[HomeShelfData]> library-shelves;
+    in property <[MediaItemData]> latest-items;
+    in property <[MediaItemData]> collection-items;
+    in-out property <length> scroll-y: 0px;
+
+    callback open-item(string);
+    callback play-item(string);
+    callback open-library(string);
+    callback hero-prev();
+    callback hero-next();
+    callback hero-select(int);
+    callback refresh();
+    callback go-servers();
+    callback open-local-folder();
+    callback context-requested(string, string, string, length, length, bool);
+
+    background: Theme.bg;
+
+    // ── 未连接服务器时的极简画廊欢迎态 ─────────────────────────────────────
+    if !root.has-server: VerticalLayout {
+        width: 100%;
+        height: 100%;
+        alignment: center;
+        spacing: 22px;
+        padding-top: Theme.topbar-h;
+
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 68px;
+                height: 68px;
+                border-radius: 18px;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+                Image {
+                    source: @image-url("../../assets/logo.png");
+                    width: 44px;
+                    height: 44px;
+                    x: 12px;
+                    y: 12px;
+                }
+            }
+        }
+
+        VerticalLayout {
+            spacing: 8px;
+            Text {
+                text: "开启你的私人影院";
+                color: Theme.text;
+                font-size: 32px;
+                font-weight: 700;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "连接 Emby 媒体服务器，或直接打开本机视频文件夹（也可直接拖入视频文件播放）";
+                color: Theme.text-secondary;
+                font-size: 14px;
+                horizontal-alignment: center;
+            }
+        }
+
+        HorizontalLayout {
+            alignment: center;
+            spacing: 12px;
+            CinemaPlayButton {
+                label: "添加服务器";
+                icon: @image-url("../icons/server.svg");
+                clicked => { root.go-servers(); }
+            }
+            GlassButton {
+                label: "打开本地文件夹";
+                icon: @image-url("../icons/folder.svg");
+                has-icon: true;
+                pill: true;
+                btn-height: 42px;
+                clicked => { root.open-local-folder(); }
+            }
+        }
+    }
+
+    // ── 主影院内容流(有界左主右轮换 Hero + 满宽紧凑边缘内容流) ──────────────
+    if root.has-server: SmoothScroll {
+        width: 100%;
+        height: 100%;
+        content-y <=> root.scroll-y;
+        content-width: root.width;
+        content-height: body.preferred-height;
+
+        body := VerticalLayout {
+            width: root.width;
+            padding-top: Theme.topbar-h + 14px;
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-bottom: 52px;
+            spacing: 28px;
+
+            // ── 有界双 16:9 Hero 舞台：左侧大 16:9 主卡 + 右侧 3 张 16:9 待轮换卡 + 跨区滑入放大过渡层 ──
+            hero-stage := Rectangle {
+                property <length> stage-w: max(820px, root.width - 28px);
+                property <length> col-gap: 14px;
+                property <length> row-gap: 10px;
+                // 几何恒等式：左侧主图与右侧 3 张轮换卡双双严格满足 16:9 黄金比例
+                property <length> side-w: root.hero-slides.length > 0
+                    ? clamp((stage-w - col-gap - 36px) / 4, 244px, 368px)
+                    : 0px;
+                property <length> side-card-h: root.hero-slides.length > 0
+                    ? (side-w * 9 / 16)
+                    : 156px;
+                property <length> stage-h: root.hero-slides.length > 0
+                    ? (side-card-h * 3 + row-gap * 2)
+                    : clamp(stage-w * 9 / 16, 380px, 540px);
+                property <length> main-w: root.hero-slides.length > 0
+                    ? max(420px, self.width - side-w - col-gap)
+                    : self.width;
+                property <int> clamped-slot: clamp(root.hero-from-slot, 0, max(0, root.hero-slides.length - 1));
+                property <length> start-cx: main-w + col-gap + side-w / 2;
+                property <length> start-cy: clamped-slot * (side-card-h + row-gap) + side-card-h / 2;
+                property <length> end-cx: main-w / 2;
+                property <length> end-cy: stage-h / 2;
+                property <length> mid-w: min(main-w * 0.66, side-w * 1.24);
+                property <length> mid-h: mid-w * 9 / 16;
+                property <length> fly-cx: start-cx + (end-cx - start-cx) * root.hero-e-move;
+                property <length> fly-cy: start-cy + (end-cy - start-cy) * root.hero-e-move - 18px * (4.0 * root.hero-u * (1.0 - root.hero-u));
+                property <length> fly-w: side-w + (mid-w - side-w) * root.hero-e-move + (main-w - mid-w) * root.hero-e-scale;
+                property <length> fly-h: side-card-h + (mid-h - side-card-h) * root.hero-e-move + (stage-h - mid-h) * root.hero-e-scale;
+                property <length> slot-step: side-card-h + row-gap;
+
+                height: stage-h;
+                background: transparent;
+
+                // 左侧 16:9 主推荐卡
+                Rectangle {
+                    x: 0;
+                    y: 0;
+                    width: hero-stage.main-w;
+                    height: 100%;
+                    border-radius: Theme.radius-lg;
+                    clip: true;
+                    background: #111113;
+                    border-width: 1px;
+                    border-color: Theme.border-strong;
+
+                    // 过渡期间底层保留旧主图并柔暗，避免出现黑闪；静止态直接展示新主图零额外开销
+                    if root.hero-animating && root.prev-hero.has-backdrop: Image {
+                        source: root.prev-hero.backdrop;
+                        width: 100%;
+                        height: 100%;
+                        image-fit: cover;
+                        opacity: 1.0 - root.hero-e-scale * 0.58;
+                    }
+
+                    if !root.hero-animating: Image {
+                        source: root.hero.backdrop;
+                        width: 100%;
+                        height: 100%;
+                        image-fit: cover;
+                        opacity: root.hero.has-backdrop ? 1.0 : 0.0;
+                        animate opacity { duration: Theme.dur-med; }
+                    }
+
+                    // 左下定向暗幕：保证文字高可读，同时右上方原画通透呈现
+                    Rectangle {
+                        x: 0;
+                        y: 0;
+                        width: parent.width * 0.58;
+                        height: parent.height;
+                        background: @linear-gradient(90deg, #000000A6 0%, #00000042 56%, #00000000 100%);
+                    }
+
+                    Rectangle {
+                        x: 0;
+                        y: parent.height * 0.36;
+                        width: parent.width;
+                        height: parent.height * 0.64;
+                        background: @linear-gradient(180deg, #00000000 0%, #0000006B 52%, #000000E0 100%);
+                    }
+
+                    // 右上角轻量切页与刷新控制组
+                    HorizontalLayout {
+                        x: parent.width - self.width - 16px;
+                        y: 16px;
+                        width: self.preferred-width;
+                        height: 32px;
+                        spacing: 6px;
+                        alignment: end;
+
+                        if root.hero-count > 1: CircleIconButton {
+                            size: 32px;
+                            icon-size: 14px;
+                            on-dark-media: true;
+                            icon: @image-url("../icons/chevron-left.svg");
+                            clicked => { root.hero-prev(); }
+                        }
+
+                        if root.hero-count > 1: CircleIconButton {
+                            size: 32px;
+                            icon-size: 14px;
+                            on-dark-media: true;
+                            icon: @image-url("../icons/chevron-right.svg");
+                            clicked => { root.hero-next(); }
+                        }
+
+                        CircleIconButton {
+                            icon: @image-url("../icons/refresh.svg");
+                            size: 32px;
+                            icon-size: 14px;
+                            on-dark-media: true;
+                            clicked => { root.refresh(); }
+                        }
+                    }
+
+                    // 左下主视觉信息块（静止时满不透明展示，飞卡展开尾段顺滑上浮淡入）
+                    if !root.hero-animating: VerticalLayout {
+                        x: 30px;
+                        y: parent.height - self.preferred-height - 28px;
+                        width: min(640px, parent.width - 60px);
+                        height: self.preferred-height;
+                        spacing: 11px;
+
+                        HorizontalLayout {
+                            spacing: 7px;
+                            alignment: start;
+                            MetaTag { label: "精选推荐"; accent: true; on-dark-media: true; }
+                            if root.hero.year != "": MetaTag { label: root.hero.year; on-dark-media: true; }
+                            if root.hero.rating != "": MetaTag { label: "★ " + root.hero.rating; gold: true; }
+                            if root.hero.runtime != "": MetaTag { label: root.hero.runtime; on-dark-media: true; }
+                            if root.hero.genres != "": MetaTag { label: root.hero.genres; on-dark-media: true; }
+                        }
+
+                        if root.hero.has-logo: Rectangle {
+                            width: min(380px, parent.width);
+                            height: 82px;
+                            background: transparent;
+                            Image {
+                                source: root.hero.logo;
+                                width: 100%;
+                                height: 100%;
+                                image-fit: contain;
+                                horizontal-alignment: left;
+                            }
+                        }
+
+                        if !root.hero.has-logo: Text {
+                            text: root.hero.title != "" ? root.hero.title : (root.loading ? "正在加载精选影片..." : root.server-name);
+                            color: #FFFFFF;
+                            font-size: 36px;
+                            font-weight: 800;
+                            overflow: elide;
+                        }
+
+                        if root.hero.overview != "": Text {
+                            text: root.hero.overview;
+                            color: #E5E5EA;
+                            font-size: 13.5px;
+                            wrap: word-wrap;
+                            height: 40px;
+                            overflow: elide;
+                        }
+
+                        if root.hero.id != "": HorizontalLayout {
+                            padding-top: 4px;
+                            spacing: 10px;
+                            alignment: start;
+
+                            CinemaPlayButton {
+                                label: "立即播放";
+                                force-dark-hero: true;
+                                clicked => { root.play-item(root.hero.id); }
+                            }
+
+                            GlassButton {
+                                label: "查看详情";
+                                icon: @image-url("../icons/info.svg");
+                                has-icon: true;
+                                pill: true;
+                                on-dark-media: true;
+                                btn-height: 42px;
+                                clicked => { root.open-item(root.hero.id); }
+                            }
+                        }
+                    }
+                }
+
+                // 右侧 3 张严格 16:9 轮换海报卡（带同步上移/下移补位与底部新卡渐入过渡，消除生硬跳变）
+                if root.hero-slides.length > 0: Rectangle {
+                    x: hero-stage.main-w + hero-stage.col-gap;
+                    y: 0;
+                    width: hero-stage.side-w;
+                    height: 100%;
+                    clip: true;
+                    background: transparent;
+
+                    for slide[idx] in root.hero-slides: Rectangle {
+                        property <bool> shift-up: root.hero-animating && root.hero-dir >= 0 && idx >= hero-stage.clamped-slot;
+                        property <bool> shift-down: root.hero-animating && root.hero-dir < 0;
+                        property <bool> entering-new: root.hero-animating && (
+                            (root.hero-dir >= 0 && idx == root.hero-slides.length - 1)
+                            || (root.hero-dir < 0 && idx == 0)
+                        );
+                        x: 0;
+                        y: idx * hero-stage.slot-step
+                            + (self.shift-up ? (1.0 - root.rail-ease) * hero-stage.slot-step : 0px)
+                            - (self.shift-down ? (1.0 - root.rail-ease) * hero-stage.slot-step : 0px);
+                        width: 100%;
+                        height: hero-stage.side-card-h;
+                        opacity: self.entering-new ? (0.12 + 0.88 * root.rail-ease) : 1.0;
+                        border-radius: Theme.radius-md;
+                        clip: true;
+                        background: #141416;
+                        border-width: qta.has-hover ? 1.5px : 1px;
+                        border-color: qta.has-hover ? #FFFFFF99 : Theme.border-strong;
+                        animate border-color { duration: Theme.dur-fast; }
+
+                        Image {
+                            source: slide.backdrop;
+                            width: 100%;
+                            height: 100%;
+                            image-fit: cover;
+                            opacity: slide.has-backdrop ? 1.0 : 0.0;
+                            animate opacity { duration: Theme.dur-med; }
+                        }
+
+                        // 底部暗幕：凸显左下角片名、年份、标签与评分
+                        Rectangle {
+                            x: 0;
+                            y: parent.height * 0.28;
+                            width: parent.width;
+                            height: parent.height * 0.72;
+                            background: @linear-gradient(180deg, #00000000 0%, #00000072 52%, #000000E6 100%);
+                        }
+
+                        // 悬停柔光层
+                        Rectangle {
+                            width: 100%;
+                            height: 100%;
+                            background: qta.has-hover ? #FFFFFF10 : transparent;
+                            animate background { duration: Theme.dur-fast; }
+                        }
+
+                        // 右上角轻量序号微标
+                        Rectangle {
+                            x: parent.width - 36px;
+                            y: 9px;
+                            width: 26px;
+                            height: 18px;
+                            border-radius: 5px;
+                            background: #00000088;
+                            border-width: 1px;
+                            border-color: #FFFFFF22;
+                            Text {
+                                text: "0" + (idx + 1);
+                                color: #E5E5EA;
+                                font-size: 10px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        // 左下角叠加信息：片名 + 年份 / 标签 / 评分
+                        VerticalLayout {
+                            x: 12px;
+                            y: parent.height - self.preferred-height - 10px;
+                            width: parent.width - 24px;
+                            height: self.preferred-height;
+                            spacing: 4px;
+
+                            Text {
+                                text: slide.title;
+                                color: #FFFFFF;
+                                font-size: 14px;
+                                font-weight: 700;
+                                overflow: elide;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 7px;
+                                alignment: start;
+                                if slide.year != "": Text {
+                                    text: slide.year;
+                                    color: #D1D1D6;
+                                    font-size: 11.5px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                                if slide.rating != "": Text {
+                                    text: "★ " + slide.rating;
+                                    color: #F0C66E;
+                                    font-size: 11.5px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                if slide.genres != "": Text {
+                                    text: slide.genres;
+                                    color: #C7C7CC;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        qta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.hero-select(idx); }
+                        }
+                    }
+                }
+
+                // ── 切卡飞行过渡层：仅在 580ms 切换期间挂载，从右侧原卡位弧线飞入左侧中央再展开为完整主卡 ──
+                if root.hero-animating: Rectangle {
+                    x: hero-stage.fly-cx - hero-stage.fly-w / 2;
+                    y: hero-stage.fly-cy - hero-stage.fly-h / 2;
+                    width: hero-stage.fly-w;
+                    height: hero-stage.fly-h;
+                    border-radius: Theme.radius-md + (Theme.radius-lg - Theme.radius-md) * root.hero-e-scale;
+                    clip: true;
+                    background: #111113;
+                    border-width: 1px;
+                    border-color: #FFFFFF44;
+
+                    Image {
+                        source: root.hero.backdrop;
+                        width: 100%;
+                        height: 100%;
+                        image-fit: cover;
+                    }
+
+                    Rectangle {
+                        x: 0;
+                        y: 0;
+                        width: parent.width * 0.58;
+                        height: parent.height;
+                        opacity: root.hero-e-scale;
+                        background: @linear-gradient(90deg, #000000A6 0%, #00000042 56%, #00000000 100%);
+                    }
+
+                    Rectangle {
+                        x: 0;
+                        y: parent.height * 0.36;
+                        width: parent.width;
+                        height: parent.height * 0.64;
+                        opacity: 0.4 + 0.6 * root.hero-e-scale;
+                        background: @linear-gradient(180deg, #00000000 0%, #0000006B 52%, #000000E0 100%);
+                    }
+
+                    // 卡片展开后半段平滑上浮淡入新片信息
+                    if root.hero-text-t > 0.01: VerticalLayout {
+                        x: 30px;
+                        y: parent.height - self.preferred-height - 28px + (1.0 - root.hero-text-ease) * 16px;
+                        width: min(640px, max(160px, parent.width - 60px));
+                        height: self.preferred-height;
+                        spacing: 11px;
+                        opacity: root.hero-text-ease;
+
+                        HorizontalLayout {
+                            spacing: 7px;
+                            alignment: start;
+                            MetaTag { label: "精选推荐"; accent: true; on-dark-media: true; }
+                            if root.hero.year != "": MetaTag { label: root.hero.year; on-dark-media: true; }
+                            if root.hero.rating != "": MetaTag { label: "★ " + root.hero.rating; gold: true; }
+                            if root.hero.runtime != "": MetaTag { label: root.hero.runtime; on-dark-media: true; }
+                            if root.hero.genres != "": MetaTag { label: root.hero.genres; on-dark-media: true; }
+                        }
+
+                        if root.hero.has-logo: Rectangle {
+                            width: min(380px, parent.width);
+                            height: 82px;
+                            background: transparent;
+                            Image {
+                                source: root.hero.logo;
+                                width: 100%;
+                                height: 100%;
+                                image-fit: contain;
+                                horizontal-alignment: left;
+                            }
+                        }
+
+                        if !root.hero.has-logo: Text {
+                            text: root.hero.title;
+                            color: #FFFFFF;
+                            font-size: 36px;
+                            font-weight: 800;
+                            overflow: elide;
+                        }
+
+                        if root.hero.overview != "": Text {
+                            text: root.hero.overview;
+                            color: #E5E5EA;
+                            font-size: 13.5px;
+                            wrap: word-wrap;
+                            height: 40px;
+                            overflow: elide;
+                        }
+
+                        if root.hero.id != "": HorizontalLayout {
+                            padding-top: 4px;
+                            spacing: 10px;
+                            alignment: start;
+                            CinemaPlayButton { label: "立即播放"; force-dark-hero: true; }
+                            GlassButton {
+                                label: "查看详情";
+                                icon: @image-url("../icons/info.svg");
+                                has-icon: true;
+                                pill: true;
+                                on-dark-media: true;
+                                btn-height: 42px;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.error-text != "": Rectangle {
+                height: 46px;
+                border-radius: Theme.radius-md;
+                background: Theme.danger-soft;
+                border-width: 1px;
+                border-color: Theme.danger;
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 12px;
+                    alignment: space-between;
+                    Text {
+                        text: "媒体库加载失败：" + root.error-text;
+                        color: Theme.danger;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                    GlassButton {
+                        label: "重试";
+                        btn-height: 30px;
+                        clicked => { root.refresh(); }
+                    }
+                }
+            }
+
+            // 1) 继续观看（已合并「继续观看」与「接下来看」，支持右键操作）
+            if root.resume-items.length > 0: VerticalLayout {
+                spacing: 12px;
+                ShelfHeader {
+                    title: "继续观看";
+                    subtitle: "正在观看与追更下一集 · 跨服取最新进度 · 右键可操作";
+                    show-arrows: root.resume-items.length > 3;
+                    scroll-left => {
+                        resume-fl.content-x = min(0px, resume-fl.content-x + 680px);
+                    }
+                    scroll-right => {
+                        resume-fl.content-x = max(-(max(0px, resume-fl.content-width - resume-fl.width)), resume-fl.content-x - 680px);
+                    }
+                }
+
+                resume-fl := Flickable {
+                    height: 224px;
+                    width: 100%;
+                    interactive: true;
+                    content-height: 224px;
+                    content-width: resume-row.preferred-width;
+                    animate content-x { duration: Theme.dur-slow; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                    resume-row := HorizontalLayout {
+                        spacing: 18px;
+                        alignment: start;
+                        for item in root.resume-items: CinemaContinueCard {
+                            item: item;
+                            clicked(id) => { root.open-item(id); }
+                            play-clicked(id) => { root.play-item(id); }
+                            context-requested(id, title, mx, my) => {
+                                root.context-requested("resume", id, title, mx, my, false);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2) 媒体库横幅入口(支持右键屏蔽库)
+            if root.libraries.length > 0: VerticalLayout {
+                spacing: 12px;
+                ShelfHeader {
+                    title: "媒体库";
+                    show-arrows: root.libraries.length > 4;
+                    scroll-left => {
+                        lib-fl.content-x = min(0px, lib-fl.content-x + 600px);
+                    }
+                    scroll-right => {
+                        lib-fl.content-x = max(-(max(0px, lib-fl.content-width - lib-fl.width)), lib-fl.content-x - 600px);
+                    }
+                }
+
+                lib-fl := Flickable {
+                    height: 186px;
+                    width: 100%;
+                    interactive: true;
+                    content-height: 186px;
+                    content-width: lib-row.preferred-width;
+                    animate content-x { duration: Theme.dur-slow; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                    lib-row := HorizontalLayout {
+                        spacing: 16px;
+                        alignment: start;
+                        for view in root.libraries: CinemaLibraryBanner {
+                            view: view;
+                            card-width: 310px;
+                            card-height: 174px;
+                            clicked(id) => { root.open-library(id); }
+                            context-requested(id, name, mx, my) => {
+                                root.context-requested("library", id, name, mx, my, view.blocked);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3) 按各媒体库分组的最新入库独立书架
+            for shelf in root.library-shelves: LibraryPosterShelf {
+                shelf: shelf;
+                open-library(id) => { root.open-library(id); }
+                open-item(id) => { root.open-item(id); }
+                play-item(id) => { root.play-item(id); }
+                context-item(id, title, mx, my) => {
+                    root.context-requested("media", id, title, mx, my, false);
+                }
+            }
+
+            // 4) 兜底最近入库
+            if root.library-shelves.length == 0 && root.latest-items.length > 0: VerticalLayout {
+                spacing: 12px;
+                ShelfHeader {
+                    title: "最近入库";
+                    show-arrows: root.latest-items.length > 5;
+                    scroll-left => {
+                        latest-fl.content-x = min(0px, latest-fl.content-x + 680px);
+                    }
+                    scroll-right => {
+                        latest-fl.content-x = max(-(max(0px, latest-fl.content-width - latest-fl.width)), latest-fl.content-x - 680px);
+                    }
+                }
+
+                latest-fl := Flickable {
+                    height: 312px;
+                    width: 100%;
+                    interactive: true;
+                    content-height: 312px;
+                    content-width: latest-row.preferred-width;
+                    animate content-x { duration: Theme.dur-slow; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                    latest-row := HorizontalLayout {
+                        spacing: 16px;
+                        alignment: start;
+                        for item in root.latest-items: CinemaPosterCard {
+                            item: item;
+                            clicked(id) => { root.open-item(id); }
+                            play-clicked(id) => { root.play-item(id); }
+                            context-requested(id, title, mx, my) => {
+                                root.context-requested("media", id, title, mx, my, false);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5) 精选合集
+            if root.collection-items.length > 0: VerticalLayout {
+                spacing: 12px;
+                ShelfHeader {
+                    title: "精选合集";
+                    show-arrows: root.collection-items.length > 5;
+                    scroll-left => {
+                        col-fl.content-x = min(0px, col-fl.content-x + 680px);
+                    }
+                    scroll-right => {
+                        col-fl.content-x = max(-(max(0px, col-fl.content-width - col-fl.width)), col-fl.content-x - 680px);
+                    }
+                }
+
+                col-fl := Flickable {
+                    height: 312px;
+                    width: 100%;
+                    interactive: true;
+                    content-height: 312px;
+                    content-width: col-row.preferred-width;
+                    animate content-x { duration: Theme.dur-slow; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                    col-row := HorizontalLayout {
+                        spacing: 16px;
+                        alignment: start;
+                        for item in root.collection-items: CinemaPosterCard {
+                            item: item;
+                            clicked(id) => { root.open-item(id); }
+                            play-clicked(id) => { root.play-item(id); }
+                            context-requested(id, title, mx, my) => {
+                                root.context-requested("media", id, title, mx, my, false);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

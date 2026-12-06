@@ -1,0 +1,177 @@
+import { Theme, MediaItemData, RankingCategoryData } from "../tokens.slint";
+import { CircleIconButton, GlassButton, ResponsivePosterGrid, SmoothScroll } from "../components.slint";
+
+// 独立「探索榜单」页：单行统一画廊标签栏（TMDB 电影/剧集 + Bangumi 番剧），无重复按钮与突兀样式
+export component DiscoverPage inherits Rectangle {
+    in property <[RankingCategoryData]> ranking-categories;
+    in property <string> ranking-active-cat: "";
+    in property <[MediaItemData]> rankings;
+    in property <string> ranking-error: "";
+    in property <bool> loading: false;
+    in-out property <length> scroll-y: 0px;
+
+    callback select-ranking-cat(string, bool);
+    callback refresh();
+    callback open-item(string);
+
+    background: Theme.bg;
+
+    SmoothScroll {
+        width: 100%;
+        height: 100%;
+        content-y <=> root.scroll-y;
+        content-width: root.width;
+        content-height: body.preferred-height + 64px;
+
+        body := VerticalLayout {
+            width: root.width;
+            padding-top: Theme.topbar-h + 20px;
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-bottom: 52px;
+            spacing: 18px;
+
+            // 极简页头：标题 + 单个轻量刷新图标键
+            HorizontalLayout {
+                alignment: space-between;
+                height: 40px;
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    Text {
+                        text: "探索榜单";
+                        color: Theme.text;
+                        font-size: 26px;
+                        font-weight: 800;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "TMDB · Bangumi 实时热榜 · 点击海报直搜本服";
+                        color: Theme.text-muted;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    CircleIconButton {
+                        icon: @image-url("../icons/refresh.svg");
+                        size: 34px;
+                        icon-size: 15px;
+                        clicked => { root.select-ranking-cat(root.ranking-active-cat, true); }
+                    }
+                }
+            }
+
+            // 统一单行榜单导航轨（与画廊风纯黑白灰阶一致，克制发丝边框 + 柔和选中态，彻底消除两行重复按钮）
+            if root.ranking-categories.length > 0: Rectangle {
+                height: 44px;
+                border-radius: Theme.radius-sm;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                clip: true;
+
+                Flickable {
+                    x: 5px;
+                    y: 4px;
+                    width: parent.width - 10px;
+                    height: 36px;
+                    interactive: true;
+                    content-height: 36px;
+                    content-width: tab-row.preferred-width;
+
+                    tab-row := HorizontalLayout {
+                        spacing: 4px;
+                        alignment: start;
+                        height: 36px;
+
+                        for cat in root.ranking-categories: Rectangle {
+                            property <bool> is-active: root.ranking-active-cat == cat.id;
+                            property <string> tab-text: cat.group == "movie"
+                                ? ("电影 · " + cat.name)
+                                : (cat.group == "tv" ? ("剧集 · " + cat.name) : cat.name);
+
+                            height: 36px;
+                            width: lbl-row.preferred-width;
+                            border-radius: 7px;
+                            background: is-active
+                                ? Theme.primary-bg
+                                : (t-ta.has-hover ? Theme.surface-hover : transparent);
+                            animate background { duration: Theme.dur-fast; }
+
+                            lbl-row := HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                alignment: center;
+                                Text {
+                                    text: tab-text;
+                                    color: is-active
+                                        ? Theme.primary-text
+                                        : (t-ta.has-hover ? Theme.text : Theme.text-secondary);
+                                    font-size: 13px;
+                                    font-weight: is-active ? 700 : 500;
+                                    vertical-alignment: center;
+                                    animate color { duration: Theme.dur-fast; }
+                                }
+                            }
+
+                            t-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.select-ranking-cat(cat.id, false); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.ranking-error != "": Rectangle {
+                height: 50px;
+                border-radius: Theme.radius-md;
+                background: Theme.danger-soft;
+                border-width: 1px;
+                border-color: Theme.danger;
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 12px;
+                    alignment: space-between;
+                    Text {
+                        text: root.ranking-error;
+                        color: Theme.danger;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                    GlassButton {
+                        label: "重试";
+                        btn-height: 30px;
+                        clicked => { root.select-ranking-cat(root.ranking-active-cat, true); }
+                    }
+                }
+            }
+
+            if root.loading && root.rankings.length == 0: Rectangle {
+                height: 160px;
+                border-radius: Theme.radius-md;
+                background: Theme.surface-card;
+                border-width: 1px;
+                border-color: Theme.border;
+                Text {
+                    text: "正在拉取榜单数据...";
+                    color: Theme.text-muted;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            if root.rankings.length > 0: ResponsivePosterGrid {
+                items: root.rankings;
+                show-ranks: true;
+                open-item(id) => { root.open-item(id); }
+                play-item(id) => { root.open-item(id); }
+            }
+        }
+    }
+}

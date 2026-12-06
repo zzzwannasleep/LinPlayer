@@ -1,0 +1,262 @@
+import { Theme, AggregateOverviewCard } from "../tokens.slint";
+import { CircleIconButton, GlassButton, CinemaContinueCard, SmoothScroll } from "../components.slint";
+
+// 独立「跨服聚合视界」页：PC 宽屏多服务器总览 + 各服继续观看进度横架 + 一键切服
+export component AggregatePage inherits Rectangle {
+    in property <[AggregateOverviewCard]> aggregate-cards;
+    in property <bool> loading: false;
+
+    callback open-agg-item(string, string);
+    callback switch-server(string);
+    callback go-servers();
+    callback refresh();
+
+    background: Theme.bg;
+
+    SmoothScroll {
+        width: 100%;
+        height: 100%;
+        content-width: root.width;
+        content-height: body.preferred-height + 64px;
+
+        body := VerticalLayout {
+            width: root.width;
+            padding-top: Theme.topbar-h + 20px;
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-bottom: 52px;
+            spacing: 18px;
+
+            // 页头：跨服总览 + 统计胶囊 + 管理服务器
+            HorizontalLayout {
+                alignment: space-between;
+                height: 44px;
+
+                HorizontalLayout {
+                    spacing: 14px;
+                    Text {
+                        text: "跨服聚合";
+                        color: Theme.text;
+                        font-size: 26px;
+                        font-weight: 800;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        height: 26px;
+                        y: 9px;
+                        width: srv-cnt.preferred-width;
+                        border-radius: Theme.radius-pill;
+                        background: Theme.surface-pill;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        srv-cnt := HorizontalLayout {
+                            padding-left: 11px;
+                            padding-right: 11px;
+                            Text {
+                                text: "已接入 " + root.aggregate-cards.length + " 台服务器";
+                                color: Theme.text-secondary;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        GlassButton {
+                            label: "管理服务器";
+                            btn-height: 34px;
+                            clicked => { root.go-servers(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        CircleIconButton {
+                            icon: @image-url("../icons/refresh.svg");
+                            size: 34px;
+                            icon-size: 15px;
+                            clicked => { root.refresh(); }
+                        }
+                    }
+                }
+            }
+
+            if root.loading && root.aggregate-cards.length == 0: Rectangle {
+                height: 160px;
+                border-radius: Theme.radius-md;
+                background: Theme.surface-card;
+                border-width: 1px;
+                border-color: Theme.border;
+                Text {
+                    text: "正在汇总多台服务器库存与观看进度...";
+                    color: Theme.text-muted;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            if root.aggregate-cards.length == 0 && !root.loading: Rectangle {
+                height: 180px;
+                border-radius: Theme.radius-md;
+                background: Theme.surface-card;
+                border-width: 1px;
+                border-color: Theme.border;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 12px;
+                    Text {
+                        text: "添加 Emby 服务器后，这里会跨服汇总各台的媒体规模与继续观看进度";
+                        color: Theme.text-muted;
+                        font-size: 14px;
+                        horizontal-alignment: center;
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        GlassButton {
+                            label: "去添加服务器";
+                            btn-height: 36px;
+                            clicked => { root.go-servers(); }
+                        }
+                    }
+                }
+            }
+
+            for card in root.aggregate-cards: Rectangle {
+                border-radius: Theme.radius-lg;
+                background: Theme.surface-card;
+                border-width: 1px;
+                border-color: card.active ? Theme.border-strong : Theme.border;
+
+                VerticalLayout {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    padding-top: 16px;
+                    padding-bottom: 18px;
+                    spacing: 14px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        spacing: 12px;
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            Rectangle {
+                                width: 9px;
+                                height: 9px;
+                                y: 11px;
+                                border-radius: 5px;
+                                background: card.error-text != "" ? Theme.danger : (card.active ? Theme.success : Theme.text-muted);
+                            }
+                            Text {
+                                text: card.server-name;
+                                color: Theme.text;
+                                font-size: 19px;
+                                font-weight: 800;
+                                vertical-alignment: center;
+                            }
+                            if card.active: VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 24px;
+                                    width: act-row.preferred-width;
+                                    border-radius: Theme.radius-pill;
+                                    background: Theme.success-soft;
+                                    act-row := HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        Text {
+                                            text: "当前活跃";
+                                            color: Theme.success;
+                                            font-size: 11.5px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                            if card.counts-text != "": VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 24px;
+                                    width: ct-row.preferred-width;
+                                    border-radius: 6px;
+                                    background: Theme.surface-pill;
+                                    ct-row := HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        Text {
+                                            text: card.counts-text;
+                                            color: Theme.text-secondary;
+                                            font-size: 12px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if !card.active: GlassButton {
+                            label: "切换到此服";
+                            btn-height: 32px;
+                            clicked => { root.switch-server(card.server-id); }
+                        }
+                    }
+
+                    if card.error-text != "": Rectangle {
+                        height: 36px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.danger-soft;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            Text {
+                                text: "连接异常：" + card.error-text;
+                                color: Theme.danger;
+                                font-size: 12.5px;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    if card.resume-items.length > 0: VerticalLayout {
+                        spacing: 10px;
+                        Text {
+                            text: "该服继续观看（" + card.resume-items.length + "）";
+                            color: Theme.text-muted;
+                            font-size: 12.5px;
+                            font-weight: 600;
+                        }
+                        Flickable {
+                            height: 196px;
+                            interactive: true;
+                            content-height: 196px;
+                            content-width: agg-row.preferred-width;
+                            animate content-x { duration: Theme.dur-slow; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                            agg-row := HorizontalLayout {
+                                y: 0px;
+                                height: 196px;
+                                spacing: 16px;
+                                alignment: start;
+                                for it in card.resume-items: CinemaContinueCard {
+                                    item: it;
+                                    clicked(id) => { root.open-agg-item(card.server-id, id); }
+                                    play-clicked(id) => { root.open-agg-item(card.server-id, id); }
+                                }
+                            }
+                        }
+                    }
+
+                    if card.resume-items.length == 0 && card.error-text == "": Text {
+                        text: "该服务器暂无未看完的继续观看记录";
+                        color: Theme.text-muted;
+                        font-size: 13px;
+                    }
+                }
+            }
+        }
+    }
+}

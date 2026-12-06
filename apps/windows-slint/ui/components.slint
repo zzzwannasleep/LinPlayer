@@ -1,0 +1,2199 @@
+import {
+    Theme, MediaItemData, LibraryViewData, EpisodeItemData, PersonItemData,
+    ContextMenuAction, ShortcutRowData
+} from "tokens.slint";
+
+// ── 主操作按钮(悬停微抬 + 按下触感回弹 + 柔光展开) ────────────────────────
+export component CinemaPlayButton inherits Rectangle {
+    in property <string> label: "立即播放";
+    in property <image> icon: @image-url("icons/play.svg");
+    in property <bool> show-icon: true;
+    in property <bool> enabled: true;
+    in property <bool> force-dark-hero: false;
+    callback clicked();
+
+    height: 44px;
+    width: max(124px, body.preferred-width);
+    background: transparent;
+
+    body := Rectangle {
+        x: 0;
+        y: ta.pressed ? 2.5px : (ta.has-hover ? 0px : 1.5px);
+        width: parent.width;
+        height: 41px;
+        border-radius: Theme.radius-pill;
+        background: !root.enabled
+            ? Theme.surface-pill
+            : (root.force-dark-hero
+                ? (ta.pressed ? #C8C8CE : (ta.has-hover ? #F0F0F5 : #FFFFFF))
+                : (ta.pressed ? Theme.primary-hover : (ta.has-hover ? Theme.primary-hover : Theme.primary-bg)));
+        drop-shadow-blur: ta.pressed ? 4px : (ta.has-hover ? 20px : 8px);
+        drop-shadow-offset-y: ta.pressed ? 1px : (ta.has-hover ? 6px : 2px);
+        drop-shadow-color: Theme.shadow-card;
+        animate y { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate background { duration: Theme.dur-fast; }
+        animate drop-shadow-blur { duration: 160ms; }
+
+        HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 22px;
+            spacing: 8px;
+            alignment: center;
+            if root.show-icon: VerticalLayout {
+                alignment: center;
+                Image {
+                    source: root.icon;
+                    width: 15px;
+                    height: 15px;
+                    colorize: root.force-dark-hero ? #000000 : Theme.primary-text;
+                }
+            }
+            Text {
+                text: root.label;
+                color: root.force-dark-hero ? #000000 : Theme.primary-text;
+                font-size: 13.5px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 统一规范操作按钮(高度/圆角统一,带微抬与按下回弹动效) ──────────────────
+export component AccentButton inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    in property <bool> enabled: true;
+    in property <length> btn-height: 36px;
+    callback clicked();
+
+    height: root.btn-height + 2px;
+    width: max(84px, body.preferred-width);
+    background: transparent;
+
+    body := Rectangle {
+        x: 0;
+        y: ta.pressed ? 2px : (ta.has-hover && root.enabled ? 0px : 1px);
+        width: parent.width;
+        height: root.btn-height;
+        border-radius: 8px;
+        background: !root.enabled
+            ? Theme.surface-pill
+            : (ta.pressed ? Theme.primary-hover : (ta.has-hover ? Theme.primary-hover : Theme.primary-bg));
+        drop-shadow-blur: ta.has-hover && root.enabled ? 12px : 0px;
+        drop-shadow-color: Theme.shadow-card;
+        animate y { duration: 140ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate background { duration: Theme.dur-fast; }
+        animate drop-shadow-blur { duration: Theme.dur-fast; }
+
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 7px;
+            alignment: center;
+            if root.has-icon: VerticalLayout {
+                alignment: center;
+                Image {
+                    source: root.icon;
+                    width: 14px;
+                    height: 14px;
+                    colorize: root.enabled ? Theme.primary-text : Theme.text-muted;
+                }
+            }
+            Text {
+                text: root.label;
+                color: root.enabled ? Theme.primary-text : Theme.text-muted;
+                font-size: 12.5px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 玻璃/中性次级按钮(带悬停微抬与按压反馈,支持深浅主题) ──────────────────
+export component GlassButton inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    in property <bool> pill: false;
+    in property <bool> on-dark-media: false;
+    in property <length> btn-height: 36px;
+    callback clicked();
+
+    height: root.btn-height + 2px;
+    width: body.preferred-width;
+    background: transparent;
+
+    property <color> fg: root.danger
+        ? Theme.danger
+        : (root.on-dark-media ? #FFFFFF : (root.active ? Theme.primary-text : Theme.text));
+
+    body := Rectangle {
+        x: 0;
+        y: ta.pressed ? 2px : (ta.has-hover ? 0px : 1px);
+        width: parent.width;
+        height: root.btn-height;
+        border-radius: root.pill ? Theme.radius-pill : 8px;
+        background: root.danger
+            ? (ta.has-hover ? Theme.danger-soft : Theme.danger-soft)
+            : (root.on-dark-media
+                ? (root.active ? #FFFFFF2E : (ta.pressed ? #FFFFFF28 : (ta.has-hover ? #FFFFFF22 : #141414A8)))
+                : (root.active
+                    ? Theme.primary-bg
+                    : (ta.pressed ? Theme.surface-hover : (ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill))));
+        border-width: 1px;
+        border-color: root.danger
+            ? Theme.danger
+            : (root.on-dark-media
+                ? (ta.has-hover || root.active ? #FFFFFF55 : #FFFFFF26)
+                : (root.active ? Theme.primary-bg : (ta.has-hover ? Theme.border-strong : Theme.border)));
+        animate y { duration: 140ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate background { duration: Theme.dur-fast; }
+        animate border-color { duration: Theme.dur-fast; }
+
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 7px;
+            alignment: center;
+            if root.has-icon: VerticalLayout {
+                alignment: center;
+                Image {
+                    source: root.icon;
+                    width: 14px;
+                    height: 14px;
+                    colorize: root.fg;
+                    animate colorize { duration: Theme.dur-fast; }
+                }
+            }
+            if root.label != "": Text {
+                text: root.label;
+                color: root.fg;
+                font-size: 12.5px;
+                font-weight: root.active ? 600 : 500;
+                vertical-alignment: center;
+                animate color { duration: Theme.dur-fast; }
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 圆形图标按钮(悬停微抬与按压弹性反馈) ───────────────────────────────────
+export component CircleIconButton inherits Rectangle {
+    in property <image> icon;
+    in property <length> size: 34px;
+    in property <length> icon-size: 15px;
+    in property <color> tint: Theme.text;
+    in property <bool> subtle: false;
+    in property <bool> on-dark-media: false;
+    callback clicked();
+
+    width: size;
+    height: size + 2px;
+    background: transparent;
+
+    Rectangle {
+        x: 0;
+        y: ta.pressed ? 2px : (ta.has-hover ? 0px : 1px);
+        width: root.size;
+        height: root.size;
+        border-radius: root.size / 2;
+        background: root.on-dark-media
+            ? (ta.pressed ? #FFFFFF33 : (ta.has-hover ? #FFFFFF26 : (root.subtle ? transparent : #0000008A)))
+            : (ta.pressed ? Theme.surface-hover : (ta.has-hover ? Theme.surface-pill-h : (root.subtle ? transparent : Theme.chip-bg)));
+        border-width: root.subtle && !ta.has-hover ? 0px : 1px;
+        border-color: root.on-dark-media
+            ? (ta.has-hover ? #FFFFFF55 : #FFFFFF24)
+            : (ta.has-hover ? Theme.border-strong : Theme.border);
+        animate y { duration: 130ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate background { duration: Theme.dur-fast; }
+        animate border-color { duration: Theme.dur-fast; }
+
+        Image {
+            source: root.icon;
+            width: root.icon-size;
+            height: root.icon-size;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            colorize: root.on-dark-media ? #FFFFFF : root.tint;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 统一滑动分段选择器(真正的物理滑动高亮块,用于设置/服务器/筛选等全部切换) ──
+export component SegmentedControl inherits Rectangle {
+    in property <[string]> options;
+    in property <int> active-index: 0;
+    in property <length> seg-height: 34px;
+    in property <bool> pill: false;
+    callback selected(int);
+
+    height: root.seg-height;
+    border-radius: root.pill ? Theme.radius-pill : 9px;
+    background: Theme.input-bg;
+    border-width: 1px;
+    border-color: Theme.border;
+
+    property <int> count: max(1, root.options.length);
+    property <length> item-w: (self.width - 6px) / self.count;
+
+    // 真实滑动高亮指示块
+    Rectangle {
+        x: 3px + clamp(root.active-index, 0, root.count - 1) * root.item-w;
+        y: 3px;
+        width: root.item-w;
+        height: parent.height - 6px;
+        border-radius: root.pill ? Theme.radius-pill : 6.5px;
+        background: Theme.primary-bg;
+        drop-shadow-blur: 6px;
+        drop-shadow-color: Theme.shadow-card;
+        animate x { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    }
+
+    for opt[idx] in root.options: Rectangle {
+        x: 3px + idx * root.item-w;
+        y: 3px;
+        width: root.item-w;
+        height: parent.height - 6px;
+        background: transparent;
+
+        Text {
+            text: opt;
+            color: idx == root.active-index ? Theme.primary-text : (seg-ta.has-hover ? Theme.text : Theme.text-secondary);
+            font-size: 12px;
+            font-weight: idx == root.active-index ? 700 : 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            width: 100%;
+            height: 100%;
+            animate color { duration: 160ms; }
+        }
+
+        seg-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.selected(idx); }
+        }
+    }
+}
+
+// ── 胶囊选项标签(带悬停微抬与平滑色阶过渡) ──────────────────────────────────
+export component PillChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 32px;
+    width: body.preferred-width;
+    background: transparent;
+
+    body := Rectangle {
+        x: 0;
+        y: ta.pressed ? 1.5px : (ta.has-hover ? 0px : 0.5px);
+        width: parent.width;
+        height: 30px;
+        border-radius: Theme.radius-pill;
+        background: root.active
+            ? Theme.primary-bg
+            : (ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill);
+        border-width: 1px;
+        border-color: root.active ? Theme.primary-bg : (ta.has-hover ? Theme.border-strong : Theme.border);
+        animate y { duration: 130ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate background { duration: Theme.dur-fast; }
+        animate border-color { duration: Theme.dur-fast; }
+
+        HorizontalLayout {
+            padding-left: 13px;
+            padding-right: 13px;
+            alignment: center;
+            Text {
+                text: root.label;
+                color: root.active ? Theme.primary-text : Theme.text-secondary;
+                font-size: 12px;
+                font-weight: root.active ? 700 : 500;
+                vertical-alignment: center;
+                animate color { duration: Theme.dur-fast; }
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 元信息与技术参数徽章(年份 / 香槟金评分 / 4K / DV / HEVC) ───────────────
+export component MetaTag inherits Rectangle {
+    in property <string> label;
+    in property <bool> gold: false;
+    in property <bool> accent: false;
+    in property <bool> on-dark-media: false;
+
+    height: 23px;
+    width: self.preferred-width;
+    border-radius: Theme.radius-xs;
+    background: root.gold
+        ? Theme.gold-soft
+        : (root.on-dark-media
+            ? (root.accent ? #FFFFFF24 : #FFFFFF14)
+            : (root.accent ? Theme.accent-soft : Theme.surface-pill));
+    border-width: 1px;
+    border-color: root.gold
+        ? Theme.gold-border
+        : (root.on-dark-media
+            ? (root.accent ? #FFFFFF44 : #FFFFFF22)
+            : (root.accent ? Theme.accent-border : Theme.border));
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: root.gold
+                ? Theme.gold
+                : (root.on-dark-media ? #FFFFFF : Theme.text);
+            font-size: 11px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// ── 精致输入框(深色炭黑槽 · 浅色柔灰槽) ────────────────────────────────────
+export component CinemaInput inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <bool> password: false;
+    in property <bool> has-icon: false;
+    in property <image> icon;
+    in property <length> input-height: 40px;
+    in property <bool> pill: false;
+    callback accepted(string);
+    callback edited(string);
+
+    height: root.input-height;
+    border-radius: root.pill ? Theme.radius-pill : Theme.radius-sm;
+    background: ti.has-focus ? Theme.surface-card : Theme.input-bg;
+    border-width: 1px;
+    border-color: ti.has-focus ? Theme.accent-border : (hover.has-hover ? Theme.border-strong : Theme.border);
+    animate border-color { duration: Theme.dur-fast; }
+    animate background { duration: Theme.dur-fast; }
+
+    hover := TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => { ti.focus(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 9px;
+
+        if root.has-icon: VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 15px;
+                height: 15px;
+                colorize: ti.has-focus ? Theme.text : Theme.text-muted;
+            }
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+            clip: true;
+
+            if root.text == "": Text {
+                text: root.placeholder;
+                color: Theme.text-muted;
+                font-size: 13px;
+                vertical-alignment: center;
+                x: 0;
+                width: parent.width;
+                height: parent.height;
+            }
+
+            ti := TextInput {
+                text <=> root.text;
+                color: Theme.text;
+                font-size: 13px;
+                vertical-alignment: center;
+                input-type: root.password ? InputType.password : InputType.text;
+                single-line: true;
+                selection-background-color: Theme.accent-soft;
+                selection-foreground-color: Theme.text;
+                x: 0;
+                width: parent.width;
+                height: parent.height;
+                accepted => { root.accepted(root.text); }
+                edited => { root.edited(root.text); }
+            }
+        }
+    }
+}
+
+// ── 苹果风格滑动开关(开启翡翠绿 / 顺滑回弹动画) ────────────────────────────
+export component CinemaToggle inherits Rectangle {
+    in property <bool> checked: false;
+    callback toggled(bool);
+
+    width: 44px;
+    height: 25px;
+    border-radius: 12.5px;
+    background: root.checked ? Theme.success : Theme.surface-pill-h;
+    border-width: 1px;
+    border-color: root.checked ? Theme.success : Theme.border-strong;
+    animate background { duration: Theme.dur-fast; }
+
+    Rectangle {
+        width: 19px;
+        height: 19px;
+        border-radius: 9.5px;
+        background: #FFFFFF;
+        drop-shadow-blur: 4px;
+        drop-shadow-color: #00000044;
+        x: root.checked ? parent.width - self.width - 3px : 3px;
+        y: 3px;
+        animate x { duration: 160ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(!root.checked); }
+    }
+}
+
+// ── 无彩色高质感滑块(悬停丝滑加粗 + 跟手零延迟拖动) ────────────────────────
+export component CinemaSlider inherits Rectangle {
+    in property <float> value: 0;
+    in property <float> buffered: 0;
+    in property <float> max-value: 100;
+    in property <length> track-h: 4px;
+    in property <length> hover-track-h: 7px;
+    in property <bool> on-dark-media: false;
+    callback changed(float);
+
+    height: 24px;
+    background: transparent;
+
+    property <float> ratio: root.max-value > 0 ? clamp(root.value / root.max-value, 0, 1) : 0;
+    property <float> buf-ratio: root.max-value > 0 ? clamp(root.buffered / root.max-value, 0, 1) : 0;
+    property <bool> hot: ta.has-hover || ta.pressed;
+    property <length> cur-h: hot ? root.hover-track-h : root.track-h;
+
+    Rectangle {
+        x: 0;
+        y: (parent.height - root.cur-h) / 2;
+        width: parent.width;
+        height: root.cur-h;
+        border-radius: root.cur-h / 2;
+        background: root.on-dark-media ? #FFFFFF28 : Theme.progress-track;
+        clip: true;
+        animate height { duration: Theme.dur-fast; }
+
+        if root.buf-ratio > 0: Rectangle {
+            x: 0;
+            y: 0;
+            width: parent.width * root.buf-ratio;
+            height: parent.height;
+            background: root.on-dark-media ? #FFFFFF44 : Theme.border-strong;
+        }
+
+        Rectangle {
+            x: 0;
+            y: 0;
+            width: parent.width * root.ratio;
+            height: parent.height;
+            background: root.on-dark-media ? #FFFFFF : Theme.progress-fill;
+        }
+    }
+
+    Rectangle {
+        width: root.hot ? 14px : 0px;
+        height: root.hot ? 14px : 0px;
+        border-radius: 7px;
+        background: root.on-dark-media ? #FFFFFF : Theme.primary-bg;
+        drop-shadow-blur: 8px;
+        drop-shadow-color: Theme.shadow-card;
+        x: clamp(parent.width * root.ratio - self.width / 2, 0px, max(0px, parent.width - self.width));
+        y: (parent.height - self.height) / 2;
+        animate width { duration: Theme.dur-fast; }
+        animate height { duration: Theme.dur-fast; }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
+                if (parent.width > 0px && root.max-value > 0) {
+                    root.changed(clamp(self.mouse-x / parent.width, 0, 1) * root.max-value);
+                }
+            }
+        }
+    }
+}
+
+// ── 2:3 影院海报卡(悬停微抬 -4px + 阴影加深 + 封面淡入 + 播放浮层平滑淡入) ─
+export component CinemaPosterCard inherits Rectangle {
+    in property <MediaItemData> item;
+    in property <length> card-width: 168px;
+    in property <string> rank-badge: "";
+    callback clicked(string);
+    callback play-clicked(string);
+    callback context-requested(string, string, length, length);
+
+    property <length> poster-h: root.card-width * 1.48;
+    width: root.card-width;
+    height: root.poster-h + 56px;
+    background: transparent;
+
+    // 外层预留 5px 顶部空间供卡片悬停顺滑上抬而不被裁切
+    // 性能优化：移除滚动卡片的 drop-shadow-blur（纯黑底上不可见却每帧触发离屏高斯模糊 FBO），
+    // 并将悬停遮罩移出 clip 圆角层，避免鼠标滑过卡片时反复失效离屏图层缓存，稳跑 180fps。
+    property <length> box-y: ta.pressed ? 4px : (ta.has-hover || play-ta.has-hover ? 0px : 5px);
+    animate box-y { duration: 160ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+    poster-box := Rectangle {
+        x: 0;
+        y: root.box-y;
+        width: root.card-width;
+        height: root.poster-h;
+        border-radius: Theme.radius-md;
+        clip: true;
+        background: Theme.placeholder-bg;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        if !root.item.has-poster: VerticalLayout {
+            alignment: center;
+            padding: 14px;
+            Text {
+                text: root.item.title;
+                color: Theme.text-muted;
+                font-size: 13px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+
+        // 图片解码到位后平滑淡入(UI_PC.md §2.2)
+        Image {
+            source: root.item.poster;
+            width: 100%;
+            height: 100%;
+            image-fit: cover;
+            opacity: root.item.has-poster ? 1.0 : 0.0;
+            animate opacity { duration: Theme.dur-med; }
+        }
+
+        Rectangle {
+            y: parent.height - 54px;
+            width: parent.width;
+            height: 54px;
+            background: @linear-gradient(180deg, #00000000 0%, #000000AA 100%);
+        }
+
+        // 左上角: 榜单名次 或 香槟金评分
+        if root.rank-badge != "": Rectangle {
+            x: 8px;
+            y: 8px;
+            height: 22px;
+            width: max(28px, self.preferred-width);
+            border-radius: Theme.radius-xs;
+            background: Theme.gold;
+            HorizontalLayout {
+                padding-left: 7px;
+                padding-right: 7px;
+                alignment: center;
+                Text {
+                    text: root.rank-badge;
+                    color: #000000;
+                    font-size: 11px;
+                    font-weight: 800;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        if root.rank-badge == "" && root.item.rating != "": Rectangle {
+            x: 8px;
+            y: 8px;
+            height: 21px;
+            width: self.preferred-width;
+            border-radius: Theme.radius-xs;
+            background: #000000B8;
+            border-width: 1px;
+            border-color: #D9AE5F44;
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                alignment: center;
+                Text {
+                    text: "★ " + root.item.rating;
+                    color: #E5BC6E;
+                    font-size: 10px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // 右上角: 未看集数 或 已看勾
+        if root.item.unplayed-count > 0: Rectangle {
+            x: parent.width - self.width - 8px;
+            y: 8px;
+            height: 21px;
+            width: max(24px, self.preferred-width);
+            border-radius: Theme.radius-pill;
+            background: #000000CC;
+            border-width: 1px;
+            border-color: #FFFFFF38;
+            HorizontalLayout {
+                padding-left: 7px;
+                padding-right: 7px;
+                alignment: center;
+                Text {
+                    text: root.item.unplayed-count;
+                    color: #FFFFFF;
+                    font-size: 10px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        if root.item.unplayed-count == 0 && root.item.played: Rectangle {
+            x: parent.width - 28px;
+            y: 8px;
+            width: 20px;
+            height: 20px;
+            border-radius: 10px;
+            background: Theme.success;
+            Image {
+                source: @image-url("icons/check.svg");
+                width: 11px;
+                height: 11px;
+                x: 4.5px;
+                y: 4.5px;
+                colorize: #FFFFFF;
+            }
+        }
+
+        // 底部纯白进度条
+        if root.item.progress > 0.01: Rectangle {
+            x: 0;
+            y: parent.height - 3.5px;
+            width: parent.width;
+            height: 3.5px;
+            background: #FFFFFF26;
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width * clamp(root.item.progress, 0, 1);
+                height: 100%;
+                background: #FFFFFF;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(root.item.id); }
+        pointer-event(ev) => {
+            if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.down {
+                root.context-requested(root.item.id, root.item.title, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+
+    // 悬停柔暗遮罩 + 居中快捷播放键（置于 poster-box 同级外层且位于 ta 之上，零 FBO 重建 + 播放键可直点）
+    Rectangle {
+        x: 0;
+        y: root.box-y;
+        width: root.card-width;
+        height: root.poster-h;
+        border-radius: Theme.radius-md;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        background: #00000062;
+        opacity: ta.has-hover || play-ta.has-hover ? 1.0 : 0.0;
+        visible: self.opacity > 0.01;
+        animate opacity { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+        Rectangle {
+            width: 46px;
+            height: 46px;
+            border-radius: 23px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2 + (ta.has-hover || play-ta.has-hover ? 0px : 5px);
+            background: play-ta.has-hover ? #FFFFFF : #FFFFFFEA;
+            animate y { duration: 160ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+            Image {
+                source: @image-url("icons/play.svg");
+                width: 17px;
+                height: 17px;
+                x: 15.5px;
+                y: 14.5px;
+                colorize: #000000;
+            }
+
+            play-ta := TouchArea {
+                enabled: ta.has-hover || self.has-hover;
+                mouse-cursor: pointer;
+                clicked => { root.play-clicked(root.item.id); }
+            }
+        }
+    }
+
+    VerticalLayout {
+        x: 0;
+        y: root.poster-h + 12px;
+        width: root.card-width;
+        height: 40px;
+        alignment: start;
+        spacing: 2px;
+        Text {
+            text: root.item.title;
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text {
+            text: root.item.subtitle != "" ? root.item.subtitle : root.item.year;
+            color: Theme.text-muted;
+            font-size: 11px;
+            overflow: elide;
+        }
+    }
+}
+
+// ── 16:9 继续观看卡片(悬停微抬 + 播放圈淡入 + 剩时标签 + 纯白进度条) ───────
+export component CinemaContinueCard inherits Rectangle {
+    in property <MediaItemData> item;
+    in property <length> card-width: 292px;
+    callback clicked(string);
+    callback play-clicked(string);
+    callback context-requested(string, string, length, length);
+
+    property <length> thumb-h: 164px;
+    width: root.card-width;
+    height: root.thumb-h + 54px;
+    background: transparent;
+
+    property <length> box-y: ta.pressed ? 4px : (ta.has-hover || play-ta.has-hover ? 0px : 5px);
+    animate box-y { duration: 160ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+    Rectangle {
+        x: 0;
+        y: root.box-y;
+        width: root.card-width;
+        height: root.thumb-h;
+        border-radius: Theme.radius-md;
+        clip: true;
+        background: Theme.placeholder-bg;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        Image {
+            source: root.item.poster;
+            width: 100%;
+            height: 100%;
+            image-fit: cover;
+            opacity: root.item.has-poster ? 1.0 : 0.0;
+            animate opacity { duration: Theme.dur-med; }
+        }
+
+        Rectangle {
+            y: parent.height - 64px;
+            width: parent.width;
+            height: 64px;
+            background: @linear-gradient(180deg, #00000000 0%, #000000CC 100%);
+        }
+
+        if root.item.badge != "": Rectangle {
+            x: 10px;
+            y: 10px;
+            height: 22px;
+            width: self.preferred-width;
+            border-radius: Theme.radius-xs;
+            background: #000000C4;
+            border-width: 1px;
+            border-color: #FFFFFF22;
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                alignment: center;
+                Text {
+                    text: root.item.badge;
+                    color: #FFFFFF;
+                    font-size: 11px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        if root.item.remaining != "": Rectangle {
+            x: parent.width - self.width - 10px;
+            y: 10px;
+            height: 22px;
+            width: self.preferred-width;
+            border-radius: Theme.radius-xs;
+            background: #000000B8;
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                alignment: center;
+                Text {
+                    text: root.item.remaining;
+                    color: #E5E5EA;
+                    font-size: 10px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        Rectangle {
+            x: 0;
+            y: parent.height - 3.5px;
+            width: parent.width;
+            height: 3.5px;
+            background: #FFFFFF28;
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width * clamp(root.item.progress, 0.04, 1);
+                height: 100%;
+                background: #FFFFFF;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(root.item.id); }
+        pointer-event(ev) => {
+            if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.down {
+                root.context-requested(root.item.id, root.item.title, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+
+    // 平滑淡入的播放悬停层（同级外层且在 ta 之上，避免失效圆角 FBO 缓存）
+    Rectangle {
+        x: 0;
+        y: root.box-y;
+        width: root.card-width;
+        height: root.thumb-h;
+        border-radius: Theme.radius-md;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        background: #00000055;
+        opacity: ta.has-hover || play-ta.has-hover ? 1.0 : 0.0;
+        visible: self.opacity > 0.01;
+        animate opacity { duration: 150ms; }
+
+        Rectangle {
+            width: 46px;
+            height: 46px;
+            border-radius: 23px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2 + (ta.has-hover || play-ta.has-hover ? 0px : 5px);
+            background: #FFFFFFF2;
+            animate y { duration: 160ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+            Image {
+                source: @image-url("icons/play.svg");
+                width: 17px;
+                height: 17px;
+                x: 15.5px;
+                y: 14.5px;
+                colorize: #000000;
+            }
+            play-ta := TouchArea {
+                enabled: ta.has-hover || self.has-hover;
+                mouse-cursor: pointer;
+                clicked => { root.play-clicked(root.item.id); }
+            }
+        }
+    }
+
+    VerticalLayout {
+        x: 0;
+        y: root.thumb-h + 13px;
+        width: root.card-width;
+        spacing: 2px;
+        Text {
+            text: root.item.title;
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text {
+            text: root.item.subtitle;
+            color: Theme.text-muted;
+            font-size: 11px;
+            overflow: elide;
+        }
+    }
+}
+
+// ── 16:9 媒体库横幅卡片(悬停上抬 + 箭头微移 + 已屏蔽标识 + 右键菜单) ─────────
+export component CinemaLibraryBanner inherits Rectangle {
+    in property <LibraryViewData> view;
+    in property <length> card-width: 260px;
+    in property <length> card-height: 144px;
+    callback clicked(string);
+    callback context-requested(string, string, length, length);
+
+    width: root.card-width;
+    height: root.card-height + 6px;
+    background: transparent;
+
+    property <length> box-y: ta.pressed ? 4px : (ta.has-hover ? 0px : 5px);
+    animate box-y { duration: 160ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+    Rectangle {
+        x: 0;
+        y: root.box-y;
+        width: root.card-width;
+        height: root.card-height;
+        border-radius: Theme.radius-md;
+        clip: true;
+        background: Theme.placeholder-bg;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        Image {
+            source: root.view.cover;
+            width: 100%;
+            height: 100%;
+            image-fit: cover;
+            opacity: root.view.has-cover ? 1.0 : 0.0;
+            animate opacity { duration: Theme.dur-med; }
+        }
+
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            background: root.view.blocked
+                ? #00000099
+                : @linear-gradient(180deg, #00000010 0%, #00000048 52%, #000000DD 100%);
+        }
+
+        if root.view.blocked: Rectangle {
+            x: 10px;
+            y: 10px;
+            height: 22px;
+            width: self.preferred-width;
+            border-radius: Theme.radius-xs;
+            background: #FF453AD8;
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                alignment: center;
+                Text {
+                    text: "已屏蔽";
+                    color: #FFFFFF;
+                    font-size: 10px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            x: 14px;
+            y: parent.height - 40px;
+            width: parent.width - 28px;
+            height: 28px;
+            alignment: space-between;
+
+            Text {
+                text: root.view.name;
+                color: #FFFFFF;
+                font-size: 15px;
+                font-weight: 700;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            VerticalLayout {
+                alignment: center;
+                Image {
+                    source: @image-url("icons/chevron-right.svg");
+                    width: 15px;
+                    height: 15px;
+                    colorize: #FFFFFFAA;
+                }
+            }
+        }
+    }
+
+    // 轻量悬停描边高亮（同级外层，避免失效圆角 FBO 缓存）
+    Rectangle {
+        x: 0;
+        y: root.box-y;
+        width: root.card-width;
+        height: root.card-height;
+        border-radius: Theme.radius-md;
+        border-width: 1.5px;
+        border-color: Theme.border-strong;
+        background: #FFFFFF0C;
+        opacity: ta.has-hover ? 1.0 : 0.0;
+        visible: self.opacity > 0.01;
+        animate opacity { duration: 140ms; }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(root.view.id); }
+        pointer-event(ev) => {
+            if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.down {
+                root.context-requested(root.view.id, root.view.name, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+}
+
+// ── 16:9 剧集卡片(单击进集详情 · 悬停 ▶ 立即播放,严格对齐 UI_PC.md §7.3) ───
+export component CinemaEpisodeCard inherits Rectangle {
+    in property <EpisodeItemData> ep;
+    in property <length> card-width: 286px;
+    callback open-detail(string);
+    callback play-clicked(string);
+
+    property <length> thumb-h: 160px;
+    width: root.card-width;
+    height: root.thumb-h + 80px;
+    background: transparent;
+
+    property <length> box-y: ta.pressed ? 4px : (ta.has-hover || play-ta.has-hover ? 0px : 5px);
+    animate box-y { duration: 160ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+    Rectangle {
+        x: 0;
+        y: root.box-y;
+        width: root.card-width;
+        height: root.thumb-h;
+        border-radius: Theme.radius-md;
+        clip: true;
+        background: Theme.placeholder-bg;
+        border-width: root.ep.current ? 2px : 1px;
+        border-color: root.ep.current ? Theme.primary-bg : Theme.border;
+
+        Image {
+            source: root.ep.thumb;
+            width: 100%;
+            height: 100%;
+            image-fit: cover;
+            opacity: root.ep.has-thumb ? 1.0 : 0.0;
+            animate opacity { duration: Theme.dur-med; }
+        }
+
+        Rectangle {
+            y: parent.height - 48px;
+            width: parent.width;
+            height: 48px;
+            background: @linear-gradient(180deg, #00000000 0%, #000000AA 100%);
+        }
+
+        if root.ep.index-label != "": Rectangle {
+            x: 10px;
+            y: 10px;
+            height: 22px;
+            width: self.preferred-width;
+            border-radius: Theme.radius-xs;
+            background: root.ep.current ? #FFFFFF : #000000CC;
+            HorizontalLayout {
+                padding-left: 7px;
+                padding-right: 7px;
+                alignment: center;
+                Text {
+                    text: root.ep.current ? (root.ep.index-label + " · 当前") : root.ep.index-label;
+                    color: root.ep.current ? #000000 : #FFFFFF;
+                    font-size: 11px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        if root.ep.duration != "": Rectangle {
+            x: parent.width - self.width - 10px;
+            y: parent.height - 30px;
+            height: 20px;
+            width: self.preferred-width;
+            border-radius: Theme.radius-xs;
+            background: #000000CC;
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                alignment: center;
+                Text {
+                    text: root.ep.duration;
+                    color: #FFFFFF;
+                    font-size: 10px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        if root.ep.progress > 0.01: Rectangle {
+            x: 0;
+            y: parent.height - 3.5px;
+            width: parent.width;
+            height: 3.5px;
+            background: #FFFFFF26;
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width * clamp(root.ep.progress, 0, 1);
+                height: 100%;
+                background: #FFFFFF;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open-detail(root.ep.id); }
+    }
+
+    // 悬停平滑浮现 ▶ 快捷播放按钮（同级外层且在 ta 之上，避免失效圆角 FBO 缓存）
+    Rectangle {
+        x: 0;
+        y: root.box-y;
+        width: root.card-width;
+        height: root.thumb-h;
+        border-radius: Theme.radius-md;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        background: #00000055;
+        opacity: ta.has-hover || play-ta.has-hover ? 1.0 : 0.0;
+        visible: self.opacity > 0.01;
+        animate opacity { duration: 150ms; }
+
+        Rectangle {
+            width: 44px;
+            height: 44px;
+            border-radius: 22px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2 + (ta.has-hover || play-ta.has-hover ? 0px : 5px);
+            background: play-ta.has-hover ? #FFFFFF : #FFFFFFEC;
+            animate y { duration: 160ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+            Image {
+                source: @image-url("icons/play.svg");
+                width: 16px;
+                height: 16px;
+                x: 15px;
+                y: 14px;
+                colorize: #000000;
+            }
+            play-ta := TouchArea {
+                enabled: ta.has-hover || self.has-hover;
+                mouse-cursor: pointer;
+                clicked => { root.play-clicked(root.ep.id); }
+            }
+        }
+    }
+
+    VerticalLayout {
+        x: 0;
+        y: root.thumb-h + 13px;
+        width: root.card-width;
+        spacing: 3px;
+        Text {
+            text: root.ep.name;
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text {
+            text: root.ep.overview != "" ? root.ep.overview : (root.ep.played ? "已看完" : root.ep.duration);
+            color: Theme.text-muted;
+            font-size: 11px;
+            wrap: word-wrap;
+            height: 32px;
+            overflow: elide;
+        }
+    }
+}
+
+// ── 圆形演职员卡片(悬停轻抬 + 头像淡入) ───────────────────────────────────
+export component CinemaCastCard inherits Rectangle {
+    in property <PersonItemData> person;
+    callback clicked(string, string);
+
+    width: 104px;
+    height: 140px;
+    background: transparent;
+
+    Rectangle {
+        x: 11px;
+        y: ta.has-hover ? 0px : 4px;
+        width: 82px;
+        height: 82px;
+        border-radius: 41px;
+        clip: true;
+        background: Theme.placeholder-bg;
+        border-width: ta.has-hover ? 2px : 1px;
+        border-color: ta.has-hover ? Theme.primary-bg : Theme.border-strong;
+        animate y { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate border-color { duration: Theme.dur-fast; }
+
+        if !root.person.has-photo: Text {
+            text: root.person.initial;
+            color: Theme.text-secondary;
+            font-size: 26px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        Image {
+            source: root.person.photo;
+            width: 100%;
+            height: 100%;
+            image-fit: cover;
+            opacity: root.person.has-photo ? 1.0 : 0.0;
+            animate opacity { duration: Theme.dur-med; }
+        }
+    }
+
+    VerticalLayout {
+        x: 0;
+        y: 94px;
+        width: parent.width;
+        spacing: 2px;
+        Text {
+            text: root.person.name;
+            color: Theme.text;
+            font-size: 12px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: root.person.role;
+            color: Theme.text-muted;
+            font-size: 10px;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(root.person.id, root.person.name); }
+    }
+}
+
+// ── 响应式海报多列网格(随窗口宽度自动 4~8 列铺满) ──────────────────────────
+export component ResponsivePosterGrid inherits Rectangle {
+    in property <[MediaItemData]> items;
+    in property <bool> show-ranks: false;
+    in property <length> min-card-width: 196px;
+    in property <int> max-cols: 7;
+    callback open-item(string);
+    callback play-item(string);
+    callback context-requested(string, string, length, length);
+
+    property <length> gap: 18px;
+    property <int> cols: max(3, min(root.max-cols, floor((root.width + root.gap) / (root.min-card-width + root.gap))));
+    property <length> card-w: (root.width - root.gap * (root.cols - 1)) / root.cols;
+    property <length> card-h: root.card-w * 1.48 + 56px;
+    property <int> rows: root.items.length > 0 ? floor((root.items.length + root.cols - 1) / root.cols) : 0;
+
+    height: root.rows > 0 ? (root.rows * root.card-h + (root.rows - 1) * 18px) : 0px;
+    background: transparent;
+
+    for item[idx] in root.items: CinemaPosterCard {
+        item: item;
+        card-width: root.card-w;
+        rank-badge: root.show-ranks ? ("#" + (idx + 1)) : "";
+        x: mod(idx, root.cols) * (root.card-w + root.gap);
+        y: floor(idx / root.cols) * (root.card-h + 18px);
+        clicked(id) => { root.open-item(id); }
+        play-clicked(id) => { root.play-item(id); }
+        context-requested(id, title, mx, my) => { root.context-requested(id, title, mx, my); }
+    }
+}
+
+// ── 章节标题栏(支持点击进全部 + 丝滑左右翻页键) ────────────────────────────
+export component ShelfHeader inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> subtitle: "";
+    in property <bool> clickable: false;
+    in property <bool> show-arrows: false;
+    callback title-clicked();
+    callback scroll-left();
+    callback scroll-right();
+
+    height: 32px;
+    alignment: space-between;
+
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: start;
+
+        Rectangle {
+            width: self.preferred-width;
+            height: 32px;
+            background: transparent;
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Text {
+                    text: root.title;
+                    color: title-ta.has-hover && root.clickable ? Theme.text-secondary : Theme.text;
+                    font-size: 19px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    animate color { duration: Theme.dur-fast; }
+                }
+                if root.clickable: VerticalLayout {
+                    alignment: center;
+                    Image {
+                        source: @image-url("icons/chevron-right.svg");
+                        width: 17px;
+                        height: 17px;
+                        colorize: title-ta.has-hover ? Theme.text : Theme.text-muted;
+                    }
+                }
+            }
+            title-ta := TouchArea {
+                enabled: root.clickable;
+                mouse-cursor: root.clickable ? pointer : default;
+                clicked => { root.title-clicked(); }
+            }
+        }
+
+        if root.subtitle != "": Text {
+            text: root.subtitle;
+            color: Theme.text-muted;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+    }
+
+    if root.show-arrows: HorizontalLayout {
+        spacing: 8px;
+        alignment: end;
+        CircleIconButton {
+            icon: @image-url("icons/chevron-left.svg");
+            size: 30px;
+            icon-size: 14px;
+            clicked => { root.scroll-left(); }
+        }
+        CircleIconButton {
+            icon: @image-url("icons/chevron-right.svg");
+            size: 30px;
+            icon-size: 14px;
+            clicked => { root.scroll-right(); }
+        }
+    }
+}
+
+// ── 悬浮通知条(平滑淡入 + 12px 上滑进场,对齐 UI_PC.md §2.2) ────────────────
+export component ToastBanner inherits Rectangle {
+    in property <string> message;
+    property <bool> active: root.message != "";
+
+    height: 40px;
+    width: self.preferred-width;
+    border-radius: Theme.radius-pill;
+    background: Theme.surface-glass;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: Theme.shadow-card;
+    opacity: root.active ? 1.0 : 0.0;
+    visible: self.opacity > 0.01;
+    animate opacity { duration: Theme.dur-med; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 8px;
+        alignment: center;
+        Rectangle {
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            background: Theme.primary-bg;
+            y: (parent.height - self.height) / 2;
+        }
+        Text {
+            text: root.message;
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// ── 全局统一右键菜单(边界自动向内翻转 + 内部背板防盖顶栏, UI_PC.md §5.3) ──
+export component GlobalContextMenu inherits Rectangle {
+    in property <bool> open: false;
+    in property <string> header-title: "";
+    in property <length> anchor-x: 0px;
+    in property <length> anchor-y: 0px;
+    in property <[ContextMenuAction]> actions;
+    callback triggered(string);
+    callback dismissed();
+
+    width: 100%;
+    height: 100%;
+    visible: root.open;
+    background: transparent;
+
+    // 内部关闭背板
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.dismissed(); }
+        pointer-event(ev) => {
+            if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.down {
+                root.dismissed();
+            }
+        }
+    }
+
+    property <length> menu-w: 212px;
+    property <length> menu-h: max(60px, root.actions.length * 36px + (root.header-title != "" ? 38px : 14px));
+    property <length> clamped-x: min(max(10px, root.anchor-x), max(10px, root.width - root.menu-w - 12px));
+    property <length> clamped-y: min(max(10px, root.anchor-y), max(10px, root.height - root.menu-h - 12px));
+
+    Rectangle {
+        x: root.clamped-x;
+        y: root.clamped-y;
+        width: root.menu-w;
+        height: menu-col.preferred-height + 12px;
+        border-radius: Theme.radius-md;
+        background: Theme.surface-glass;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 28px;
+        drop-shadow-offset-y: 10px;
+        drop-shadow-color: Theme.shadow-card;
+
+        menu-col := VerticalLayout {
+            x: 6px;
+            y: 6px;
+            width: parent.width - 12px;
+            spacing: 2px;
+
+            if root.header-title != "": Rectangle {
+                height: 28px;
+                background: transparent;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    Text {
+                        text: root.header-title;
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            for act in root.actions: VerticalLayout {
+                spacing: 2px;
+                if act.separator-before: Rectangle {
+                    height: 1px;
+                    background: Theme.border;
+                }
+                Rectangle {
+                    height: 32px;
+                    border-radius: Theme.radius-xs;
+                    background: act-ta.pressed
+                        ? (act.danger ? Theme.danger-soft : Theme.surface-hover)
+                        : (act-ta.has-hover ? (act.danger ? Theme.danger-soft : Theme.surface-pill-h) : transparent);
+                    animate background { duration: 110ms; }
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        Text {
+                            text: act.label;
+                            color: act.danger ? Theme.danger : Theme.text;
+                            font-size: 12px;
+                            font-weight: act.danger ? 600 : 500;
+                            vertical-alignment: center;
+                        }
+                    }
+                    act-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.triggered(act.id); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── Ctrl+K 快捷搜索浮层(居中卡片 + 搜索历史 + 即搜即跳, UI_PC.md §4.2) ──────
+export component QuickSearchOverlay inherits Rectangle {
+    in property <bool> open: false;
+    in-out property <string> query: "";
+    in property <[string]> history;
+    in property <[MediaItemData]> quick-results;
+    callback submit-search(string);
+    callback query-edited(string);
+    callback open-item(string);
+    callback dismissed();
+
+    width: 100%;
+    height: 100%;
+    visible: root.open;
+    background: #00000088;
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.dismissed(); }
+    }
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 88px;
+        width: min(620px, parent.width - 48px);
+        height: min(500px, card-col.preferred-height + 24px);
+        border-radius: Theme.radius-lg;
+        background: Theme.surface-card;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 36px;
+        drop-shadow-offset-y: 16px;
+        drop-shadow-color: #00000099;
+
+        TouchArea { width: 100%; height: 100%; }
+
+        card-col := VerticalLayout {
+            x: 16px;
+            y: 12px;
+            width: parent.width - 32px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                height: 44px;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        source: @image-url("icons/search.svg");
+                        width: 18px;
+                        height: 18px;
+                        colorize: Theme.text-muted;
+                    }
+                }
+                TextInput {
+                    text <=> root.query;
+                    color: Theme.text;
+                    font-size: 15px;
+                    vertical-alignment: center;
+                    single-line: true;
+                    horizontal-stretch: 1;
+                    edited => { root.query-edited(root.query); }
+                    accepted => { root.submit-search(root.query); }
+                }
+                Rectangle {
+                    width: 48px;
+                    height: 24px;
+                    y: 10px;
+                    border-radius: Theme.radius-xs;
+                    background: Theme.surface-pill;
+                    Text {
+                        text: "ESC";
+                        color: Theme.text-muted;
+                        font-size: 10px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.dismissed(); }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.border; }
+
+            if root.query == "" && root.history.length > 0: VerticalLayout {
+                spacing: 8px;
+                Text {
+                    text: "最近搜索";
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    font-weight: 600;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    for h in root.history: Rectangle {
+                        height: 28px;
+                        width: self.preferred-width;
+                        border-radius: Theme.radius-pill;
+                        background: h-ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            Text {
+                                text: h;
+                                color: Theme.text;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                        }
+                        h-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.query = h;
+                                root.submit-search(h);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.quick-results.length > 0: VerticalLayout {
+                spacing: 4px;
+                for it[idx] in root.quick-results: Rectangle {
+                    visible: idx < 6;
+                    height: idx < 6 ? 48px : 0px;
+                    border-radius: Theme.radius-sm;
+                    background: qr-ta.has-hover ? Theme.surface-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 12px;
+                        spacing: 12px;
+                        Rectangle {
+                            width: 28px;
+                            height: 38px;
+                            y: 5px;
+                            border-radius: 4px;
+                            clip: true;
+                            background: Theme.placeholder-bg;
+                            if it.has-poster: Image {
+                                source: it.poster;
+                                width: 100%;
+                                height: 100%;
+                                image-fit: cover;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            Text {
+                                text: it.title;
+                                color: Theme.text;
+                                font-size: 13px;
+                                font-weight: 600;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: it.subtitle != "" ? it.subtitle : it.year;
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                                overflow: elide;
+                            }
+                        }
+                        if it.rating != "": Text {
+                            text: "★ " + it.rating;
+                            color: Theme.gold;
+                            font-size: 11px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                    qr-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open-item(it.id); }
+                    }
+                }
+            }
+
+            if root.query != "": Rectangle {
+                height: 36px;
+                border-radius: Theme.radius-sm;
+                background: go-ta.has-hover ? Theme.surface-hover : Theme.surface-pill;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    alignment: space-between;
+                    Text {
+                        text: "在完整搜索页中查看 “" + root.query + "” 的全部结果（支持跨服聚合 / 含分集）";
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: "回车 ↵";
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                }
+                go-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.submit-search(root.query); }
+                }
+            }
+        }
+    }
+}
+
+// ── Shift+? 全局快捷键一览弹窗(UI_PC.md §5.1) ────────────────────────────────
+export component ShortcutsHelpModal inherits Rectangle {
+    in property <bool> open: false;
+    in property <[ShortcutRowData]> rows;
+    callback dismissed();
+
+    width: 100%;
+    height: 100%;
+    visible: root.open;
+    background: #00000088;
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.dismissed(); }
+    }
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: min(740px, parent.width - 48px);
+        height: min(560px, parent.height - 80px);
+        border-radius: Theme.radius-lg;
+        background: Theme.surface-card;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 36px;
+        drop-shadow-color: #00000099;
+
+        TouchArea { width: 100%; height: 100%; }
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 14px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                VerticalLayout {
+                    spacing: 2px;
+                    Text {
+                        text: "快捷键与手势一览";
+                        color: Theme.text;
+                        font-size: 18px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: "在「设置 → 快捷键」中可自定义所有键盘快捷键；鼠标手势固定生效";
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                    }
+                }
+                Rectangle {
+                    width: 60px;
+                    height: 30px;
+                    border-radius: Theme.radius-sm;
+                    background: close-ta.has-hover ? Theme.surface-hover : Theme.surface-pill;
+                    Text {
+                        text: "关闭";
+                        color: Theme.text;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    close-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.dismissed(); }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.border; }
+
+            Flickable {
+                vertical-stretch: 1;
+                content-height: sc-grid.preferred-height + 8px;
+                sc-grid := VerticalLayout {
+                    width: parent.width;
+                    spacing: 4px;
+                    for row in root.rows: Rectangle {
+                        height: 34px;
+                        border-radius: Theme.radius-xs;
+                        background: row.conflict ? Theme.danger-soft : transparent;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            Rectangle {
+                                width: 44px;
+                                height: 20px;
+                                y: 7px;
+                                border-radius: 4px;
+                                background: Theme.surface-pill;
+                                Text {
+                                    text: row.scope;
+                                    color: Theme.text-muted;
+                                    font-size: 10px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            Text {
+                                text: row.conflict ? (row.label + " (与 " + row.conflict-with + " 冲突)") : row.label;
+                                color: row.conflict ? Theme.danger : Theme.text;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            Rectangle {
+                                height: 22px;
+                                y: 6px;
+                                width: max(52px, self.preferred-width);
+                                border-radius: 5px;
+                                background: Theme.surface;
+                                border-width: 1px;
+                                border-color: row.conflict ? Theme.danger : Theme.border-strong;
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    alignment: center;
+                                    Text {
+                                        text: row.combo;
+                                        color: row.conflict ? Theme.danger : Theme.text;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── ; 按键提示标签层(UI_PC.md §5.2: 按字母快速点击全局导航与常用入口) ────────
+export component KeyHintsOverlay inherits Rectangle {
+    in property <bool> active: false;
+    callback trigger-hint(string);
+    callback dismissed();
+
+    width: 100%;
+    height: 100%;
+    visible: root.active;
+    background: #00000044;
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.dismissed(); }
+    }
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 72px;
+        width: min(640px, parent.width - 48px);
+        height: hint-col.preferred-height + 24px;
+        border-radius: Theme.radius-md;
+        background: Theme.surface-glass;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: Theme.shadow-card;
+
+        hint-col := VerticalLayout {
+            x: 16px;
+            y: 12px;
+            width: parent.width - 32px;
+            spacing: 10px;
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: "按键提示层 · 直接按对应字母跳转，按 Esc 或 ; 退出";
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                    font-weight: 600;
+                }
+                Text {
+                    text: "ESC 退出";
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                for item in [
+                    { key: "H", label: "首页" },
+                    { key: "L", label: "媒体库" },
+                    { key: "E", label: "探索/榜单/日历" },
+                    { key: "D", label: "下载" },
+                    { key: "P", label: "插件" },
+                    { key: "V", label: "服务器" },
+                ]: Rectangle {
+                    height: 34px;
+                    horizontal-stretch: 1;
+                    border-radius: Theme.radius-sm;
+                    background: ht1.has-hover ? Theme.surface-hover : Theme.surface-pill;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 6px;
+                        alignment: center;
+                        Rectangle {
+                            width: 20px;
+                            height: 20px;
+                            y: 7px;
+                            border-radius: 4px;
+                            background: Theme.primary-bg;
+                            Text {
+                                text: item.key;
+                                color: Theme.primary-text;
+                                font-size: 11px;
+                                font-weight: 800;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Text {
+                            text: item.label;
+                            color: Theme.text;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                    }
+                    ht1 := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.trigger-hint(item.key); }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                for item in [
+                    { key: "S", label: "搜索" },
+                    { key: "G", label: "设置" },
+                    { key: "T", label: "切换主题" },
+                    { key: "R", label: "刷新页面" },
+                    { key: "B", label: "返回上一层" },
+                ]: Rectangle {
+                    height: 34px;
+                    horizontal-stretch: 1;
+                    border-radius: Theme.radius-sm;
+                    background: ht2.has-hover ? Theme.surface-hover : Theme.surface-pill;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 6px;
+                        alignment: center;
+                        Rectangle {
+                            width: 20px;
+                            height: 20px;
+                            y: 7px;
+                            border-radius: 4px;
+                            background: Theme.primary-bg;
+                            Text {
+                                text: item.key;
+                                color: Theme.primary-text;
+                                font-size: 11px;
+                                font-weight: 800;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Text {
+                            text: item.label;
+                            color: Theme.text;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                    }
+                    ht2 := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.trigger-hint(item.key); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── GPU VSync 原生临界阻尼弹簧平滑滚动容器 ─────────────────────────────────
+// 单层物理驱动，彻底规避 Win32 WM_TIMER 拆包与 Flickable 内置 180ms 动画互相打架产生的分段卡顿：
+// - 临界阻尼弹簧(bounce=0)：单格滚轮柔顺启动并平稳减速落地，无回弹抖动；
+// - 连续滚轮 retarget 自动继承当前帧实时速度(C1 连续)，连滚丝滑提速、松手优雅滑行停顿；
+// - 自带悬浮极细滚动条，支持点击跳转与零延迟拖拽，自动适配深浅主题。
+export component SmoothScroll inherits Rectangle {
+    in property <length> content-width: root.width;
+    in property <length> content-height: 0px;
+    in-out property <length> content-y: 0px;
+    in property <bool> show-scrollbar: true;
+    callback flicked();
+
+    private property <length> max-scroll: max(0px, root.content-height - root.height);
+    private property <length> clamped-y: clamp(root.content-y, -root.max-scroll, 0px);
+    private property <bool> bar-dragging: false;
+    private property <length> drag-start-y: 0px;
+    private property <length> drag-start-scroll: 0px;
+
+    clip: true;
+    background: transparent;
+
+    changed max-scroll => {
+        if root.content-y < -root.max-scroll {
+            root.content-y = -root.max-scroll;
+        }
+    }
+
+    scroll-ta := TouchArea {
+        width: 100%;
+        height: 100%;
+
+        scroll-event(ev) => {
+            if root.max-scroll <= 0px {
+                return reject;
+            }
+            if ev.modifiers.shift || ev.delta-y == 0px {
+                return reject;
+            }
+            let next-y = clamp(root.clamped-y + ev.delta-y, -root.max-scroll, 0px);
+            if next-y == root.content-y {
+                return reject;
+            }
+            root.content-y = next-y;
+            root.flicked();
+            accept
+        }
+
+        content-box := Rectangle {
+            x: 0px;
+            y: root.clamped-y;
+            width: root.content-width;
+            height: root.content-height;
+            background: transparent;
+            animate y {
+                duration: root.bar-dragging ? 0ms : 380ms;
+                easing: spring;
+            }
+
+            @children
+        }
+    }
+
+    if root.show-scrollbar && root.max-scroll > 4px: Rectangle {
+        property <length> track-h: max(1px, root.height - 16px);
+        property <length> thumb-h: clamp(track-h * (root.height / max(root.height, root.content-height)), 36px, track-h * 0.72);
+        property <length> travel: max(1px, track-h - thumb-h);
+        property <float> ratio: clamp(-content-box.y / root.max-scroll, 0.0, 1.0);
+
+        x: parent.width - 12px;
+        y: 8px;
+        width: 10px;
+        height: track-h;
+        background: transparent;
+
+        Rectangle {
+            x: bar-ta.has-hover || root.bar-dragging ? 2px : 4px;
+            y: parent.travel * parent.ratio;
+            width: bar-ta.has-hover || root.bar-dragging ? 6px : 4px;
+            height: parent.thumb-h;
+            border-radius: 3px;
+            background: Theme.text-muted;
+            opacity: root.bar-dragging ? 0.78 : (bar-ta.has-hover ? 0.54 : 0.24);
+            animate x { duration: 140ms; }
+            animate width { duration: 140ms; }
+            animate opacity { duration: 140ms; }
+        }
+
+        bar-ta := TouchArea {
+            width: 100%;
+            height: 100%;
+            mouse-cursor: pointer;
+            pointer-event(ev) => {
+                if ev.button == PointerEventButton.left {
+                    if ev.kind == PointerEventKind.down {
+                        root.bar-dragging = true;
+                        root.drag-start-y = self.mouse-y;
+                        let thumb-top = parent.travel * parent.ratio;
+                        if self.mouse-y < thumb-top || self.mouse-y > thumb-top + parent.thumb-h {
+                            let target-ratio = clamp((self.mouse-y - parent.thumb-h / 2) / parent.travel, 0.0, 1.0);
+                            root.content-y = -root.max-scroll * target-ratio;
+                            root.drag-start-scroll = root.content-y;
+                            root.flicked();
+                        } else {
+                            root.drag-start-scroll = root.clamped-y;
+                        }
+                    } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                        root.bar-dragging = false;
+                    }
+                }
+            }
+            moved => {
+                if root.bar-dragging {
+                    let dy = self.mouse-y - root.drag-start-y;
+                    let delta-scroll = (dy / parent.travel) * root.max-scroll;
+                    root.content-y = clamp(root.drag-start-scroll - delta-scroll, -root.max-scroll, 0px);
+                    root.flicked();
+                }
+            }
+        }
+    }
+}

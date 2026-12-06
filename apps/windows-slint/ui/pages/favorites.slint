@@ -1,0 +1,137 @@
+import { Theme, MediaItemData } from "../tokens.slint";
+import { CircleIconButton, PillChip, ResponsivePosterGrid, SmoothScroll } from "../components.slint";
+
+// 独立「我的收藏」页：满宽桌面画廊，服务端排序 + 右键菜单（与探索/日历/聚合完全分离）
+export component FavoritesPage inherits Rectangle {
+    in property <string> favorites-sort: "默认";
+    in property <[MediaItemData]> favorites;
+    in property <string> favorites-error: "";
+    in property <bool> loading: false;
+    in-out property <length> scroll-y: 0px;
+
+    callback change-favorites-sort(string);
+    callback refresh();
+    callback open-item(string);
+    callback play-item(string);
+    callback context-requested(string, string, string, length, length, bool);
+
+    background: Theme.bg;
+
+    SmoothScroll {
+        width: 100%;
+        height: 100%;
+        content-y <=> root.scroll-y;
+        content-width: root.width;
+        content-height: body.preferred-height + 64px;
+
+        body := VerticalLayout {
+            width: root.width;
+            padding-top: Theme.topbar-h + 20px;
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-bottom: 52px;
+            spacing: 18px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                height: 44px;
+
+                HorizontalLayout {
+                    spacing: 14px;
+                    Text {
+                        text: "我的收藏";
+                        color: Theme.text;
+                        font-size: 26px;
+                        font-weight: 800;
+                        vertical-alignment: center;
+                    }
+                    if root.favorites.length > 0: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 26px;
+                            width: fav-cnt.preferred-width;
+                            border-radius: Theme.radius-pill;
+                            background: Theme.surface-pill;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            fav-cnt := HorizontalLayout {
+                                padding-left: 11px;
+                                padding-right: 11px;
+                                Text {
+                                    text: root.favorites.length + " 部影片";
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        for s in ["默认", "最近加入", "名称", "评分", "年份"]: VerticalLayout {
+                            alignment: center;
+                            PillChip {
+                                label: s;
+                                active: root.favorites-sort == s;
+                                clicked => { root.change-favorites-sort(s); }
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    CircleIconButton {
+                        icon: @image-url("../icons/refresh.svg");
+                        size: 34px;
+                        icon-size: 15px;
+                        clicked => { root.refresh(); }
+                    }
+                }
+            }
+
+            if root.favorites-error != "": Rectangle {
+                height: 44px;
+                border-radius: Theme.radius-sm;
+                background: Theme.danger-soft;
+                border-width: 1px;
+                border-color: Theme.danger;
+                HorizontalLayout {
+                    padding-left: 14px;
+                    Text {
+                        text: root.favorites-error;
+                        color: Theme.danger;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            if root.favorites.length > 0: ResponsivePosterGrid {
+                items: root.favorites;
+                open-item(id) => { root.open-item(id); }
+                play-item(id) => { root.play-item(id); }
+                context-requested(id, title, mx, my) => {
+                    root.context-requested("media", id, title, mx, my, false);
+                }
+            }
+
+            if root.favorites.length == 0 && !root.loading: Rectangle {
+                height: 200px;
+                border-radius: Theme.radius-md;
+                background: Theme.surface-card;
+                border-width: 1px;
+                border-color: Theme.border;
+                Text {
+                    text: "还没有收藏任何影片，在详情页或卡片右键可加入收藏";
+                    color: Theme.text-muted;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}

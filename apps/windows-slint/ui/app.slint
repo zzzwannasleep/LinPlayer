@@ -1,0 +1,1574 @@
+import {
+    Theme, MediaItemData, HeroSlideData, HomeShelfData, LibraryViewData, LocalFileEntry,
+    ServerItemData, ServerLineItem, BatchPreviewItem, IconPresetItem,
+    SeasonItemData, EpisodeItemData, PersonItemData, MediaSpecBadge, StreamChoiceData,
+    AggregateSearchGroup, RankingCategoryData, CalendarDayTabData, CalendarEntryData,
+    CalendarTimelineGroup, AggregateOverviewCard,
+    DownloadItemData, ShaderLevelData, NetworkLineRow, InterpLevelData, ShortcutRowData,
+    DanmakuSourceRow, CfSpeedResultRow, WatchHistoryRow, BlockedItemRow, HomeServerToggleRow,
+    PluginItemData, PluginMarketItem, PluginRepoItem, PluginTakeoverSlot,
+    PluginSettingField, PluginSurfaceNode, TrackItemData, DanmakuLineData,
+    ChapterMarkData, DanmakuSearchHit, DanmakuEpisodeHit, ContextMenuAction
+} from "tokens.slint";
+import {
+    CircleIconButton, ToastBanner, GlobalContextMenu, QuickSearchOverlay,
+    ShortcutsHelpModal, KeyHintsOverlay
+} from "components.slint";
+import { HomePage } from "pages/home.slint";
+import { LibraryPage } from "pages/library.slint";
+import { DetailPage } from "pages/detail.slint";
+import { SearchPage } from "pages/search.slint";
+import { ServersPage } from "pages/servers.slint";
+import { DiscoverPage } from "pages/discover.slint";
+import { FavoritesPage } from "pages/favorites.slint";
+import { CalendarPage } from "pages/calendar.slint";
+import { AggregatePage } from "pages/aggregate.slint";
+import { DownloadsPage } from "pages/downloads.slint";
+import { PluginsPage } from "pages/plugins.slint";
+import { SettingsPage } from "pages/settings.slint";
+export { PlayerOverlayWindow } from "pages/player_overlay.slint";
+export {
+    Theme, MediaItemData, HeroSlideData, HomeShelfData, LibraryViewData, LocalFileEntry,
+    ServerItemData, ServerLineItem, BatchPreviewItem, IconPresetItem,
+    SeasonItemData, EpisodeItemData, PersonItemData, MediaSpecBadge, StreamChoiceData,
+    AggregateSearchGroup, RankingCategoryData, CalendarDayTabData, CalendarEntryData,
+    CalendarTimelineGroup, AggregateOverviewCard,
+    DownloadItemData, ShaderLevelData, NetworkLineRow, InterpLevelData, ShortcutRowData,
+    DanmakuSourceRow, CfSpeedResultRow, WatchHistoryRow, BlockedItemRow, HomeServerToggleRow,
+    PluginItemData, PluginMarketItem, PluginRepoItem, PluginTakeoverSlot,
+    PluginSettingField, PluginSurfaceNode, TrackItemData, DanmakuLineData,
+    ChapterMarkData, DanmakuSearchHit, DanmakuEpisodeHit, ContextMenuAction
+}
+
+component WinControlBtn inherits Rectangle {
+    in property <image> icon;
+    in property <bool> is-close: false;
+    in property <bool> on-dark-hero: false;
+    callback clicked();
+
+    width: 34px;
+    height: 30px;
+    border-radius: Theme.radius-xs;
+    background: ta.pressed
+        ? (root.is-close ? #D70015 : (root.on-dark-hero ? #FFFFFF28 : Theme.surface-hover))
+        : (ta.has-hover ? (root.is-close ? #FF453A : (root.on-dark-hero ? #FFFFFF18 : Theme.surface-pill-h)) : transparent);
+    animate background { duration: 110ms; }
+
+    Image {
+        source: root.icon;
+        width: 12px;
+        height: 12px;
+        x: 11px;
+        y: 9px;
+        colorize: ta.has-hover && root.is-close
+            ? #FFFFFF
+            : (root.on-dark-hero ? #E5E5EA : (ta.has-hover ? Theme.text : Theme.text-secondary));
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "LinPlayer";
+    icon: @image-url("../assets/logo.png");
+    preferred-width: 1380px;
+    preferred-height: 860px;
+    min-width: 1024px;
+    min-height: 640px;
+    no-frame: true;
+    background: Theme.bg;
+    default-font-family: "Microsoft YaHei UI";
+
+    // ── 窗口、主题、路由与全局浮层状态 ─────────────────────────────
+    in-out property <string> current-route: "home";
+    in-out property <float> page-opacity: 1.0;
+    in-out property <bool> dark-theme: true;
+    in-out property <bool> is-maximized: false;
+    in-out property <bool> has-server: false;
+    in-out property <string> server-name: "";
+    in-out property <string> toast-message: "";
+    in-out property <bool> playing-active: false;
+    in-out property <bool> update-available-badge: false;
+    private property <bool> server-menu-open: false;
+    property <bool> over-hero: false;
+
+    // 全局右键菜单 / Ctrl+K 搜索浮层 / Shift+? 快捷键一览 / ; 按键提示
+    in-out property <bool> ctx-menu-open: false;
+    in-out property <string> ctx-menu-title: "";
+    in-out property <float> ctx-menu-x: 0;
+    in-out property <float> ctx-menu-y: 0;
+    in-out property <[ContextMenuAction]> ctx-menu-actions;
+
+    in-out property <bool> quick-search-open: false;
+    in-out property <string> quick-search-query: "";
+    in-out property <[MediaItemData]> quick-search-results;
+    in-out property <bool> shortcuts-help-open: false;
+    in-out property <bool> key-hints-open: false;
+
+    // ── 首页状态 ───────────────────────────────────────────────────
+    in-out property <bool> home-loading: false;
+    in-out property <string> home-error: "";
+    in-out property <HeroSlideData> home-hero;
+    in-out property <HeroSlideData> home-prev-hero;
+    in-out property <bool> home-hero-flip: false;
+    in-out property <int> home-hero-from-slot: 0;
+    in-out property <int> home-hero-dir: 1;
+    in-out property <[HeroSlideData]> home-hero-slides;
+    in-out property <int> home-hero-count: 0;
+    in-out property <int> home-hero-index: 0;
+    in-out property <[MediaItemData]> home-resume;
+    in-out property <[LibraryViewData]> home-libraries;
+    in-out property <[HomeShelfData]> home-library-shelves;
+    in-out property <[MediaItemData]> home-latest;
+    in-out property <[MediaItemData]> home-collections;
+    // #55: 记住主浏览页滚动位置，进详情页返回后原位还原不跳顶
+    in-out property <length> home-scroll-y: 0px;
+    in-out property <length> library-scroll-y: 0px;
+    in-out property <length> discover-scroll-y: 0px;
+    in-out property <length> favorites-scroll-y: 0px;
+    in-out property <length> calendar-scroll-y: 0px;
+
+    // ── 媒体库与本地文件夹状态 ─────────────────────────────────────
+    in-out property <[LibraryViewData]> library-views;
+    in-out property <string> library-active-view: "";
+    in-out property <string> library-active-name: "";
+    in-out property <string> library-counts-text: "";
+    in-out property <[MediaItemData]> library-items;
+    in-out property <int> library-total-count: 0;
+    in-out property <string> library-sort-by: "DateCreated";
+    in-out property <string> library-played-filter: "all";
+    in-out property <int> library-rating-min: 0;
+    in-out property <[string]> library-genre-options;
+    in-out property <[string]> library-year-options;
+    in-out property <[string]> library-tag-options;
+    in-out property <string> library-active-genre: "";
+    in-out property <string> library-active-year: "";
+    in-out property <string> library-active-tag: "";
+    in-out property <string> library-filter-error: "";
+    in-out property <bool> library-loading: false;
+    in-out property <bool> library-can-load-more: false;
+    in-out property <string> library-local-dir: "";
+    in-out property <[LocalFileEntry]> library-local-entries;
+
+    // ── 详情页状态(Movie / Series / Episode / BoxSet 四形态) ────────
+    in-out property <string> detail-item-id: "";
+    in-out property <string> detail-item-type: "Movie";
+    in-out property <string> detail-series-id: "";
+    in-out property <string> detail-series-name: "";
+    in-out property <string> detail-episode-badge: "";
+    in-out property <string> detail-title: "";
+    in-out property <string> detail-overview: "";
+    in-out property <string> detail-trailer-url: "";
+    in-out property <string> detail-year: "";
+    in-out property <string> detail-rating: "";
+    in-out property <string> detail-duration: "";
+    in-out property <string> detail-genres: "";
+    in-out property <string> detail-play-cta: "立即播放";
+    in-out property <bool> detail-is-favorite: false;
+    in-out property <bool> detail-is-played: false;
+    in-out property <bool> detail-has-poster: false;
+    in-out property <image> detail-poster;
+    in-out property <bool> detail-has-backdrop: false;
+    in-out property <image> detail-backdrop;
+    in-out property <bool> detail-loading: false;
+    in-out property <[MediaSpecBadge]> detail-spec-badges;
+    in-out property <string> detail-tech-summary: "";
+    in-out property <[StreamChoiceData]> detail-media-versions;
+    in-out property <[StreamChoiceData]> detail-audio-choices;
+    in-out property <[StreamChoiceData]> detail-subtitle-choices;
+    in-out property <[StreamChoiceData]> detail-lines;
+    in-out property <string> detail-lines-error: "";
+    in-out property <string> detail-active-audio-label: "自动 (按设置偏好)";
+    in-out property <string> detail-active-sub-label: "自动 (按设置偏好)";
+    in-out property <[SeasonItemData]> detail-seasons;
+    in-out property <string> detail-active-season: "";
+    in-out property <[EpisodeItemData]> detail-episodes;
+    in-out property <[PersonItemData]> detail-cast;
+    in-out property <[MediaItemData]> detail-similar;
+    in-out property <[MediaItemData]> detail-collection-movies;
+    in-out property <[MediaItemData]> detail-collection-series;
+
+    // ── 搜索与人物详情状态 ─────────────────────────────────────────
+    in-out property <string> search-query: "";
+    in-out property <string> search-header-title: "搜索";
+    in-out property <string> search-filter-type: "all";
+    in-out property <bool> search-include-episodes: false;
+    in-out property <bool> search-aggregate: false;
+    in-out property <string> search-scope-id: "";
+    in-out property <string> search-scope-name: "";
+    in-out property <[string]> search-history;
+    in-out property <[MediaItemData]> search-results;
+    in-out property <[AggregateSearchGroup]> search-agg-groups;
+    in-out property <string> search-error: "";
+    in-out property <bool> search-loading: false;
+    in-out property <bool> search-person-mode: false;
+    in-out property <string> person-name: "";
+    in-out property <string> person-meta: "";
+    in-out property <string> person-bio: "";
+    in-out property <image> person-photo;
+    in-out property <bool> person-has-photo: false;
+
+    // ── 探索 / 收藏 / 日历 / 聚合独立页面状态 ──────────────────────
+    in-out property <string> favorites-sort: "默认";
+    in-out property <[MediaItemData]> favorites-items;
+    in-out property <string> favorites-error: "";
+    in-out property <[RankingCategoryData]> ranking-categories;
+    in-out property <string> ranking-active-cat: "";
+    in-out property <[MediaItemData]> rankings-items;
+    in-out property <string> ranking-error: "";
+    in-out property <[CalendarDayTabData]> calendar-days;
+    in-out property <[CalendarTimelineGroup]> calendar-timeline-groups;
+    in-out property <int> calendar-selected-day: 0;
+    in-out property <int> calendar-total-count: 0;
+    in-out property <bool> calendar-only-in-library: false;
+    in-out property <bool> calendar-only-mine: false;
+    in-out property <string> calendar-error: "";
+    in-out property <[AggregateOverviewCard]> aggregate-cards;
+    in-out property <bool> favorites-loading: false;
+
+    // ── 下载与插件中心状态 ─────────────────────────────────────────
+    in-out property <[DownloadItemData]> downloads-tasks;
+    in-out property <int> downloads-threads: 2;
+
+    in-out property <[PluginItemData]> plugins-list;
+    in-out property <string> plugins-safe-banner: "";
+    in-out property <bool> plugins-disabled-all: false;
+    in-out property <[PluginMarketItem]> plugins-market;
+    in-out property <[PluginRepoItem]> plugins-repos;
+    in-out property <string> plugins-github-prefix: "";
+    in-out property <bool> plugins-auto-update: false;
+    in-out property <[PluginTakeoverSlot]> plugins-takeovers;
+    in-out property <[PluginRepoItem]> plugins-dev-list;
+    in-out property <string> plugin-settings-id: "";
+    in-out property <string> plugin-settings-title: "";
+    in-out property <[PluginSettingField]> plugin-settings-fields;
+    in-out property <string> plugin-surface-title: "";
+    in-out property <[PluginSurfaceNode]> plugin-surface-nodes;
+
+    // ── 服务器与弹窗状态 ───────────────────────────────────────────
+    in-out property <[ServerItemData]> servers-list;
+    in-out property <string> servers-status: "";
+    in-out property <bool> servers-busy: false;
+    in-out property <bool> lines-modal-open: false;
+    in-out property <string> lines-modal-server-id: "";
+    in-out property <string> lines-modal-server-name: "";
+    in-out property <[ServerLineItem]> lines-modal-items;
+    in-out property <bool> batch-modal-open: false;
+    in-out property <[BatchPreviewItem]> batch-preview-items;
+
+    // ── 设置页全量状态 ─────────────────────────────────────────────
+    in-out property <int> settings-active-tab: 0;
+    in-out property <string> app-version: "2.0.0";
+    in-out property <string> settings-core-status: "Go 核心层 + libmpv D3D11 零拷贝就绪";
+    in-out property <int> pref-detail-blur: 20;
+    in-out property <bool> pref-calendar-notify: true;
+    in-out property <[HomeServerToggleRow]> pref-home-servers;
+    in-out property <bool> pref-cross-server-resume: true;
+    in-out property <string> pref-hwdec-mode: "auto-safe";
+    in-out property <string> pref-default-speed: "1.0";
+    in-out property <int> pref-watched-threshold: 90;
+    in-out property <string> pref-shader-level: "off";
+    in-out property <[ShaderLevelData]> pref-shader-levels;
+    in-out property <bool> pref-skip-intro: false;
+    in-out property <bool> pref-skip-outro: false;
+    in-out property <bool> pref-skip-auto: false;
+    in-out property <bool> pref-skip-use-online: true;
+    in-out property <bool> pref-preview-thumbs: true;
+    in-out property <bool> pref-dolby-auto-sw: true;
+    in-out property <string> pref-external-player: "";
+    in-out property <bool> pref-sub-enabled: true;
+    in-out property <string> pref-audio-lang: "";
+    in-out property <string> pref-sub-lang: "";
+    in-out property <string> pref-version-regex: "";
+    in-out property <string> pref-audio-regex: "";
+    in-out property <string> pref-sub-regex: "";
+    in-out property <float> pref-sub-scale: 1.0;
+    in-out property <float> pref-sub-position: 100.0;
+    in-out property <float> pref-sub-border-size: 2.0;
+    in-out property <bool> pref-sub-bold: false;
+    in-out property <bool> pref-sub-scale-by-window: true;
+    in-out property <bool> pref-sub-background: false;
+    in-out property <string> pref-screenshot-dir: "";
+    in-out property <string> pref-mpv-conf: "";
+
+    in-out property <bool> pref-interp-supported: true;
+    in-out property <bool> pref-interp-installed: false;
+    in-out property <bool> pref-interp-installing: false;
+    in-out property <string> pref-interp-gpu: "";
+    in-out property <string> pref-interp-reason: "";
+    in-out property <string> pref-interp-download-size: "";
+    in-out property <string> pref-interp-backend: "";
+    in-out property <int> pref-interp-display-hz: 60;
+    in-out property <bool> pref-interp-trt-available: false;
+    in-out property <bool> pref-interp-trt-ready: false;
+    in-out property <bool> pref-interp-trt-preparing: false;
+    in-out property <string> pref-interp-trt-size: "";
+    in-out property <string> pref-interp-progress: "";
+    in-out property <[InterpLevelData]> pref-interp-levels;
+
+    in-out property <[ShortcutRowData]> shortcuts-rows;
+
+    in-out property <bool> pref-danmaku-enabled: true;
+    in-out property <float> pref-danmaku-opacity: 85;
+    in-out property <float> pref-danmaku-area: 0.5;
+    in-out property <float> pref-danmaku-scale: 1.0;
+    in-out property <float> pref-danmaku-speed: 1.0;
+    in-out property <int> pref-danmaku-top-lines: 4;
+    in-out property <int> pref-danmaku-bottom-lines: 2;
+    in-out property <bool> pref-danmaku-merge: true;
+    in-out property <bool> pref-danmaku-bold: true;
+    in-out property <bool> pref-danmaku-heatmap: true;
+    in-out property <string> pref-danmaku-official-note: "";
+    in-out property <[DanmakuSourceRow]> pref-danmaku-sources;
+    in-out property <string> pref-danmaku-blockwords: "";
+    in-out property <string> pref-danmaku-cache-size: "0 MB";
+
+    in-out property <bool> pref-cf-testing: false;
+    in-out property <string> pref-cf-status: "";
+    in-out property <string> pref-cf-selected-line: "";
+    in-out property <[NetworkLineRow]> pref-cf-lines;
+    in-out property <[CfSpeedResultRow]> pref-cf-results;
+    in-out property <[NetworkLineRow]> pref-prefetch-lines;
+    in-out property <int> pref-prefetch-threads: 3;
+    in-out property <int> pref-prefetch-cache-mb: 512;
+    in-out property <string> pref-prefetch-summary: "";
+    in-out property <bool> pref-preload-enabled: true;
+    in-out property <int> pref-preload-head-mb: 32;
+    in-out property <string> pref-proxy-type: "none";
+    in-out property <string> pref-proxy-host: "";
+    in-out property <string> pref-proxy-port: "";
+    in-out property <string> pref-proxy-user: "";
+    in-out property <string> pref-proxy-pass: "";
+
+    in-out property <bool> pref-writeback-enabled: false;
+    in-out property <string> pref-writeback-range: "all";
+    in-out property <bool> pref-writeback-progress: false;
+    in-out property <string> pref-trakt-user: "";
+    in-out property <string> pref-trakt-code-hint: "";
+    in-out property <string> pref-bangumi-user: "";
+    in-out property <[WatchHistoryRow]> pref-watch-history;
+
+    in-out property <[BlockedItemRow]> pref-blocked-items;
+    in-out property <string> pref-data-root: "";
+    in-out property <string> pref-data-kind: "";
+    in-out property <string> pref-cache-dir: "";
+    in-out property <string> pref-downloads-dir: "";
+    in-out property <string> pref-system-cache-size: "0 KB";
+    in-out property <string> pref-shortcut-status: "";
+
+    in-out property <string> pref-update-channel: "stable";
+    in-out property <bool> pref-update-auto: true;
+    in-out property <string> pref-update-proxy: "";
+    in-out property <bool> pref-update-has-new: false;
+    in-out property <string> pref-update-status: "";
+    in-out property <string> pref-update-notes: "";
+    in-out property <string> pref-transfer-payload: "";
+
+    // ── 窗口 / 主题 / 全局交互回调 ─────────────────────────────────
+    callback window-drag();
+    callback window-minimize();
+    callback window-toggle-maximize();
+    callback window-close();
+    callback set-dark-theme(bool);
+    callback global-shortcut(string);
+    callback open-context-menu(string, string, string, float, float, bool);
+    callback run-context-action(string);
+    callback quick-search-edited(string);
+    callback quick-search-submit(string);
+
+    // ── 导航与首页回调 ─────────────────────────────────────────────
+    callback navigate(string);
+    callback open-item(string);
+    callback play-item(string);
+    callback hero-prev();
+    callback hero-next();
+    callback hero-select(int);
+    callback refresh-home();
+    callback open-library-from-home(string);
+
+    // ── 媒体库与本地目录回调 ───────────────────────────────────────
+    callback select-library-view(string);
+    callback back-library-overview();
+    callback change-library-sort(string);
+    callback change-library-played-filter(string);
+    callback change-library-rating-min(int);
+    callback change-library-genre(string);
+    callback change-library-year(string);
+    callback change-library-tag(string);
+    callback reset-library-filters();
+    callback load-more-library();
+    callback open-local-folder();
+    callback open-local-dir(string);
+    callback local-dir-up();
+    callback play-local-file(string);
+    callback reset-local-progress(string);
+    callback search-in-library(string, string);
+
+    // ── 详情页回调 ─────────────────────────────────────────────────
+    callback detail-back();
+    callback detail-select-season(string);
+    callback detail-select-version(string);
+    callback detail-select-line(string);
+    callback detail-select-audio(string);
+    callback detail-select-subtitle(string);
+    callback detail-toggle-favorite();
+    callback detail-toggle-played();
+    callback detail-download();
+    callback detail-open-trailer(string);
+    callback detail-block-item();
+    callback detail-refresh-metadata();
+    callback open-person(string, string);
+
+    // ── 搜索与探索中心回调 ─────────────────────────────────────────
+    callback search(string, string);
+    callback toggle-search-include-episodes(bool);
+    callback toggle-search-aggregate(bool);
+    callback clear-search-scope();
+    callback clear-search-history();
+    callback clear-person-search();
+    callback open-agg-item(string, string);
+
+    callback change-favorites-sort(string);
+    callback select-ranking-cat(string, bool);
+    callback select-calendar-day(int);
+    callback toggle-calendar-only-in-library(bool);
+    callback toggle-calendar-only-mine(bool);
+    callback open-calendar-item(string, string);
+    callback open-agg-resume-item(string, string);
+    callback refresh-discover();
+    callback refresh-favorites();
+    callback refresh-calendar();
+    callback refresh-aggregate();
+
+    // ── 下载回调 ───────────────────────────────────────────────────
+    callback refresh-downloads();
+    callback set-download-threads(int);
+    callback play-downloaded(string);
+    callback pause-download(string);
+    callback resume-download(string);
+    callback remove-download(string);
+    callback clear-completed-downloads();
+
+    // ── 插件中心回调 ───────────────────────────────────────────────
+    callback refresh-plugins();
+    callback load-plugin-market(bool);
+    callback install-plugin-file();
+    callback install-plugin-repo(string, string);
+    callback toggle-plugin(string, bool);
+    callback toggle-plugins-disable-all(bool);
+    callback uninstall-plugin(string);
+    callback rollback-plugin(string);
+    callback update-all-plugins();
+    callback open-plugin-settings(string);
+    callback save-plugin-setting-text(string, string, string);
+    callback save-plugin-setting-bool(string, string, bool);
+    callback add-plugin-repo(string);
+    callback remove-plugin-repo(string);
+    callback set-plugin-github-prefix(string);
+    callback set-plugin-auto-update(bool);
+    callback dev-load-plugin-dir();
+    callback dev-unload-plugin(string);
+    callback open-plugin-surface(string);
+    callback trigger-plugin-action(string);
+
+    // ── 服务器与线路回调 ───────────────────────────────────────────
+    callback add-server(string, string, string, string);
+    callback test-connection(string);
+    callback select-server(string);
+    callback remove-server(string);
+    callback move-server(int, int);
+    callback probe-accounts();
+    callback save-edit-server(string, string, string, string, string, bool);
+    callback pick-server-icon(string);
+    callback clear-server-icon(string);
+    callback open-server-lines(string);
+    callback probe-server-lines(string);
+    callback sync-server-lines(string);
+    callback set-active-server-line(string, int);
+    callback add-server-line(string, string, string);
+    callback remove-server-line(string, int);
+    callback parse-batch-servers(string);
+    callback commit-batch-servers(string, string, string);
+
+    // ── 设置页全部回调 ─────────────────────────────────────────────
+    pure callback settings-tab-matches(int, string) -> bool;
+    callback set-detail-blur(int);
+    callback set-calendar-notify(bool);
+    callback toggle-home-collections(string, bool);
+    callback toggle-cross-server-resume-pref(bool);
+    callback select-hwdec-pref(string);
+    callback select-default-speed-pref(string);
+    callback set-watched-threshold(int);
+    callback select-shader-pref(string);
+    callback update-playback-bool(string, bool);
+    callback save-lang-prefs(bool, string, string);
+    callback update-sub-style(float, float, float, bool, bool, bool);
+    callback save-track-regexes(string, string, string);
+    callback pick-screenshot-dir();
+    callback pick-external-player();
+    callback set-external-player(string);
+    callback save-mpv-conf(string);
+    callback select-interp-level(string);
+    callback install-interp(string);
+    callback refresh-interp();
+    callback update-shortcut(string, string);
+    callback reset-shortcuts();
+    callback toggle-danmaku-pref(bool);
+    callback update-danmaku-num(string, float);
+    callback update-danmaku-int(string, int);
+    callback update-danmaku-bool(string, bool);
+    callback add-danmaku-source(string, string);
+    callback remove-danmaku-source(string);
+    callback save-danmaku-blockwords(string);
+    callback import-danmaku-blocklist();
+    callback clear-danmaku-cache();
+    callback run-cf-test(string);
+    callback enable-cf-ip(string, string);
+    callback disable-cf-proxy(string);
+    callback save-prefetch(int, int);
+    callback toggle-prefetch-line(string, bool);
+    callback save-preload(bool, int);
+    callback save-proxy(string, string, string, string, string);
+    callback save-writeback(bool, string, bool);
+    callback start-trakt-auth();
+    callback logout-trakt();
+    callback login-bangumi-token(string);
+    callback logout-bangumi();
+    callback delete-watch-history(string);
+    callback clear-watch-history();
+    callback scan-restore-history();
+    callback unblock-item(string, string);
+    callback clear-system-cache();
+    callback open-data-dir();
+    callback fix-desktop-shortcut();
+    callback save-update-settings(string, bool, string);
+    callback check-update();
+    callback download-install-update();
+    callback export-backup();
+    callback import-backup();
+    callback export-qr-payload();
+    callback import-qr-payload(string);
+    callback copy-diagnostics();
+    callback send-feedback(string);
+    callback refresh-diagnostics();
+
+    // ── 全局键盘快捷键监听(Ctrl+K / F5 / Alt+← / Alt+T / Alt+1..7 / ; / Shift+? / Esc) ──
+    FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(ev) => {
+            if ev.text == Key.Escape {
+                if root.ctx-menu-open { root.ctx-menu-open = false; return accept; }
+                if root.quick-search-open { root.quick-search-open = false; return accept; }
+                if root.shortcuts-help-open { root.shortcuts-help-open = false; return accept; }
+                if root.key-hints-open { root.key-hints-open = false; return accept; }
+                if root.server-menu-open { root.server-menu-open = false; return accept; }
+                return reject;
+            }
+            if root.key-hints-open {
+                root.key-hints-open = false;
+                if ev.text == "h" || ev.text == "H" { root.navigate("home"); return accept; }
+                if ev.text == "l" || ev.text == "L" { root.navigate("library"); return accept; }
+                if ev.text == "e" || ev.text == "E" { root.navigate("favorites"); return accept; }
+                if ev.text == "d" || ev.text == "D" { root.navigate("downloads"); return accept; }
+                if ev.text == "p" || ev.text == "P" { root.navigate("plugins"); return accept; }
+                if ev.text == "v" || ev.text == "V" { root.navigate("servers"); return accept; }
+                if ev.text == "s" || ev.text == "S" { root.quick-search-open = true; return accept; }
+                if ev.text == "g" || ev.text == "G" { root.navigate("settings"); return accept; }
+                if ev.text == "t" || ev.text == "T" { root.set-dark-theme(!root.dark-theme); return accept; }
+                if ev.text == "r" || ev.text == "R" { root.global-shortcut("f5"); return accept; }
+                if ev.text == "b" || ev.text == "B" { root.global-shortcut("alt+left"); return accept; }
+                return accept;
+            }
+            if ev.modifiers.control && (ev.text == "k" || ev.text == "K") {
+                root.quick-search-open = !root.quick-search-open;
+                return accept;
+            }
+            if ev.text == Key.F5 {
+                root.global-shortcut("f5");
+                return accept;
+            }
+            if ev.modifiers.alt && ev.text == Key.LeftArrow {
+                root.global-shortcut("alt+left");
+                return accept;
+            }
+            if ev.modifiers.alt && (ev.text == "t" || ev.text == "T") {
+                root.set-dark-theme(!root.dark-theme);
+                return accept;
+            }
+            if ev.modifiers.alt && ev.text == "1" { root.navigate("home"); return accept; }
+            if ev.modifiers.alt && ev.text == "2" { root.navigate("library"); return accept; }
+            if ev.modifiers.alt && ev.text == "3" { root.navigate("discover"); return accept; }
+            if ev.modifiers.alt && ev.text == "4" { root.navigate("favorites"); return accept; }
+            if ev.modifiers.alt && ev.text == "5" { root.navigate("calendar"); return accept; }
+            if ev.modifiers.alt && ev.text == "6" { root.navigate("aggregate"); return accept; }
+            if ev.modifiers.alt && ev.text == "7" { root.navigate("downloads"); return accept; }
+            if ev.modifiers.alt && ev.text == "8" { root.navigate("plugins"); return accept; }
+            if ev.modifiers.alt && ev.text == "9" { root.navigate("settings"); return accept; }
+            if ev.text == "?" {
+                root.shortcuts-help-open = !root.shortcuts-help-open;
+                return accept;
+            }
+            if ev.text == ";" {
+                root.key-hints-open = !root.key-hints-open;
+                return accept;
+            }
+            reject
+        }
+
+        // ── 主内容容器(切页只淡入不位移, 严格遵守 UI_PC.md §2.3) ────
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            background: Theme.bg;
+            opacity: root.page-opacity;
+            animate opacity { duration: Theme.dur-med; easing: cubic-bezier(0.22, 0.61, 0.36, 1); }
+
+            // 首页常驻挂载（visible 控制显隐），切去其他页面再回到首页 0ms 秒显，保留 GPU 纹理与滚动位置，绝不重复加载
+            HomePage {
+                visible: root.current-route == "home";
+                width: 100%;
+                height: 100%;
+                has-server: root.has-server;
+                server-name: root.server-name;
+                loading: root.home-loading;
+                error-text: root.home-error;
+                hero: root.home-hero;
+                prev-hero: root.home-prev-hero;
+                hero-flip: root.home-hero-flip;
+                hero-from-slot: root.home-hero-from-slot;
+                hero-dir: root.home-hero-dir;
+                hero-slides: root.home-hero-slides;
+                hero-count: root.home-hero-count;
+                hero-index: root.home-hero-index;
+                resume-items: root.home-resume;
+                libraries: root.home-libraries;
+                library-shelves: root.home-library-shelves;
+                latest-items: root.home-latest;
+                collection-items: root.home-collections;
+                scroll-y <=> root.home-scroll-y;
+                open-item(id) => { root.open-item(id); }
+                play-item(id) => { root.play-item(id); }
+                open-library(id) => { root.open-library-from-home(id); }
+                hero-prev => { root.hero-prev(); }
+                hero-next => { root.hero-next(); }
+                hero-select(i) => { root.hero-select(i); }
+                refresh => { root.refresh-home(); }
+                go-servers => { root.navigate("servers"); }
+                open-local-folder => { root.open-local-folder(); }
+                context-requested(k, id, title, mx, my, blk) => {
+                    root.open-context-menu(k, id, title, mx / 1px, my / 1px, blk);
+                }
+            }
+
+            if root.current-route == "library": LibraryPage {
+                width: 100%;
+                height: 100%;
+                views: root.library-views;
+                active-view-id: root.library-active-view;
+                active-view-name: root.library-active-name;
+                counts-text: root.library-counts-text;
+                items: root.library-items;
+                total-count: root.library-total-count;
+                sort-by: root.library-sort-by;
+                played-filter: root.library-played-filter;
+                rating-min: root.library-rating-min;
+                genre-options: root.library-genre-options;
+                year-options: root.library-year-options;
+                tag-options: root.library-tag-options;
+                active-genre: root.library-active-genre;
+                active-year: root.library-active-year;
+                active-tag: root.library-active-tag;
+                filter-error: root.library-filter-error;
+                loading: root.library-loading;
+                can-load-more: root.library-can-load-more;
+                local-dir: root.library-local-dir;
+                local-entries: root.library-local-entries;
+                scroll-y <=> root.library-scroll-y;
+                select-view(id) => { root.select-library-view(id); }
+                back-overview => { root.back-library-overview(); }
+                change-sort(s) => { root.change-library-sort(s); }
+                change-played-filter(f) => { root.change-library-played-filter(f); }
+                change-rating-min(r) => { root.change-library-rating-min(r); }
+                change-genre(g) => { root.change-library-genre(g); }
+                change-year(y) => { root.change-library-year(y); }
+                change-tag(t) => { root.change-library-tag(t); }
+                reset-filters => { root.reset-library-filters(); }
+                load-more => { root.load-more-library(); }
+                open-item(id) => { root.open-item(id); }
+                play-item(id) => { root.play-item(id); }
+                open-local-folder => { root.open-local-folder(); }
+                open-local-dir(d) => { root.open-local-dir(d); }
+                local-dir-up => { root.local-dir-up(); }
+                play-local-file(p) => { root.play-local-file(p); }
+                reset-local-progress(p) => { root.reset-local-progress(p); }
+                search-in-library(id, name) => { root.search-in-library(id, name); }
+                context-requested(k, id, title, mx, my, blk) => {
+                    root.open-context-menu(k, id, title, mx / 1px, my / 1px, blk);
+                }
+            }
+
+            if root.current-route == "detail": DetailPage {
+                width: 100%;
+                height: 100%;
+                item-id: root.detail-item-id;
+                item-type: root.detail-item-type;
+                series-id: root.detail-series-id;
+                series-name: root.detail-series-name;
+                episode-badge: root.detail-episode-badge;
+                title: root.detail-title;
+                overview: root.detail-overview;
+                trailer-url: root.detail-trailer-url;
+                year: root.detail-year;
+                rating: root.detail-rating;
+                duration: root.detail-duration;
+                genres: root.detail-genres;
+                play-cta: root.detail-play-cta;
+                is-favorite: root.detail-is-favorite;
+                is-played: root.detail-is-played;
+                has-poster: root.detail-has-poster;
+                poster: root.detail-poster;
+                has-backdrop: root.detail-has-backdrop;
+                backdrop: root.detail-backdrop;
+                loading: root.detail-loading;
+                spec-badges: root.detail-spec-badges;
+                tech-summary: root.detail-tech-summary;
+                media-versions: root.detail-media-versions;
+                audio-choices: root.detail-audio-choices;
+                subtitle-choices: root.detail-subtitle-choices;
+                lines: root.detail-lines;
+                lines-error: root.detail-lines-error;
+                active-audio-label: root.detail-active-audio-label;
+                active-sub-label: root.detail-active-sub-label;
+                seasons: root.detail-seasons;
+                active-season-id: root.detail-active-season;
+                episodes: root.detail-episodes;
+                cast: root.detail-cast;
+                similar-items: root.detail-similar;
+                collection-movies: root.detail-collection-movies;
+                collection-series: root.detail-collection-series;
+                back => { root.detail-back(); }
+                play-main => { root.play-item(root.detail-item-id); }
+                play-episode(id) => { root.play-item(id); }
+                open-item(id) => { root.open-item(id); }
+                select-season(id) => { root.detail-select-season(id); }
+                select-version(id) => { root.detail-select-version(id); }
+                select-line(id) => { root.detail-select-line(id); }
+                select-audio(id) => { root.detail-select-audio(id); }
+                select-subtitle(id) => { root.detail-select-subtitle(id); }
+                toggle-favorite => { root.detail-toggle-favorite(); }
+                toggle-played => { root.detail-toggle-played(); }
+                download => { root.detail-download(); }
+                open-trailer(u) => { root.detail-open-trailer(u); }
+                block-item => { root.detail-block-item(); }
+                refresh-metadata => { root.detail-refresh-metadata(); }
+                open-person(id, name) => { root.open-person(id, name); }
+                context-requested(k, id, title, mx, my, blk) => {
+                    root.open-context-menu(k, id, title, mx / 1px, my / 1px, blk);
+                }
+            }
+
+            if root.current-route == "search": SearchPage {
+                width: 100%;
+                height: 100%;
+                query <=> root.search-query;
+                header-title: root.search-header-title;
+                filter-type: root.search-filter-type;
+                include-episodes <=> root.search-include-episodes;
+                aggregate-mode <=> root.search-aggregate;
+                scope-id: root.search-scope-id;
+                scope-name: root.search-scope-name;
+                history: root.search-history;
+                results: root.search-results;
+                agg-groups: root.search-agg-groups;
+                error-text: root.search-error;
+                loading: root.search-loading;
+                person-mode: root.search-person-mode;
+                person-name: root.person-name;
+                person-meta: root.person-meta;
+                person-bio: root.person-bio;
+                person-photo: root.person-photo;
+                person-has-photo: root.person-has-photo;
+                search(q, t) => { root.search(q, t); }
+                toggle-include-episodes(v) => { root.toggle-search-include-episodes(v); }
+                toggle-aggregate(v) => { root.toggle-search-aggregate(v); }
+                clear-scope => { root.clear-search-scope(); }
+                clear-history => { root.clear-search-history(); }
+                clear-person-mode => { root.clear-person-search(); }
+                open-item(id) => { root.open-item(id); }
+                open-agg-item(sid, iid) => { root.open-agg-item(sid, iid); }
+                play-item(id) => { root.play-item(id); }
+                context-requested(k, id, title, mx, my, blk) => {
+                    root.open-context-menu(k, id, title, mx / 1px, my / 1px, blk);
+                }
+            }
+
+            if root.current-route == "discover": DiscoverPage {
+                width: 100%;
+                height: 100%;
+                ranking-categories: root.ranking-categories;
+                ranking-active-cat: root.ranking-active-cat;
+                rankings: root.rankings-items;
+                ranking-error: root.ranking-error;
+                loading: root.favorites-loading;
+                scroll-y <=> root.discover-scroll-y;
+                select-ranking-cat(cid, force) => { root.select-ranking-cat(cid, force); }
+                refresh => { root.refresh-discover(); }
+                open-item(id) => { root.open-item(id); }
+            }
+
+            if root.current-route == "favorites": FavoritesPage {
+                width: 100%;
+                height: 100%;
+                favorites-sort: root.favorites-sort;
+                favorites: root.favorites-items;
+                favorites-error: root.favorites-error;
+                loading: root.favorites-loading;
+                scroll-y <=> root.favorites-scroll-y;
+                change-favorites-sort(s) => { root.change-favorites-sort(s); }
+                refresh => { root.refresh-favorites(); }
+                open-item(id) => { root.open-item(id); }
+                play-item(id) => { root.play-item(id); }
+                context-requested(k, id, title, mx, my, blk) => {
+                    root.open-context-menu(k, id, title, mx / 1px, my / 1px, blk);
+                }
+            }
+
+            if root.current-route == "calendar": CalendarPage {
+                width: 100%;
+                height: 100%;
+                calendar-days: root.calendar-days;
+                timeline-groups: root.calendar-timeline-groups;
+                selected-day: root.calendar-selected-day;
+                total-count: root.calendar-total-count;
+                only-in-library: root.calendar-only-in-library;
+                calendar-only-mine: root.calendar-only-mine;
+                calendar-error: root.calendar-error;
+                loading: root.favorites-loading;
+                scroll-y <=> root.calendar-scroll-y;
+                select-day(d) => { root.select-calendar-day(d); }
+                toggle-only-in-library(v) => { root.toggle-calendar-only-in-library(v); }
+                toggle-calendar-only-mine(v) => { root.toggle-calendar-only-mine(v); }
+                open-calendar-item(iid, title) => { root.open-calendar-item(iid, title); }
+                refresh => { root.refresh-calendar(); }
+            }
+
+            if root.current-route == "aggregate": AggregatePage {
+                width: 100%;
+                height: 100%;
+                aggregate-cards: root.aggregate-cards;
+                loading: root.favorites-loading;
+                open-agg-item(sid, iid) => { root.open-agg-resume-item(sid, iid); }
+                switch-server(sid) => { root.select-server(sid); }
+                go-servers => { root.navigate("servers"); }
+                refresh => { root.refresh-aggregate(); }
+            }
+
+            if root.current-route == "downloads": DownloadsPage {
+                width: 100%;
+                height: 100%;
+                tasks: root.downloads-tasks;
+                threads: root.downloads-threads;
+                refresh => { root.refresh-downloads(); }
+                set-threads(n) => { root.set-download-threads(n); }
+                play-downloaded(id) => { root.play-downloaded(id); }
+                pause-task(id) => { root.pause-download(id); }
+                resume-task(id) => { root.resume-download(id); }
+                remove-task(id) => { root.remove-download(id); }
+                clear-completed => { root.clear-completed-downloads(); }
+            }
+
+            if root.current-route == "plugins": PluginsPage {
+                width: 100%;
+                height: 100%;
+                plugins: root.plugins-list;
+                safe-banner: root.plugins-safe-banner;
+                disabled-all: root.plugins-disabled-all;
+                market-items: root.plugins-market;
+                repos: root.plugins-repos;
+                github-prefix <=> root.plugins-github-prefix;
+                auto-update: root.plugins-auto-update;
+                takeovers: root.plugins-takeovers;
+                dev-list: root.plugins-dev-list;
+                settings-plugin-id: root.plugin-settings-id;
+                settings-plugin-title: root.plugin-settings-title;
+                settings-fields: root.plugin-settings-fields;
+                active-surface-title: root.plugin-surface-title;
+                surface-nodes: root.plugin-surface-nodes;
+                refresh => { root.refresh-plugins(); }
+                load-market(f) => { root.load-plugin-market(f); }
+                install-local-file => { root.install-plugin-file(); }
+                install-from-repo(r, id) => { root.install-plugin-repo(r, id); }
+                toggle-plugin(id, en) => { root.toggle-plugin(id, en); }
+                toggle-disable-all(d) => { root.toggle-plugins-disable-all(d); }
+                uninstall-plugin(id) => { root.uninstall-plugin(id); }
+                rollback-plugin(id) => { root.rollback-plugin(id); }
+                update-all-plugins => { root.update-all-plugins(); }
+                open-plugin-settings(id) => { root.open-plugin-settings(id); }
+                save-plugin-setting-text(id, k, v) => { root.save-plugin-setting-text(id, k, v); }
+                save-plugin-setting-bool(id, k, v) => { root.save-plugin-setting-bool(id, k, v); }
+                add-repo(u) => { root.add-plugin-repo(u); }
+                remove-repo(u) => { root.remove-plugin-repo(u); }
+                set-github-prefix(p) => { root.set-plugin-github-prefix(p); }
+                set-auto-update(on) => { root.set-plugin-auto-update(on); }
+                dev-load-dir => { root.dev-load-plugin-dir(); }
+                dev-unload(id) => { root.dev-unload-plugin(id); }
+                open-surface(id) => { root.open-plugin-surface(id); }
+                trigger-action(a) => { root.trigger-plugin-action(a); }
+            }
+
+            if root.current-route == "servers": ServersPage {
+                width: 100%;
+                height: 100%;
+                servers: root.servers-list;
+                status-text: root.servers-status;
+                busy: root.servers-busy;
+                lines-modal-open <=> root.lines-modal-open;
+                lines-modal-server-id: root.lines-modal-server-id;
+                lines-modal-server-name: root.lines-modal-server-name;
+                lines-modal-items: root.lines-modal-items;
+                batch-modal-open <=> root.batch-modal-open;
+                batch-preview-items: root.batch-preview-items;
+                add-server(n, u, us, p) => { root.add-server(n, u, us, p); }
+                test-connection(u) => { root.test-connection(u); }
+                select-server(id) => { root.select-server(id); }
+                remove-server(id) => { root.remove-server(id); }
+                move-server(from, d) => { root.move-server(from, d); }
+                probe-accounts => { root.probe-accounts(); }
+                save-edit-server(sid, n, u, p, rm, tls) => { root.save-edit-server(sid, n, u, p, rm, tls); }
+                pick-server-icon(sid) => { root.pick-server-icon(sid); }
+                clear-server-icon(sid) => { root.clear-server-icon(sid); }
+                open-lines(sid) => { root.open-server-lines(sid); }
+                probe-lines(sid) => { root.probe-server-lines(sid); }
+                sync-lines(sid) => { root.sync-server-lines(sid); }
+                set-active-line(sid, idx) => { root.set-active-server-line(sid, idx); }
+                add-line(sid, n, u) => { root.add-server-line(sid, n, u); }
+                remove-line(sid, idx) => { root.remove-server-line(sid, idx); }
+                parse-batch(t) => { root.parse-batch-servers(t); }
+                commit-batch(t, u, p) => { root.commit-batch-servers(t, u, p); }
+                open-local-folder => { root.open-local-folder(); }
+            }
+
+            if root.current-route == "settings": SettingsPage {
+                width: 100%;
+                height: 100%;
+                active-tab <=> root.settings-active-tab;
+                app-version: root.app-version;
+                core-status: root.settings-core-status;
+                dark-theme: root.dark-theme;
+                detail-blur: root.pref-detail-blur;
+                calendar-notify: root.pref-calendar-notify;
+                home-servers: root.pref-home-servers;
+                cross-server-resume: root.pref-cross-server-resume;
+                hwdec-mode: root.pref-hwdec-mode;
+                default-speed: root.pref-default-speed;
+                watched-threshold: root.pref-watched-threshold;
+                shader-level: root.pref-shader-level;
+                shader-levels: root.pref-shader-levels;
+                skip-intro: root.pref-skip-intro;
+                skip-outro: root.pref-skip-outro;
+                skip-auto: root.pref-skip-auto;
+                skip-use-online: root.pref-skip-use-online;
+                preview-thumbs: root.pref-preview-thumbs;
+                dolby-auto-sw: root.pref-dolby-auto-sw;
+                external-player <=> root.pref-external-player;
+                sub-enabled: root.pref-sub-enabled;
+                audio-lang <=> root.pref-audio-lang;
+                sub-lang <=> root.pref-sub-lang;
+                version-regex <=> root.pref-version-regex;
+                audio-regex <=> root.pref-audio-regex;
+                sub-regex <=> root.pref-sub-regex;
+                sub-scale: root.pref-sub-scale;
+                sub-position: root.pref-sub-position;
+                sub-border-size: root.pref-sub-border-size;
+                sub-bold: root.pref-sub-bold;
+                sub-scale-by-window: root.pref-sub-scale-by-window;
+                sub-background: root.pref-sub-background;
+                screenshot-dir: root.pref-screenshot-dir;
+                mpv-conf <=> root.pref-mpv-conf;
+                interp-supported: root.pref-interp-supported;
+                interp-installed: root.pref-interp-installed;
+                interp-installing: root.pref-interp-installing;
+                interp-gpu: root.pref-interp-gpu;
+                interp-reason: root.pref-interp-reason;
+                interp-download-size: root.pref-interp-download-size;
+                interp-backend: root.pref-interp-backend;
+                interp-display-hz: root.pref-interp-display-hz;
+                interp-trt-available: root.pref-interp-trt-available;
+                interp-trt-ready: root.pref-interp-trt-ready;
+                interp-trt-preparing: root.pref-interp-trt-preparing;
+                interp-trt-size: root.pref-interp-trt-size;
+                interp-progress: root.pref-interp-progress;
+                interp-levels: root.pref-interp-levels;
+                shortcuts-rows: root.shortcuts-rows;
+                danmaku-enabled: root.pref-danmaku-enabled;
+                danmaku-opacity: root.pref-danmaku-opacity;
+                danmaku-area: root.pref-danmaku-area;
+                danmaku-scale: root.pref-danmaku-scale;
+                danmaku-speed: root.pref-danmaku-speed;
+                danmaku-top-lines: root.pref-danmaku-top-lines;
+                danmaku-bottom-lines: root.pref-danmaku-bottom-lines;
+                danmaku-merge: root.pref-danmaku-merge;
+                danmaku-bold: root.pref-danmaku-bold;
+                danmaku-heatmap: root.pref-danmaku-heatmap;
+                danmaku-official-note: root.pref-danmaku-official-note;
+                danmaku-sources: root.pref-danmaku-sources;
+                danmaku-blockwords <=> root.pref-danmaku-blockwords;
+                danmaku-cache-size: root.pref-danmaku-cache-size;
+                cf-testing: root.pref-cf-testing;
+                cf-status: root.pref-cf-status;
+                cf-selected-line <=> root.pref-cf-selected-line;
+                cf-lines: root.pref-cf-lines;
+                cf-results: root.pref-cf-results;
+                prefetch-lines: root.pref-prefetch-lines;
+                prefetch-threads: root.pref-prefetch-threads;
+                prefetch-cache-mb: root.pref-prefetch-cache-mb;
+                prefetch-summary: root.pref-prefetch-summary;
+                preload-enabled: root.pref-preload-enabled;
+                preload-head-mb: root.pref-preload-head-mb;
+                proxy-type <=> root.pref-proxy-type;
+                proxy-host <=> root.pref-proxy-host;
+                proxy-port <=> root.pref-proxy-port;
+                proxy-user <=> root.pref-proxy-user;
+                proxy-pass <=> root.pref-proxy-pass;
+                writeback-enabled: root.pref-writeback-enabled;
+                writeback-range: root.pref-writeback-range;
+                writeback-progress: root.pref-writeback-progress;
+                trakt-user: root.pref-trakt-user;
+                trakt-code-hint: root.pref-trakt-code-hint;
+                bangumi-user: root.pref-bangumi-user;
+                watch-history: root.pref-watch-history;
+                blocked-items: root.pref-blocked-items;
+                data-root: root.pref-data-root;
+                data-kind: root.pref-data-kind;
+                cache-dir: root.pref-cache-dir;
+                downloads-dir: root.pref-downloads-dir;
+                system-cache-size: root.pref-system-cache-size;
+                shortcut-status: root.pref-shortcut-status;
+                update-channel: root.pref-update-channel;
+                update-auto: root.pref-update-auto;
+                update-proxy <=> root.pref-update-proxy;
+                update-has-new: root.pref-update-has-new;
+                update-status: root.pref-update-status;
+                update-notes: root.pref-update-notes;
+                transfer-payload <=> root.pref-transfer-payload;
+                tab-matches(id, q) => { root.settings-tab-matches(id, q) }
+                set-dark-theme(v) => { root.set-dark-theme(v); }
+                set-detail-blur(v) => { root.set-detail-blur(v); }
+                set-calendar-notify(v) => { root.set-calendar-notify(v); }
+                toggle-home-collections(s, v) => { root.toggle-home-collections(s, v); }
+                toggle-cross-server-resume(v) => { root.toggle-cross-server-resume-pref(v); }
+                select-hwdec(m) => { root.select-hwdec-pref(m); }
+                select-default-speed(s) => { root.select-default-speed-pref(s); }
+                set-watched-threshold(v) => { root.set-watched-threshold(v); }
+                select-shader(p) => { root.select-shader-pref(p); }
+                update-playback-bool(k, v) => { root.update-playback-bool(k, v); }
+                save-lang-prefs(en, al, sl) => { root.save-lang-prefs(en, al, sl); }
+                update-sub-style(sc, pos, bdr, bld, sbw, bg) => { root.update-sub-style(sc, pos, bdr, bld, sbw, bg); }
+                save-track-regexes(v, a, s) => { root.save-track-regexes(v, a, s); }
+                pick-screenshot-dir => { root.pick-screenshot-dir(); }
+                pick-external-player => { root.pick-external-player(); }
+                set-external-player(p) => { root.set-external-player(p); }
+                save-mpv-conf(t) => { root.save-mpv-conf(t); }
+                select-interp-level(id) => { root.select-interp-level(id); }
+                install-interp(pack) => { root.install-interp(pack); }
+                refresh-interp => { root.refresh-interp(); }
+                update-shortcut(id, c) => { root.update-shortcut(id, c); }
+                reset-shortcuts => { root.reset-shortcuts(); }
+                toggle-danmaku(v) => { root.toggle-danmaku-pref(v); }
+                update-danmaku-num(k, v) => { root.update-danmaku-num(k, v); }
+                update-danmaku-int(k, v) => { root.update-danmaku-int(k, v); }
+                update-danmaku-bool(k, v) => { root.update-danmaku-bool(k, v); }
+                add-danmaku-source(n, u) => { root.add-danmaku-source(n, u); }
+                remove-danmaku-source(id) => { root.remove-danmaku-source(id); }
+                save-danmaku-blockwords(w) => { root.save-danmaku-blockwords(w); }
+                import-danmaku-blocklist => { root.import-danmaku-blocklist(); }
+                clear-danmaku-cache => { root.clear-danmaku-cache(); }
+                run-cf-test(line) => { root.run-cf-test(line); }
+                enable-cf-ip(line, ip) => { root.enable-cf-ip(line, ip); }
+                disable-cf-proxy(line) => { root.disable-cf-proxy(line); }
+                save-prefetch(t, mb) => { root.save-prefetch(t, mb); }
+                toggle-prefetch-line(line, en) => { root.toggle-prefetch-line(line, en); }
+                save-preload(en, mb) => { root.save-preload(en, mb); }
+                save-proxy(t, h, p, u, pw) => { root.save-proxy(t, h, p, u, pw); }
+                save-writeback(en, r, p) => { root.save-writeback(en, r, p); }
+                start-trakt-auth => { root.start-trakt-auth(); }
+                logout-trakt => { root.logout-trakt(); }
+                login-bangumi-token(t) => { root.login-bangumi-token(t); }
+                logout-bangumi => { root.logout-bangumi(); }
+                delete-watch-history(id) => { root.delete-watch-history(id); }
+                clear-watch-history => { root.clear-watch-history(); }
+                scan-restore-history => { root.scan-restore-history(); }
+                unblock-item(id, n) => { root.unblock-item(id, n); }
+                clear-system-cache => { root.clear-system-cache(); }
+                open-data-dir => { root.open-data-dir(); }
+                fix-desktop-shortcut => { root.fix-desktop-shortcut(); }
+                save-update-settings(c, a, p) => { root.save-update-settings(c, a, p); }
+                check-update => { root.check-update(); }
+                download-install-update => { root.download-install-update(); }
+                export-backup => { root.export-backup(); }
+                import-backup => { root.import-backup(); }
+                export-qr-payload => { root.export-qr-payload(); }
+                import-qr-payload(p) => { root.import-qr-payload(p); }
+                copy-diagnostics => { root.copy-diagnostics(); }
+                send-feedback(t) => { root.send-feedback(t); }
+                refresh-diagnostics => { root.refresh-diagnostics(); }
+            }
+        }
+
+        // ── 顶部窗口栏(首页/常规页为有界实体底色+底部发丝线；仅详情页叠加暗幕) ──
+        if !root.playing-active: Rectangle {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: Theme.topbar-h;
+            background: root.over-hero
+                ? @linear-gradient(180deg, #000000B0 0%, #00000050 75%, #00000000 100%)
+                : Theme.bg;
+
+            if !root.over-hero: Rectangle {
+                x: 0;
+                y: parent.height - 1px;
+                width: parent.width;
+                height: 1px;
+                background: Theme.border;
+            }
+
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                pointer-event(ev) => {
+                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                        root.server-menu-open = false;
+                        root.window-drag();
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                x: 20px;
+                y: 0;
+                width: self.preferred-width;
+                height: parent.height;
+                spacing: 10px;
+                alignment: start;
+
+                Rectangle {
+                    width: self.preferred-width;
+                    height: 36px;
+                    y: 11px;
+                    background: transparent;
+                    HorizontalLayout {
+                        spacing: 9px;
+                        alignment: start;
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                source: @image-url("../assets/logo.png");
+                                width: 22px;
+                                height: 22px;
+                            }
+                        }
+                        Text {
+                            text: "LinPlayer";
+                            color: root.over-hero ? #FFFFFF : Theme.text;
+                            font-size: 15.5px;
+                            font-weight: 800;
+                            vertical-alignment: center;
+                        }
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.server-menu-open = false; root.navigate("home"); }
+                    }
+                }
+            }
+
+            // 中区: 8 项独立顶级导航坞（首页/媒体库/探索/收藏/日历/聚合/下载/插件）
+            // 带显性滑动高光胶囊 + 底部滑动光条，切页数据加载延后 90ms 避免动画卡顿
+            nav-dock := Rectangle {
+                property <int> nav-idx:
+                    root.current-route == "home" ? 0 :
+                    root.current-route == "library" ? 1 :
+                    root.current-route == "discover" ? 2 :
+                    root.current-route == "favorites" ? 3 :
+                    root.current-route == "calendar" ? 4 :
+                    root.current-route == "aggregate" ? 5 :
+                    root.current-route == "downloads" ? 6 :
+                    root.current-route == "plugins" ? 7 : -1;
+                property <length> tab-w: 58px;
+
+                x: max(136px, min((parent.width - self.width) / 2, parent.width - 372px - self.width));
+                y: 9px;
+                height: 40px;
+                width: 8px + 8 * self.tab-w;
+                border-radius: Theme.radius-pill;
+                background: Theme.surface-glass;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+                drop-shadow-blur: 16px;
+                drop-shadow-color: Theme.shadow-card;
+
+                // 主滑动高亮胶囊（320ms 明显平滑过渡）
+                Rectangle {
+                    x: 4px + max(0, nav-dock.nav-idx) * nav-dock.tab-w;
+                    y: 4px;
+                    width: nav-dock.tab-w;
+                    height: 32px;
+                    border-radius: Theme.radius-pill;
+                    background: Theme.primary-bg;
+                    opacity: nav-dock.nav-idx >= 0 ? 1.0 : 0.0;
+                    drop-shadow-blur: 8px;
+                    drop-shadow-color: Theme.shadow-card;
+                    animate x { duration: 320ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                    animate opacity { duration: 180ms; }
+                }
+
+                // 底部跟随指示条（辅助视觉轨迹）
+                Rectangle {
+                    x: 4px + max(0, nav-dock.nav-idx) * nav-dock.tab-w + 15px;
+                    y: parent.height - 2.5px;
+                    width: nav-dock.tab-w - 30px;
+                    height: 2.5px;
+                    border-radius: 1.5px;
+                    background: Theme.text;
+                    opacity: nav-dock.nav-idx >= 0 ? 0.45 : 0.0;
+                    animate x { duration: 360ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+                    animate opacity { duration: 180ms; }
+                }
+
+                for item[idx] in [
+                    { label: "首页", route: "home" },
+                    { label: "媒体库", route: "library" },
+                    { label: "探索", route: "discover" },
+                    { label: "收藏", route: "favorites" },
+                    { label: "日历", route: "calendar" },
+                    { label: "聚合", route: "aggregate" },
+                    { label: "下载", route: "downloads" },
+                    { label: "插件", route: "plugins" },
+                ]: Rectangle {
+                    x: 4px + idx * nav-dock.tab-w;
+                    y: 4px;
+                    width: nav-dock.tab-w;
+                    height: 32px;
+                    border-radius: Theme.radius-pill;
+                    background: idx != nav-dock.nav-idx && nav-ta.has-hover ? Theme.surface-pill-h : transparent;
+                    animate background { duration: Theme.dur-fast; }
+
+                    Text {
+                        text: item.label;
+                        color: idx == nav-dock.nav-idx ? Theme.primary-text : (nav-ta.has-hover ? Theme.text : Theme.text-secondary);
+                        font-size: 13px;
+                        font-weight: idx == nav-dock.nav-idx ? 700 : 500;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        width: 100%;
+                        height: 100%;
+                        animate color { duration: 220ms; }
+                    }
+
+                    nav-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.server-menu-open = false;
+                            root.navigate(item.route);
+                        }
+                    }
+                }
+            }
+
+            // 右区: 搜索(Ctrl+K) + 服务器快切 + 深浅主题 + 设置(带更新圆点) + 窗口控制
+            HorizontalLayout {
+                x: parent.width - self.width - 14px;
+                y: 0;
+                width: self.preferred-width;
+                height: parent.height;
+                spacing: 7px;
+                alignment: end;
+
+                VerticalLayout {
+                    alignment: center;
+                    CircleIconButton {
+                        icon: @image-url("icons/search.svg");
+                        size: 33px;
+                        icon-size: 14px;
+                        on-dark-media: root.over-hero;
+                        clicked => { root.server-menu-open = false; root.navigate("search"); }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 33px;
+                        width: self.preferred-width;
+                        border-radius: Theme.radius-pill;
+                        background: root.over-hero
+                            ? (srv-ta.has-hover || root.server-menu-open ? #FFFFFF24 : #00000099)
+                            : (srv-ta.has-hover || root.server-menu-open ? Theme.surface-pill-h : Theme.chip-bg);
+                        border-width: 1px;
+                        border-color: root.over-hero
+                            ? (root.server-menu-open ? #FFFFFF66 : #FFFFFF26)
+                            : (root.server-menu-open ? Theme.border-strong : Theme.border);
+                        animate background { duration: Theme.dur-fast; }
+
+                        HorizontalLayout {
+                            padding-left: 11px;
+                            padding-right: 9px;
+                            spacing: 7px;
+                            alignment: center;
+
+                            Rectangle {
+                                width: 7px;
+                                height: 7px;
+                                y: 13px;
+                                border-radius: 3.5px;
+                                background: root.has-server ? Theme.success : Theme.gold;
+                            }
+                            Text {
+                                text: root.has-server ? root.server-name : "添加服务器";
+                                color: root.over-hero ? #FFFFFF : Theme.text;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                max-width: 116px;
+                                overflow: elide;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    source: @image-url("icons/chevron-down.svg");
+                                    width: 12px;
+                                    height: 12px;
+                                    colorize: root.over-hero ? #C7C7CC : Theme.text-muted;
+                                }
+                            }
+                        }
+
+                        srv-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if root.servers-list.length == 0 {
+                                    root.navigate("servers");
+                                } else {
+                                    root.server-menu-open = !root.server-menu-open;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    CircleIconButton {
+                        icon: root.dark-theme ? @image-url("icons/sun.svg") : @image-url("icons/moon.svg");
+                        size: 33px;
+                        icon-size: 15px;
+                        on-dark-media: root.over-hero;
+                        clicked => { root.set-dark-theme(!root.dark-theme); }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 33px;
+                        height: 33px;
+                        background: transparent;
+                        CircleIconButton {
+                            icon: @image-url("icons/settings.svg");
+                            size: 33px;
+                            icon-size: 15px;
+                            on-dark-media: root.over-hero;
+                            clicked => { root.server-menu-open = false; root.navigate("settings"); }
+                        }
+                        if root.update-available-badge: Rectangle {
+                            x: 24px;
+                            y: 3px;
+                            width: 7px;
+                            height: 7px;
+                            border-radius: 4px;
+                            background: Theme.danger;
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 1px;
+                        height: 16px;
+                        background: root.over-hero ? #FFFFFF28 : Theme.border-strong;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 2px;
+                    VerticalLayout { alignment: center; WinControlBtn { icon: @image-url("icons/win-min.svg"); on-dark-hero: root.over-hero; clicked => { root.window-minimize(); } } }
+                    VerticalLayout {
+                        alignment: center;
+                        WinControlBtn {
+                            icon: root.is-maximized ? @image-url("icons/win-restore.svg") : @image-url("icons/win-max.svg");
+                            on-dark-hero: root.over-hero;
+                            clicked => { root.window-toggle-maximize(); }
+                        }
+                    }
+                    VerticalLayout { alignment: center; WinControlBtn { icon: @image-url("icons/win-close.svg"); is-close: true; on-dark-hero: root.over-hero; clicked => { root.window-close(); } } }
+                }
+            }
+        }
+
+        // 服务器快切下拉菜单
+        if root.server-menu-open: TouchArea {
+            width: 100%;
+            height: 100%;
+            clicked => { root.server-menu-open = false; }
+        }
+
+        Rectangle {
+            x: parent.width - 396px;
+            y: root.server-menu-open ? Theme.topbar-h + 4px : Theme.topbar-h - 4px;
+            width: 252px;
+            height: pop-col.preferred-height;
+            border-radius: Theme.radius-md;
+            background: Theme.surface-glass;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: Theme.shadow-card;
+            opacity: root.server-menu-open ? 1.0 : 0.0;
+            visible: self.opacity > 0.01;
+            animate opacity { duration: Theme.dur-med; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+            animate y { duration: Theme.dur-med; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+
+            pop-col := VerticalLayout {
+                padding: 8px;
+                spacing: 4px;
+
+                HorizontalLayout {
+                    padding-left: 8px;
+                    Text { text: "切换服务器"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
+                }
+
+                for s in root.servers-list: Rectangle {
+                    height: 44px;
+                    border-radius: Theme.radius-sm;
+                    background: s.active ? Theme.accent-soft : (sp-ta.has-hover ? Theme.surface-pill : transparent);
+                    border-width: s.active ? 1px : 0px;
+                    border-color: Theme.border-strong;
+                    animate background { duration: Theme.dur-fast; }
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        Rectangle {
+                            width: 7px;
+                            height: 7px;
+                            y: 18.5px;
+                            border-radius: 3.5px;
+                            background: s.status == "down" ? Theme.danger : (s.active ? Theme.success : Theme.text-muted);
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            Text { text: s.name; color: Theme.text; font-size: 13px; font-weight: s.active ? 700 : 500; overflow: elide; }
+                            Text { text: s.remark != "" ? s.remark : s.username; color: Theme.text-muted; font-size: 10px; overflow: elide; }
+                        }
+                    }
+
+                    sp-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.server-menu-open = false; root.select-server(s.id); }
+                    }
+                }
+
+                Rectangle { height: 1px; background: Theme.border; }
+
+                Rectangle {
+                    height: 36px;
+                    border-radius: Theme.radius-sm;
+                    background: add-ta.has-hover ? Theme.surface-pill : transparent;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        spacing: 8px;
+                        VerticalLayout { alignment: center; Image { source: @image-url("icons/plus.svg"); width: 14px; height: 14px; colorize: Theme.text; } }
+                        Text { text: "添加 / 管理服务器"; color: Theme.text; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
+                    }
+                    add-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.server-menu-open = false; root.navigate("servers"); }
+                    }
+                }
+            }
+        }
+
+        // ── 全局统一右键菜单 ───────────────────────────────────────────
+        GlobalContextMenu {
+            open: root.ctx-menu-open;
+            header-title: root.ctx-menu-title;
+            anchor-x: root.ctx-menu-x * 1px;
+            anchor-y: root.ctx-menu-y * 1px;
+            actions: root.ctx-menu-actions;
+            triggered(act) => { root.run-context-action(act); }
+            dismissed => { root.ctx-menu-open = false; }
+        }
+
+        // ── Ctrl+K 快捷搜索浮层 ────────────────────────────────────────
+        QuickSearchOverlay {
+            open: root.quick-search-open;
+            query <=> root.quick-search-query;
+            history: root.search-history;
+            quick-results: root.quick-search-results;
+            query-edited(q) => { root.quick-search-edited(q); }
+            submit-search(q) => {
+                root.quick-search-open = false;
+                root.quick-search-submit(q);
+            }
+            open-item(id) => {
+                root.quick-search-open = false;
+                root.open-item(id);
+            }
+            dismissed => { root.quick-search-open = false; }
+        }
+
+        // ── Shift+? 快捷键一览弹窗 ─────────────────────────────────────
+        ShortcutsHelpModal {
+            open: root.shortcuts-help-open;
+            rows: root.shortcuts-rows;
+            dismissed => { root.shortcuts-help-open = false; }
+        }
+
+        // ── ; 按键提示标签层 ───────────────────────────────────────────
+        KeyHintsOverlay {
+            active: root.key-hints-open;
+            trigger-hint(k) => {
+                root.key-hints-open = false;
+                if k == "H" { root.navigate("home"); }
+                else if k == "L" { root.navigate("library"); }
+                else if k == "E" { root.navigate("favorites"); }
+                else if k == "D" { root.navigate("downloads"); }
+                else if k == "P" { root.navigate("plugins"); }
+                else if k == "V" { root.navigate("servers"); }
+                else if k == "S" { root.quick-search-open = true; }
+                else if k == "G" { root.navigate("settings"); }
+                else if k == "T" { root.set-dark-theme(!root.dark-theme); }
+                else if k == "R" { root.global-shortcut("f5"); }
+                else if k == "B" { root.global-shortcut("alt+left"); }
+            }
+            dismissed => { root.key-hints-open = false; }
+        }
+
+        // ── 全局底部悬浮通知条(始终置于最上层, 盖过对话框, UI_PC.md §6.1) ──
+        ToastBanner {
+            message: root.toast-message;
+            x: (parent.width - self.width) / 2;
+            y: root.toast-message != "" ? parent.height - 64px : parent.height - 52px;
+            animate y { duration: Theme.dur-med; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+        }
+    }
+}

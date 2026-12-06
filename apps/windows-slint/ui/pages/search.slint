@@ -1,0 +1,402 @@
+import { Theme, MediaItemData, AggregateSearchGroup } from "../tokens.slint";
+import {
+    CinemaInput, AccentButton, GlassButton, CircleIconButton, PillChip,
+    CinemaToggle, ResponsivePosterGrid, SmoothScroll
+} from "../components.slint";
+
+// 搜索页(全局 / 库内 / 包括集 / 跨服聚合 / 历史) + 独立人物详情页(UI_PC.md §7.4 & §7.16)
+export component SearchPage inherits Rectangle {
+    in-out property <string> query: "";
+    in property <string> header-title: "搜索";
+    in property <string> filter-type: "all";
+    in-out property <bool> include-episodes: false;
+    in-out property <bool> aggregate-mode: false;
+    in property <string> scope-id: "";
+    in property <string> scope-name: "";
+    in property <[string]> history;
+    in property <[MediaItemData]> results;
+    in property <[AggregateSearchGroup]> agg-groups;
+    in property <string> error-text: "";
+    in property <bool> loading: false;
+
+    // 独立人物详情模式(UI_PC.md §7.16)
+    in property <bool> person-mode: false;
+    in property <string> person-name: "";
+    in property <string> person-meta: "";
+    in property <string> person-bio: "";
+    in property <image> person-photo;
+    in property <bool> person-has-photo: false;
+
+    callback search(string, string);
+    callback toggle-include-episodes(bool);
+    callback toggle-aggregate(bool);
+    callback clear-scope();
+    callback clear-history();
+    callback clear-person-mode();
+    callback open-item(string);
+    callback open-agg-item(string, string);
+    callback play-item(string);
+    callback context-requested(string, string, string, length, length, bool);
+
+    background: Theme.bg;
+
+    SmoothScroll {
+        width: 100%;
+        height: 100%;
+        content-width: root.width;
+        content-height: body.preferred-height + 80px;
+
+        body := VerticalLayout {
+            x: max(0px, (root.width - 1560px) / 2);
+            width: min(root.width, 1560px);
+            padding-top: Theme.topbar-h + 24px;
+            padding-left: 48px;
+            padding-right: 48px;
+            padding-bottom: 56px;
+            spacing: 22px;
+
+            // ═════════════════════════════════════════════════════════════
+            // 版式 A: 人物详情页(头像 + 简介 + 参演作品网格)
+            // ═════════════════════════════════════════════════════════════
+            if root.person-mode: VerticalLayout {
+                spacing: 24px;
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    CircleIconButton {
+                        icon: @image-url("../icons/back.svg");
+                        size: 36px;
+                        icon-size: 16px;
+                        clicked => { root.clear-person-mode(); }
+                    }
+                    Text {
+                        text: "演职员详情";
+                        color: Theme.text;
+                        font-size: 22px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    min-height: 156px;
+                    border-radius: Theme.radius-lg;
+                    background: Theme.surface-card;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    HorizontalLayout {
+                        padding-left: 24px;
+                        padding-right: 24px;
+                        padding-top: 18px;
+                        padding-bottom: 18px;
+                        spacing: 24px;
+
+                        Rectangle {
+                            width: 120px;
+                            height: 120px;
+                            border-radius: 60px;
+                            clip: true;
+                            background: Theme.placeholder-bg;
+                            border-width: 1px;
+                            border-color: Theme.border-strong;
+                            if root.person-has-photo: Image {
+                                source: root.person-photo;
+                                width: 100%;
+                                height: 100%;
+                                image-fit: cover;
+                            }
+                            if !root.person-has-photo: Text {
+                                text: root.person-name;
+                                color: Theme.text-muted;
+                                font-size: 14px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 8px;
+                            alignment: center;
+                            Text {
+                                text: root.person-name;
+                                color: Theme.text;
+                                font-size: 24px;
+                                font-weight: 700;
+                            }
+                            if root.person-meta != "": Text {
+                                text: root.person-meta;
+                                color: Theme.text-muted;
+                                font-size: 12.5px;
+                            }
+                            if root.person-bio != "": Text {
+                                text: root.person-bio;
+                                color: Theme.text-secondary;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    text: "参演作品 (" + root.results.length + ")";
+                    color: Theme.text;
+                    font-size: 18px;
+                    font-weight: 700;
+                }
+
+                if root.results.length > 0: ResponsivePosterGrid {
+                    items: root.results;
+                    open-item(id) => { root.open-item(id); }
+                    play-item(id) => { root.play-item(id); }
+                    context-requested(id, title, mx, my) => {
+                        root.context-requested("media", id, title, mx, my, false);
+                    }
+                }
+
+                if root.results.length == 0 && !root.loading: Rectangle {
+                    height: 140px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface;
+                    Text {
+                        text: "没有找到参演作品";
+                        color: Theme.text-muted;
+                        font-size: 13.5px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // ═════════════════════════════════════════════════════════════
+            // 版式 B: 全局 / 库内 / 跨服聚合搜索
+            // ═════════════════════════════════════════════════════════════
+            if !root.person-mode: VerticalLayout {
+                spacing: 18px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Text {
+                            text: root.scope-name != "" ? ("在「" + root.scope-name + "」中搜索") : root.header-title;
+                            color: Theme.text;
+                            font-size: 26px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        if root.scope-id != "": GlassButton {
+                            label: "切回全库搜索";
+                            btn-height: 30px;
+                            clicked => { root.clear-scope(); }
+                        }
+                    }
+                }
+
+                // 搜索输入框 + 立即搜索按钮
+                HorizontalLayout {
+                    spacing: 10px;
+                    CinemaInput {
+                        text <=> root.query;
+                        placeholder: "输入片名、剧名或关键词后按回车搜索...";
+                        horizontal-stretch: 1;
+                        accepted => { root.search(root.query, root.filter-type); }
+                    }
+                    AccentButton {
+                        label: root.loading ? "搜索中..." : "搜索";
+                        btn-height: 40px;
+                        clicked => { root.search(root.query, root.filter-type); }
+                    }
+                }
+
+                // 类型过滤 + 两个规范开关(UI_PC.md §7.4: 包括集一拨重搜; 聚合一拨不重搜且与库内互斥)
+                HorizontalLayout {
+                    alignment: space-between;
+                    height: 36px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        PillChip {
+                            label: "全部";
+                            active: root.filter-type == "all";
+                            clicked => { root.search(root.query, "all"); }
+                        }
+                        PillChip {
+                            label: "电影";
+                            active: root.filter-type == "Movie";
+                            clicked => { root.search(root.query, "Movie"); }
+                        }
+                        PillChip {
+                            label: "剧集";
+                            active: root.filter-type == "Series";
+                            clicked => { root.search(root.query, "Series"); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 18px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: "包括分集";
+                                color: Theme.text-secondary;
+                                font-size: 12.5px;
+                                vertical-alignment: center;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                CinemaToggle {
+                                    checked: root.include-episodes;
+                                    toggled(v) => { root.toggle-include-episodes(v); }
+                                }
+                            }
+                        }
+
+                        // 库内搜索时聚合开关整个不出现(UI_PC.md §7.4)
+                        if root.scope-id == "": HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: "跨服聚合搜索";
+                                color: Theme.text-secondary;
+                                font-size: 12.5px;
+                                vertical-alignment: center;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                CinemaToggle {
+                                    checked: root.aggregate-mode;
+                                    toggled(v) => { root.toggle-aggregate(v); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if root.error-text != "": Rectangle {
+                    height: 42px;
+                    border-radius: Theme.radius-sm;
+                    background: Theme.danger-soft;
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        Text {
+                            text: root.error-text;
+                            color: Theme.danger;
+                            font-size: 12.5px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                // 搜索历史(无结果且未在加载时展示)
+                if root.results.length == 0 && root.agg-groups.length == 0 && root.history.length > 0 && !root.loading: VerticalLayout {
+                    spacing: 10px;
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: "最近搜索";
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            height: 24px;
+                            width: ch-row.preferred-width;
+                            border-radius: Theme.radius-xs;
+                            background: ch-ta.has-hover ? Theme.surface-pill-h : transparent;
+                            ch-row := HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                Text {
+                                    text: "清空历史";
+                                    color: Theme.text-muted;
+                                    font-size: 11.5px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            ch-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.clear-history(); }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        for term in root.history: PillChip {
+                            label: term;
+                            clicked => {
+                                root.query = term;
+                                root.search(term, root.filter-type);
+                            }
+                        }
+                    }
+                }
+
+                // 跨服聚合分组结果(按服务器分组 + 单台失败明示 + 不给右键菜单, UI_PC.md §7.4)
+                if root.agg-groups.length > 0: VerticalLayout {
+                    spacing: 24px;
+                    for grp in root.agg-groups: VerticalLayout {
+                        spacing: 12px;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text {
+                                text: grp.server-name;
+                                color: Theme.text;
+                                font-size: 17px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                            if grp.error-text != "": Text {
+                                text: "搜索失败：" + grp.error-text;
+                                color: Theme.danger;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                            if grp.error-text == "": Text {
+                                text: grp.items.length + " 项";
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                        }
+                        if grp.items.length > 0: ResponsivePosterGrid {
+                            items: grp.items;
+                            open-item(id) => { root.open-agg-item(grp.server-id, id); }
+                            play-item(id) => { root.open-agg-item(grp.server-id, id); }
+                        }
+                    }
+                }
+
+                // 单服/库内搜索结果(支持右键菜单)
+                if root.agg-groups.length == 0 && root.results.length > 0: ResponsivePosterGrid {
+                    items: root.results;
+                    open-item(id) => { root.open-item(id); }
+                    play-item(id) => { root.play-item(id); }
+                    context-requested(id, title, mx, my) => {
+                        root.context-requested("media", id, title, mx, my, false);
+                    }
+                }
+
+                // 空态
+                if root.results.length == 0 && root.agg-groups.length == 0 && root.query != "" && !root.loading: Rectangle {
+                    height: 160px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    Text {
+                        text: "没有搜到与 “" + root.query + "” 相关的影片，试试切换关键词或开启跨服聚合";
+                        color: Theme.text-muted;
+                        font-size: 13.5px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}

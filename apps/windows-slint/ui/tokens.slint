@@ -1,0 +1,447 @@
+// LinPlayer Windows 原生客户端 — 纯黑 / 纯白画廊双主题设计令牌与共享结构
+// 遵循 docs/DESIGN.md & docs/go-migration/UI_PC.md:
+// 克制、去装饰渐变、去 AI 霓虹蓝 —— 深色为纯黑炭灰、浅色为纯白宣纸,让影片海报与画面成为绝对主角。
+
+export global Theme {
+    // 实时双主题开关(true = 纯黑深色, false = 纯白浅色,零闪烁即时切换)
+    in-out property <bool> dark: true;
+
+    // ── 画布与层级表面(纯中性黑白灰阶,零蓝偏) ────────────────────────
+    out property <color> bg:             dark ? #000000   : #FFFFFF;
+    out property <color> bg-elevated:    dark ? #0A0A0A   : #F5F5F7;
+    out property <color> surface:        dark ? #141414   : #F5F5F7;
+    out property <color> surface-card:   dark ? #141414   : #FFFFFF;
+    out property <color> surface-hover:  dark ? #1F1F22   : #EBEBF0;
+    out property <color> surface-glass:  dark ? #101012E6 : #FFFFFFE8;
+    out property <color> surface-pill:   dark ? #FFFFFF12 : #0000000A;
+    out property <color> surface-pill-h: dark ? #FFFFFF20 : #00000014;
+    out property <color> chip-bg:        dark ? #141414CC : #FFFFFFD8;
+    out property <color> input-bg:       dark ? #121214   : #F2F2F5;
+    out property <color> placeholder-bg: dark ? #1A1A1D   : #E8E8ED;
+
+    // ── 边框与发丝线 ─────────────────────────────────────────────────
+    out property <color> border:         dark ? #FFFFFF14 : #00000014;
+    out property <color> border-strong:  dark ? #FFFFFF2B : #00000026;
+    out property <color> border-subtle:  dark ? #FFFFFF0C : #0000000B;
+
+    // ── 三级墨阶 ─────────────────────────────────────────────────────
+    out property <color> text:           dark ? #F5F5F7   : #1D1D1F;
+    out property <color> text-secondary: dark ? #A1A1A6   : #515154;
+    out property <color> text-muted:     dark ? #6E6E73   : #86868B;
+
+    // ── 主操作(无彩色高对比: 深色纯白 / 浅色炭黑,拒绝 AI 霓虹蓝) ──────
+    out property <color> primary-bg:     dark ? #FFFFFF   : #1D1D1F;
+    out property <color> primary-hover:  dark ? #E5E5EA   : #323236;
+    out property <color> primary-text:   dark ? #000000   : #FFFFFF;
+
+    // ── 选中高亮与进度条 ─────────────────────────────────────────────
+    out property <color> accent:         dark ? #FFFFFF   : #1D1D1F;
+    out property <color> accent-soft:    dark ? #FFFFFF16 : #0000000D;
+    out property <color> accent-border:  dark ? #FFFFFF44 : #00000033;
+    out property <color> progress-track: dark ? #FFFFFF26 : #00000018;
+    out property <color> progress-fill:  dark ? #FFFFFF   : #1D1D1F;
+
+    // ── 语义色(香槟金评分/4K · 翡翠绿已看/在线 · 绯红收藏/删除) ──────
+    out property <color> gold:           dark ? #D9AE5F   : #A67312;
+    out property <color> gold-soft:      dark ? #D9AE5F22 : #A6731218;
+    out property <color> gold-border:    dark ? #D9AE5F55 : #A6731240;
+    out property <color> success:        dark ? #30D158   : #248A3D;
+    out property <color> success-soft:   dark ? #30D15822 : #248A3D18;
+    out property <color> danger:         dark ? #FF453A   : #D70015;
+    out property <color> danger-soft:    dark ? #FF453A22 : #D7001518;
+
+    // ── 影院头图遮罩底色(与 bg 一致无缝融底) ─────────────────────────
+    out property <color> scrim-edge:     dark ? #000000   : #FFFFFF;
+    out property <color> scrim-mid:      dark ? #00000099 : #FFFFFF99;
+    out property <color> scrim-clear:    dark ? #00000000 : #FFFFFF00;
+    out property <color> shadow-card:    dark ? #000000B0 : #00000028;
+
+    // ── 动效时长与尺寸刻度(对齐 UI_PC.md §2.1) ───────────────────────
+    out property <duration> dur-fast:    140ms;
+    out property <duration> dur-med:     240ms;
+    out property <duration> dur-slow:    380ms;
+
+    out property <length> topbar-h:      58px;
+    out property <length> radius-xs:     6px;
+    out property <length> radius-sm:     10px;
+    out property <length> radius-md:     14px;
+    out property <length> radius-lg:     18px;
+    out property <length> radius-pill:   999px;
+}
+
+// ── 媒体与首页结构 ───────────────────────────────────────────────────
+export struct MediaItemData {
+    id: string,
+    title: string,
+    subtitle: string,
+    year: string,
+    rating: string,
+    badge: string,
+    remaining: string,
+    progress: float,
+    played: bool,
+    unplayed-count: int,
+    poster: image,
+    has-poster: bool,
+}
+
+export struct HeroSlideData {
+    id: string,
+    title: string,
+    overview: string,
+    year: string,
+    rating: string,
+    genres: string,
+    runtime: string,
+    backdrop: image,
+    has-backdrop: bool,
+    logo: image,
+    has-logo: bool,
+}
+
+export struct HomeShelfData {
+    id: string,
+    title: string,
+    items: [MediaItemData],
+}
+
+export struct LibraryViewData {
+    id: string,
+    name: string,
+    collection-type: string,
+    blocked: bool,
+    cover: image,
+    has-cover: bool,
+}
+
+export struct LocalFileEntry {
+    id: string,
+    name: string,
+    is-dir: bool,
+    size-text: string,
+    modified-text: string,
+}
+
+// ── 服务器与线路结构 ─────────────────────────────────────────────────
+export struct ServerItemData {
+    id: string,
+    name: string,
+    url: string,
+    username: string,
+    remark: string,
+    source-kind: string,
+    line-count: int,
+    allow-insecure-tls: bool,
+    status: string,      // "unknown" | "up" | "down"
+    status-tip: string,
+    active: bool,
+    icon: image,
+    has-icon: bool,
+}
+
+export struct ServerLineItem {
+    index: int,
+    name: string,
+    url: string,
+    latency-text: string, // "测速中..." | "—" | "42 ms" | ""
+    latency-tier: string, // "pending" | "good" | "mid" | "slow" | "dead"
+    active: bool,
+}
+
+export struct BatchPreviewItem {
+    name: string,
+    url: string,
+    username: string,
+    line-count: int,
+}
+
+export struct IconPresetItem {
+    id: string,
+    name: string,
+    url: string,
+}
+
+// ── 详情页结构 ───────────────────────────────────────────────────────
+export struct SeasonItemData {
+    id: string,
+    name: string,
+    index: int,
+}
+
+export struct EpisodeItemData {
+    id: string,
+    index-label: string,
+    name: string,
+    overview: string,
+    duration: string,
+    progress: float,
+    played: bool,
+    current: bool,
+    thumb: image,
+    has-thumb: bool,
+}
+
+export struct PersonItemData {
+    id: string,
+    name: string,
+    role: string,
+    initial: string,
+    photo: image,
+    has-photo: bool,
+}
+
+export struct MediaSpecBadge {
+    label: string,
+    highlight: bool,
+}
+
+export struct StreamChoiceData {
+    id: string,
+    label: string,
+    sublabel: string,
+    active: bool,
+}
+
+// ── 搜索 / 探索 / 榜单 / 追剧日历 / 跨服聚合 ────────────────────────
+export struct AggregateSearchGroup {
+    server-id: string,
+    server-name: string,
+    error-text: string,
+    items: [MediaItemData],
+}
+
+export struct RankingCategoryData {
+    id: string,
+    name: string,
+    group: string,  // "movie" | "tv" | "anime"
+    source: string, // "tmdb" | "bangumi" | "dandan"
+}
+
+export struct CalendarDayTabData {
+    weekday: int,       // 0=周一..6=周日
+    week-label: string, // "周一" .. "周日"
+    date-label: string, // "12-06"
+    is-today: bool,
+    count: int,
+}
+
+export struct CalendarEntryData {
+    key: string,
+    title: string,
+    subtitle: string,
+    weekday: int,       // 0=周一..6=周日
+    air-time: string,   // 本地 "23:30" 或 ""
+    air-date: string,
+    source: string,     // "bangumi" | "trakt"
+    rating: string,
+    in-library: bool,
+    library-item-id: string,
+    poster: image,
+    has-poster: bool,
+}
+
+export struct CalendarTimelineGroup {
+    time-label: string, // 单日视图: "23:30"/"全天放送"; 全部一周视图: "今天"/"周一"..
+    sub-label: string,  // 如 "12-06 · 3 部"
+    is-today: bool,
+    has-exact-time: bool,
+    items: [CalendarEntryData],
+}
+
+export struct AggregateOverviewCard {
+    server-id: string,
+    server-name: string,
+    active: bool,
+    counts-text: string,
+    error-text: string,
+    resume-items: [MediaItemData],
+}
+
+// ── 下载结构 ─────────────────────────────────────────────────────────
+export struct DownloadItemData {
+    id: string,
+    item-id: string,
+    title: string,
+    status: string,
+    progress: float,
+    speed: string,
+    size-text: string,
+    completed: bool,
+}
+
+// ── 设置页扩展结构 ───────────────────────────────────────────────────
+export struct ShaderLevelData {
+    id: string,
+    name: string,
+    subtitle: string,
+    group: string,
+    selected: bool,
+}
+
+export struct PrefetchServerRow {
+    server: string,
+    name: string,
+    enabled: bool,
+    active: bool,
+}
+
+export struct NetworkLineRow {
+    server: string,
+    line-url: string,
+    display-name: string, // 严格格式: "服务器名：线路名"
+    enabled: bool,
+    active: bool,
+    pinned-ip: string,
+}
+
+export struct InterpLevelData {
+    id: string,
+    name: string,
+    group: string,
+    note: string,
+    selected: bool,
+    requires-runtime: bool,
+}
+
+export struct ShortcutRowData {
+    id: string,
+    scope: string,
+    label: string,
+    combo: string,
+    editable: bool,
+    conflict: bool,
+    conflict-with: string,
+}
+
+export struct DanmakuSourceRow {
+    id: string,
+    name: string,
+    url: string,
+    official: bool,
+}
+
+export struct CfSpeedResultRow {
+    ip: string,
+    latency-ms: int,
+    speed-text: string,
+    colo: string,
+    active: bool,
+}
+
+export struct WatchHistoryRow {
+    id: string,
+    item-id: string,
+    title: string,
+    subtitle: string,
+    server-name: string,
+    progress-text: string,
+    watched-at: string,
+}
+
+export struct BlockedItemRow {
+    id: string,
+    name: string,
+    kind: string,
+}
+
+export struct HomeServerToggleRow {
+    server: string,
+    name: string,
+    enabled: bool,
+    active: bool,
+}
+
+// ── 插件系统结构 ─────────────────────────────────────────────────────
+export struct PluginItemData {
+    id: string,
+    name: string,
+    version: string,
+    description: string,
+    enabled: bool,
+    has-update: bool,
+    latest-version: string,
+    locked: bool,
+    pending-uninstall: bool,
+    error-text: string,
+}
+
+export struct PluginMarketItem {
+    id: string,
+    repo: string,
+    name: string,
+    version: string,
+    author: string,
+    description: string,
+    installed: bool,
+}
+
+export struct PluginRepoItem {
+    url: string,
+    name: string,
+    count: int,
+}
+
+export struct PluginTakeoverSlot {
+    slot: string,
+    label: string,
+    plugin-id: string,
+    plugin-name: string,
+}
+
+export struct PluginSettingField {
+    key: string,
+    label: string,
+    kind: string,       // "text" | "bool" | "number"
+    value-text: string,
+    value-bool: bool,
+}
+
+export struct PluginSurfaceNode {
+    kind: string,       // "text" | "heading" | "button" | "card"
+    title: string,
+    subtitle: string,
+    action: string,
+}
+
+// ── 播放页与 OSD 结构 ────────────────────────────────────────────────
+export struct TrackItemData {
+    id: string,
+    kind: string,
+    title: string,
+    lang: string,
+    selected: bool,
+}
+
+export struct DanmakuLineData {
+    text: string,
+    x-frac: float,
+    row: int,
+    color: color,
+}
+
+export struct ChapterMarkData {
+    title: string,
+    start-frac: float,
+    start-secs: float,
+}
+
+export struct DanmakuSearchHit {
+    source-id: string,
+    anime-id: string,
+    title: string,
+    source-name: string,
+}
+
+export struct DanmakuEpisodeHit {
+    episode-id: string,
+    source-id: string,
+    title: string,
+}
+
+// ── 全局右键菜单与提示 ───────────────────────────────────────────────
+export struct ContextMenuAction {
+    id: string,
+    label: string,
+    danger: bool,
+    separator-before: bool,
+}

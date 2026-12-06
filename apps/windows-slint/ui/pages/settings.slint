@@ -1,0 +1,2493 @@
+import {
+    Theme, ShaderLevelData, NetworkLineRow, InterpLevelData, ShortcutRowData,
+    DanmakuSourceRow, CfSpeedResultRow, WatchHistoryRow, BlockedItemRow, HomeServerToggleRow
+} from "../tokens.slint";
+import {
+    CinemaToggle, CinemaSlider, CinemaInput, SegmentedControl, PillChip, SmoothScroll
+} from "../components.slint";
+
+// ── PC 桌面按钮（放大清晰字号 13.5px / 高 36px） ───────────────────────────────
+component SettingActionBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    in property <length> btn-height: 36px;
+    callback clicked();
+
+    height: root.btn-height;
+    width: max(84px, row.preferred-width);
+    border-radius: 8px;
+    background: !root.enabled
+        ? Theme.surface-pill
+        : (root.primary
+            ? (ta.pressed ? Theme.primary-hover : (ta.has-hover ? Theme.primary-hover : Theme.primary-bg))
+            : (root.danger
+                ? (ta.pressed ? Theme.danger : (ta.has-hover ? Theme.danger-soft : transparent))
+                : (ta.pressed ? Theme.surface-hover : (ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill))));
+    border-width: root.primary ? 0px : 1px;
+    border-color: root.danger ? Theme.danger : (ta.has-hover ? Theme.border-strong : Theme.border);
+    animate background { duration: Theme.dur-fast; }
+    animate border-color { duration: Theme.dur-fast; }
+
+    row := HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: !root.enabled
+                ? Theme.text-muted
+                : (root.primary ? Theme.primary-text : (root.danger ? (ta.pressed ? #FFFFFF : Theme.danger) : Theme.text));
+            font-size: 13.5px;
+            font-weight: root.primary ? 700 : 500;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 桌面设置分组面板（大字号 16px 标题 / 13px 精简副标） ─────────────────────────
+component SettingsPanel inherits Rectangle {
+    in property <string> title;
+    in property <string> description: "";
+    in property <string> badge: "";
+
+    border-radius: 13px;
+    background: Theme.surface-card;
+    border-width: 1px;
+    border-color: Theme.border;
+
+    VerticalLayout {
+        alignment: start;
+        padding-left: 20px;
+        padding-right: 20px;
+        padding-top: 17px;
+        padding-bottom: 17px;
+        spacing: 13px;
+
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 12px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 3px;
+                Text {
+                    text: root.title;
+                    color: Theme.text;
+                    font-size: 16px;
+                    font-weight: 700;
+                }
+                if root.description != "": Text {
+                    text: root.description;
+                    color: Theme.text-muted;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+            }
+
+            if root.badge != "": VerticalLayout {
+                alignment: start;
+                Rectangle {
+                    height: 26px;
+                    width: bdg-row.preferred-width;
+                    border-radius: 7px;
+                    background: Theme.surface-pill;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    bdg-row := HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        Text {
+                            text: root.badge;
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.border-subtle; }
+
+        @children
+    }
+}
+
+// ── 桌面标准设置行（14.5px 主标题 / 12.5px 说明） ───────────────────────────────
+component SettingRow inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle: "";
+    in property <bool> divider: true;
+
+    min-height: 50px;
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 0px;
+        HorizontalLayout {
+            padding-top: 8px;
+            padding-bottom: 8px;
+            spacing: 16px;
+            alignment: space-between;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 3px;
+                Text {
+                    text: root.title;
+                    color: Theme.text;
+                    font-size: 14.5px;
+                    font-weight: 500;
+                    overflow: elide;
+                }
+                if root.subtitle != "": Text {
+                    text: root.subtitle;
+                    color: Theme.text-muted;
+                    font-size: 12.5px;
+                    wrap: word-wrap;
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                spacing: 10px;
+                @children
+            }
+        }
+
+        if root.divider: Rectangle {
+            height: 1px;
+            background: Theme.border-subtle;
+        }
+    }
+}
+
+// ── 滑条 + 直接数字输入组合行（弹幕数值全量滑条 + 手动输入精确值） ──────────────
+component SliderNumberRow inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle: "";
+    in property <string> unit: "";
+    in property <float> slider-value: 0;
+    in property <float> slider-max: 100;
+    in property <string> num-text: "";
+    in property <bool> divider: true;
+    callback slider-changed(float);
+    callback text-submitted(string);
+
+    private property <string> draft: root.num-text;
+    private property <bool> editing: false;
+
+    min-height: 54px;
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 0px;
+        HorizontalLayout {
+            padding-top: 8px;
+            padding-bottom: 8px;
+            spacing: 14px;
+            alignment: space-between;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 3px;
+                Text {
+                    text: root.title;
+                    color: Theme.text;
+                    font-size: 14.5px;
+                    font-weight: 500;
+                    overflow: elide;
+                }
+                if root.subtitle != "": Text {
+                    text: root.subtitle;
+                    color: Theme.text-muted;
+                    font-size: 12.5px;
+                    overflow: elide;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: end;
+
+                VerticalLayout {
+                    alignment: center;
+                    CinemaSlider {
+                        width: 176px;
+                        max-value: root.slider-max;
+                        value: clamp(root.slider-value, 0, root.slider-max);
+                        changed(v) => {
+                            root.editing = false;
+                            root.slider-changed(v);
+                        }
+                    }
+                }
+
+                // 精确数字输入框（回车即时提交）
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 78px;
+                        height: 34px;
+                        border-radius: 7px;
+                        background: num-ti.has-focus ? Theme.surface-card : Theme.input-bg;
+                        border-width: 1px;
+                        border-color: num-ti.has-focus ? Theme.primary-bg : Theme.border;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 6px;
+                            spacing: 2px;
+                            num-ti := TextInput {
+                                horizontal-stretch: 1;
+                                text: root.editing ? root.draft : root.num-text;
+                                color: Theme.text;
+                                font-size: 13.5px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                horizontal-alignment: right;
+                                single-line: true;
+                                edited => {
+                                    root.editing = true;
+                                    root.draft = self.text;
+                                }
+                                accepted => {
+                                    root.editing = false;
+                                    root.text-submitted(self.text);
+                                }
+                            }
+                            if root.unit != "": Text {
+                                text: root.unit;
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.divider: Rectangle {
+            height: 1px;
+            background: Theme.border-subtle;
+        }
+    }
+}
+
+// ── 档位选择瓦片（画质 / 补帧 2 列网格，大字号清晰易读） ─────────────────────────
+component OptionTile inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 66px;
+    border-radius: 10px;
+    background: root.active
+        ? Theme.primary-bg
+        : (ta.pressed ? Theme.surface-hover : (ta.has-hover && root.enabled ? Theme.surface-pill-h : Theme.surface));
+    border-width: 1px;
+    border-color: root.active ? Theme.primary-bg : (ta.has-hover && root.enabled ? Theme.border-strong : Theme.border);
+    animate background { duration: Theme.dur-fast; }
+    animate border-color { duration: Theme.dur-fast; }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 8px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 3px;
+            Text {
+                text: root.title;
+                color: !root.enabled ? Theme.text-muted : (root.active ? Theme.primary-text : Theme.text);
+                font-size: 14px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.subtitle;
+                color: !root.enabled ? Theme.text-muted : (root.active ? Theme.primary-text : Theme.text-muted);
+                opacity: root.active ? 0.8 : 1.0;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+
+        if root.active: VerticalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("../icons/check.svg");
+                width: 16px;
+                height: 16px;
+                colorize: Theme.primary-text;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 桌面深/浅主题可视化预览卡 ────────────────────────────────────────────────
+component ThemePreviewCard inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <bool> dark-sample: true;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 148px;
+    border-radius: 10px;
+    background: root.active ? Theme.surface-hover : (ta.has-hover ? Theme.surface-pill : Theme.surface);
+    border-width: root.active ? 2px : 1px;
+    border-color: root.active ? Theme.primary-bg : (ta.has-hover ? Theme.border-strong : Theme.border);
+    animate border-color { duration: Theme.dur-fast; }
+    animate background { duration: Theme.dur-fast; }
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 9px;
+
+        Rectangle {
+            height: 76px;
+            border-radius: 7px;
+            background: root.dark-sample ? #000000 : #FFFFFF;
+            border-width: 1px;
+            border-color: root.dark-sample ? #2C2C2E : #D1D1D6;
+            clip: true;
+
+            Rectangle {
+                x: 0; y: 0; width: parent.width; height: 18px;
+                background: root.dark-sample ? #121214 : #F2F2F5;
+                Rectangle { x: 8px; y: 6px; width: 28px; height: 6px; border-radius: 3px; background: root.dark-sample ? #FFFFFF : #1D1D1F; }
+                Rectangle { x: parent.width - 56px; y: 5px; width: 48px; height: 8px; border-radius: 4px; background: root.dark-sample ? #2C2C2E : #D8D8DF; }
+            }
+            Rectangle {
+                x: 8px; y: 24px; width: parent.width * 0.58; height: 44px; border-radius: 5px;
+                background: root.dark-sample ? #1C1C1F : #E5E5EA;
+                Rectangle { x: 8px; y: 26px; width: 42px; height: 10px; border-radius: 5px; background: root.dark-sample ? #FFFFFF : #1D1D1F; }
+            }
+            Rectangle {
+                x: parent.width * 0.58 + 14px; y: 24px; width: max(0px, parent.width * 0.42 - 22px); height: 20px; border-radius: 4px;
+                background: root.dark-sample ? #262629 : #DCDCE2;
+            }
+            Rectangle {
+                x: parent.width * 0.58 + 14px; y: 48px; width: max(0px, parent.width * 0.42 - 22px); height: 20px; border-radius: 4px;
+                background: root.dark-sample ? #18181B : #EBEBF0;
+            }
+        }
+
+        HorizontalLayout {
+            alignment: space-between;
+            VerticalLayout {
+                spacing: 2px;
+                Text { text: root.title; color: Theme.text; font-size: 14px; font-weight: 700; }
+                Text { text: root.subtitle; color: Theme.text-muted; font-size: 12px; }
+            }
+            if root.active: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 22px; height: 22px; border-radius: 11px;
+                    background: Theme.primary-bg;
+                    Image {
+                        source: @image-url("../icons/check.svg");
+                        width: 12px; height: 12px; x: 5px; y: 5px;
+                        colorize: Theme.primary-text;
+                    }
+                }
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 多行等宽配置编辑器(用于 mpv.conf) ────────────────────────────────────────
+component MultilineCodeBox inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "";
+    in property <length> box-height: 112px;
+
+    height: root.box-height;
+    border-radius: 8px;
+    background: code-ti.has-focus ? Theme.surface-card : Theme.input-bg;
+    border-width: 1px;
+    border-color: code-ti.has-focus ? Theme.border-strong : Theme.border;
+    clip: true;
+
+    Flickable {
+        width: 100%;
+        height: 100%;
+        content-width: max(self.width, code-ti.preferred-width + 24px);
+        content-height: max(self.height, code-ti.preferred-height + 20px);
+
+        if root.text == "": Text {
+            x: 12px;
+            y: 10px;
+            width: parent.width - 24px;
+            text: root.placeholder;
+            color: Theme.text-muted;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+
+        code-ti := TextInput {
+            x: 12px;
+            y: 10px;
+            width: parent.width - 24px;
+            height: max(parent.height - 20px, self.preferred-height);
+            text <=> root.text;
+            color: Theme.text;
+            font-size: 13px;
+            single-line: false;
+            wrap: word-wrap;
+            selection-background-color: Theme.accent-soft;
+            selection-foreground-color: Theme.text;
+        }
+    }
+}
+
+// ── 左侧导航单行(放大至 14px，干净无多余元素) ──────────────────────────────────
+component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> active: false;
+    in property <bool> badge-dot: false;
+    callback clicked();
+
+    height: 40px;
+    border-radius: 9px;
+    background: root.active
+        ? Theme.primary-bg
+        : (ta.has-hover ? Theme.surface-pill-h : transparent);
+    animate background { duration: Theme.dur-fast; }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 16px;
+                height: 16px;
+                colorize: root.active ? Theme.primary-text : (ta.has-hover ? Theme.text : Theme.text-secondary);
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.label;
+            color: root.active ? Theme.primary-text : (ta.has-hover ? Theme.text : Theme.text-secondary);
+            font-size: 14px;
+            font-weight: root.active ? 700 : 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if root.badge-dot: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: Theme.danger;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 全宽单行路径展示条（存储页专用，路径一行拉满绝不折行） ─────────────────────
+component SingleLinePathRow inherits Rectangle {
+    in property <string> label;
+    in property <string> value-text;
+    in property <bool> divider: true;
+
+    height: 48px;
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 0px;
+        HorizontalLayout {
+            height: 47px;
+            spacing: 14px;
+            alignment: space-between;
+
+            Text {
+                width: 124px;
+                text: root.label;
+                color: Theme.text;
+                font-size: 14.5px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 34px;
+                y: 6.5px;
+                border-radius: 7px;
+                background: Theme.input-bg;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    Text {
+                        text: root.value-text != "" ? root.value-text : "—";
+                        color: Theme.text-secondary;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                @children
+            }
+        }
+        if root.divider: Rectangle { height: 1px; background: Theme.border-subtle; }
+    }
+}
+
+export component SettingsPage inherits Rectangle {
+    in-out property <int> active-tab: 0;
+    in property <string> app-version: "2.0.0";
+    in property <string> core-status: "";
+
+    // 0: 外观与首页
+    in property <bool> dark-theme: true;
+    in property <int> detail-blur: 40;
+    in property <bool> calendar-notify: true;
+    in property <[HomeServerToggleRow]> home-servers;
+
+    // 1: 播放与字幕
+    in property <string> hwdec-mode: "auto-safe";
+    in property <string> default-speed: "1.0";
+    in property <int> watched-threshold: 90;
+    in property <bool> skip-intro: false;
+    in property <bool> skip-outro: false;
+    in property <bool> skip-auto: false;
+    in property <bool> skip-use-online: true;
+    in property <bool> preview-thumbs: true;
+    in property <bool> dolby-auto-sw: true;
+    in-out property <string> external-player: "";
+    in property <bool> sub-enabled: true;
+    in-out property <string> audio-lang: "";
+    in-out property <string> sub-lang: "";
+    in-out property <string> version-regex: "";
+    in-out property <string> audio-regex: "";
+    in-out property <string> sub-regex: "";
+    in property <float> sub-scale: 1.0;
+    in property <float> sub-position: 100.0;
+    in property <float> sub-border-size: 2.0;
+    in property <bool> sub-bold: false;
+    in property <bool> sub-scale-by-window: true;
+    in property <bool> sub-background: false;
+    in property <string> screenshot-dir: "";
+    in-out property <string> mpv-conf: "";
+
+    // 2: 画质与补帧
+    in property <string> shader-level: "off";
+    in property <[ShaderLevelData]> shader-levels;
+    in property <bool> interp-supported: true;
+    in property <bool> interp-installed: false;
+    in property <bool> interp-installing: false;
+    in property <string> interp-gpu: "";
+    in property <string> interp-reason: "";
+    in property <string> interp-download-size: "";
+    in property <string> interp-backend: "";
+    in property <int> interp-display-hz: 60;
+    in property <bool> interp-trt-available: false;
+    in property <bool> interp-trt-ready: false;
+    in property <bool> interp-trt-preparing: false;
+    in property <string> interp-trt-size: "";
+    in property <string> interp-progress: "";
+    in property <[InterpLevelData]> interp-levels;
+
+    // 3: 弹幕
+    in property <bool> danmaku-enabled: false;
+    in property <float> danmaku-opacity: 100;
+    in property <float> danmaku-area: 1.0;
+    in property <float> danmaku-scale: 1.0;
+    in property <float> danmaku-speed: 1.0;
+    in property <int> danmaku-top-lines: 10;
+    in property <int> danmaku-bottom-lines: 10;
+    in property <bool> danmaku-merge: false;
+    in property <bool> danmaku-bold: false;
+    in property <bool> danmaku-heatmap: false;
+    in property <string> danmaku-official-note: "";
+    in property <[DanmakuSourceRow]> danmaku-sources;
+    in-out property <string> danmaku-blockwords: "";
+    in property <string> danmaku-cache-size: "0 KB";
+
+    // 4: 网络与加速（按线路粒度，格式：服务器名：线路名）
+    in property <bool> cf-testing: false;
+    in property <string> cf-status: "";
+    in-out property <string> cf-selected-line: "";
+    in property <[NetworkLineRow]> cf-lines;
+    in property <[CfSpeedResultRow]> cf-results;
+    in property <[NetworkLineRow]> prefetch-lines;
+    in property <int> prefetch-threads: 3;
+    in property <int> prefetch-cache-mb: 512;
+    in property <string> prefetch-summary: "";
+    in property <bool> preload-enabled: true;
+    in property <int> preload-head-mb: 32;
+    in-out property <string> proxy-type: "none";
+    in-out property <string> proxy-host: "";
+    in-out property <string> proxy-port: "";
+    in-out property <string> proxy-user: "";
+    in-out property <string> proxy-pass: "";
+
+    // 5: 同步与记录
+    in property <bool> cross-server-resume: false;
+    in property <bool> writeback-enabled: false;
+    in property <string> writeback-range: "all";
+    in property <bool> writeback-progress: true;
+    in property <string> trakt-user: "";
+    in property <string> trakt-code-hint: "";
+    in property <string> bangumi-user: "";
+    in property <[WatchHistoryRow]> watch-history;
+    in property <[BlockedItemRow]> blocked-items;
+
+    // 6: 快捷键与手势
+    in property <[ShortcutRowData]> shortcuts-rows;
+
+    // 7: 存储 · 备份 · 更新 · 关于
+    in property <string> data-root: "";
+    in property <string> data-kind: "";
+    in property <string> cache-dir: "";
+    in property <string> downloads-dir: "";
+    in property <string> system-cache-size: "0 KB";
+    in property <string> shortcut-status: "";
+    in property <string> update-channel: "stable";
+    in property <bool> update-auto: false;
+    in-out property <string> update-proxy: "";
+    in property <bool> update-has-new: false;
+    in property <string> update-status: "";
+    in property <string> update-notes: "";
+    in-out property <string> transfer-payload: "";
+
+    // 内部临时输入状态
+    private property <string> nav-search: "";
+    private property <string> new-dm-name: "";
+    private property <string> new-dm-url: "";
+    private property <string> bangumi-token-input: "";
+    private property <string> feedback-input: "";
+    private property <string> editing-sc-id: "";
+    private property <string> editing-sc-combo: "";
+    private property <string> shortcut-scope-filter: "all";
+
+    pure callback tab-matches(int, string) -> bool;
+
+    // 回调
+    callback set-dark-theme(bool);
+    callback set-detail-blur(int);
+    callback set-calendar-notify(bool);
+    callback toggle-home-collections(string, bool);
+    callback toggle-cross-server-resume(bool);
+    callback select-hwdec(string);
+    callback select-default-speed(string);
+    callback set-watched-threshold(int);
+    callback select-shader(string);
+    callback update-playback-bool(string, bool);
+    callback save-lang-prefs(bool, string, string);
+    callback update-sub-style(float, float, float, bool, bool, bool);
+    callback save-track-regexes(string, string, string);
+    callback pick-screenshot-dir();
+    callback pick-external-player();
+    callback set-external-player(string);
+    callback save-mpv-conf(string);
+    callback select-interp-level(string);
+    callback install-interp(string);
+    callback refresh-interp();
+    callback update-shortcut(string, string);
+    callback reset-shortcuts();
+    callback toggle-danmaku(bool);
+    callback update-danmaku-num(string, float);
+    callback update-danmaku-int(string, int);
+    callback update-danmaku-bool(string, bool);
+    callback add-danmaku-source(string, string);
+    callback remove-danmaku-source(string);
+    callback save-danmaku-blockwords(string);
+    callback import-danmaku-blocklist();
+    callback clear-danmaku-cache();
+    callback run-cf-test(string);
+    callback enable-cf-ip(string, string);
+    callback disable-cf-proxy(string);
+    callback save-prefetch(int, int);
+    callback toggle-prefetch-line(string, bool);
+    callback save-preload(bool, int);
+    callback save-proxy(string, string, string, string, string);
+    callback save-writeback(bool, string, bool);
+    callback start-trakt-auth();
+    callback logout-trakt();
+    callback login-bangumi-token(string);
+    callback logout-bangumi();
+    callback delete-watch-history(string);
+    callback clear-watch-history();
+    callback scan-restore-history();
+    callback unblock-item(string, string);
+    callback clear-system-cache();
+    callback open-data-dir();
+    callback fix-desktop-shortcut();
+    callback save-update-settings(string, bool, string);
+    callback check-update();
+    callback download-install-update();
+    callback export-backup();
+    callback import-backup();
+    callback export-qr-payload();
+    callback import-qr-payload(string);
+    callback copy-diagnostics();
+    callback send-feedback(string);
+    callback refresh-diagnostics();
+
+    background: Theme.bg;
+
+    HorizontalLayout {
+        x: 0;
+        y: Theme.topbar-h;
+        width: root.width;
+        height: root.height - Theme.topbar-h;
+        spacing: 0px;
+
+        // ── 左栏：干净的 PC 桌面设置侧边栏（已移除左下角无用状态框） ────────────
+        Rectangle {
+            width: 248px;
+            height: 100%;
+            background: Theme.bg-elevated;
+
+            Rectangle {
+                x: parent.width - 1px;
+                y: 0;
+                width: 1px;
+                height: parent.height;
+                background: Theme.border;
+            }
+
+            VerticalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                padding-top: 16px;
+                padding-bottom: 16px;
+                spacing: 12px;
+
+                CinemaInput {
+                    text <=> root.nav-search;
+                    placeholder: "搜索设置项...";
+                    has-icon: true;
+                    icon: @image-url("../icons/search.svg");
+                    input-height: 36px;
+                }
+
+                Flickable {
+                    vertical-stretch: 1;
+                    content-width: self.width;
+                    content-height: nav-col.preferred-height;
+
+                    nav-col := VerticalLayout {
+                        width: parent.width;
+                        spacing: 4px;
+
+                        Text { text: "常规"; color: Theme.text-muted; font-size: 12px; font-weight: 700; }
+                        if root.tab-matches(0, root.nav-search): NavItem {
+                            label: "外观与首页";
+                            icon: @image-url("../icons/sun.svg");
+                            active: root.active-tab == 0;
+                            clicked => { root.active-tab = 0; }
+                        }
+
+                        Rectangle { height: 6px; background: transparent; }
+                        Text { text: "播放体验"; color: Theme.text-muted; font-size: 12px; font-weight: 700; }
+                        if root.tab-matches(1, root.nav-search): NavItem {
+                            label: "播放与字幕";
+                            icon: @image-url("../icons/play.svg");
+                            active: root.active-tab == 1;
+                            clicked => { root.active-tab = 1; }
+                        }
+                        if root.tab-matches(2, root.nav-search): NavItem {
+                            label: "画质与补帧";
+                            icon: @image-url("../icons/sparkles.svg");
+                            active: root.active-tab == 2;
+                            clicked => { root.active-tab = 2; }
+                        }
+                        if root.tab-matches(3, root.nav-search): NavItem {
+                            label: "弹幕";
+                            icon: @image-url("../icons/subtitles.svg");
+                            active: root.active-tab == 3;
+                            clicked => { root.active-tab = 3; }
+                        }
+
+                        Rectangle { height: 6px; background: transparent; }
+                        Text { text: "网络与同步"; color: Theme.text-muted; font-size: 12px; font-weight: 700; }
+                        if root.tab-matches(4, root.nav-search): NavItem {
+                            label: "网络与加速";
+                            icon: @image-url("../icons/server.svg");
+                            active: root.active-tab == 4;
+                            clicked => { root.active-tab = 4; }
+                        }
+                        if root.tab-matches(5, root.nav-search): NavItem {
+                            label: "同步与记录";
+                            icon: @image-url("../icons/refresh.svg");
+                            active: root.active-tab == 5;
+                            clicked => { root.active-tab = 5; }
+                        }
+
+                        Rectangle { height: 6px; background: transparent; }
+                        Text { text: "系统"; color: Theme.text-muted; font-size: 12px; font-weight: 700; }
+                        if root.tab-matches(6, root.nav-search): NavItem {
+                            label: "快捷键与手势";
+                            icon: @image-url("../icons/sliders.svg");
+                            active: root.active-tab == 6;
+                            clicked => { root.active-tab = 6; }
+                        }
+                        if root.tab-matches(7, root.nav-search): NavItem {
+                            label: "存储 · 备份 · 关于";
+                            icon: @image-url("../icons/folder.svg");
+                            active: root.active-tab == 7;
+                            badge-dot: root.update-has-new;
+                            clicked => { root.active-tab = 7; }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── 右栏：满宽大屏工作区 ───────────────────────────────────────────────
+        VerticalLayout {
+            horizontal-stretch: 1;
+            height: 100%;
+            spacing: 0px;
+
+            Rectangle {
+                height: 68px;
+                background: Theme.bg;
+
+                HorizontalLayout {
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    alignment: space-between;
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 3px;
+                        Text {
+                            text: root.active-tab == 0 ? "外观与首页"
+                                : (root.active-tab == 1 ? "播放与字幕"
+                                : (root.active-tab == 2 ? "画质与补帧"
+                                : (root.active-tab == 3 ? "弹幕"
+                                : (root.active-tab == 4 ? "网络与加速"
+                                : (root.active-tab == 5 ? "同步与记录"
+                                : (root.active-tab == 6 ? "快捷键与手势" : "存储 · 备份 · 关于"))))));
+                            color: Theme.text;
+                            font-size: 22px;
+                            font-weight: 800;
+                        }
+                        Text {
+                            text: root.active-tab == 0 ? "主题配色、详情背景模糊与首页栏目"
+                                : (root.active-tab == 1 ? "解码策略、跳片头片尾、音轨字幕与 mpv.conf"
+                                : (root.active-tab == 2 ? "无分辨率限制 Anime4K 超分与 GPU 补帧"
+                                : (root.active-tab == 3 ? "自适应屏幕刷新率渲染、滑条精调与弹弹Play 屏蔽词"
+                                : (root.active-tab == 4 ? "全局代理、详情预热、分线路多线程预取与 CF 优选"
+                                : (root.active-tab == 5 ? "跨服续播回传、Trakt / Bangumi 与观看历史"
+                                : (root.active-tab == 6 ? "全局与播放快捷键绑定及鼠标手势"
+                                : "本地路径、配置备份与版本更新"))))));
+                            color: Theme.text-muted;
+                            font-size: 13px;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 8px;
+                        if root.active-tab == 2: VerticalLayout {
+                            alignment: center;
+                            SettingActionBtn { label: "重新检测显卡"; clicked => { root.refresh-interp(); } }
+                        }
+                        if root.active-tab == 6: VerticalLayout {
+                            alignment: center;
+                            SettingActionBtn { label: "恢复全部默认键位"; danger: true; clicked => { root.reset-shortcuts(); } }
+                        }
+                        if root.active-tab == 7: VerticalLayout {
+                            alignment: center;
+                            SettingActionBtn { label: "检查更新"; primary: true; clicked => { root.check-update(); } }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    x: 0;
+                    y: parent.height - 1px;
+                    width: parent.width;
+                    height: 1px;
+                    background: Theme.border;
+                }
+            }
+
+            SmoothScroll {
+                vertical-stretch: 1;
+                width: 100%;
+                content-width: self.width;
+                content-height: page-body.preferred-height + 44px;
+
+                page-body := VerticalLayout {
+                    width: parent.width;
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    padding-top: 20px;
+                    padding-bottom: 44px;
+                    spacing: 16px;
+
+                    // ════════════════════════════════════════════════════════
+                    // 0: 外观与首页
+                    // ════════════════════════════════════════════════════════
+                    if root.active-tab == 0: HorizontalLayout {
+                        spacing: 16px;
+                        alignment: stretch;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: start;
+                            spacing: 16px;
+
+                            SettingsPanel {
+                                title: "界面主题";
+                                description: "纯黑深色与纯白浅色即时无闪烁切换";
+                                badge: root.dark-theme ? "纯黑深色" : "纯白浅色";
+
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    ThemePreviewCard {
+                                        horizontal-stretch: 1;
+                                        title: "纯黑影院";
+                                        subtitle: "深邃暗色 · 专注画面";
+                                        dark-sample: true;
+                                        active: root.dark-theme;
+                                        clicked => { root.set-dark-theme(true); }
+                                    }
+                                    ThemePreviewCard {
+                                        horizontal-stretch: 1;
+                                        title: "纯白画廊";
+                                        subtitle: "通透宣纸 · 日间清晰";
+                                        dark-sample: false;
+                                        active: !root.dark-theme;
+                                        clicked => { root.set-dark-theme(false); }
+                                    }
+                                }
+                            }
+
+                            SettingsPanel {
+                                title: "视觉细节与提醒";
+
+                                SettingRow {
+                                    title: "详情页背景模糊 (" + root.detail-blur + "%)";
+                                    subtitle: "调节详情页顶部剧照背景柔和度";
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            CinemaSlider {
+                                                width: 180px;
+                                                max-value: 100;
+                                                value: root.detail-blur;
+                                                changed(v) => { root.set-detail-blur(round(v)); }
+                                            }
+                                        }
+                                        SegmentedControl {
+                                            width: 146px;
+                                            seg-height: 32px;
+                                            options: ["0%", "40%", "80%"];
+                                            active-index: root.detail-blur <= 15 ? 0 : (root.detail-blur <= 60 ? 1 : 2);
+                                            selected(i) => { root.set-detail-blur(i == 0 ? 0 : (i == 1 ? 40 : 80)); }
+                                        }
+                                    }
+                                }
+
+                                SettingRow {
+                                    title: "追剧日历开播提醒";
+                                    subtitle: "追更剧集有新集上线时发送系统通知";
+                                    divider: false;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        CinemaToggle {
+                                            checked: root.calendar-notify;
+                                            toggled(v) => { root.set-calendar-notify(v); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: start;
+                            SettingsPanel {
+                                title: "首页合集栏（按服务器独立开关）";
+                                description: "服务器无合集时自动隐藏";
+                                badge: root.home-servers.length + " 台服";
+
+                                if root.home-servers.length == 0: Text {
+                                    text: "尚未连接 Emby 服务器";
+                                    color: Theme.text-muted;
+                                    font-size: 13.5px;
+                                }
+
+                                for hs[idx] in root.home-servers: SettingRow {
+                                    title: hs.active ? (hs.name + "  ·  当前活跃") : hs.name;
+                                    subtitle: hs.enabled ? "首页显示合集栏" : "已隐藏合集栏";
+                                    divider: idx + 1 < root.home-servers.length;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        CinemaToggle {
+                                            checked: hs.enabled;
+                                            toggled(v) => { root.toggle-home-collections(hs.server, v); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ════════════════════════════════════════════════════════
+                    // 1: 播放与字幕
+                    // ════════════════════════════════════════════════════════
+                    if root.active-tab == 1: HorizontalLayout {
+                        spacing: 16px;
+                        alignment: stretch;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: start;
+                            spacing: 16px;
+
+                            SettingsPanel {
+                                title: "解码与起播行为";
+                                badge: root.hwdec-mode == "no" ? "CPU 软解" : "GPU 硬解";
+
+                                SettingRow {
+                                    title: "视频解码方式";
+                                    subtitle: "默认 D3D11 零拷贝硬解";
+                                    SegmentedControl {
+                                        width: 224px;
+                                        seg-height: 32px;
+                                        options: ["硬解 (推荐)", "纯软解"];
+                                        active-index: root.hwdec-mode == "no" ? 1 : 0;
+                                        selected(i) => { root.select-hwdec(i == 0 ? "auto-safe" : "no"); }
+                                    }
+                                }
+
+                                SettingRow {
+                                    title: "杜比视界自动软解";
+                                    subtitle: "避免部分显卡硬解 DV 发绿发紫";
+                                    VerticalLayout {
+                                        alignment: center;
+                                        CinemaToggle {
+                                            checked: root.dolby-auto-sw;
+                                            toggled(v) => { root.update-playback-bool("dolby_auto_sw", v); }
+                                        }
+                                    }
+                                }
+
+                                SettingRow {
+                                    title: "默认起播倍速";
+                                    SegmentedControl {
+                                        width: 268px;
+                                        seg-height: 32px;
+                                        options: ["0.75×", "1.0×", "1.25×", "1.5×", "2.0×"];
+                                        active-index: root.default-speed == "0.75" ? 0
+                                            : (root.default-speed == "1.0" ? 1
+                                            : (root.default-speed == "1.25" ? 2
+                                            : (root.default-speed == "1.5" ? 3 : 4)));
+                                        selected(i) => {
+                                            root.select-default-speed(i == 0 ? "0.75" : (i == 1 ? "1.0" : (i == 2 ? "1.25" : (i == 3 ? "1.5" : "2.0"))));
+                                        }
+                                    }
+                                }
+
+                                SettingRow {
+                                    title: "已观看判定阈值 (" + root.watched-threshold + "%)";
+                                    subtitle: "超过阈值自动标记已看，下次从头播放";
+                                    divider: false;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            CinemaSlider {
+                                                width: 170px;
+                                                max-value: 50;
+                                                value: clamp(root.watched-threshold - 50, 0, 50);
+                                                changed(v) => { root.set-watched-threshold(50 + round(v)); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            SettingsPanel {
+                                title: "章节与跳过片头片尾";
+
+                                SettingRow {
+                                    title: "识别并提示跳过片头";
+                                    VerticalLayout { alignment: center; CinemaToggle { checked: root.skip-intro; toggled(v) => { root.update-playback-bool("skip_intro", v); } } }
+                                }
+                                SettingRow {
+                                    title: "识别并提示跳过片尾";
+                                    VerticalLayout { alignment: center; CinemaToggle { checked: root.skip-outro; toggled(v) => { root.update-playback-bool("skip_outro", v); } } }
+                                }
+                                SettingRow {
+                                    title: "自动静默跳过";
+                                    subtitle: "无需手动点击按钮";
+                                    VerticalLayout { alignment: center; CinemaToggle { checked: root.skip-auto; toggled(v) => { root.update-playback-bool("skip_auto", v); } } }
+                                }
+                                SettingRow {
+                                    title: "在线片头片尾库";
+                                    subtitle: "服务端无章节时自动联网查询";
+                                    VerticalLayout { alignment: center; CinemaToggle { checked: root.skip-use-online; toggled(v) => { root.update-playback-bool("skip_use_online", v); } } }
+                                }
+                                SettingRow {
+                                    title: "进度条悬停预览图";
+                                    divider: false;
+                                    VerticalLayout { alignment: center; CinemaToggle { checked: root.preview-thumbs; toggled(v) => { root.update-playback-bool("preview_thumbs", v); } } }
+                                }
+                            }
+
+                            SettingsPanel {
+                                title: "截图与外部播放器";
+
+                                SettingRow {
+                                    title: "截图保存目录";
+                                    subtitle: root.screenshot-dir != "" ? root.screenshot-dir : "系统图片目录 / LinPlayer";
+                                    SettingActionBtn { label: "选择目录"; clicked => { root.pick-screenshot-dir(); } }
+                                }
+
+                                SettingRow {
+                                    title: "外部播放器";
+                                    subtitle: "留空使用内置播放器";
+                                    divider: false;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        CinemaInput { text <=> root.external-player; placeholder: "例如 PotPlayerMini64.exe"; width: 220px; input-height: 36px; }
+                                        SettingActionBtn { label: "浏览"; clicked => { root.pick-external-player(); } }
+                                        SettingActionBtn { label: "保存"; primary: true; clicked => { root.set-external-player(root.external-player); } }
+                                    }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: start;
+                            spacing: 16px;
+
+                            SettingsPanel {
+                                title: "默认语言与选轨正则";
+                                description: "优先级：手动选择 > 正则命中 > 语言偏好";
+
+                                SettingRow {
+                                    title: "默认开启字幕";
+                                    VerticalLayout {
+                                        alignment: center;
+                                        CinemaToggle {
+                                            checked: root.sub-enabled;
+                                            toggled(v) => { root.save-lang-prefs(v, root.audio-lang, root.sub-lang); }
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 5px;
+                                        Text { text: "优先音轨语言 (jpn / chi / eng)"; color: Theme.text-secondary; font-size: 12.5px; }
+                                        CinemaInput { text <=> root.audio-lang; placeholder: "留空不限"; input-height: 36px; }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 5px;
+                                        Text { text: "优先字幕语言 (chi / chs / zho)"; color: Theme.text-secondary; font-size: 12.5px; }
+                                        CinemaInput { text <=> root.sub-lang; placeholder: "留空不限"; input-height: 36px; }
+                                    }
+                                    VerticalLayout {
+                                        alignment: end;
+                                        SettingActionBtn {
+                                            label: "保存语言";
+                                            clicked => { root.save-lang-prefs(root.sub-enabled, root.audio-lang, root.sub-lang); }
+                                        }
+                                    }
+                                }
+
+                                Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 5px;
+                                        Text { text: "版本正则"; color: Theme.text-secondary; font-size: 12.5px; }
+                                        CinemaInput { text <=> root.version-regex; placeholder: "4K|REMUX|HEVC"; input-height: 36px; }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 5px;
+                                        Text { text: "音轨正则"; color: Theme.text-secondary; font-size: 12.5px; }
+                                        CinemaInput { text <=> root.audio-regex; placeholder: "日语|jpn|国语"; input-height: 36px; }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 5px;
+                                        Text { text: "字幕正则"; color: Theme.text-secondary; font-size: 12.5px; }
+                                        CinemaInput { text <=> root.sub-regex; placeholder: "简|chs|双语"; input-height: 36px; }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    alignment: end;
+                                    SettingActionBtn {
+                                        label: "校验并保存正则";
+                                        primary: true;
+                                        clicked => { root.save-track-regexes(root.version-regex, root.audio-regex, root.sub-regex); }
+                                    }
+                                }
+                            }
+
+                            SettingsPanel {
+                                title: "字幕渲染样式";
+
+                                SettingRow {
+                                    title: "字幕缩放 (" + round(root.sub-scale * 100) + "%)";
+                                    CinemaSlider {
+                                        width: 210px;
+                                        max-value: 150;
+                                        value: clamp((root.sub-scale - 0.5) * 100, 0, 150);
+                                        changed(v) => {
+                                            root.update-sub-style(0.5 + round(v / 5) * 0.05, root.sub-position, root.sub-border-size, root.sub-bold, root.sub-scale-by-window, root.sub-background);
+                                        }
+                                    }
+                                }
+
+                                SettingRow {
+                                    title: "竖直位置 (" + round(root.sub-position) + ")";
+                                    subtitle: "101~150 可压入下方黑边";
+                                    CinemaSlider {
+                                        width: 210px;
+                                        max-value: 150;
+                                        value: clamp(root.sub-position, 0, 150);
+                                        changed(v) => {
+                                            root.update-sub-style(root.sub-scale, round(v), root.sub-border-size, root.sub-bold, root.sub-scale-by-window, root.sub-background);
+                                        }
+                                    }
+                                }
+
+                                SettingRow {
+                                    title: "描边粗细 (" + round(root.sub-border-size * 10) / 10 + " px)";
+                                    CinemaSlider {
+                                        width: 210px;
+                                        max-value: 60;
+                                        value: clamp(root.sub-border-size * 10, 0, 60);
+                                        changed(v) => {
+                                            root.update-sub-style(root.sub-scale, root.sub-position, round(v) / 10.0, root.sub-bold, root.sub-scale-by-window, root.sub-background);
+                                        }
+                                    }
+                                }
+
+                                SettingRow {
+                                    title: "随窗缩放 · 粗体 · 底框";
+                                    divider: false;
+                                    HorizontalLayout {
+                                        spacing: 14px;
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            Text { text: "随窗"; color: Theme.text-secondary; font-size: 13px; vertical-alignment: center; }
+                                            VerticalLayout { alignment: center; CinemaToggle { checked: root.sub-scale-by-window; toggled(v) => { root.update-sub-style(root.sub-scale, root.sub-position, root.sub-border-size, root.sub-bold, v, root.sub-background); } } }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            Text { text: "粗体"; color: Theme.text-secondary; font-size: 13px; vertical-alignment: center; }
+                                            VerticalLayout { alignment: center; CinemaToggle { checked: root.sub-bold; toggled(v) => { root.update-sub-style(root.sub-scale, root.sub-position, root.sub-border-size, v, root.sub-scale-by-window, root.sub-background); } } }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            Text { text: "底框"; color: Theme.text-secondary; font-size: 13px; vertical-alignment: center; }
+                                            VerticalLayout { alignment: center; CinemaToggle { checked: root.sub-background; toggled(v) => { root.update-sub-style(root.sub-scale, root.sub-position, root.sub-border-size, root.sub-bold, root.sub-scale-by-window, v); } } }
+                                        }
+                                    }
+                                }
+                            }
+
+                            SettingsPanel {
+                                title: "自定义 mpv.conf";
+                                description: "高级附加参数，下次起播生效";
+
+                                MultilineCodeBox {
+                                    text <=> root.mpv-conf;
+                                    placeholder: "# 例如：\ntarget-peak=auto\ntone-mapping=bt.2446a";
+                                    box-height: 108px;
+                                }
+
+                                HorizontalLayout {
+                                    alignment: end;
+                                    SettingActionBtn {
+                                        label: "保存 mpv.conf";
+                                        primary: true;
+                                        clicked => { root.save-mpv-conf(root.mpv-conf); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ════════════════════════════════════════════════════════
+                    // 2: 画质与补帧（无分辨率限制 Anime4K + 原生平滑/AI/TRT 补帧）
+                    // ════════════════════════════════════════════════════════
+                    if root.active-tab == 2: HorizontalLayout {
+                        spacing: 16px;
+                        alignment: stretch;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: start;
+                            SettingsPanel {
+                                title: "实时画面增强（Anime4K High 链）";
+                                description: "已解除分辨率门槛，任意片源与窗口尺寸均全链路超采样生效，按剧记忆";
+                                badge: root.shader-level == "off" ? "已关闭" : root.shader-level;
+
+                                if root.shader-levels.length == 0: Text {
+                                    text: "正在读取着色器档位...";
+                                    color: Theme.text-muted;
+                                    font-size: 13.5px;
+                                }
+
+                                if root.shader-levels.length > 0: Rectangle {
+                                    property <int> rows: floor((root.shader-levels.length + 1) / 2);
+                                    height: rows * 74px;
+                                    background: transparent;
+
+                                    for lv[idx] in root.shader-levels: OptionTile {
+                                        x: mod(idx, 2) * (parent.width / 2 + 6px);
+                                        y: floor(idx / 2) * 74px;
+                                        width: parent.width / 2 - 6px;
+                                        title: lv.name;
+                                        subtitle: lv.subtitle;
+                                        active: lv.id == root.shader-level || lv.selected;
+                                        clicked => { root.select-shader(lv.id); }
+                                    }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: start;
+                            SettingsPanel {
+                                title: "GPU 视频补帧（D3D11 + display-resample）";
+                                description: root.interp-gpu != ""
+                                    ? (root.interp-gpu + " · 屏幕 " + root.interp-display-hz + "Hz · " + (root.interp-backend == "trt" ? "TensorRT 引擎" : "DirectML / 原生"))
+                                    : "支持免下载原生时域插帧，及 VapourSynth DRBA / RIFE AI 补帧";
+                                badge: root.interp-trt-ready ? "TRT 就绪" : (root.interp-installed ? "AI 运行库就绪" : "原生可用");
+
+                                // 运行库状态条（AI 补帧 + N 卡 TensorRT 加速包）
+                                Rectangle {
+                                    height: 54px;
+                                    border-radius: 9px;
+                                    background: Theme.surface;
+                                    border-width: 1px;
+                                    border-color: !root.interp-supported ? Theme.danger : Theme.border;
+                                    HorizontalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 12px;
+                                        spacing: 10px;
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: !root.interp-supported
+                                                ? (root.interp-reason != "" ? root.interp-reason : "当前设备仅支持原生平滑补帧")
+                                                : (root.interp-installing || root.interp-trt-preparing
+                                                    ? (root.interp-progress != "" ? root.interp-progress : "正在下载/预建补帧引擎，请稍候...")
+                                                : (root.interp-trt-ready ? "N 卡 TensorRT 加速引擎已就绪"
+                                                : (root.interp-installed ? "AI 运行库已就绪（支持 DirectML / 补帧防闪切镜检测）"
+                                                : ("AI 补帧需下载运行库" + (root.interp-download-size != "" ? ("（" + root.interp-download-size + "）") : "")))));
+                                            color: !root.interp-supported ? Theme.danger : (root.interp-installed ? Theme.success : Theme.text-secondary);
+                                            font-size: 13px;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                        if root.interp-supported && !root.interp-installed: VerticalLayout {
+                                            alignment: center;
+                                            SettingActionBtn {
+                                                label: root.interp-installing ? "安装中..." : "安装 AI 库";
+                                                primary: true;
+                                                enabled: !root.interp-installing;
+                                                clicked => { root.install-interp(""); }
+                                            }
+                                        }
+                                        if root.interp-trt-available && !root.interp-trt-ready: VerticalLayout {
+                                            alignment: center;
+                                            SettingActionBtn {
+                                                label: root.interp-trt-preparing ? "预建中..." : ("N 卡 TRT 加速" + (root.interp-trt-size != "" ? (" " + root.interp-trt-size) : ""));
+                                                primary: root.interp-installed;
+                                                enabled: !root.interp-installing && !root.interp-trt-preparing;
+                                                clicked => { root.install-interp("trt"); }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if root.interp-levels.length > 0: Rectangle {
+                                    property <int> rows: floor((root.interp-levels.length + 1) / 2);
+                                    height: rows * 74px;
+                                    background: transparent;
+                                    for lv[idx] in root.interp-levels: OptionTile {
+                                        x: mod(idx, 2) * (parent.width / 2 + 6px);
+                                        y: floor(idx / 2) * 74px;
+                                        width: parent.width / 2 - 6px;
+                                        title: lv.group != "" && lv.id != "mpv_smooth" ? (lv.group + " · " + lv.name) : lv.name;
+                                        subtitle: lv.note != "" ? lv.note : (lv.requires-runtime ? "AI 光流插帧" : "零伪影 · 免下载立即可用");
+                                        active: lv.selected;
+                                        enabled: !lv.requires-runtime || (root.interp-supported && root.interp-installed);
+                                        clicked => { root.select-interp-level(lv.id); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ════════════════════════════════════════════════════════
+                    // 3: 弹幕（全量滑条 + 手动数字输入 + 弹弹Play 屏蔽词导入 + 自适应刷新率）
+                    // ════════════════════════════════════════════════════════
+                    if root.active-tab == 3: HorizontalLayout {
+                        spacing: 16px;
+                        alignment: stretch;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: start;
+                            SettingsPanel {
+                                title: "弹幕排版与显示";
+                                description: "自适应显示器刷新率流畅渲染 · 全部数值支持滑条拖动与输入数字精调";
+                                badge: root.danmaku-enabled ? "起播自动开启" : "默认关闭";
+
+                                // 实时预览条
+                                Rectangle {
+                                    height: 80px;
+                                    border-radius: 10px;
+                                    background: #0C0C0E;
+                                    border-width: 1px;
+                                    border-color: Theme.border-strong;
+                                    clip: true;
+
+                                    Rectangle {
+                                        x: 0; y: 0;
+                                        width: parent.width;
+                                        height: parent.height * clamp(root.danmaku-area, 0.1, 1.0);
+                                        background: #FFFFFF0A;
+                                    }
+
+                                    Text {
+                                        x: 18px; y: 12px;
+                                        text: "前方高能名场面！！  ×3";
+                                        color: #FFFFFF;
+                                        opacity: clamp(root.danmaku-opacity / 100.0, 0.1, 1.0);
+                                        font-size: clamp(14px * root.danmaku-scale, 11px, 22px);
+                                        font-weight: root.danmaku-bold ? 700 : 400;
+                                    }
+                                    Text {
+                                        x: parent.width * 0.42; y: 42px;
+                                        text: "自适应高刷弹幕丝般顺滑";
+                                        color: #E5BC6E;
+                                        opacity: clamp(root.danmaku-opacity / 100.0, 0.1, 1.0);
+                                        font-size: clamp(13.5px * root.danmaku-scale, 10.5px, 20px);
+                                        font-weight: root.danmaku-bold ? 700 : 400;
+                                    }
+                                }
+
+                                SettingRow {
+                                    title: "起播自动加载弹幕";
+                                    subtitle: "帧率自动跟随显示器刷新率 (" + root.interp-display-hz + "Hz)";
+                                    VerticalLayout {
+                                        alignment: center;
+                                        CinemaToggle { checked: root.danmaku-enabled; toggled(v) => { root.toggle-danmaku(v); } }
+                                    }
+                                }
+
+                                SliderNumberRow {
+                                    title: "不透明度";
+                                    subtitle: "10% ~ 100%";
+                                    unit: "%";
+                                    slider-max: 100;
+                                    slider-value: root.danmaku-opacity;
+                                    num-text: round(root.danmaku-opacity);
+                                    slider-changed(v) => { root.update-danmaku-num("opacity", max(10, v) / 100.0); }
+                                    text-submitted(s) => { root.update-danmaku-num("opacity_text:" + s, 0); }
+                                }
+
+                                SliderNumberRow {
+                                    title: "滚动显示区域";
+                                    subtitle: "10% ~ 100% 屏幕高度";
+                                    unit: "%";
+                                    slider-max: 100;
+                                    slider-value: root.danmaku-area * 100;
+                                    num-text: round(root.danmaku-area * 100);
+                                    slider-changed(v) => { root.update-danmaku-num("area", clamp(v, 10, 100) / 100.0); }
+                                    text-submitted(s) => { root.update-danmaku-num("area_text:" + s, 0); }
+                                }
+
+                                SliderNumberRow {
+                                    title: "弹幕字号缩放";
+                                    subtitle: "0.2× ~ 4.0×（行高自动联动）";
+                                    unit: "×";
+                                    slider-max: 380;
+                                    slider-value: clamp((root.danmaku-scale - 0.2) * 100, 0, 380);
+                                    num-text: round(root.danmaku-scale * 100) / 100;
+                                    slider-changed(v) => { root.update-danmaku-num("scale", (20 + round(v / 5) * 5) / 100.0); }
+                                    text-submitted(s) => { root.update-danmaku-num("scale_text:" + s, 0); }
+                                }
+
+                                SliderNumberRow {
+                                    title: "弹幕滚动速度";
+                                    subtitle: "0.2× ~ 4.0×（1.0× 为标准 8 秒横穿）";
+                                    unit: "×";
+                                    slider-max: 380;
+                                    slider-value: clamp((root.danmaku-speed - 0.2) * 100, 0, 380);
+                                    num-text: round(root.danmaku-speed * 100) / 100;
+                                    slider-changed(v) => { root.update-danmaku-num("speed", (20 + round(v / 5) * 5) / 100.0); }
+                                    text-submitted(s) => { root.update-danmaku-num("speed_text:" + s, 0); }
+                                }
+
+                                SliderNumberRow {
+                                    title: "顶部固定行数上限";
+                                    subtitle: "0 = 屏蔽顶部；可输入更大数值不限行数";
+                                    unit: "行";
+                                    slider-max: 30;
+                                    slider-value: min(root.danmaku-top-lines, 30);
+                                    num-text: root.danmaku-top-lines;
+                                    slider-changed(v) => { root.update-danmaku-int("top_lines", round(v)); }
+                                    text-submitted(s) => { root.update-danmaku-num("top_lines_text:" + s, 0); }
+                                }
+
+                                SliderNumberRow {
+                                    title: "底部固定行数上限";
+                                    subtitle: "0 = 屏蔽底部；可输入更大数值不限行数";
+                                    unit: "行";
+                                    slider-max: 30;
+                                    slider-value: min(root.danmaku-bottom-lines, 30);
+                                    num-text: root.danmaku-bottom-lines;
+                                    slider-changed(v) => { root.update-danmaku-int("bottom_lines", round(v)); }
+                                    text-submitted(s) => { root.update-danmaku-num("bottom_lines_text:" + s, 0); }
+                                }
+
+                                SettingRow {
+                                    title: "显示增强";
+                                    divider: false;
+                                    HorizontalLayout {
+                                        spacing: 14px;
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            Text { text: "合并"; color: Theme.text-secondary; font-size: 13px; vertical-alignment: center; }
+                                            VerticalLayout { alignment: center; CinemaToggle { checked: root.danmaku-merge; toggled(v) => { root.update-danmaku-bool("merge", v); } } }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            Text { text: "加粗"; color: Theme.text-secondary; font-size: 13px; vertical-alignment: center; }
+                                            VerticalLayout { alignment: center; CinemaToggle { checked: root.danmaku-bold; toggled(v) => { root.update-danmaku-bool("bold", v); } } }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            Text { text: "热力图"; color: Theme.text-secondary; font-size: 13px; vertical-alignment: center; }
+                                            VerticalLayout { alignment: center; CinemaToggle { checked: root.danmaku-heatmap; toggled(v) => { root.update-danmaku-bool("heatmap", v); } } }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: start;
+                            spacing: 16px;
+
+                            SettingsPanel {
+                                title: "弹幕源管理";
+                                description: root.danmaku-official-note != "" ? root.danmaku-official-note : "支持添加弹弹Play 兼容 API";
+                                badge: root.danmaku-sources.length + " 个源";
+
+                                if root.danmaku-sources.length > 0: VerticalLayout {
+                                    spacing: 8px;
+                                    for ds in root.danmaku-sources: Rectangle {
+                                        height: 44px;
+                                        border-radius: 8px;
+                                        background: Theme.surface;
+                                        border-width: 1px;
+                                        border-color: Theme.border-subtle;
+                                        HorizontalLayout {
+                                            padding-left: 14px;
+                                            padding-right: 10px;
+                                            spacing: 10px;
+                                            Text { text: ds.name; color: Theme.text; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
+                                            Text { text: ds.url; color: Theme.text-muted; font-size: 12.5px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                            if ds.official: Text { text: "官方"; color: Theme.success; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                                            if !ds.official: VerticalLayout {
+                                                alignment: center;
+                                                SettingActionBtn { label: "移除"; danger: true; btn-height: 28px; clicked => { root.remove-danmaku-source(ds.id); } }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    CinemaInput { text <=> root.new-dm-name; placeholder: "源名称"; width: 120px; input-height: 36px; }
+                                    CinemaInput { text <=> root.new-dm-url; placeholder: "https://弹幕API地址"; horizontal-stretch: 1; input-height: 36px; }
+                                    SettingActionBtn {
+                                        label: "添加";
+                                        primary: true;
+                                        clicked => {
+                                            root.add-danmaku-source(root.new-dm-name, root.new-dm-url);
+                                            root.new-dm-name = "";
+                                            root.new-dm-url = "";
+                                        }
+                                    }
+                                }
+                            }
+
+                            SettingsPanel {
+                                title: "屏蔽词与弹弹Play 导入";
+                                description: "逗号分隔关键词，支持直接导入弹弹Play XML 屏蔽列表并自动合并去重";
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    CinemaInput { text <=> root.danmaku-blockwords; placeholder: "例如：剧透,刷屏,引战"; horizontal-stretch: 1; input-height: 36px; }
+                                    SettingActionBtn { label: "保存"; primary: true; clicked => { root.save-danmaku-blockwords(root.danmaku-blockwords); } }
+                                }
+
+                                SettingRow {
+                                    title: "导入弹弹Play 屏蔽词文件 (.xml)";
+                                    subtitle: "兼容官方导出的关键词与用户 ID 屏蔽规则";
+                                    SettingActionBtn {
+                                        label: "导入 XML";
+                                        clicked => { root.import-danmaku-blocklist(); }
+                                    }
+                                }
+
+                                SettingRow {
+                                    title: "本地弹幕缓存";
+                                    subtitle: "已占用：" + root.danmaku-cache-size;
+                                    divider: false;
+                                    SettingActionBtn { label: "清空缓存"; danger: true; clicked => { root.clear-danmaku-cache(); } }
+                                }
+                            }
+                        }
+                    }
+
+                    // ════════════════════════════════════════════════════════
+                    // 4: 网络与加速（多线程按线路选择 + CF 优选按线路选择，格式「服务器名：线路名」）
+                    // ════════════════════════════════════════════════════════
+                    if root.active-tab == 4: VerticalLayout {
+                        spacing: 16px;
+
+                        HorizontalLayout {
+                            spacing: 16px;
+                            alignment: stretch;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: start;
+                                SettingsPanel {
+                                    title: "全局网络代理";
+                                    description: "作用于 Emby API、图片、榜单与视频流，保存即生效";
+                                    badge: root.proxy-type == "none" ? "直连" : (root.proxy-type + " 已启用");
+
+                                    SettingRow {
+                                        title: "代理协议";
+                                        divider: root.proxy-type != "none";
+                                        SegmentedControl {
+                                            width: 224px;
+                                            seg-height: 32px;
+                                            options: ["直连", "HTTP", "SOCKS5"];
+                                            active-index: root.proxy-type == "http" ? 1 : (root.proxy-type == "socks5" ? 2 : 0);
+                                            selected(i) => {
+                                                root.proxy-type = i == 1 ? "http" : (i == 2 ? "socks5" : "none");
+                                                if i == 0 {
+                                                    root.save-proxy("none", "", "", "", "");
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if root.proxy-type != "none": VerticalLayout {
+                                        spacing: 8px;
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            CinemaInput { text <=> root.proxy-host; placeholder: "主机 (127.0.0.1)"; horizontal-stretch: 2; input-height: 36px; }
+                                            CinemaInput { text <=> root.proxy-port; placeholder: "端口 (7890)"; horizontal-stretch: 1; input-height: 36px; }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            CinemaInput { text <=> root.proxy-user; placeholder: "用户名(可选)"; horizontal-stretch: 1; input-height: 36px; }
+                                            CinemaInput { text <=> root.proxy-pass; placeholder: "密码(可选)"; password: true; horizontal-stretch: 1; input-height: 36px; }
+                                            SettingActionBtn {
+                                                label: "应用代理";
+                                                primary: true;
+                                                clicked => { root.save-proxy(root.proxy-type, root.proxy-host, root.proxy-port, root.proxy-user, root.proxy-pass); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: start;
+                                SettingsPanel {
+                                    title: "详情页静默预热";
+                                    description: "进入详情页自动预热片头与索引，点击播放更快起播";
+                                    badge: root.preload-enabled ? (root.preload-head-mb + " MB") : "已关闭";
+
+                                    SettingRow {
+                                        title: "开启详情页预热";
+                                        VerticalLayout {
+                                            alignment: center;
+                                            CinemaToggle {
+                                                checked: root.preload-enabled;
+                                                toggled(v) => { root.save-preload(v, root.preload-head-mb); }
+                                            }
+                                        }
+                                    }
+
+                                    SettingRow {
+                                        title: "片头预热量";
+                                        divider: false;
+                                        SegmentedControl {
+                                            width: 280px;
+                                            seg-height: 32px;
+                                            options: ["仅索引", "8M", "16M", "32M", "64M"];
+                                            active-index: root.preload-head-mb == 0 ? 0
+                                                : (root.preload-head-mb <= 10 ? 1
+                                                : (root.preload-head-mb <= 20 ? 2
+                                                : (root.preload-head-mb <= 48 ? 3 : 4)));
+                                            selected(i) => {
+                                                root.save-preload(root.preload-enabled, i == 0 ? 0 : (i == 1 ? 8 : (i == 2 ? 16 : (i == 3 ? 32 : 64))));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 16px;
+                            alignment: stretch;
+
+                            // 左：多线程预取（按具体线路独立勾选）
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: start;
+                                SettingsPanel {
+                                    title: "多线程预取（按线路选择）";
+                                    description: "仅对勾选的线路生效，默认全部关闭；格式：服务器名：线路名";
+                                    badge: root.prefetch-summary;
+
+                                    SettingRow {
+                                        title: "并发线程数";
+                                        SegmentedControl {
+                                            width: 210px;
+                                            seg-height: 32px;
+                                            options: ["2 线程", "3 线程", "4 线程"];
+                                            active-index: root.prefetch-threads >= 4 ? 2 : (root.prefetch-threads == 3 ? 1 : 0);
+                                            selected(i) => { root.save-prefetch(i + 2, root.prefetch-cache-mb); }
+                                        }
+                                    }
+
+                                    SettingRow {
+                                        title: "磁盘缓存上限";
+                                        SegmentedControl {
+                                            width: 284px;
+                                            seg-height: 32px;
+                                            options: ["128M", "256M", "512M", "1GB", "2GB"];
+                                            active-index: root.prefetch-cache-mb >= 1800 ? 4
+                                                : (root.prefetch-cache-mb >= 900 ? 3
+                                                : (root.prefetch-cache-mb >= 400 ? 2
+                                                : (root.prefetch-cache-mb >= 200 ? 1 : 0)));
+                                            selected(i) => {
+                                                root.save-prefetch(root.prefetch-threads, i == 0 ? 128 : (i == 1 ? 256 : (i == 2 ? 512 : (i == 3 ? 1024 : 2048))));
+                                            }
+                                        }
+                                    }
+
+                                    if root.prefetch-lines.length == 0: Text {
+                                        text: "尚未添加 Emby 服务器线路";
+                                        color: Theme.text-muted;
+                                        font-size: 13.5px;
+                                    }
+
+                                    for ln[idx] in root.prefetch-lines: SettingRow {
+                                        title: ln.active ? (ln.display-name + "  ·  当前使用") : ln.display-name;
+                                        subtitle: ln.enabled ? "已开启多线程并发缓冲" : "标准单连接拉流";
+                                        divider: idx + 1 < root.prefetch-lines.length;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            CinemaToggle {
+                                                checked: ln.enabled;
+                                                toggled(v) => { root.toggle-prefetch-line(ln.line-url, v); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 右：CF 优选加速（直接列出全部线路「服务器名：线路名」勾选目标线路测速并绑定）
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: start;
+                                SettingsPanel {
+                                    title: "Cloudflare 优选加速（按线路选择）";
+                                    description: "点选下方要加速的线路后测速，直连校验真延迟与真实下载带宽";
+                                    badge: root.cf-testing ? "测速中" : "按线路绑定";
+
+                                    // 列出所有线路供选择
+                                    if root.cf-lines.length == 0: Text {
+                                        text: "尚未添加 Emby 服务器线路";
+                                        color: Theme.text-muted;
+                                        font-size: 13.5px;
+                                    }
+
+                                    if root.cf-lines.length > 0: VerticalLayout {
+                                        spacing: 6px;
+                                        for ln in root.cf-lines: Rectangle {
+                                            height: 46px;
+                                            border-radius: 9px;
+                                            background: root.cf-selected-line == ln.line-url
+                                                ? Theme.surface-hover
+                                                : (cfl-ta.has-hover ? Theme.surface-pill : Theme.surface);
+                                            border-width: root.cf-selected-line == ln.line-url ? 1.5px : 1px;
+                                            border-color: root.cf-selected-line == ln.line-url ? Theme.primary-bg : Theme.border-subtle;
+                                            animate border-color { duration: Theme.dur-fast; }
+
+                                            HorizontalLayout {
+                                                padding-left: 12px;
+                                                padding-right: 10px;
+                                                spacing: 10px;
+
+                                                Rectangle {
+                                                    width: 8px; height: 8px; y: 19px; border-radius: 4px;
+                                                    background: ln.pinned-ip != "" ? Theme.success : (root.cf-selected-line == ln.line-url ? Theme.primary-bg : Theme.text-muted);
+                                                }
+
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1;
+                                                    alignment: center;
+                                                    spacing: 1px;
+                                                    Text {
+                                                        text: ln.active ? (ln.display-name + "  ·  当前使用") : ln.display-name;
+                                                        color: Theme.text;
+                                                        font-size: 13.5px;
+                                                        font-weight: root.cf-selected-line == ln.line-url ? 700 : 500;
+                                                        overflow: elide;
+                                                    }
+                                                    Text {
+                                                        text: ln.pinned-ip != "" ? ("已优选钉定 IP：" + ln.pinned-ip) : "未开启优选（直连）";
+                                                        color: ln.pinned-ip != "" ? Theme.success : Theme.text-muted;
+                                                        font-size: 12px;
+                                                        overflow: elide;
+                                                    }
+                                                }
+
+                                                if ln.pinned-ip != "": VerticalLayout {
+                                                    alignment: center;
+                                                    SettingActionBtn {
+                                                        label: "停用";
+                                                        danger: true;
+                                                        btn-height: 28px;
+                                                        clicked => { root.disable-cf-proxy(ln.line-url); }
+                                                    }
+                                                }
+                                            }
+
+                                            cfl-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.cf-selected-line = ln.line-url; }
+                                            }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        spacing: 10px;
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: root.cf-status != "" ? root.cf-status : "选择上方一条线路后点击「开始优选测速」";
+                                            color: Theme.text-secondary;
+                                            font-size: 13px;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                        SettingActionBtn {
+                                            label: root.cf-testing ? "测速中..." : "优选测速";
+                                            primary: true;
+                                            enabled: !root.cf-testing && root.cf-selected-line != "";
+                                            clicked => { root.run-cf-test(root.cf-selected-line); }
+                                        }
+                                    }
+
+                                    if root.cf-results.length > 0: VerticalLayout {
+                                        spacing: 6px;
+                                        for r in root.cf-results: Rectangle {
+                                            height: 40px;
+                                            border-radius: 8px;
+                                            background: Theme.surface;
+                                            border-width: 1px;
+                                            border-color: Theme.border-subtle;
+                                            HorizontalLayout {
+                                                padding-left: 12px;
+                                                padding-right: 8px;
+                                                spacing: 10px;
+                                                Text { text: r.ip; color: Theme.text; font-size: 13.5px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                                                if r.colo != "": Text { text: r.colo; color: Theme.text-muted; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                                                Text { text: r.latency-ms + " ms"; color: Theme.success; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
+                                                Text { text: r.speed-text; color: Theme.gold; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    SettingActionBtn {
+                                                        label: "应用";
+                                                        primary: true;
+                                                        btn-height: 28px;
+                                                        clicked => { root.enable-cf-ip(root.cf-selected-line, r.ip); }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ════════════════════════════════════════════════════════
+                    // 5: 同步与记录
+                    // ════════════════════════════════════════════════════════
+                    if root.active-tab == 5: HorizontalLayout {
+                        spacing: 16px;
+                        alignment: stretch;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: start;
+                            spacing: 16px;
+
+                            SettingsPanel {
+                                title: "跨服续播与进度回传";
+
+                                SettingRow {
+                                    title: "跨服自动续播";
+                                    subtitle: "切换服务器自动接续最新进度";
+                                    VerticalLayout { alignment: center; CinemaToggle { checked: root.cross-server-resume; toggled(v) => { root.toggle-cross-server-resume(v); } } }
+                                }
+
+                                SettingRow {
+                                    title: "跨服进度回传";
+                                    subtitle: "看完后同步写回其它服务器";
+                                    divider: root.writeback-enabled;
+                                    VerticalLayout { alignment: center; CinemaToggle { checked: root.writeback-enabled; toggled(v) => { root.save-writeback(v, root.writeback-range, root.writeback-progress); } } }
+                                }
+
+                                if root.writeback-enabled: SettingRow {
+                                    title: "回传范围";
+                                    SegmentedControl {
+                                        width: 220px;
+                                        seg-height: 32px;
+                                        options: ["全部服", "仅首台", "最近服"];
+                                        active-index: root.writeback-range == "first" ? 1 : (root.writeback-range == "latest" ? 2 : 0);
+                                        selected(i) => {
+                                            root.save-writeback(true, i == 1 ? "first" : (i == 2 ? "latest" : "all"), root.writeback-progress);
+                                        }
+                                    }
+                                }
+
+                                if root.writeback-enabled: SettingRow {
+                                    title: "同步精确播放进度";
+                                    divider: false;
+                                    VerticalLayout { alignment: center; CinemaToggle { checked: root.writeback-progress; toggled(v) => { root.save-writeback(true, root.writeback-range, v); } } }
+                                }
+                            }
+
+                            SettingsPanel {
+                                title: "外部追剧账号";
+
+                                SettingRow {
+                                    title: "Trakt";
+                                    subtitle: root.trakt-user != "" ? ("已连接：" + root.trakt-user) : (root.trakt-code-hint != "" ? root.trakt-code-hint : "未连接");
+                                    if root.trakt-user == "": SettingActionBtn { label: "设备码授权"; primary: true; clicked => { root.start-trakt-auth(); } }
+                                    if root.trakt-user != "": SettingActionBtn { label: "断开"; danger: true; clicked => { root.logout-trakt(); } }
+                                }
+
+                                SettingRow {
+                                    title: "Bangumi 番组计划";
+                                    subtitle: root.bangumi-user != "" ? ("已连接：" + root.bangumi-user) : "输入 Access Token 连接";
+                                    divider: false;
+                                    if root.bangumi-user != "": SettingActionBtn { label: "断开"; danger: true; clicked => { root.logout-bangumi(); } }
+                                    if root.bangumi-user == "": HorizontalLayout {
+                                        spacing: 8px;
+                                        CinemaInput { text <=> root.bangumi-token-input; placeholder: "粘贴 Token"; width: 180px; input-height: 36px; }
+                                        SettingActionBtn {
+                                            label: "连接";
+                                            primary: true;
+                                            clicked => {
+                                                root.login-bangumi-token(root.bangumi-token-input);
+                                                root.bangumi-token-input = "";
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            SettingsPanel {
+                                title: "已屏蔽内容";
+                                badge: root.blocked-items.length + " 项";
+
+                                if root.blocked-items.length == 0: Text {
+                                    text: "暂无已屏蔽的媒体库或影片";
+                                    color: Theme.text-muted;
+                                    font-size: 13.5px;
+                                }
+
+                                for b in root.blocked-items: Rectangle {
+                                    height: 44px;
+                                    border-radius: 8px;
+                                    background: Theme.surface;
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 10px;
+                                        spacing: 8px;
+                                        Text { text: b.name != "" ? b.name : b.id; color: Theme.text; font-size: 13.5px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            SettingActionBtn { label: "解除屏蔽"; primary: true; btn-height: 28px; clicked => { root.unblock-item(b.id, b.name); } }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: start;
+                            SettingsPanel {
+                                title: "本地观看记录";
+                                badge: root.watch-history.length + " 条";
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    SettingActionBtn { label: "扫描跨服恢复"; primary: true; clicked => { root.scan-restore-history(); } }
+                                    SettingActionBtn { label: "清空记录"; danger: true; clicked => { root.clear-watch-history(); } }
+                                }
+
+                                if root.watch-history.length == 0: Rectangle {
+                                    height: 120px;
+                                    border-radius: 9px;
+                                    background: Theme.surface;
+                                    Text {
+                                        text: "暂无本地观看记录";
+                                        color: Theme.text-muted;
+                                        font-size: 13.5px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    for h in root.watch-history: Rectangle {
+                                        height: 48px;
+                                        border-radius: 8px;
+                                        background: Theme.surface;
+                                        border-width: 1px;
+                                        border-color: Theme.border-subtle;
+                                        HorizontalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 10px;
+                                            spacing: 10px;
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                alignment: center;
+                                                spacing: 2px;
+                                                Text { text: h.title; color: Theme.text; font-size: 13.5px; font-weight: 600; overflow: elide; }
+                                                Text { text: h.server-name + " · " + h.progress-text; color: Theme.text-muted; font-size: 12px; overflow: elide; }
+                                            }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                SettingActionBtn { label: "删除"; danger: true; btn-height: 28px; clicked => { root.delete-watch-history(h.id); } }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ════════════════════════════════════════════════════════
+                    // 6: 快捷键与手势
+                    // ════════════════════════════════════════════════════════
+                    if root.active-tab == 6: SettingsPanel {
+                        title: "键位绑定与鼠标手势";
+                        description: "按 Shift+? 随时打开速查浮层";
+                        badge: root.shortcuts-rows.length + " 项";
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 10px;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                for f in [
+                                    { id: "all", label: "全部" },
+                                    { id: "全局", label: "全局" },
+                                    { id: "播放", label: "播放" },
+                                    { id: "鼠标", label: "鼠标" },
+                                ]: PillChip {
+                                    label: f.label;
+                                    active: root.shortcut-scope-filter == f.id;
+                                    clicked => { root.shortcut-scope-filter = f.id; }
+                                }
+                            }
+                            Text {
+                                text: "点击右侧「改键」自定义组合键";
+                                color: Theme.text-muted;
+                                font-size: 12.5px;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        if root.editing-sc-id != "": Rectangle {
+                            height: 52px;
+                            border-radius: 9px;
+                            background: Theme.surface;
+                            border-width: 1px;
+                            border-color: Theme.primary-bg;
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 12px;
+                                spacing: 8px;
+                                Text { text: "新组合键："; color: Theme.text; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
+                                CinemaInput {
+                                    text <=> root.editing-sc-combo;
+                                    placeholder: "例如 ctrl+shift+f";
+                                    horizontal-stretch: 1;
+                                    input-height: 34px;
+                                    accepted => {
+                                        root.update-shortcut(root.editing-sc-id, root.editing-sc-combo);
+                                        root.editing-sc-id = "";
+                                    }
+                                }
+                                SettingActionBtn {
+                                    label: "保存";
+                                    primary: true;
+                                    btn-height: 34px;
+                                    clicked => {
+                                        root.update-shortcut(root.editing-sc-id, root.editing-sc-combo);
+                                        root.editing-sc-id = "";
+                                    }
+                                }
+                                SettingActionBtn {
+                                    label: "取消";
+                                    btn-height: 34px;
+                                    clicked => { root.editing-sc-id = ""; }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            alignment: stretch;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 6px;
+                                for sc[idx] in root.shortcuts-rows: VerticalLayout {
+                                    if mod(idx, 2) == 0 && (root.shortcut-scope-filter == "all" || sc.scope == root.shortcut-scope-filter): Rectangle {
+                                        height: 44px;
+                                        border-radius: 8px;
+                                        background: sc.conflict ? Theme.danger-soft : Theme.surface;
+                                        border-width: 1px;
+                                        border-color: sc.conflict ? Theme.danger : Theme.border-subtle;
+                                        HorizontalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 10px;
+                                            spacing: 10px;
+                                            Rectangle {
+                                                width: 44px; height: 22px; y: 11px; border-radius: 5px;
+                                                background: Theme.surface-pill;
+                                                Text { text: sc.scope; color: Theme.text-muted; font-size: 11.5px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                                            }
+                                            Text {
+                                                text: sc.conflict ? (sc.label + "（冲突：" + sc.conflict-with + "）") : sc.label;
+                                                color: sc.conflict ? Theme.danger : Theme.text;
+                                                font-size: 13.5px;
+                                                vertical-alignment: center;
+                                                horizontal-stretch: 1;
+                                                overflow: elide;
+                                            }
+                                            Rectangle {
+                                                height: 26px; y: 9px; width: max(60px, self.preferred-width);
+                                                border-radius: 6px;
+                                                background: Theme.bg;
+                                                border-width: 1px;
+                                                border-color: sc.conflict ? Theme.danger : Theme.border-strong;
+                                                HorizontalLayout {
+                                                    padding-left: 9px; padding-right: 9px; alignment: center;
+                                                    Text { text: sc.combo; color: sc.conflict ? Theme.danger : Theme.text; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
+                                                }
+                                            }
+                                            if sc.editable: Rectangle {
+                                                width: 48px; height: 26px; y: 9px; border-radius: 6px;
+                                                background: e1.has-hover ? Theme.surface-pill-h : Theme.surface-pill;
+                                                Text { text: "改键"; color: Theme.text-secondary; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                                                e1 := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => { root.editing-sc-id = sc.id; root.editing-sc-combo = sc.combo; }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 6px;
+                                for sc[idx] in root.shortcuts-rows: VerticalLayout {
+                                    if mod(idx, 2) == 1 && (root.shortcut-scope-filter == "all" || sc.scope == root.shortcut-scope-filter): Rectangle {
+                                        height: 44px;
+                                        border-radius: 8px;
+                                        background: sc.conflict ? Theme.danger-soft : Theme.surface;
+                                        border-width: 1px;
+                                        border-color: sc.conflict ? Theme.danger : Theme.border-subtle;
+                                        HorizontalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 10px;
+                                            spacing: 10px;
+                                            Rectangle {
+                                                width: 44px; height: 22px; y: 11px; border-radius: 5px;
+                                                background: Theme.surface-pill;
+                                                Text { text: sc.scope; color: Theme.text-muted; font-size: 11.5px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                                            }
+                                            Text {
+                                                text: sc.conflict ? (sc.label + "（冲突：" + sc.conflict-with + "）") : sc.label;
+                                                color: sc.conflict ? Theme.danger : Theme.text;
+                                                font-size: 13.5px;
+                                                vertical-alignment: center;
+                                                horizontal-stretch: 1;
+                                                overflow: elide;
+                                            }
+                                            Rectangle {
+                                                height: 26px; y: 9px; width: max(60px, self.preferred-width);
+                                                border-radius: 6px;
+                                                background: Theme.bg;
+                                                border-width: 1px;
+                                                border-color: sc.conflict ? Theme.danger : Theme.border-strong;
+                                                HorizontalLayout {
+                                                    padding-left: 9px; padding-right: 9px; alignment: center;
+                                                    Text { text: sc.combo; color: sc.conflict ? Theme.danger : Theme.text; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
+                                                }
+                                            }
+                                            if sc.editable: Rectangle {
+                                                width: 48px; height: 26px; y: 9px; border-radius: 6px;
+                                                background: e2.has-hover ? Theme.surface-pill-h : Theme.surface-pill;
+                                                Text { text: "改键"; color: Theme.text-secondary; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                                                e2 := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => { root.editing-sc-id = sc.id; root.editing-sc-combo = sc.combo; }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ════════════════════════════════════════════════════════
+                    // 7: 存储 · 备份 · 关于（顶部全宽单行路径条 + 精简文案 + 下方双栏）
+                    // ════════════════════════════════════════════════════════
+                    if root.active-tab == 7: VerticalLayout {
+                        spacing: 16px;
+
+                        // 全宽横条：所有长路径单行完整展示
+                        SettingsPanel {
+                            title: "本地存储目录";
+                            description: "便携模式默认存储在程序目录下";
+                            badge: (root.data-kind != "" && root.data-kind != "unknown") ? root.data-kind : "便携模式";
+
+                            if root.data-kind == "SystemFallback": Rectangle {
+                                height: 42px;
+                                border-radius: 8px;
+                                background: Theme.danger-soft;
+                                border-width: 1px;
+                                border-color: Theme.danger;
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    Text {
+                                        text: "程序目录不可写，已回退至系统用户目录";
+                                        color: Theme.danger;
+                                        font-size: 13px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            SingleLinePathRow {
+                                label: "数据根目录";
+                                value-text: root.data-root;
+                                SettingActionBtn { label: "打开目录"; primary: true; btn-height: 34px; clicked => { root.open-data-dir(); } }
+                            }
+
+                            SingleLinePathRow {
+                                label: "磁盘缓存 (" + root.system-cache-size + ")";
+                                value-text: root.cache-dir;
+                                SettingActionBtn { label: "清理缓存"; danger: true; btn-height: 34px; clicked => { root.clear-system-cache(); } }
+                            }
+
+                            SingleLinePathRow {
+                                label: "离线下载目录";
+                                value-text: root.downloads-dir;
+                            }
+
+                            SingleLinePathRow {
+                                label: "桌面快捷方式";
+                                value-text: root.shortcut-status != "" ? root.shortcut-status : "移动绿色包后可一键修复";
+                                divider: false;
+                                SettingActionBtn { label: "创建 / 修复"; btn-height: 34px; clicked => { root.fix-desktop-shortcut(); } }
+                            }
+                        }
+
+                        // 下方双栏：配置备份与搬迁 + 软件更新与关于（强制均分满宽 50% / 50%）
+                        HorizontalLayout {
+                            spacing: 16px;
+                            alignment: stretch;
+
+                            VerticalLayout {
+                                width: (parent.width - 16px) / 2;
+                                alignment: start;
+                                SettingsPanel {
+                                    width: 100%;
+                                    title: "备份与跨设备搬迁";
+                                    description: "含登录凭据，请勿公开分享";
+
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        alignment: start;
+                                        SettingActionBtn { label: "导出备份"; primary: true; clicked => { root.export-backup(); } }
+                                        SettingActionBtn { label: "导入恢复"; clicked => { root.import-backup(); } }
+                                        SettingActionBtn { label: "生成搬迁口令"; clicked => { root.export-qr-payload(); } }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        CinemaInput { text <=> root.transfer-payload; placeholder: "粘贴搬迁口令"; horizontal-stretch: 1; input-height: 36px; }
+                                        SettingActionBtn { label: "导入口令"; clicked => { root.import-qr-payload(root.transfer-payload); } }
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                width: (parent.width - 16px) / 2;
+                                alignment: start;
+                                spacing: 16px;
+
+                                SettingsPanel {
+                                    width: 100%;
+                                    title: "软件更新";
+                                    description: root.update-status != "" ? root.update-status : ("当前版本 v" + root.app-version);
+                                    badge: root.update-has-new ? "发现新版" : ("v" + root.app-version);
+
+                                    SettingRow {
+                                        title: "更新通道";
+                                        SegmentedControl {
+                                            width: 196px;
+                                            seg-height: 32px;
+                                            options: ["正式版", "预览版"];
+                                            active-index: root.update-channel == "prerelease" ? 1 : 0;
+                                            selected(i) => { root.save-update-settings(i == 1 ? "prerelease" : "stable", root.update-auto, root.update-proxy); }
+                                        }
+                                    }
+
+                                    SettingRow {
+                                        title: "启动时自动检查";
+                                        VerticalLayout {
+                                            alignment: center;
+                                            CinemaToggle {
+                                                checked: root.update-auto;
+                                                toggled(v) => { root.save-update-settings(root.update-channel, v, root.update-proxy); }
+                                            }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        CinemaInput { text <=> root.update-proxy; placeholder: "GitHub 镜像前缀 (留空直连)"; horizontal-stretch: 1; input-height: 36px; }
+                                        SettingActionBtn { label: "保存"; clicked => { root.save-update-settings(root.update-channel, root.update-auto, root.update-proxy); } }
+                                        if root.update-has-new: SettingActionBtn { label: "下载安装"; primary: true; clicked => { root.download-install-update(); } }
+                                    }
+                                }
+
+                                SettingsPanel {
+                                    width: 100%;
+                                    title: "关于与诊断";
+                                    description: "LinPlayer v" + root.app-version + " · Go Core + libmpv";
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        SettingActionBtn { label: "复制诊断信息"; clicked => { root.copy-diagnostics(); } }
+                                        SettingActionBtn { label: "刷新状态"; clicked => { root.refresh-diagnostics(); } }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        CinemaInput { text <=> root.feedback-input; placeholder: "问题反馈（附带脱敏日志）"; horizontal-stretch: 1; input-height: 36px; }
+                                        SettingActionBtn {
+                                            label: "提交";
+                                            primary: true;
+                                            clicked => {
+                                                root.send-feedback(root.feedback-input);
+                                                root.feedback-input = "";
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
