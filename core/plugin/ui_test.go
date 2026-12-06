@@ -42,13 +42,27 @@ func (c *evCapture) events(name string) []string {
 
 // captureUI 起一个事件消费者。事件走的是真队列(bus.NextEvent),
 // 所以这里测到的就是壳那边收到的东西 —— 不是另外搭一条旁路。
+//
+// ★ 清理时必须等消费 goroutine 真正退出后再返回:bus 的事件队列全局唯一,
+//   上一个测试如果只 close(done) 而不等 goroutine 离开 bus.NextEvent(20),
+//   残留 goroutine 会在下一个测试里抢走 loading/ready 事件,导致偶发超时失败。
 func captureUI(t *testing.T) *evCapture {
 	t.Helper()
 	bus.Init()
+	for bus.NextEvent(0) != nil {
+	}
 	c := &evCapture{}
 	done := make(chan struct{})
-	c.stop = func() { close(done) }
+	exited := make(chan struct{})
+	var once sync.Once
+	c.stop = func() {
+		once.Do(func() {
+			close(done)
+			<-exited
+		})
+	}
 	go func() {
+		defer close(exited)
 		for {
 			select {
 			case <-done:
