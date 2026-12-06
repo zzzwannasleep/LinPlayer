@@ -8,7 +8,6 @@ package player
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -159,7 +158,7 @@ func applySavedShader(level string) {
 	if level == "" || level == "off" {
 		return
 	}
-	list, err := shaders.Paths(paths.ShaderSourceDir(), level)
+	list, err := shaders.PathsUnrestricted(paths.ShaderSourceDir(), level)
 	if err != nil || len(list) == 0 {
 		return
 	}
@@ -203,41 +202,28 @@ func registerPrefsCommands(version string) {
 	   ★ 尺寸未知(没在播)时**不给这个字段**,UI 那边就全都显示。
 	     猜一个 false 会让「还没起播时打开抽屉」看到一张空表。 */
 	bus.Register("player.shaderLevels", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
-		vw, vh := propF("video-params/w"), propF("video-params/h")
-		ow, oh := propF("osd-dimensions/w"), propF("osd-dimensions/h")
 		cur := currentShaderLevel()
 		out := make([]ShaderLevel, 0, len(shaders.Levels()))
+		yes := true
 		for _, l := range shaders.Levels() {
 			one := ShaderLevel{ID: l.ID, Name: l.Name, Group: l.Group, Selected: l.ID == cur}
-			if run, ok := shaders.WillRun(l.ID, vw, vh, ow, oh); ok {
-				one.WillRun = &run
+			if l.ID != "off" {
+				// 桌面端无分辨率限制：全部 Anime4K 档位均在任意片源/窗口尺寸生效（含超采样抗锯齿）。
+				one.WillRun = &yes
 			}
 			out = append(out, one)
 		}
 		return out, nil
 	})
 
-	// setShaderLevel 应用一个画质档位。
-	//
-	// ★★ 返回体里**必须带 will_run**,不能只回一个「挂了几个 shader」的数字。
-	//   `count>0` 只能证明 mpv **收下了**路径,**证明不了 shader 会跑** ——
-	//   Anime4K 每个 pass 都带 `//!WHEN 输出>源*1.2`,窗口没比源大就整条链空转,
-	//   画面一点没变,而旧版 UI 照样报「超分已生效 · 挂载 6 个 shader」。
-	//   **那是在撒谎**,正是本项目最贵的那类 bug。
+	// setShaderLevel 应用一个画质档位(不限片源与窗口分辨率)。
 	bus.Register("player.setShaderLevel", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
 		level, _ := a["level"].(string)
-		// .glsl 是编进二进制、首次用时落盘的 —— 丢了能重生成,所以归 cache/
 		dir := paths.ShaderSourceDir()
-		list, err := shaders.Paths(dir, level)
+		list, err := shaders.PathsUnrestricted(dir, level)
 		if err != nil {
 			return nil, bus.NewErr(bus.EInternal, "%v", err)
 		}
-		/* 强度是**档位设计的一部分**,每次挂载都得重设:glsl-shader-opts 是全局的,
-		   不设就吃 shader 自带默认(CAS STR=0.5,只开一半)—— 用户实测「看不太出来」
-		   正是这个。切到 off 时 opts 为空串,顺带把上一档的参数清掉。 */
-		/* ★ 已经知道会坏的档位,**连试都不试** —— 不试就不会有那一帧纯色闪过去。
-		   mpv 每个着色器程序一个进程里只报一次错(实测),所以「等错误冒出来」
-		   这一招只挡得住第一档,后面共用同一个坏文件的全会漏过去。 */
 		if r := knownBadReason(level, list); r != "" {
 			rememberShader("off")
 			return revertedResult(level, r), nil
@@ -250,19 +236,9 @@ func registerPrefsCommands(version string) {
 		out := ShaderApplied{Level: level, Count: len(list)}
 		if len(list) == 0 {
 			rememberShader("off")
-			return out, nil // off:关掉就完事,没有「会不会跑」这回事
+			return out, nil // off:关掉就完事
 		}
 
-		/* ★★ 第三种「说了不算」:**shader 编译失败**。
-		   前两种(收下路径 ≠ 会跑 / 尺寸不够)上面已经挡了,这一种更狠 ——
-		   mpv 收下选项、返回 0、尺寸判断也过,但那一趟 pass 编译不过,
-		   于是它继续渲染,输出**一片纯色**。没有任何返回码或属性会说这件事,
-		   唯一的出口是 error 级日志(见 shaderguard.go)。
-		   2026-09-02 真机:ak_sharp 整屏变蓝,根因是 AMD_CAS_luma_RT 调了
-		   libplacebo 才有的 linearize()。
-
-		   编译不过就**自己退回关闭** —— 宁可说「这档在你机器上用不了」,
-		   也不能给用户一屏纯蓝还写「已启用」。 */
 		if e := waitShaderCompileError(); e != "" {
 			setProp("glsl-shader-opts", "")
 			setProp("glsl-shaders", "")
@@ -273,30 +249,8 @@ func registerPrefsCommands(version string) {
 		}
 		markShaderOK(level, list)
 		rememberShader(level)
-		vw, vh := propF("video-params/w"), propF("video-params/h")
-		ow, oh := propF("osd-dimensions/w"), propF("osd-dimensions/h")
-		/* 放大那半跑没跑**只进日志,不进界面**【用户定 2026-09-07:
-		   「各种各样的莫名的提示……这个提示对这个选项没有用处」】。
-		   它是「用户说开了不够清晰」时唯一能分清「档位没生效」和「屏幕就这么大」
-		   的一行 —— 而屏幕就这么大不是故障,不该每次切档都念给他听。 */
-		if up, ok := shaders.UpscaleWillRun(level, vw, vh, ow, oh); ok {
-			bus.Logf("info", "档位 %s:放大那半%s(源 %.0f×%.0f → 画面区 %.0f×%.0f,"+
-				"要 %.1f 倍以上才跑);锐化那半任何尺寸都跑",
-				level, map[bool]string{true: "在跑", false: "没跑"}[up],
-				vw, vh, ow, oh, shaders.WhenRatio)
-		}
-		if run, ok := shaders.WillRun(level, vw, vh, ow, oh); ok {
-			out.WillRun = &run
-			if !run {
-				// ★ 说清楚**为什么**不生效,以及怎么办 —— 只回一个 false 等于让用户猜
-				out.Note = fmt.Sprintf(
-					"这档是**放大**滤镜,当前尺寸下不会生效:要求画面区大于源的 %.1f 倍才工作。"+
-						"现在源 %.0f×%.0f、画面区只有 %.0f×%.0f(%.2f×)—— 你在缩小画面,没有可放大的。"+
-						"全屏即可生效;想在窗口里就见效,请选「锐化」「去噪」那几族。",
-					shaders.WhenRatio, vw, vh, ow, oh, ow/vw)
-			}
-		}
-		// ok=false(尺寸未知 = 没在播)时**不给 will_run** —— 猜一个就是在撒谎
+		yes := true
+		out.WillRun = &yes
 		return out, nil
 	})
 

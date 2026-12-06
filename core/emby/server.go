@@ -35,8 +35,11 @@ func (c *Client) ProbeServer(ctx context.Context, server string) (*ServerInfo, e
 	}
 	req.Header.Set("X-Emby-Authorization", c.authHeader("linplayer-probe"))
 	req.Header.Set("User-Agent", c.UA)
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.do(req, base)
 	if err != nil {
+		if StatusOf(err) != 0 {
+			return nil, err
+		}
 		return nil, fmt.Errorf("网络错误: %w", err)
 	}
 	defer resp.Body.Close()
@@ -96,9 +99,9 @@ func (c *Client) ExtDomains(ctx context.Context, s *Session) ([]ExtDomain, error
 	req.Header.Set("X-Emby-Authorization", c.authHeader(s.DeviceID))
 	req.Header.Set("User-Agent", c.UA)
 
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.do(req, s.Server)
 	if err != nil {
-		// 超时 / 连不上 —— 大概率是没部署。不是用户能修的事,别报错。
+		// 超时 / 连不上 / 限流 —— 线路表是可选功能,不挡正常使用。
 		return []ExtDomain{}, nil
 	}
 	defer resp.Body.Close()

@@ -14,6 +14,7 @@ import (
 
 	"linplayer/core/bus"
 	"linplayer/core/config"
+	"linplayer/core/emby"
 	"linplayer/core/net/prefetch"
 	"linplayer/core/net/preload"
 )
@@ -149,6 +150,10 @@ func registerWarmCommands() {
 		s, err := sessionFrom(a)
 		if err != nil {
 			return nil, err
+		}
+		if emby.IsRateLimited(s.Server) {
+			preloader.Cancel()
+			return map[string]any{"skipped": "服务器限流冷却中"}, nil
 		}
 		msID, _ := a["media_source_id"].(string)
 

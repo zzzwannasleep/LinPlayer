@@ -322,6 +322,65 @@ func TestEnsureFilesIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestPathsUnrestrictedCapsUpscaleSafely(t *testing.T) {
+	dir := t.TempDir()
+	// 验证 1：Mode A 的第二级放大 Upscale_CNN_x2_M 必须保留 OUTPUT 门槛与源尺寸上限，数学上杜绝 4K→8K 叠乘蓝屏
+	gotA, err := PathsUnrestricted(dir, "ak_a")
+	if err != nil || len(gotA) == 0 {
+		t.Fatalf("PathsUnrestricted(ak_a) 失败: %v %v", gotA, err)
+	}
+	for _, p := range gotA {
+		base := filepath.Base(p)
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(base, "Anime4K_Upscale_CNN_x2_") {
+			foundGate := false
+			for _, l := range strings.Split(string(b), "\n") {
+				if strings.HasPrefix(l, "//!WHEN") {
+					foundGate = true
+					if !strings.Contains(l, "OUTPUT.") || !strings.Contains(l, "MAIN.w 2048 <") {
+						t.Errorf("%s 缺少安全门槛(防止 8K/16K 叠乘爆显存): %s", base, l)
+					}
+				}
+			}
+			if !foundGate {
+				t.Errorf("%s 丢失了全部 //!WHEN 安全门槛", base)
+			}
+		}
+	}
+
+	// 验证 2：Mode C 的 Upscale_Denoise 允许 ≤1080p 片源在窗口化单次执行，同时封死 >1080p(4K) 二次放大
+	gotC, err := PathsUnrestricted(dir, "ak_c")
+	if err != nil || len(gotC) == 0 {
+		t.Fatalf("PathsUnrestricted(ak_c) 失败: %v %v", gotC, err)
+	}
+	for _, p := range gotC {
+		base := filepath.Base(p)
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(base, "Anime4K_Upscale_Denoise_CNN_x2_") {
+			foundSafeCap := false
+			for _, l := range strings.Split(string(b), "\n") {
+				if strings.HasPrefix(l, "//!WHEN") {
+					if strings.Contains(l, "OUTPUT.") {
+						t.Errorf("%s 不应受窗口输出门槛阻挡: %s", base, l)
+					}
+					if strings.Contains(l, "MAIN.w 2048 <") {
+						foundSafeCap = true
+					}
+				}
+			}
+			if !foundSafeCap {
+				t.Errorf("%s 必须限制 MAIN.w < 2048 防止 4K 片源放大至 8K 爆显存", base)
+			}
+		}
+	}
+}
+
 func TestPaths(t *testing.T) {
 	dir := t.TempDir()
 	got, err := Paths(dir, "ak_a")

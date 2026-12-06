@@ -36,6 +36,7 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -65,20 +66,51 @@ type Server struct {
 	// Client 出网口。测试可以换掉。
 	Client *http.Client
 
+	// MinFetchInterval 同一 origin 未命中缓存时的最小回源间隔,防瞬时爆发触发服务端 429/风控。
+	// 缓存命中路径完全不走间隔。可在测试里覆写。
+	MinFetchInterval time.Duration
+
 	// gate 限并发回源。见 fetchSlots。
 	gate chan struct{}
+
+	// paceMu 保护同一 origin 的节流排期与 429 冷却窗口。
+	paceMu      sync.Mutex
+	nextAllowed map[string]time.Time
+	cooldown    map[string]time.Time
+
+	// inflightMu 合并同一缓存键的并发回源请求(singleflight),避免重复打上游。
+	inflightMu sync.Mutex
+	inflight   map[string]*inflightCall
+}
+
+type inflightCall struct {
+	done chan struct{}
+	body []byte
+	err  error
+}
+
+type upstreamStatusError struct {
+	status     int
+	retryAfter string
+}
+
+func (e *upstreamStatusError) Error() string {
+	return fmt.Sprintf("上游 HTTP %d", e.status)
 }
 
 // fetchSlots 同时最多几张图在**回源**。
 //
-// ★ 这是「整个 App 都很慢」的一个真因,不只是图慢。封面和 itemDetail / views /
-// listLatest 这些 JSON 走的是**同一台服务器**。首页一屏三十几张封面同时回源时,
-// 后面点进详情页要的那条 JSON 排在它们后头 —— 用户看到的是「简介也加载得很慢」,
-// 而简介本身只有几 KB。反代那边通常还有每 IP 并发上限,超了直接排队。
+// ★ 这是「整个 App 都很慢」以及「首页瞬间触发服务端风控/429」的真因。
+// 封面和 itemDetail / views / listLatest 这些 JSON 走的是**同一台服务器**。
+// 首页一屏大量封面同时回源时,反代每 IP 并发上限或 WAF 限速会直接排队或回 429。
 //
-// ★ 6 是折中:比它小,首屏封面填得肉眼可见地慢;比它大,又开始和 API 抢。
+// ★ 4 是折中:配合单 origin 节流间隔与前端分批队列,首屏按顺序平滑铺开,不和 API 抢连接,也不吃风控。
 // **缓存命中的那条路不占名额**(先查缓存,查到就直接返回)。
-const fetchSlots = 6
+const fetchSlots = 4
+
+// defaultMinFetchInterval 同一 origin 未命中缓存时的默认最小回源起始间隔。
+// 仅在缓存未命中时生效,持续回源上限约 12.5 req/s;命中 L1/L2 缓存的图 0 延迟直出。
+const defaultMinFetchInterval = 80 * time.Millisecond
 
 // fetchTimeout 单张图回源的墙钟上限。
 //
@@ -107,8 +139,12 @@ func Start() (*Server, error) {
 		allow: map[string]http.Header{},
 		// ★ 走 tlspolicy:自签名服务器上不走的话**一张封面都没有,而命令全都正常** ——
 		//   和「白名单没同步」长得一模一样,极难分辨。
-		Client: &http.Client{Timeout: fetchTimeout, Transport: tlspolicy.Transport()},
-		gate:   make(chan struct{}, fetchSlots),
+		Client:           &http.Client{Timeout: fetchTimeout, Transport: tlspolicy.Transport()},
+		MinFetchInterval: defaultMinFetchInterval,
+		gate:             make(chan struct{}, fetchSlots),
+		nextAllowed:      map[string]time.Time{},
+		cooldown:         map[string]time.Time{},
+		inflight:         map[string]*inflightCall{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/img", s.handleImg)
@@ -263,8 +299,9 @@ func (s *Server) handleImg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	origin, _ := originOf(src)
 	wq, hq := q.Get("w"), q.Get("h")
-	if o, _ := originOf(src); s.isRaw(o) {
+	if s.isRaw(origin) {
 		wq, hq = "", ""
 	}
 	upstream, err := withSize(src, wq, hq)
@@ -281,23 +318,224 @@ func (s *Server) handleImg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// ★ 到这里才占名额 —— 缓存命中的那条路在上面已经 return 了,不排队。
-	select {
-	case s.gate <- struct{}{}:
-		defer func() { <-s.gate }()
-	case <-r.Context().Done():
+	// ★ 若该 origin 刚触发 429 风控冷却,立刻熔断回源(缓存命中上面已放行),避免继续撞墙。
+	if rem := s.cooldownRemaining(origin); rem > 0 {
+		secs := int(rem.Seconds())
+		if secs < 1 {
+			secs = 1
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		http.Error(w, fmt.Sprintf("上游限流冷却中,请 %d 秒后重试", secs), http.StatusTooManyRequests)
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), fetchTimeout)
-	defer cancel()
-	b, err := s.fetch(ctx, upstream, headers)
+	b, err := s.fetchSingleflight(r.Context(), origin, key, upstream, headers)
 	if err != nil {
+		var uerr *upstreamStatusError
+		if errors.As(err, &uerr) {
+			switch uerr.status {
+			case http.StatusNotFound, http.StatusGone:
+				// ★ 透传 404/410:原本一律转 502 会让前端把「没有 Logo/Backdrop」当网络错误连重试 3 次,
+				//   直接把无效请求数放大三倍。
+				http.Error(w, uerr.Error(), http.StatusNotFound)
+				return
+			case http.StatusTooManyRequests:
+				wait := s.recordCooldown(origin, uerr.retryAfter)
+				secs := int(wait.Seconds())
+				if secs < 1 {
+					secs = 1
+				}
+				w.Header().Set("Retry-After", strconv.Itoa(secs))
+				http.Error(w, uerr.Error(), http.StatusTooManyRequests)
+				return
+			}
+		}
+		if errors.Is(err, context.Canceled) {
+			return
+		}
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	imgcache.Put2L(key, b)
 	writeImage(w, b, false)
+}
+
+func (s *Server) fetchSingleflight(
+	reqCtx context.Context,
+	origin, key, upstream string,
+	headers http.Header,
+) ([]byte, error) {
+	s.inflightMu.Lock()
+	if s.inflight == nil {
+		s.inflight = map[string]*inflightCall{}
+	}
+	if existing, ok := s.inflight[key]; ok {
+		s.inflightMu.Unlock()
+		select {
+		case <-existing.done:
+			return existing.body, existing.err
+		case <-reqCtx.Done():
+			return nil, reqCtx.Err()
+		}
+	}
+	call := &inflightCall{done: make(chan struct{})}
+	s.inflight[key] = call
+	s.inflightMu.Unlock()
+
+	go func() {
+		defer func() {
+			s.inflightMu.Lock()
+			delete(s.inflight, key)
+			s.inflightMu.Unlock()
+			close(call.done)
+		}()
+
+		// ★ 到这里才占名额 —— 缓存命中的那条路在上面已经 return 了,不排队。
+		ctx, cancel := context.WithTimeout(context.Background(), fetchTimeout)
+		defer cancel()
+
+		select {
+		case s.gate <- struct{}{}:
+			defer func() { <-s.gate }()
+		case <-ctx.Done():
+			call.err = ctx.Err()
+			return
+		}
+
+		// 拿名额后再复查一次缓存与冷却窗口,防止排队期间已有同键落盘或同源触发 429
+		if b := imgcache.Get2L(key); b != nil {
+			call.body = b
+			return
+		}
+		if rem := s.cooldownRemaining(origin); rem > 0 {
+			secs := int(rem.Seconds())
+			if secs < 1 {
+				secs = 1
+			}
+			call.err = &upstreamStatusError{
+				status:     http.StatusTooManyRequests,
+				retryAfter: strconv.Itoa(secs),
+			}
+			return
+		}
+
+		if err := s.paceOrigin(ctx, origin); err != nil {
+			call.err = err
+			return
+		}
+
+		b, err := s.fetch(ctx, upstream, headers)
+		if err != nil {
+			call.err = err
+			return
+		}
+		imgcache.Put2L(key, b)
+		call.body = b
+	}()
+
+	select {
+	case <-call.done:
+		return call.body, call.err
+	case <-reqCtx.Done():
+		return nil, reqCtx.Err()
+	}
+}
+
+func (s *Server) cooldownRemaining(origin string) time.Duration {
+	if origin == "" {
+		return 0
+	}
+	var rem time.Duration
+	s.paceMu.Lock()
+	if until, ok := s.cooldown[origin]; ok {
+		if r := time.Until(until); r > 0 {
+			rem = r
+		} else {
+			delete(s.cooldown, origin)
+		}
+	}
+	s.paceMu.Unlock()
+	if shared := httpx.CooldownRemaining(origin); shared > rem {
+		rem = shared
+	}
+	return rem
+}
+
+func (s *Server) recordCooldown(origin, retryAfter string) time.Duration {
+	wait := parseRetryAfter(retryAfter)
+	if origin == "" {
+		return wait
+	}
+	httpx.RecordCooldown(origin, retryAfter, wait)
+	until := time.Now().Add(wait)
+	s.paceMu.Lock()
+	if s.cooldown == nil {
+		s.cooldown = map[string]time.Time{}
+	}
+	if prev, ok := s.cooldown[origin]; !ok || until.After(prev) {
+		s.cooldown[origin] = until
+	}
+	s.paceMu.Unlock()
+	return wait
+}
+
+func parseRetryAfter(h string) time.Duration {
+	const defWait = 10 * time.Second
+	h = strings.TrimSpace(h)
+	if h == "" {
+		return defWait
+	}
+	if secs, err := strconv.Atoi(h); err == nil && secs > 0 {
+		d := time.Duration(secs) * time.Second
+		if d < 5*time.Second {
+			return 5 * time.Second
+		}
+		if d > 60*time.Second {
+			return 60 * time.Second
+		}
+		return d
+	}
+	if t, err := http.ParseTime(h); err == nil {
+		d := time.Until(t)
+		if d < 5*time.Second {
+			return 5 * time.Second
+		}
+		if d > 60*time.Second {
+			return 60 * time.Second
+		}
+		return d
+	}
+	return defWait
+}
+
+func (s *Server) paceOrigin(ctx context.Context, origin string) error {
+	interval := s.MinFetchInterval
+	if interval <= 0 || origin == "" {
+		return nil
+	}
+	s.paceMu.Lock()
+	if s.nextAllowed == nil {
+		s.nextAllowed = map[string]time.Time{}
+	}
+	now := time.Now()
+	slot := s.nextAllowed[origin]
+	if slot.Before(now) {
+		slot = now
+	}
+	s.nextAllowed[origin] = slot.Add(interval)
+	wait := slot.Sub(now)
+	s.paceMu.Unlock()
+
+	if wait <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (s *Server) fetch(ctx context.Context, u string, headers http.Header) ([]byte, error) {
@@ -324,7 +562,10 @@ func (s *Server) fetch(ctx context.Context, u string, headers http.Header) ([]by
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("上游 HTTP %d", resp.StatusCode)
+		return nil, &upstreamStatusError{
+			status:     resp.StatusCode,
+			retryAfter: resp.Header.Get("Retry-After"),
+		}
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxOneImage))
 	if err != nil {

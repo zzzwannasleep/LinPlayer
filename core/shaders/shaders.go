@@ -73,16 +73,16 @@ type Level struct {
 	Group string `json:"group"`
 }
 
-// Levels 全部档位。副标题里的分辨率是官方给的适用片源(A→1080p / B→720p / C→480p)。
+// Levels 全部档位。不再按分辨率硬性限定，任何片源/屏幕分辨率均可直接启用。
 func Levels() []Level {
 	return []Level{
 		{"off", "关闭", ""},
-		{"ak_a", "A · 1080p 片源", "Anime4K"},
-		{"ak_b", "B · 720p 片源", "Anime4K"},
-		{"ak_c", "C · 480p 片源", "Anime4K"},
-		{"ak_aa", "A+A · 1080p 加强", "Anime4K"},
-		{"ak_bb", "B+B · 720p 加强", "Anime4K"},
-		{"ak_ca", "C+A · 480p 加强", "Anime4K"},
+		{"ak_a", "Mode A · 清晰还原", "Anime4K"},
+		{"ak_b", "Mode B · 柔化去噪", "Anime4K"},
+		{"ak_c", "Mode C · 强力降噪", "Anime4K"},
+		{"ak_aa", "Mode A+A · 深度还原", "Anime4K"},
+		{"ak_bb", "Mode B+B · 深度柔化", "Anime4K"},
+		{"ak_ca", "Mode C+A · 极致修复", "Anime4K"},
 	}
 }
 
@@ -271,6 +271,105 @@ func Paths(dir, level string) ([]string, error) {
 		return []string{}, nil
 	}
 	files, err := EnsureFiles(dir)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(p.Files))
+	for _, n := range p.Files {
+		abs, ok := files[n]
+		if !ok {
+			return nil, fmt.Errorf("缺少 shader: %s", n)
+		}
+		out = append(out, abs)
+	}
+	return out, nil
+}
+
+// safeUnrestrictedGate 改写放大 pass 的 //!WHEN 门槛，兼顾「任意窗口大小可用」与「严防 8K/16K 爆显存蓝屏」：
+//
+// ☠ 真实故障教训：此前把所有放大 pass 的 `//!WHEN OUTPUT.w MAIN.w / 1.200 > ...` 整行注释掉，
+// 却保留了 AutoDownscalePre_x2 的 `OUTPUT.w NATIVE.w / 1.2 >` 门槛。结果在 1080p 窗口播放时：
+//   1. 第一级 Upscale_CNN_x2_VL 强行把 1080p → 4K(3840×2160)
+//   2. AutoDownscalePre_x2 因输出 ≤ 1.2× 被跳过，画面停留在 4K
+//   3. 第二级 Upscale_CNN_x2_M 也被去掉了门槛，直接在 4K 上再翻 2 倍 → 8K(7680×4320) 30+ 个 RGBA16F CNN 中间纹理
+//   4. 4K 片源更是直奔 16K(15360×8640) → D3D11 爆显存 + GPU TDR 超时直接触发 Windows 蓝屏！
+//
+// 安全规则（数学上封死 8K/16K 叠乘，最高中间分辨率恒 ≤ 3840×2160）：
+//   - 第二级放大（Upscale_CNN_x2_M / _S）与常规第一级放大（Upscale_CNN_x2_VL）：
+//     保留原始 `OUTPUT > 1.2× MAIN` 门槛并叠加源尺寸上限 `MAIN.w 2048 < MAIN.h 1200 < * *`。
+//     （Mode A / B / A+A / B+B 已自带无尺寸门槛的 Restore_CNN，窗口化/1080p/4K 均可立即生效；
+//       仅当输出确实 > 1.2× 源且源 ≤ 1080p 时才触发 2× 超分，杜绝两级叠乘。）
+//   - Mode C 的去噪超分（Upscale_Denoise_CNN_x2_VL / _M，链前没有 Restore）：
+//     改为源尺寸守卫 `//!WHEN MAIN.w 2048 < MAIN.h 1200 < *`，≤1080p 片源在任意窗口下均执行单次 2× 去噪超采，
+//     4K 片源自动跳过放大不爆显存，且后续 Upscale_CNN_x2_M 仍受 `OUTPUT > 1.2× MAIN` 拦截绝不二次放大。
+func safeUnrestrictedGate(name string, body []byte) []byte {
+	if helpers[name] {
+		return body
+	}
+	isModeCDenoiseUpscale := strings.HasPrefix(name, "Anime4K_Upscale_Denoise_CNN_x2_")
+	isUpscale := strings.HasPrefix(name, "Anime4K_Upscale_")
+	if !isUpscale {
+		return body
+	}
+	lines := strings.Split(string(body), "\n")
+	changed := false
+	for i, l := range lines {
+		trimmed := strings.TrimSpace(l)
+		if !strings.HasPrefix(trimmed, "//!WHEN") || !strings.Contains(trimmed, "OUTPUT.") || !strings.Contains(trimmed, ">") {
+			continue
+		}
+		if isModeCDenoiseUpscale {
+			lines[i] = "//!WHEN MAIN.w 2048 < MAIN.h 1200 < *"
+		} else {
+			lines[i] = trimmed + " MAIN.w 2048 < MAIN.h 1200 < * *"
+		}
+		changed = true
+	}
+	if !changed {
+		return body
+	}
+	return []byte(strings.Join(lines, "\n"))
+}
+
+// EnsureFilesUnrestricted 落盘带显存安全上限的桌面增强 shader 到 dir/safe-v2/。
+// 使用新子目录 safe-v2，彻底淘汰旧版无保护的 unrestricted/ 缓存文件。
+func EnsureFilesUnrestricted(dir string) (map[string]string, error) {
+	uDir := filepath.Join(dir, "safe-v2")
+	if err := os.MkdirAll(uDir, 0o755); err != nil {
+		return nil, fmt.Errorf("建 shader 目录失败: %w", err)
+	}
+	// 清理历史不安全的 unrestricted/ 目录，避免旧文件残留误用
+	_ = os.RemoveAll(filepath.Join(dir, "unrestricted"))
+	ents, err := embedded.ReadDir("files")
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, e := range ents {
+		name := e.Name()
+		raw, err := embedded.ReadFile("files/" + name)
+		if err != nil {
+			return nil, err
+		}
+		body := safeUnrestrictedGate(name, raw)
+		p := filepath.Join(uDir, name)
+		if st, err := os.Stat(p); err != nil || st.Size() != int64(len(body)) {
+			if err := os.WriteFile(p, body, 0o644); err != nil {
+				return nil, fmt.Errorf("写 %s 失败: %w", name, err)
+			}
+		}
+		out[name] = p
+	}
+	return out, nil
+}
+
+// PathsUnrestricted 无分辨率限制的档位 shader 路径列表（任意片源和窗口尺寸均生效）。
+func PathsUnrestricted(dir, level string) ([]string, error) {
+	p, ok := PresetOf(level)
+	if !ok {
+		return []string{}, nil
+	}
+	files, err := EnsureFilesUnrestricted(dir)
 	if err != nil {
 		return nil, err
 	}

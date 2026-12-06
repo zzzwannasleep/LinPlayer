@@ -123,11 +123,18 @@ func enginesMark() string { return filepath.Join(Dir(), ".trt-engines-"+trtPack)
 
 // TRTReady N 卡加速包装好**且引擎建好了**。只有这时才走 TensorRT:
 // 引擎没建好就挂上去,播放时现建要卡 40~55 秒,还会被丢帧闸当成「没生效」撤掉。
+// 若 4 份有效引擎文件都已在盘上但上次没来得及落标记(如中途退出),自动补写标记避免永远卡在预建。
 func TRTReady() bool {
-	_, e1 := os.Stat(trtMark())
-	_, e2 := os.Stat(enginesMark())
-	// 引擎也要真在:只建过 1080 那档的老安装少一档,720p 的片会在播放时现建
-	return e1 == nil && e2 == nil && EnginesBuilt()
+	if _, err := os.Stat(trtMark()); err != nil {
+		return false
+	}
+	if !EnginesBuilt() {
+		return false
+	}
+	if _, err := os.Stat(enginesMark()); err != nil {
+		_ = MarkEnginesReady()
+	}
+	return true
 }
 
 // TRTInstalled 包装好了(引擎可能还没建)。
@@ -267,14 +274,23 @@ func extract7z(ctx context.Context, pkg string, members, excludes []string, dir 
 // TRTHeights 预建引擎的两档(16:9)。interp.vpy 按补帧前的高度挑:≤720 用 720 那档,其余 1080。
 var TRTHeights = []int{1080, 720}
 
-// EngineCount 某个算法建好了几个引擎(预建每一步之后核对)。
+// minEngineBytes 合法的 TensorRT 引擎文件大小下限(实际 14~35MB),避免 0 字节残文件误判就绪。
+const minEngineBytes = 1 << 20
+
+// EngineCount 某个算法建好了几个有效引擎(预建每一步之后核对)。
 func EngineCount(algo string) int {
 	sub := map[string]string{"drba": "drba", "rife": "rife_v2"}[algo]
 	if sub == "" {
 		return 0
 	}
 	m, _ := filepath.Glob(filepath.Join(Dir(), "vs-plugins", "models", sub, "*.engine"))
-	return len(m)
+	n := 0
+	for _, p := range m {
+		if st, err := os.Stat(p); err == nil && st.Size() >= minEngineBytes {
+			n++
+		}
+	}
+	return n
 }
 
 // EnginesBuilt 两个算法每一档都建好才算数。

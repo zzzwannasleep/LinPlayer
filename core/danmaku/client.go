@@ -7,10 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"linplayer/core/httpx"
@@ -18,6 +20,34 @@ import (
 
 // OfficialBase 弹弹Play 官方接口基址。
 const OfficialBase = "https://api.dandanplay.net"
+
+// clockOffsetSec 本机时钟相对弹幕服务端的秒级偏移(服务端 Date - 本机 time.Now)。
+// 当 Windows 双系统或 CMOS 偏移导致签名被拒时，按响应头 Date 自动校准并重试一次。
+var clockOffsetSec atomic.Int64
+
+func calibrateClockFromHeader(dateHeader string) bool {
+	if strings.TrimSpace(dateHeader) == "" {
+		return false
+	}
+	srv, err := http.ParseTime(dateHeader)
+	if err != nil {
+		return false
+	}
+	diff := srv.Unix() - time.Now().Unix()
+	prev := clockOffsetSec.Load()
+	if diff >= -30 && diff <= 30 {
+		if prev != 0 {
+			clockOffsetSec.Store(0)
+			return true
+		}
+		return false
+	}
+	if delta := diff - prev; delta < -15 || delta > 15 {
+		clockOffsetSec.Store(diff)
+		return true
+	}
+	return false
+}
 
 // DeriveAuth 从用户粘贴的一条链接里**推导**鉴权方式,不让用户选。
 //
@@ -93,7 +123,7 @@ func (c *SourceConfig) authParts(endpoint string) (http.Header, url.Values) {
 		appID := strings.TrimSpace(c.AppID)
 		secret := firstSecret(c.AppSecret)
 		if appID != "" && secret != "" {
-			ts := time.Now().Unix()
+			ts := time.Now().Unix() + clockOffsetSec.Load()
 			headers.Set("X-AppId", appID)
 			headers.Set("X-Timestamp", strconv.FormatInt(ts, 10))
 			headers.Set("X-Signature", Signature(appID, signPath, ts, secret))
@@ -143,29 +173,60 @@ func apiError(v map[string]any) error {
 	return fmt.Errorf("%s(错误码 %d)", msg, int(code))
 }
 
+func (c *SourceConfig) usesSignature() bool {
+	return c.Official || c.AuthType == AuthSignature
+}
+
 func (c *SourceConfig) getJSON(ctx context.Context, endpoint string, extra url.Values) (map[string]any, error) {
-	headers, query := c.authParts(endpoint)
-	for k, vs := range extra {
-		for _, v := range vs {
-			query.Add(k, v)
+	for attempt := 0; attempt < 2; attempt++ {
+		headers, query := c.authParts(endpoint)
+		for k, vs := range extra {
+			for _, v := range vs {
+				query.Add(k, v)
+			}
 		}
+		u := c.BaseURL() + endpoint
+		if len(query) > 0 {
+			u += "?" + query.Encode()
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, fmt.Errorf("弹幕请求失败: %w", err)
+		}
+		req.Header = headers.Clone()
+		req.Header.Set("Accept", "application/json")
+		resp, err := httpx.Client().Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("弹幕请求失败: %w", err)
+		}
+		calibrated := calibrateClockFromHeader(resp.Header.Get("Date"))
+		b, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr != nil {
+			return nil, fmt.Errorf("弹幕读取失败: %w", readErr)
+		}
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			if attempt == 0 && c.usesSignature() && calibrated {
+				continue
+			}
+			return nil, fmt.Errorf("弹幕鉴权失败: HTTP %d", resp.StatusCode)
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil, fmt.Errorf("弹幕请求失败: HTTP %d", resp.StatusCode)
+		}
+		var v map[string]any
+		if json.Unmarshal(b, &v) != nil {
+			return nil, fmt.Errorf("弹幕解析失败:返回的不是 JSON")
+		}
+		if err := apiError(v); err != nil {
+			if attempt == 0 && c.usesSignature() && calibrated {
+				continue
+			}
+			return nil, err
+		}
+		return v, nil
 	}
-	u := c.BaseURL() + endpoint
-	if len(query) > 0 {
-		u += "?" + query.Encode()
-	}
-	b, _, err := httpx.GetJSON(ctx, httpx.Client(), u, headers)
-	if err != nil {
-		return nil, fmt.Errorf("弹幕请求失败: %w", err)
-	}
-	var v map[string]any
-	if json.Unmarshal(b, &v) != nil {
-		return nil, fmt.Errorf("弹幕解析失败:返回的不是 JSON")
-	}
-	if err := apiError(v); err != nil {
-		return nil, err
-	}
-	return v, nil
+	return nil, fmt.Errorf("弹幕请求失败: 重试耗尽")
 }
 
 // ---------- 解析 ----------
@@ -334,30 +395,47 @@ func (c *SourceConfig) MatchFile(ctx context.Context, fileName, fileHash string,
 	}
 	raw, _ := json.Marshal(body)
 
-	headers, query := c.authParts("/match")
-	u := c.BaseURL() + "/match"
-	if len(query) > 0 {
-		u += "?" + query.Encode()
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, strings.NewReader(string(raw)))
-	if err != nil {
-		return nil, err
-	}
-	req.Header = headers.Clone()
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	resp, err := httpx.Client().Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("弹幕请求失败: %w", err)
-	}
-	defer resp.Body.Close()
-
 	var v map[string]any
-	if json.NewDecoder(resp.Body).Decode(&v) != nil {
-		return nil, fmt.Errorf("弹幕解析失败:返回的不是 JSON")
-	}
-	if err := apiError(v); err != nil {
-		return nil, err
+	for attempt := 0; attempt < 2; attempt++ {
+		headers, query := c.authParts("/match")
+		u := c.BaseURL() + "/match"
+		if len(query) > 0 {
+			u += "?" + query.Encode()
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, strings.NewReader(string(raw)))
+		if err != nil {
+			return nil, err
+		}
+		req.Header = headers.Clone()
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		resp, err := httpx.Client().Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("弹幕请求失败: %w", err)
+		}
+		calibrated := calibrateClockFromHeader(resp.Header.Get("Date"))
+		b, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr != nil {
+			return nil, fmt.Errorf("弹幕读取失败: %w", readErr)
+		}
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			if attempt == 0 && c.usesSignature() && calibrated {
+				continue
+			}
+			return nil, fmt.Errorf("弹幕鉴权失败: HTTP %d", resp.StatusCode)
+		}
+		v = nil
+		if json.Unmarshal(b, &v) != nil {
+			return nil, fmt.Errorf("弹幕解析失败:返回的不是 JSON")
+		}
+		if err := apiError(v); err != nil {
+			if attempt == 0 && c.usesSignature() && calibrated {
+				continue
+			}
+			return nil, err
+		}
+		break
 	}
 	out := &MatchResult{Matches: []MatchItem{}}
 	out.IsMatched, _ = v["isMatched"].(bool)

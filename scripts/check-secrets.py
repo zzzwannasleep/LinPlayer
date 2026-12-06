@@ -41,7 +41,7 @@ HOST_ALLOW = re.compile(
     r"microsoft\.com|dot\.net|nuget\.org|python\.org|pypi\.org|"
     r"mpv\.io|ffmpeg\.org|videolan\.org|gyan\.dev|evermeet\.cx|huggingface\.co|"
     r"emby\.media|jellyfin\.org|kodi\.wiki|trakt\.tv|bgm\.tv|bangumi\.tv|"
-    r"themoviedb\.org|tmdb\.org|dandanplay\.(?:com|net)|mikanani\.me|bilibili\.com|"
+    r"themoviedb\.org|tmdb\.org|dandanplay\.(?:com|net)|mikanani\.me|bilibili\.com|hdslb\.com|"
     r"baidu\.com|anthropic\.com|openai\.com|sentry\.io|cloudflare\.com|pages\.dev|"
     r"workers\.dev|afdian\.com|afdian\.net|telegram\.org|t\.me|creativecommons\.org|"
     r"unicode\.org|iana\.org|gnu\.org|fsf\.org|shields\.io|opensource\.org|"

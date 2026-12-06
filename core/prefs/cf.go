@@ -53,8 +53,12 @@ func unbindProxy(lineURL string) bool {
 
 // registerCFCommands 由 RegisterCommands 调用。
 func registerCFCommands() {
+	// 启动时自动拉起已持久化的线路优选反代
+	restoreSavedCFProxies()
+
 	bus.Register("prefs.cfProxyEnable", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
-		line, _ := a["line_url"].(string)
+		rawLine, _ := a["line_url"].(string)
+		line := config.NormLineURL(rawLine)
 		ip, _ := a["ip"].(string)
 		if line == "" || ip == "" {
 			return nil, bus.NewErr(bus.EInvalid, "缺少 line_url 或 ip")
@@ -65,13 +69,14 @@ func registerCFCommands() {
 		// 同一条线路已经开着:只换 IP,**端口不变** —— 换端口等于让已登记的改写作废
 		if h, ok := cfProxies[line]; ok {
 			h.UpdateIP(ip)
+			persistCFPin(line, h.PinnedIP())
 			return map[string]any{"line_url": line, "ip": h.PinnedIP(), "local": cf.LocalURLFor(line)}, nil
 		}
 
 		// 「允许自签名」跟着这条线路所属的账号走
 		allowInsecure := false
 		for _, acc := range config.Current().AccountList {
-			if acc.Server == line || lineBelongsTo(acc, line) {
+			if config.NormLineURL(acc.Server) == line || lineBelongsTo(acc, line) {
 				allowInsecure = acc.AllowInsecureTLS
 				break
 			}
@@ -81,18 +86,21 @@ func registerCFCommands() {
 			return nil, bus.NewErr(bus.ENetwork, "%v", err)
 		}
 		cfProxies[line] = h
+		persistCFPin(line, ip)
 		bus.Logf("info", "线路优选已开 %s -> 127.0.0.1:%d(钉 %s)", line, h.Port, ip)
 		return map[string]any{"line_url": line, "ip": ip, "local": cf.LocalURLFor(line)}, nil
 	})
 
 	bus.Register("prefs.cfProxyDisable", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
-		line, _ := a["line_url"].(string)
+		rawLine, _ := a["line_url"].(string)
+		line := config.NormLineURL(rawLine)
 		if line == "" {
 			return nil, bus.NewErr(bus.EInvalid, "缺少 line_url")
 		}
 		cfMu.Lock()
 		defer cfMu.Unlock()
 		had := unbindProxy(line)
+		persistCFPin(line, "")
 		return map[string]any{"line_url": line, "was_active": had}, nil
 	})
 
@@ -108,6 +116,60 @@ func registerCFCommands() {
 		}
 		return out, nil
 	})
+}
+
+func persistCFPin(line, ip string) {
+	c := config.Current()
+	if c == nil {
+		return
+	}
+	p := c.PrefsOf()
+	m := make(map[string]string, len(p.CFPinnedLines)+1)
+	for k, v := range p.CFPinnedLines {
+		m[k] = v
+	}
+	if ip == "" {
+		delete(m, line)
+	} else {
+		m[line] = ip
+	}
+	p.CFPinnedLines = m
+	if err := c.SetPrefs(p); err == nil {
+		_ = c.Save()
+	}
+}
+
+func restoreSavedCFProxies() {
+	c := config.Current()
+	if c == nil {
+		return
+	}
+	p := c.PrefsOf()
+	if len(p.CFPinnedLines) == 0 {
+		return
+	}
+	cfMu.Lock()
+	defer cfMu.Unlock()
+	for rawLine, ip := range p.CFPinnedLines {
+		line := config.NormLineURL(rawLine)
+		if line == "" || ip == "" {
+			continue
+		}
+		if _, exists := cfProxies[line]; exists {
+			continue
+		}
+		allowInsecure := false
+		for _, acc := range c.AccountList {
+			if config.NormLineURL(acc.Server) == line || lineBelongsTo(acc, line) {
+				allowInsecure = acc.AllowInsecureTLS
+				break
+			}
+		}
+		if h, err := bindProxy(line, ip, allowInsecure); err == nil {
+			cfProxies[line] = h
+			bus.Logf("info", "自动恢复线路优选 %s -> 127.0.0.1:%d(钉 %s)", line, h.Port, ip)
+		}
+	}
 }
 
 // lineBelongsTo 这条线路属于这个账号吗。

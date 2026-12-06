@@ -40,9 +40,15 @@ type algo struct {
 	height   map[int]int
 }
 
+// NativeSmoothID mpv 原生 GPU 时域平滑补帧档位（免下载运行库，零伪影，适配任意分辨率与高刷显示器）。
+const NativeSmoothID = "mpv_smooth"
+
 // Levels 全部档位。平台不支持时只有「关闭」。
 func Levels() []Level {
-	out := []Level{{ID: "off", Name: "关闭"}}
+	out := []Level{
+		{ID: "off", Name: "关闭"},
+		{ID: NativeSmoothID, Name: "原生平滑补帧", Group: "GPU 时域插帧（免下载）", Multi: 1},
+	}
 	for _, a := range algos {
 		for _, m := range []int{2, 3, 4} {
 			if _, ok := a.height[m]; ok {
@@ -67,6 +73,9 @@ func FPSNote(multi int, srcFPS float64) string {
 
 // SpecOf 档位 id → 滤镜参数。认不出就报错,**不回落默认档** —— 回落等于用户选 A 实际跑 B。
 func SpecOf(id string) (Spec, error) {
+	if id == NativeSmoothID {
+		return Spec{Algo: "mpv", Multi: 1}, nil
+	}
 	name, n, ok := strings.Cut(id, "_")
 	m, err := strconv.Atoi(n)
 	if ok && err == nil {
@@ -88,6 +97,9 @@ const MaxSourceFPS = 32
 // ★ 补出来的帧率超过屏幕刷新率就没有意义:多出来的帧 VO 只能扔,画面看不出区别,
 // 还会被丢帧闸当成「显卡跑不动」。
 func WhyNot(spec Spec, srcFPS, displayHz float64) string {
+	if spec.Algo == "mpv" {
+		return "" // 原生 GPU 时域插帧不限片源帧率与刷新率
+	}
 	if srcFPS > MaxSourceFPS {
 		return fmt.Sprintf("片源已经是 %.0f 帧,不需要补帧", srcFPS)
 	}

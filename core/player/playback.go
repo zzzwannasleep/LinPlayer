@@ -269,9 +269,8 @@ func startPrefetch(ctx context.Context, s *emby.Session, target *emby.PlaybackTa
 		return target.URL
 	}
 	acc := config.Current().ActiveAccount()
-	// ★ 认**账号主键**而不是 session.Server:后者是当前生效线路,还可能被反代改写。
-	//   线路只是同一台服的入口,开关不该跟着线路走。
-	on := acc != nil && p.PrefetchEnabledFor(acc.Server)
+	// ★ 按当前实际生效线路判断是否启用多线程预取（兼容旧的按服务器开关）
+	on := acc != nil && p.PrefetchEnabledForLine(acc.Server, acc.DirectLineURL())
 
 	/* ★★ 预热已经把这条流的头部灌进某个代理的环形缓存里了 —— 那就**必须走那个代理**,
 	   否则预热白做。判据是**上游地址一致**(同一条流)。 */

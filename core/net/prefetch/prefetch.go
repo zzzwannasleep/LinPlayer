@@ -452,6 +452,10 @@ func (o *origin) fetchOnce(ctx context.Context, u string, start, end int64, l *l
 		return true, false // 连响应头都等不到 = 这个地址不灵
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		httpx.RecordCooldown(u, resp.Header.Get("Retry-After"), 15*time.Second)
+		return false, false
+	}
 	if resp.StatusCode != http.StatusPartialContent && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
 		return true, false
 	}

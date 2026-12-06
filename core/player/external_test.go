@@ -3,6 +3,8 @@ package player
 import (
 	"strings"
 	"testing"
+
+	"linplayer/core/emby"
 )
 
 func s2(v string) *string { return &v }
@@ -46,5 +48,16 @@ func Test外部播放器命令行(t *testing.T) {
 	// 不是 mpv 的播放器:一个参数都不给。给错参数导致压根打不开,比不续播糟得多
 	if got := externalArgs(false, 63.5, q); len(got) != 1 || got[0] != "u1" {
 		t.Fatalf("非 mpv 只能递一个地址,实得 %v", got)
+	}
+
+	// 外挂字幕必须跟在各自那一条的 --{ ... --} 里,防止丢字幕或串集
+	qSub := []extEntry{
+		{URL: "u1", Title: "甲", Subs: []emby.ExternalSub{{URL: "http://h/1.ass"}}},
+		{URL: "u2", Title: "乙", Subs: []emby.ExternalSub{{URL: "http://h/2.srt"}}},
+	}
+	gotSub := strings.Join(externalArgs(true, 0, qSub), " ")
+	wantSub := "--{ --force-media-title=甲 --sub-file=http://h/1.ass u1 --} --{ --force-media-title=乙 --sub-file=http://h/2.srt u2 --}"
+	if gotSub != wantSub {
+		t.Fatalf("外挂字幕参数不对:\n得到 %s\n要   %s", gotSub, wantSub)
 	}
 }

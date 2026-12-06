@@ -16,7 +16,9 @@ mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 
 # shellcheck source=/dev/null
-source "$ROOT/scripts/env.sh"
+if [ -f "$ROOT/scripts/env.sh" ] && [ -d "$ROOT/.toolchain/go" ]; then
+  source "$ROOT/scripts/env.sh"
+fi
 
 case "$(go env GOOS)" in
   windows) LIB="lpcore.dll" ;;

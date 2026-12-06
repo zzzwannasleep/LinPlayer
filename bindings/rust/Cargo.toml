@@ -1,0 +1,8 @@
+[package]
+name = "linplayer-core"
+version = "2.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+
+[dependencies]
+serde_json = "1"

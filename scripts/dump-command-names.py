@@ -55,7 +55,8 @@ def main():
     dump("md.txt", want)
 
     for key, rel in [("cs", "bindings/csharp/Commands.g.cs"),
-                     ("kt", "bindings/kotlin/Commands.g.kt")]:
+                     ("kt", "bindings/kotlin/Commands.g.kt"),
+                     ("rs", "bindings/rust/src/commands.g.rs")]:
         src = (root / rel).read_text(encoding="utf-8")
         # ☠ 这条原来写死了「**一个**点」,于是 plugin.ui.mount 这类三段命令
         #   在产物里明明有,却一条都抽不出来 —— 门禁报「C# 与 COMMANDS.md 对不上」,

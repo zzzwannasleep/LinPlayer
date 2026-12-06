@@ -57,12 +57,12 @@ const (
 	// ★ 缩放 / 透明度 / 速度三项**下限不是 0**:0 分别是「看不见」「全透明」
 	//   「原地不动」,那三种状态用「关掉弹幕」表达就够了,不该占一档。
 	DanmakuScaleMin = 0.1
-	DanmakuScaleMax = 3.0
+	DanmakuScaleMax = 4.0
 	DanmakuSpeedMin = 0.1
-	DanmakuSpeedMax = 3.0
-	DanmakuLinesMax = 20
-	// DanmakuAreaMin 滚动弹幕最少占四分之一屏。
-	DanmakuAreaMin = 0.25
+	DanmakuSpeedMax = 4.0
+	DanmakuLinesMax = 999
+	// DanmakuAreaMin 滚动弹幕最小占比。
+	DanmakuAreaMin = 0.10
 
 	// SearchHistoryMax 搜索历史最多记几条(D339:全局一份,Emby 与数据源共用,最多 50)。
 	// 空态那一屏摆不下的由 UI 截断显示,存的仍是 50 条。
@@ -152,6 +152,10 @@ type Prefs struct {
 	// ★ 默认关:它仍是拿风险换速度(2026-07-15 实测开着会放不出来,根因已修,
 	//   但「修好了」不等于「该默认开」)。
 	PrefetchServers []string `json:"prefetch_servers"`
+	// PrefetchLines 按线路粒度开启多线程预取（存归一化线路 URL，默认空表，绝不默认全开）。
+	PrefetchLines []string `json:"prefetch_lines"`
+	// CFPinnedLines 按线路持久化的 CF 优选 IP（归一化线路 URL → IP）。
+	CFPinnedLines map[string]string `json:"cf_pinned_lines,omitempty"`
 	// 预取并发线程数。引擎内部 clamp(2,4),这里存原值。默认 3。
 	PrefetchThreads int `json:"prefetch_threads"`
 	// 读前缓冲上限(字节)。默认 512MB。
@@ -352,6 +356,11 @@ type Prefs struct {
 	// 每进一次库都被拨回网格的话,那颗按钮等于没有。
 	LibraryView string `json:"library_view,omitempty"`
 
+	// LibrarySort 媒体库全局默认排序(如 DateCreated / DateLastContentAdded / SortName 等)。
+	// LibrarySortByView 按媒体库 ID 分别记忆的排序(优先级高于全局默认)。
+	LibrarySort       string            `json:"library_sort,omitempty"`
+	LibrarySortByView map[string]string `json:"library_sort_by_view,omitempty"`
+
 	/* ---- 字幕样式(播放页「字幕」面板,用户 2026-09-08 点名的五项)----
 
 	   ☠ **必须存在核心层。** 这几项是 mpv 的运行时属性,而 mpv 每次冷启动
@@ -436,6 +445,8 @@ func DefaultPrefs() Prefs {
 		SubBorderSize:           -1,
 		WatchedThresholdPercent: 90,
 		PrefetchServers:         []string{},
+		PrefetchLines:           []string{},
+		CFPinnedLines:           map[string]string{},
 		HideCollectionServers:   []string{},
 		rest:                    map[string]json.RawMessage{},
 	}
@@ -560,6 +571,12 @@ func (p Prefs) Clamped() Prefs {
 	if p.PrefetchServers == nil {
 		p.PrefetchServers = []string{} // 空切片不是 nil:前端 .map() 拿到 null 会抛错
 	}
+	if p.PrefetchLines == nil {
+		p.PrefetchLines = []string{}
+	}
+	if p.CFPinnedLines == nil {
+		p.CFPinnedLines = map[string]string{}
+	}
 	if p.HideCollectionServers == nil {
 		p.HideCollectionServers = []string{}
 	}
@@ -655,6 +672,20 @@ func (p Prefs) PrefetchEnabledFor(server string) bool {
 		if s == server {
 			return true
 		}
+	}
+	return false
+}
+
+// PrefetchEnabledForLine 指定线路是否开启多线程预取（优先按线路粒度匹配，兼容旧按服务器配置）。
+func (p Prefs) PrefetchEnabledForLine(server, lineURL string) bool {
+	want := NormLineURL(lineURL)
+	for _, l := range p.PrefetchLines {
+		if NormLineURL(l) == want {
+			return true
+		}
+	}
+	if len(p.PrefetchLines) == 0 {
+		return p.PrefetchEnabledFor(server)
 	}
 	return false
 }

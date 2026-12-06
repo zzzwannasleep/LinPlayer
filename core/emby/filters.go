@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"sync"
+	"time"
 )
 
 // Filters 一个库能筛什么。
@@ -20,21 +21,42 @@ type Filters struct {
 	OfficialRatings []string `json:"official_ratings"`
 }
 
-// FiltersOf 取某库的筛选分面。
-//
-// ★ 端点可用性是**实测**出来的,不是照文档抄的(某 fork,Emby 4.9.3):
-//
-//	/Items/Filters、/Users/{u}/Items/Filters2 → 404(旧栈注释里记的坑,复现了)
-//	/Genres、/Studios                          → 200 ✅
-//	/Years、/Tags、/OfficialRatings            → 404 ❌(旧栈也在拉这三个并**吞错**,
-//	                                              所以旧版的年份/标签分面一直是空的)
-//
-// 故:genres/studios/tags/official_ratings 走各自分面端点(**各自吞错**,一个挂不能拖垮面板);
-// years 因为没有可用端点,改用两次 Limit=1 探针取最早/最晚年份再铺成区间。
+type filterCacheEntry struct {
+	val *Filters
+	exp time.Time
+}
+
+var (
+	filterCacheMu sync.Mutex
+	filterCache   = map[string]filterCacheEntry{}
+)
+
+const filterCacheTTL = 5 * time.Minute
+
+// FiltersOf 取某库的筛选分面。带 5 分钟缓存，且限并发为 2 避免打开媒体库时瞬发 6 路突发请求。
 func (c *Client) FiltersOf(ctx context.Context, s *Session, parentID string) (*Filters, error) {
-	var out Filters
+	key := s.Server + "|" + s.UserID + "|" + parentID
+	filterCacheMu.Lock()
+	if e, ok := filterCache[key]; ok && time.Now().Before(e.exp) {
+		val := e.val
+		filterCacheMu.Unlock()
+		return val, nil
+	}
+	filterCacheMu.Unlock()
+
+	out := &Filters{
+		Genres:          []string{},
+		Tags:            []string{},
+		Years:           []int64{},
+		Studios:         []string{},
+		OfficialRatings: []string{},
+	}
+	if IsRateLimited(s.Server) {
+		return out, nil
+	}
+	sem := make(chan struct{}, 2)
 	var wg sync.WaitGroup
-	// 五路并行,各自吞错 —— 某个分面 404/500 只让它自己为空。
+	// 限并发为 2 依次拉取分面，各自吞错 —— 遇 429 冷却立即跳过剩余分面。
 	for _, f := range []struct {
 		endpoint string
 		dst      *[]string
@@ -45,20 +67,40 @@ func (c *Client) FiltersOf(ctx context.Context, s *Session, parentID string) (*F
 		{"OfficialRatings", &out.OfficialRatings},
 	} {
 		wg.Add(1)
-		go func() {
+		go func(endpoint string, dst *[]string) {
 			defer wg.Done()
-			*f.dst = c.facet(ctx, s, f.endpoint, parentID)
-		}()
+			if IsRateLimited(s.Server) {
+				return
+			}
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			if IsRateLimited(s.Server) {
+				return
+			}
+			*dst = c.facet(ctx, s, endpoint, parentID)
+		}(f.endpoint, f.dst)
 	}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		if IsRateLimited(s.Server) {
+			return
+		}
+		sem <- struct{}{}
+		defer func() { <-sem }()
+		if IsRateLimited(s.Server) {
+			return
+		}
 		out.Years = c.yearRange(ctx, s, parentID)
 	}()
 	wg.Wait()
-	// ★ 全空也返回成功:某个库确实可能一个分面都没有,那是「筛不了」不是「出错了」。
-	//   报错的话整块筛选面板会显示红字重试,而重试永远也不会有结果。
-	return &out, nil
+	// 只有在没撞 429 且拿到至少一项分面时才缓存，避免把限流期间的空结果锁 5 分钟。
+	if !IsRateLimited(s.Server) && (len(out.Genres) > 0 || len(out.Tags) > 0 || len(out.Studios) > 0 || len(out.Years) > 0 || len(out.OfficialRatings) > 0) {
+		filterCacheMu.Lock()
+		filterCache[key] = filterCacheEntry{val: out, exp: time.Now().Add(filterCacheTTL)}
+		filterCacheMu.Unlock()
+	}
+	return out, nil
 }
 
 // facet 某分面端点的库内取值(Items[].Name)。

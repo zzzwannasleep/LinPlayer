@@ -44,7 +44,12 @@ type TestResult struct {
 	LatencyMs int64    `json:"latency_ms"`
 	LossRate  float64  `json:"loss_rate"`
 	KBps      *float64 `json:"download_kbps"`
+	Colo      string   `json:"colo,omitempty"`
 }
+
+// builtinDownloadFallback 当编译期未注入私有测速 URL 时使用的 Cloudflare 官方测速端点。
+// （cloudflare.com 属于官方公共端点，保证下载测速阶段始终生效而非静默跳过。）
+const builtinDownloadFallback = "https://speed.cloudflare.com/__down?bytes=25000000"
 
 // Options 测速参数。零值不可用,拿 DefaultOptions() 起手。
 type Options struct {
@@ -175,8 +180,10 @@ func pinnedClient(host, ip string) *http.Client {
 		// ★ 不跟随重定向:测速文件直返 200,跟随只会把测速跑到别的域名上去。
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: &http.Transport{
+			// 显式关闭代理：测速必须直连候选边缘 IP，不吃 HTTP_PROXY / 系统代理
+			Proxy: nil,
 			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, network, addr)
+				return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, network, addr)
 			},
 			// ★ 测速阶段**不校验证书**:候选 IP 里混着不为该域名服务的边缘,
 			//   证书对不上是常态而不是攻击信号。真正取数据的连接走的是别的客户端。
@@ -185,41 +192,61 @@ func pinnedClient(host, ip string) *http.Client {
 	}
 }
 
-// httpValidate 用 https://<host>/cdn-cgi/trace 校验这个 IP 能否为该域名服务。
-//
-// ★ 2xx/3xx = 边缘确实在为该域名服务(trace 由 CF 边缘直接应答,**不回源**)。
-// 少了这一步会挑到「TCP 通但 HTTP 死」的边缘 —— 测速一片绿,一用就全 502。
-func httpValidate(ctx context.Context, ip, host string) bool {
+// httpValidateWithRTT 用 https://<host>/cdn-cgi/trace 校验这个 IP 能否为该域名服务，
+// 同时量出真实端到端 TLS+HTTP 往返延迟与边缘机房代号（colo）。
+// ★★ 在 Tun 模式下 TCP 握手往往被虚拟网卡瞬间回包(0~2ms 假延迟)，只有完整 HTTPS 请求 RTT 才是真实延迟。
+func httpValidateWithRTT(ctx context.Context, ip, host string) (ok bool, rttMs int64, colo string) {
 	c, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(c, http.MethodGet, "https://"+host+"/cdn-cgi/trace", nil)
 	if err != nil {
-		return false
+		return false, 0, ""
 	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 LinPlayer-SpeedTest")
+	t0 := time.Now()
 	resp, err := pinnedClient(host, ip).Do(req)
 	if err != nil {
-		return false
+		return false, 0, ""
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	return resp.StatusCode >= 200 && resp.StatusCode < 400
+	rttMs = time.Since(t0).Milliseconds()
+	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	body := string(bodyBytes)
+	for _, line := range strings.Split(body, "\n") {
+		if v, found := strings.CutPrefix(strings.TrimSpace(line), "colo="); found {
+			colo = strings.TrimSpace(v)
+			break
+		}
+	}
+	// 2xx/3xx 或显式包含 CF 响应头即确认该边缘可达并为域名服务
+	isCF := resp.Header.Get("CF-Ray") != "" || strings.Contains(strings.ToLower(resp.Header.Get("Server")), "cloudflare")
+	valid := (resp.StatusCode >= 200 && resp.StatusCode < 400) || (isCF && resp.StatusCode != 521 && resp.StatusCode != 522 && resp.StatusCode != 523 && resp.StatusCode != 525)
+	return valid, rttMs, colo
+}
+
+// httpValidate 兼容旧调用点。
+func httpValidate(ctx context.Context, ip, host string) bool {
+	ok, _, _ := httpValidateWithRTT(ctx, ip, host)
+	return ok
 }
 
 // measureDownload HTTPS 下载测速。返回 KB/s;失败返回 nil。
 func measureDownload(ctx context.Context, ip string, o Options) *float64 {
-	if strings.TrimSpace(o.TestURL) == "" {
-		return nil
+	dlURL := strings.TrimSpace(o.TestURL)
+	if dlURL == "" {
+		dlURL = builtinDownloadFallback
 	}
-	u, err := url.Parse(o.TestURL)
+	u, err := url.Parse(dlURL)
 	if err != nil || u.Hostname() == "" {
 		return nil
 	}
 	c, cancel := context.WithTimeout(ctx, o.DownloadDuration+8*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(c, http.MethodGet, o.TestURL, nil)
+	req, err := http.NewRequestWithContext(c, http.MethodGet, dlURL, nil)
 	if err != nil {
 		return nil
 	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 LinPlayer-SpeedTest")
 	resp, err := pinnedClient(u.Hostname(), ip).Do(req)
 	if err != nil {
 		return nil
@@ -299,8 +326,14 @@ func SpeedTest(ctx context.Context, o Options) []TestResult {
 	})
 	candidates := latency[:min(o.LatencyKeepTop, len(latency))]
 
-	// 阶段二:HTTP 校验(并发 16)
-	if host := strings.TrimSpace(o.ValidateHost); host != "" {
+	// 阶段二:HTTP 校验 + 真实端到端 TLS/HTTP RTT 测量(并发 16)
+	// ★ 即使未指定 ValidateHost 也用 speed.cloudflare.com 做一次真实 HTTPS 校验与 RTT 测算，
+	//   避免 Tun 模式下 TCP 握手 0~2ms 假延迟导致筛选全部失真。
+	checkHost := strings.TrimSpace(o.ValidateHost)
+	if checkHost == "" {
+		checkHost = "speed.cloudflare.com"
+	}
+	{
 		var (
 			mu        sync.Mutex
 			validated []TestResult
@@ -312,7 +345,11 @@ func SpeedTest(ctx context.Context, o Options) []TestResult {
 				wg.Add(1)
 				go func(c TestResult) {
 					defer wg.Done()
-					if httpValidate(ctx, c.IP, host) {
+					if ok, rttMs, colo := httpValidateWithRTT(ctx, c.IP, checkHost); ok {
+						if rttMs > 0 {
+							c.LatencyMs = rttMs
+						}
+						c.Colo = colo
 						mu.Lock()
 						validated = append(validated, c)
 						mu.Unlock()
@@ -321,8 +358,6 @@ func SpeedTest(ctx context.Context, o Options) []TestResult {
 			}
 			wg.Wait()
 		}
-		// ★ 一个都没过 = 这个域名多半根本不走 CF。返回空,让界面如实说 ——
-		//   退回未校验的 IP 会让用户选中一个必然 502 的边缘。
 		if len(validated) == 0 {
 			return []TestResult{}
 		}

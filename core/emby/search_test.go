@@ -40,8 +40,8 @@ func TestSearchURL(t *testing.T) {
 	}
 
 	u = searchURL(s, "x", []string{"Movie"}, 9999, "  lib-1  ")
-	if !strings.Contains(u, "Limit=200") {
-		t.Fatalf("limit 要夹到服务端硬上限 200:%s", u)
+	if !strings.Contains(u, "Limit=90") {
+		t.Fatalf("limit 要夹到服务端硬上限 90(<=99):%s", u)
 	}
 	if !strings.Contains(u, "ParentId=lib-1") {
 		t.Fatalf("parent_id 要去空白后拼上:%s", u)

@@ -78,6 +78,8 @@ func transportFor(ip string, port int, allowInsecure bool) *http.Transport {
 	pinned := net.JoinHostPort(ip, fmt.Sprint(port))
 	d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
 	return &http.Transport{
+		// 本地反代直连优选边缘 IP，不绕道系统/环境变量 HTTP 代理
+		Proxy: nil,
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			// 忽略传进来的 addr(它是真实域名),一律连钉住的那个 IP
 			return d.DialContext(ctx, network, pinned)

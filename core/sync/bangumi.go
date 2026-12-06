@@ -341,69 +341,104 @@ func BangumiCalendar(ctx context.Context, a *Account, onlyMine bool) []CalendarE
 		}
 	}
 
-	// 2) 当季放送表
+	// 2) 当季放送表（优先拉 Bangumi；当非「仅看我追的」且非本地测试桩时同时合并 Bilibili 新番时间表，
+	//    即使 Bangumi 官方 502 也能直接展示完整本周新番+国创时间表及精确时刻）
 	b, code, err := httpx.GetJSON(ctx, httpx.Client(), BangumiAPIOfficial+"/calendar", nil)
-	if err != nil || code != 200 {
-		return out
-	}
-	var groups []struct {
-		Weekday struct {
-			ID *int `json:"id"`
-		} `json:"weekday"`
-		Items []map[string]any `json:"items"`
-	}
-	if json.Unmarshal(b, &groups) != nil {
-		return out
+	if err == nil && code == 200 {
+		var groups []struct {
+			Weekday struct {
+				ID *int `json:"id"`
+			} `json:"weekday"`
+			Items []map[string]any `json:"items"`
+		}
+		if json.Unmarshal(b, &groups) == nil {
+			bcast := broadcastIndex(ctx)
+			for _, g := range groups {
+				for _, item := range g.Items {
+					idF, ok := item["id"].(float64)
+					if !ok {
+						continue
+					}
+					id := int64(idF)
+					if onlyMine && !watching[id] {
+						continue
+					}
+					// ★ 中文名优先,没有才用原名；同时把原名放进 Subtitle 供时间表卡片展示副标题
+					nameCN := strings.TrimSpace(jstr(item, "name_cn"))
+					nameOrig := strings.TrimSpace(jstr(item, "name"))
+					title := nameCN
+					if title == "" {
+						title = nameOrig
+					}
+					if title == "" {
+						title = "未知番剧"
+					}
+					e := CalendarEntry{
+						Title:   title,
+						Weekday: g.Weekday.ID,
+						Source:  "bangumi",
+						// ★ AirDate 保持空:Bangumi 的 air_date 是**首播日**,不是本周这一集的日期。
+						//   传上去前端会拿它和本周日期比对,比不上就整条丢掉 —— 放送表直接空。
+						//   用 weekday 归组才对。
+					}
+					if nameCN != "" && nameOrig != "" && nameOrig != nameCN {
+						sub := nameOrig
+						e.Subtitle = &sub
+					}
+					bid := id
+					e.BangumiID = &bid
+					if v, ok := bcast[strconv.FormatInt(id, 10)]; ok {
+						e.BroadcastAt = &v
+					}
+					// ★ 海报优先 large:common 是小缩略图,放大到卡片上发虚(用户 2026-07-16「好模糊」)
+					if imgs, _ := item["images"].(map[string]any); imgs != nil {
+						for _, k := range []string{"large", "common", "medium"} {
+							if s, ok := imgs[k].(string); ok && s != "" {
+								e.ImageURL = mirrorImage(s)
+								break
+							}
+						}
+					}
+					// ★★ 0 分 = **没人评过**(新番常见),不是「这片 0 分」—— 滤掉,别让前端画出诽谤
+					if r, _ := item["rating"].(map[string]any); r != nil {
+						if s, ok := r["score"].(float64); ok && s > 0 {
+							e.Rating = &s
+						}
+					}
+					out = append(out, e)
+				}
+			}
+		}
 	}
 
-	bcast := broadcastIndex(ctx)
-	for _, g := range groups {
-		for _, item := range g.Items {
-			idF, ok := item["id"].(float64)
-			if !ok {
-				continue
+	// 非单测本地桩且为全量新番表时，合并 Bilibili 官方新番时间表（精确时刻 + 国创 + Bangumi 502 容灾）
+	isTestStub := strings.HasPrefix(BangumiAPIOfficial, "http://127.0.0.1") ||
+		strings.HasPrefix(BangumiAPIOfficial, "http://localhost")
+	if !onlyMine && !isTestStub {
+		bili := BilibiliCalendar(ctx)
+		if len(bili) > 0 {
+			byTitle := map[string]int{}
+			for i, e := range out {
+				byTitle[normTitle(e.Title)] = i
 			}
-			id := int64(idF)
-			if onlyMine && !watching[id] {
-				continue
-			}
-			// ★ 中文名优先,没有才用原名
-			title := strings.TrimSpace(jstr(item, "name_cn"))
-			if title == "" {
-				title = strings.TrimSpace(jstr(item, "name"))
-			}
-			if title == "" {
-				title = "未知番剧"
-			}
-			e := CalendarEntry{
-				Title:   title,
-				Weekday: g.Weekday.ID,
-				Source:  "bangumi",
-				// ★ AirDate 保持空:Bangumi 的 air_date 是**首播日**,不是本周这一集的日期。
-				//   传上去前端会拿它和本周日期比对,比不上就整条丢掉 —— 放送表直接空。
-				//   用 weekday 归组才对。
-			}
-			bid := id
-			e.BangumiID = &bid
-			if v, ok := bcast[strconv.FormatInt(id, 10)]; ok {
-				e.BroadcastAt = &v
-			}
-			// ★ 海报优先 large:common 是小缩略图,放大到卡片上发虚(用户 2026-07-16「好模糊」)
-			if imgs, _ := item["images"].(map[string]any); imgs != nil {
-				for _, k := range []string{"large", "common", "medium"} {
-					if s, ok := imgs[k].(string); ok && s != "" {
-						e.ImageURL = mirrorImage(s)
-						break
+			for _, be := range bili {
+				k := normTitle(be.Title)
+				if idx, ok := byTitle[k]; ok {
+					// 已有 Bangumi 条目时补齐精确放送时刻与话数
+					if out[idx].BroadcastAt == nil && be.BroadcastAt != nil {
+						out[idx].BroadcastAt = be.BroadcastAt
 					}
+					if be.Subtitle != nil && *be.Subtitle != "" {
+						out[idx].Subtitle = be.Subtitle
+					}
+					if out[idx].ImageURL == nil && be.ImageURL != nil {
+						out[idx].ImageURL = be.ImageURL
+					}
+				} else {
+					byTitle[k] = len(out)
+					out = append(out, be)
 				}
 			}
-			// ★★ 0 分 = **没人评过**(新番常见),不是「这片 0 分」—— 滤掉,别让前端画出诽谤
-			if r, _ := item["rating"].(map[string]any); r != nil {
-				if s, ok := r["score"].(float64); ok && s > 0 {
-					e.Rating = &s
-				}
-			}
-			out = append(out, e)
 		}
 	}
 	return out

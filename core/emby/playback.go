@@ -99,13 +99,16 @@ func (c *Client) ResolveStream(ctx context.Context, s *Session, itemID, mediaSou
 	req.Header.Set("X-Emby-Authorization", c.authHeader(s.DeviceID))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", c.UA)
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.do(req, s.Server)
 	if err != nil {
+		if StatusOf(err) != 0 {
+			return nil, err
+		}
 		return nil, fmt.Errorf("PlaybackInfo 网络错误: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("PlaybackInfo 失败: HTTP %d", resp.StatusCode)
+		return nil, &StatusError{Status: resp.StatusCode, What: "取播放流"}
 	}
 	var info struct {
 		MediaSources  []rawMediaSource `json:"MediaSources"`

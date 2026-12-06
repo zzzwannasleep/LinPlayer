@@ -22,6 +22,17 @@ func Test基础选项_magicyuv必须被拉黑(t *testing.T) {
 	t.Fatalf("mpv 起手选项里没有 %v —— CVE-2026-8461 的防护没了", want)
 }
 
+// #67: 播放期间禁止触发系统屏保/息屏。
+func Test基础选项_播放防息屏必须开启(t *testing.T) {
+	want := [2]string{"stop-screensaver", "yes"}
+	for _, kv := range baseOptions("auto", "", "") {
+		if kv == want {
+			return
+		}
+	}
+	t.Fatalf("mpv 起手选项里没有 %v —— 播放时系统可能自动息屏/待机", want)
+}
+
 // 着色器缓存:给了目录就必须两项都设上。
 //
 // libmpv 没有配置目录,少给 `gpu-shader-cache-dir` 它就不落盘,

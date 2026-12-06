@@ -10,6 +10,7 @@ import (
 
 // RegisterCommands 由 core/commands 调用。
 func RegisterCommands(version string) {
+	allowBilibiliImageOrigins()
 	registerLibrary(version)
 	registerAfdian()
 	registerProxyRequests()

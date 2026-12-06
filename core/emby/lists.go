@@ -19,11 +19,22 @@ import (
 	"linplayer/core/blocklist"
 )
 
-// ServerPageCap 是有的服务端对 Limit 的硬上限。
+// ServerPageCap 是全仓 `/Users/{userId}/Items` 等分页接口的单页硬上限。
 //
-// ★ 夹 Limit 的服上写 `Limit=500` 只会**静默少拿**,想要「全部」就必须自己按 StartIndex 翻到底。
-// 不是每台都夹(2026-09-17 实测 4.10 那台 Limit=5000 一页给全),按 200 翻在那种服上只是慢。
-const ServerPageCap = 200
+// ★ 部分 Emby 反代/服主限制 Limit <= 99（超过直接 404），另一些服会静默夹到上限；
+// 统一锁在 90（<= 99），需要全量时走 fetchAllPaged 分页平稳拉取。
+const ServerPageCap = 90
+
+// clampLimit 统一将所有 Emby 列表/搜索/分集 Limit 约束在 [1, ServerPageCap]。
+func clampLimit(limit, def int) int {
+	if limit <= 0 {
+		limit = def
+	}
+	if limit <= 0 || limit > ServerPageCap {
+		return ServerPageCap
+	}
+	return limit
+}
 
 // 让 Item 满足 blocklist.Item —— 屏蔽判定不依赖 emby 包,反过来也一样。
 func (i Item) BlockID() string   { return i.ID }
@@ -82,9 +93,18 @@ func (c *Client) fetchAllPaged(ctx context.Context, s *Session, baseURL string, 
 	//   在透明窗口下就是**一片黑且不报错** —— 本仓最难查的那类。
 	out := []Item{}
 	for {
+		if IsRateLimited(s.Server) {
+			if len(out) > 0 {
+				return out, nil
+			}
+			return nil, cooldownErr(RateLimitRemaining(s.Server))
+		}
 		u := fmt.Sprintf("%s&StartIndex=%d&Limit=%d", baseURL, len(out), ServerPageCap)
 		page, err := c.fetchItems(ctx, s, u)
 		if err != nil {
+			if len(out) > 0 && StatusOf(err) == http.StatusTooManyRequests {
+				return out, nil
+			}
 			return nil, err
 		}
 		got := len(page)
@@ -203,8 +223,8 @@ func (c *Client) Items(ctx context.Context, s *Session, parentID string, q *Item
 		s.Server, url.PathEscape(s.UserID), url.QueryEscape(parentID))
 
 	limit := ServerPageCap
-	if q.Limit != nil && *q.Limit < ServerPageCap {
-		limit = *q.Limit
+	if q.Limit != nil {
+		limit = clampLimit(*q.Limit, ServerPageCap)
 	}
 	fmt.Fprintf(&b, "&Limit=%d", limit)
 	if q.StartIndex != nil {
@@ -284,6 +304,7 @@ func pushList(b *strings.Builder, key string, vals []string, sep string) {
 // **屏蔽过滤得自己补一句**。漏了的表现就是
 // 「首页别的行都干净了,唯独『最新更新』里还挂着」。
 func (c *Client) Latest(ctx context.Context, s *Session, parentID string, limit int) ([]Item, error) {
+	limit = clampLimit(limit, 20)
 	u := fmt.Sprintf("%s/Users/%s/Items/Latest?ParentId=%s&GroupItems=true&Limit=%d"+
 		"&Fields=PrimaryImageAspectRatio",
 		s.Server, url.PathEscape(s.UserID), url.QueryEscape(parentID), limit)
@@ -305,6 +326,7 @@ func (c *Client) Latest(ctx context.Context, s *Session, parentID string, limit 
 
 // Resume 继续观看(有播放进度的条目)。
 func (c *Client) Resume(ctx context.Context, s *Session, limit int) ([]Item, error) {
+	limit = clampLimit(limit, 20)
 	u := fmt.Sprintf("%s/Users/%s/Items/Resume?Limit=%d&MediaTypes=Video&Recursive=true"+
 		"&Fields=PrimaryImageAspectRatio", s.Server, url.PathEscape(s.UserID), limit)
 	return c.fetchItems(ctx, s, u)
@@ -313,6 +335,7 @@ func (c *Client) Resume(ctx context.Context, s *Session, limit int) ([]Item, err
 // NextUp 接下来播放(/Shows/NextUp)。
 // 返回的是 Episode,**靠 SeriesName 才认得出是哪部剧**。
 func (c *Client) NextUp(ctx context.Context, s *Session, limit int) ([]Item, error) {
+	limit = clampLimit(limit, 20)
 	u := fmt.Sprintf("%s/Shows/NextUp?UserId=%s&Limit=%d"+
 		"&Fields=PrimaryImageAspectRatio,Genres,ProductionYear,CommunityRating",
 		s.Server, url.QueryEscape(s.UserID), limit)
@@ -497,8 +520,11 @@ func (c *Client) getBytes(ctx context.Context, s *Session, u string) ([]byte, er
 	   黄金实现用的是 reqwest 的 gzip feature,那是**发头 + 解压一起**做的;
 	   照抄时只抄了「要发头」这一半,就成了这个洞。
 	   2026-08-31 用户拿真 Emby 实测撞上 —— 假 Emby 不开压缩,本地全绿。 */
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.do(req, s.Server)
 	if err != nil {
+		if StatusOf(err) != 0 {
+			return nil, err
+		}
 		return nil, fmt.Errorf("网络错误: %w", err)
 	}
 	defer resp.Body.Close()

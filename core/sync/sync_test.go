@@ -271,3 +271,45 @@ func TestBangumiCalendar_上游挂了也给空数组(t *testing.T) {
 		t.Fatalf("上游 500 却解出了 %d 条", len(got))
 	}
 }
+
+func TestParseBilibiliTimeline_解析本周新番与精确时刻(t *testing.T) {
+	raw := []byte(`{
+		"code": 0,
+		"result": [
+			{
+				"date": "12-6",
+				"day_of_week": 7,
+				"is_today": 1,
+				"episodes": [
+					{
+						"title": "海贼王",
+						"pub_index": "第1122话",
+						"pub_time": "12:00",
+						"pub_ts": 1796529600,
+						"cover": "http://i0.hdslb.com/bfs/bangumi/demo.jpg"
+					}
+				]
+			}
+		]
+	}`)
+	got := parseBilibiliTimeline(raw, "番剧")
+	if len(got) != 1 {
+		t.Fatalf("解出 %d 条, 想要 1", len(got))
+	}
+	e := got[0]
+	if e.Title != "海贼王" || e.Source != "bilibili" {
+		t.Fatalf("标题/来源不对: %+v", e)
+	}
+	if e.Weekday == nil || *e.Weekday != 7 {
+		t.Fatalf("星期不对: %v", e.Weekday)
+	}
+	if e.BroadcastAt == nil || *e.BroadcastAt == "" {
+		t.Fatal("缺少 BroadcastAt")
+	}
+	if e.ImageURL == nil || !strings.HasPrefix(*e.ImageURL, "https://i0.hdslb.com/") {
+		t.Fatalf("封面应升级 https: %v", e.ImageURL)
+	}
+	if e.Subtitle == nil || !strings.Contains(*e.Subtitle, "第1122话") {
+		t.Fatalf("副标题缺少话数: %v", e.Subtitle)
+	}
+}

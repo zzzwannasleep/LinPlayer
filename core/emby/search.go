@@ -84,12 +84,7 @@ func searchURL(s *Session, query string, types []string, limit int, parentID str
 	if p := strings.TrimSpace(parentID); p != "" {
 		parent = "&ParentId=" + url.QueryEscape(p)
 	}
-	if limit <= 0 {
-		limit = 50
-	}
-	if limit > ServerPageCap {
-		limit = ServerPageCap
-	}
+	limit = clampLimit(limit, 50)
 	return fmt.Sprintf("%s/Users/%s/Items?SearchTerm=%s&IncludeItemTypes=%s&Recursive=true%s&Fields=%s,%s&Limit=%d",
 		s.Server, url.PathEscape(s.UserID), url.QueryEscape(query), t, parent, cardFields, HistoryFields, limit)
 }
@@ -102,9 +97,7 @@ func searchURL(s *Session, query string, types []string, limit int, parentID str
 //
 // 复用 fetchItems —— 返回结构和列表端点同构,不另造解析。
 func (c *Client) Similar(ctx context.Context, s *Session, itemID string, limit int) ([]Item, error) {
-	if limit > ServerPageCap {
-		limit = ServerPageCap
-	}
+	limit = clampLimit(limit, 12)
 	u := fmt.Sprintf("%s/Items/%s/Similar?UserId=%s&Limit=%d&Fields=%s,%s",
 		s.Server, url.PathEscape(itemID), url.QueryEscape(s.UserID), limit, cardFields, HistoryFields)
 	return c.fetchItems(ctx, s, u)
@@ -177,9 +170,7 @@ func (c *Client) Person(ctx context.Context, s *Session, personID string) (*Pers
 //
 // ★ 按首播时间倒序 —— 演员页的通用口径是「最近的作品在前」。
 func (c *Client) PersonItems(ctx context.Context, s *Session, personID string, limit int) ([]Item, error) {
-	if limit > ServerPageCap {
-		limit = ServerPageCap
-	}
+	limit = clampLimit(limit, 60)
 	u := fmt.Sprintf("%s/Users/%s/Items?PersonIds=%s&Recursive=true&IncludeItemTypes=Movie,Series"+
 		"&SortBy=PremiereDate&SortOrder=Descending&Limit=%d&Fields=%s",
 		s.Server, url.PathEscape(s.UserID), url.QueryEscape(personID), limit, cardFields)

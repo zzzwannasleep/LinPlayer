@@ -163,13 +163,16 @@ func (c *Client) MediaVersions(ctx context.Context, s *Session, itemID, versionR
 	req.Header.Set("X-Emby-Authorization", c.authHeader(s.DeviceID))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", c.UA)
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.do(req, s.Server)
 	if err != nil {
+		if StatusOf(err) != 0 {
+			return nil, err
+		}
 		return nil, fmt.Errorf("网络错误: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("请求失败: HTTP %d", resp.StatusCode)
+		return nil, &StatusError{Status: resp.StatusCode, What: "取媒体信息"}
 	}
 	var w struct {
 		MediaSources []rawMediaSource `json:"MediaSources"`
@@ -228,8 +231,8 @@ func sourceMatchText(m rawMediaSource) string {
 // 所以宁可多拉一屏元数据也别让 Hero 空着 —— 这一条请求本来就只要几十条的字段。
 const heroOverfetch = 12
 
-// heroMaxFetch 过取上限。库很大时 SortBy=Random 拉几百条纯属浪费。
-const heroMaxFetch = 120
+// heroMaxFetch 过取上限。严格 <= ServerPageCap(90 <= 99)，兼容限制 Limit<=99 否则 404 的服。
+const heroMaxFetch = ServerPageCap
 
 // RandomPicks 首页 Hero 的随机推荐。
 //

@@ -15,6 +15,7 @@ import (
 	"linplayer/core/bus"
 	"linplayer/core/config"
 	"linplayer/core/emby"
+	"linplayer/core/history"
 )
 
 // pendingPlay 待播条目。主窗点「播放」时塞进来,播放窗起来后自取。
@@ -68,13 +69,33 @@ func registerExternalCommands() {
 		}
 		resume, _ := a["resume_secs"].(float64)
 		msid, _ := a["media_source_id"].(string)
-		target, err := prefsClient.ResolveStream(ctx, s, id, msid, config.Current().PrefsOf().VersionRegex)
+		prefs := config.Current().PrefsOf()
+		target, err := prefsClient.ResolveStream(ctx, s, id, msid, prefs.VersionRegex)
 		if err != nil {
 			return nil, &bus.Err{Code: bus.ENetwork, Msg: err.Error(), Retryable: true}
 		}
-		queue := []extEntry{{URL: target.URL}}
+		// 与内置 Play() 保持一致: resume==0 自动取服务端/跨服续播位置, 看完归零; resume<0 强制从头放
+		if resume < 0 {
+			resume = 0
+		} else if resume == 0 {
+			if whCtx := buildHistoryContext(ctx, s, id); whCtx != nil {
+				resume = resumeFor(0, whCtx.candidate.PositionTicks)
+				remote := int64(resume * float64(history.TicksPerSec))
+				if t := history.Shared().ResolveResumeTicks(whCtx.scope, whCtx.candidate,
+					whCtx.seriesTmdbID, &remote, whCtx.candidate.Played, prefs.CrossServerResume); t != nil {
+					resume = float64(*t) / float64(history.TicksPerSec)
+				}
+				if rt := whCtx.candidate.RunTimeTicks; rt != nil && *rt > 0 {
+					runtime := float64(*rt) / float64(history.TicksPerSec)
+					if prefs.WatchedAt(resume, runtime) {
+						resume = 0
+					}
+				}
+			}
+		}
+		queue := []extEntry{{URL: target.URL, Subs: target.ExternalSubs}}
 		if isMpvLike(exe) {
-			queue = externalQueue(ctx, s, id, target.URL)
+			queue = externalQueue(ctx, s, id, target.URL, target.ExternalSubs)
 		}
 		args := externalArgs(isMpvLike(exe), resume, queue)
 		if err := exec.Command(exe, args...).Start(); err != nil {
@@ -125,10 +146,11 @@ func registerExternalCommands() {
 // 整季一百集就是一百次 —— 点一下按钮等半分钟,服务端凭空多出一百个会话。
 const ExternalQueueMax = 12
 
-// extEntry 队列里的一条:一个地址配一个人看得懂的标题。
+// extEntry 队列里的一条:一个地址配一个人看得懂的标题与外挂字幕表。
 type extEntry struct {
 	URL   string
 	Title string
+	Subs  []emby.ExternalSub
 }
 
 // externalArgs 拼命令行。
@@ -137,7 +159,7 @@ type extEntry struct {
 // uosc_danmaku 这类靠标题搜弹幕的脚本什么都搜不到
 // (用户 2026-09-12:「并不能传递视频标题、多个视频地址」)。
 //
-// ★ 逐条用 `--{ … --}` 包起来,标题才**跟着各自那一条**走。写成一个全局
+// ★ 逐条用 `--{ … --}` 包起来,标题与外挂字幕才**跟着各自那一条**走。写成一个全局
 // `--force-media-title` 的话,第二集起显示的还是第一集的名字 —— 弹幕会跟着搜错。
 // 本机 mpv 实测:两条分别报出 `标题甲` / `标题乙`。
 //
@@ -157,6 +179,11 @@ func externalArgs(mpvLike bool, resume float64, q []extEntry) []string {
 		if e.Title != "" {
 			args = append(args, "--force-media-title="+e.Title)
 		}
+		for _, sub := range e.Subs {
+			if u := strings.TrimSpace(sub.URL); u != "" {
+				args = append(args, "--sub-file="+u)
+			}
+		}
 		args = append(args, e.URL, "--}")
 	}
 	return args
@@ -166,8 +193,8 @@ func externalArgs(mpvLike bool, resume float64, q []extEntry) []string {
 //
 // ★ 一路都是**拿不到就算了**:队列是锦上添花,为了它把「打开外部播放器」
 // 整个弄失败是本末倒置。最差的结果就是回到只有一条地址的老样子。
-func externalQueue(ctx context.Context, s *emby.Session, id, url string) []extEntry {
-	head := extEntry{URL: url}
+func externalQueue(ctx context.Context, s *emby.Session, id, url string, headSubs []emby.ExternalSub) []extEntry {
+	head := extEntry{URL: url, Subs: headSubs}
 	d, err := prefsClient.Detail(ctx, s, id, false)
 	if err != nil {
 		return []extEntry{head}
@@ -199,6 +226,7 @@ func externalQueue(ctx context.Context, s *emby.Session, id, url string) []extEn
 		out = append(out, extEntry{
 			URL:   t.URL,
 			Title: itemTitle(it.SeriesName, it.SeasonNo, it.EpisodeNo, it.Name),
+			Subs:  t.ExternalSubs,
 		})
 	}
 	return out

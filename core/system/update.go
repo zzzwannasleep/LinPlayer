@@ -157,7 +157,8 @@ func assetKeywordSets() [][]string { return assetKeywordSetsFor(runtime.GOOS, ru
 func assetKeywordSetsFor(goos, goarch string) [][]string {
 	switch goos {
 	case "windows":
-		return [][]string{{"windows", ".zip"}}
+		// 优先匹配新版原生壳压缩包(LinPlayer-Windows-Native-v*.zip)，回退兼容旧命名。
+		return [][]string{{"windows", "native", ".zip"}, {"windows", ".zip"}}
 	case "android":
 		if goarch == "arm" {
 			return [][]string{{".apk", "-tv-", androidABI(goarch)}}

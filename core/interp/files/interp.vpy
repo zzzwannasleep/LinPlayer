@@ -23,6 +23,7 @@ if os.name == "nt" and not getattr(subprocess, "_lp_no_window", False):
 
 from k7sfunc._internal import vs_t_dft
 from k7sfunc.mod_fmt import FMT_CTRL
+from k7sfunc.mod_helper import SCDetect2
 from k7sfunc.mod_memc import DRBA_HUB, RIFE_ORT_HUB, DRBA_NV, RIFE_NV
 from k7sfunc._external import vsmlrt
 
@@ -41,6 +42,9 @@ if 0 < fps <= 32:
     # 输出锁 8 位 420。10 位片源原样补出来是 10 位帧,LinPlayer 里渲染跟不上:
     # 同一段 HEVC 10bit 动画,RIFE 2 倍 2 秒丢 37 帧;锁 8 位后 8 秒丢 0 帧(mpv.exe 不渲染时两者都不丢)
     clip = FMT_CTRL(clip, h_max=h_max, fmt_pix=1)
+    # 统一在补黑边前用边缘 MAE(algo=2,对闪光/整体亮度变化不敏感)做切镜检测:
+    # 避免 DRBA sc_mode=0 硬切 4 帧重影闪烁,也避免 RIFE algo=1 亮度误触发重复帧闪烁及宽银幕黑边稀释阈值。
+    clip = SCDetect2(clip, algo=2, threshold=0.08)
     if backend == "trt":
         # TensorRT 引擎按输入尺寸建,每换一种尺寸重建一次(40~55 秒,画面卡住)。
         # 只建 1080p / 720p 两档,装包后预建好(core/player 的 warmTRT);补黑边凑到装得下的最小一档,补完裁回去。
@@ -54,14 +58,14 @@ if 0 < fps <= 32:
         if algo == "rife":
             # v4.26 而不是 v4.6:v4.6 的 onnx 在这版 TensorRT 下补出来是满屏黑线(fp32 也一样、
             # 上游完整包原样跑也一样,RTX 5060 实测);v4.26 正常。DirectML 那条仍用 v4.6,它没问题
-            clip = RIFE_NV(clip, model=426, turbo=2, fps_in=fps, fps_num=multi, fps_den=1, sc_mode=1, gpu=0, gpu_t=2)
+            clip = RIFE_NV(clip, model=426, turbo=2, fps_in=fps, fps_num=multi, fps_den=1, sc_mode=0, gpu=0, gpu_t=2)
         else:
             clip = DRBA_NV(clip, model=2, turbo=2, fps_in=fps, fps_num=multi, fps_den=1, sc_mode=0, gpu=0, gpu_t=2)
         if (w, h) != (W, H):
             clip = core.std.Crop(clip, right=W - w, bottom=H - h)
     elif algo == "rife":
         clip = RIFE_ORT_HUB(
-            clip, model=46, turbo=True, fps_in=fps, fps_num=multi, fps_den=1, sc_mode=1, gpu_t=2,
+            clip, model=46, turbo=True, fps_in=fps, fps_num=multi, fps_den=1, sc_mode=0, gpu_t=2,
             backend_type="dml", func_name="LinPlayer", vsmlrt=vsmlrt,
             backend_param=lambda ext: vsmlrt.BackendV2.ORT_DML(num_streams=2, fp16=bool(ext), device_id=gpu))
     else:

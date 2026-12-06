@@ -49,7 +49,40 @@ func normTitle(s string) string {
 	return b.String()
 }
 
-// calendarLibrary 对当前活跃的 Emby 服务器逐部查。先按 TMDB id 批量对,对不上再按片名搜(片名要归一化后完全一致)。
+// calLibCache 缓存单部番剧在某台 Emby 服务器上的匹配结果，避免频繁切回日历页重复轰炸 Search 接口。
+type calLibCacheItem struct {
+	seriesID string
+	exp      time.Time
+}
+
+var (
+	calLibCacheMu sync.Mutex
+	calLibCache   = map[string]calLibCacheItem{}
+)
+
+const calLibCacheTTL = 15 * time.Minute
+
+func calLibCacheGet(key string) (string, bool) {
+	calLibCacheMu.Lock()
+	defer calLibCacheMu.Unlock()
+	it, ok := calLibCache[key]
+	if !ok || time.Now().After(it.exp) {
+		return "", false
+	}
+	return it.seriesID, true
+}
+
+func calLibCachePut(key, seriesID string) {
+	calLibCacheMu.Lock()
+	if len(calLibCache) > 2000 {
+		calLibCache = map[string]calLibCacheItem{}
+	}
+	calLibCache[key] = calLibCacheItem{seriesID: seriesID, exp: time.Now().Add(calLibCacheTTL)}
+	calLibCacheMu.Unlock()
+}
+
+// calendarLibrary 对当前活跃的 Emby 服务器核对已入库状态。
+// 带 15 分钟匹配缓存、按归一化标题去重、低并发(2)且遇 429 立即熔断中止，防止把服主风控打穿。
 func calendarLibrary(ctx context.Context, qs []libQuery) (map[string]LibraryHit, error) {
 	out := map[string]LibraryHit{}
 	c := config.Current()
@@ -58,6 +91,10 @@ func calendarLibrary(ctx context.Context, qs []libQuery) (map[string]LibraryHit,
 		return out, nil // 当前不是 Emby:没有媒体库可对,不是错误
 	}
 	s := &emby.Session{Server: acc.ActiveLineURL(), Token: acc.Token, UserID: acc.UserID, DeviceID: c.DeviceID}
+	if emby.IsRateLimited(s.Server) {
+		return out, nil
+	}
+	prefix := s.Server + "|" + s.UserID + "|"
 
 	series := map[string]string{} // key → series id
 	var ids []string
@@ -65,44 +102,110 @@ func calendarLibrary(ctx context.Context, qs []libQuery) (map[string]LibraryHit,
 	for _, q := range qs {
 		if q.TMDBID != nil {
 			t := strconv.FormatInt(*q.TMDBID, 10)
-			ids = append(ids, t)
+			if sid, ok := calLibCacheGet(prefix + "tmdb:" + t); ok {
+				if sid != "" {
+					series[q.Key] = sid
+				}
+				continue
+			}
+			if _, seen := byTmdb[t]; !seen {
+				ids = append(ids, t)
+			}
 			byTmdb[t] = append(byTmdb[t], q.Key)
 		}
 	}
-	if len(ids) > 0 {
+	if len(ids) > 0 && !emby.IsRateLimited(s.Server) {
 		if items, err := embyClient.ByTmdb(ctx, s, "Series", ids); err == nil {
+			hitTmdb := map[string]string{}
 			for _, it := range items {
-				for _, k := range byTmdb[emby.ProviderOf(it.ProviderIDs, "Tmdb")] {
+				tid := emby.ProviderOf(it.ProviderIDs, "Tmdb")
+				if tid != "" {
+					hitTmdb[tid] = it.ID
+				}
+				for _, k := range byTmdb[tid] {
 					series[k] = it.ID
+				}
+			}
+			if !emby.IsRateLimited(s.Server) {
+				for _, tid := range ids {
+					calLibCachePut(prefix+"tmdb:"+tid, hitTmdb[tid])
 				}
 			}
 		}
 	}
+
+	// 按归一化片名去重，避免 Bangumi + Bilibili 重叠条目重复发 Search
+	type titleGroup struct {
+		title string
+		norm  string
+		keys  []string
+	}
+	groupIdx := map[string]int{}
+	var groups []titleGroup
+	for _, q := range qs {
+		if series[q.Key] != "" {
+			continue
+		}
+		t := strings.TrimSpace(q.Title)
+		if t == "" {
+			continue
+		}
+		nt := normTitle(t)
+		if nt == "" {
+			continue
+		}
+		if sid, ok := calLibCacheGet(prefix + "title:" + nt); ok {
+			if sid != "" {
+				series[q.Key] = sid
+			}
+			continue
+		}
+		if idx, ok := groupIdx[nt]; ok {
+			groups[idx].keys = append(groups[idx].keys, q.Key)
+		} else {
+			groupIdx[nt] = len(groups)
+			groups = append(groups, titleGroup{title: t, norm: nt, keys: []string{q.Key}})
+		}
+	}
+
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, 6)
-	for _, q := range qs {
-		if series[q.Key] != "" || strings.TrimSpace(q.Title) == "" {
-			continue
+	// 并发从 6 降到 2，且每步检查 429 冷却，避免打开日历页就把 Emby 风控打爆。
+	sem := make(chan struct{}, 2)
+	for _, g := range groups {
+		if emby.IsRateLimited(s.Server) || ctx.Err() != nil {
+			break
 		}
 		wg.Add(1)
 		sem <- struct{}{}
-		go func(q libQuery) {
+		go func(g titleGroup) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			items, err := embyClient.Search(ctx, s, q.Title, []string{"Series"}, 5, "")
+			if emby.IsRateLimited(s.Server) || ctx.Err() != nil {
+				return
+			}
+			items, err := embyClient.Search(ctx, s, g.title, []string{"Series"}, 5, "")
 			if err != nil {
 				return
 			}
+			var found string
 			for _, it := range items {
-				if normTitle(it.Name) == normTitle(q.Title) {
-					mu.Lock()
-					series[q.Key] = it.ID
-					mu.Unlock()
-					return
+				if normTitle(it.Name) == g.norm {
+					found = it.ID
+					break
 				}
 			}
-		}(q)
+			if !emby.IsRateLimited(s.Server) {
+				calLibCachePut(prefix+"title:"+g.norm, found)
+			}
+			if found != "" {
+				mu.Lock()
+				for _, k := range g.keys {
+					series[k] = found
+				}
+				mu.Unlock()
+			}
+		}(g)
 	}
 	wg.Wait()
 
@@ -113,7 +216,7 @@ func calendarLibrary(ctx context.Context, qs []libQuery) (map[string]LibraryHit,
 			continue
 		}
 		hit := LibraryHit{SeriesID: sid, ItemID: sid}
-		if q.Episode != nil {
+		if q.Episode != nil && !emby.IsRateLimited(s.Server) {
 			list, ok := eps[sid]
 			if !ok {
 				list, _ = embyClient.AllEpisodes(ctx, s, sid)

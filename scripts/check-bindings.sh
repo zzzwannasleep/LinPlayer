@@ -48,7 +48,7 @@ else
   fail=$((fail + 1))
 fi
 
-step "4. 四方比对(COMMANDS.md ↔ Go 注册表 ↔ C# ↔ Kotlin)"
+step "4. 多方比对(COMMANDS.md ↔ Go 注册表 ↔ C# ↔ Kotlin ↔ Rust)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -84,6 +84,7 @@ cmp_sets() { # $1=名字 $2=实际 $3=期望
 }
 cmp_sets "C#    " "$TMP/cs.txt" "$TMP/md.txt"
 cmp_sets "Kotlin" "$TMP/kt.txt" "$TMP/md.txt"
+cmp_sets "Rust  " "$TMP/rs.txt" "$TMP/md.txt"
 
 # ★ 两个方向都要红(2026-09-21 起;迁移完成之前只查了一个方向):
 #   · Go 里有而 COMMANDS.md 没有 = **野命令**,三端绑定里根本调不到它;

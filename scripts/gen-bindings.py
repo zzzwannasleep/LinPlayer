@@ -52,6 +52,7 @@ ABI_GO = ROOT / "core" / "ffi" / "abi.go"
 
 OUT_CS = ROOT / "bindings" / "csharp" / "Commands.g.cs"
 OUT_KT = ROOT / "bindings" / "kotlin" / "Commands.g.kt"
+OUT_RS = ROOT / "bindings" / "rust" / "src" / "commands.g.rs"
 
 BANNER = "// 本文件由 scripts/gen-bindings.py 从 docs/go-migration/COMMANDS.md 生成。\n// 不要手改 —— 改了会在下一次生成时被覆盖,而且四方比对会红。\n"
 
@@ -103,6 +104,14 @@ def camel(cmd):
     """emby.listItemsPage -> embyListItemsPage"""
     p = pascal(cmd)
     return p[:1].lower() + p[1:]
+
+
+def snake(cmd):
+    """emby.listItemsPage -> emby_list_items_page"""
+    s = cmd.replace(".", "_")
+    s = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", s)
+    s = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", s)
+    return s.lower()
 
 
 def gen_csharp(groups, abi):
@@ -215,6 +224,48 @@ object LinPlayerCommandNames {
     return "".join(out)
 
 
+def gen_rust(groups, abi):
+    out = [BANNER]
+    out.append("""#![allow(dead_code)]
+
+use serde_json::Value;
+
+/// ABI 版本。真值在 core/ffi/abi.go,这里是生成出来的副本。
+pub const LP_ABI: i32 = %d;
+
+/// 全部命令名。比对门禁(COMMANDS.md ↔ Go 注册表 ↔ 各端绑定)用这份。
+pub const ALL_COMMANDS: &[&str] = &[
+%s
+];
+
+/// 核心层命令的类型化包装。**生成的,不要手写。**
+///
+/// ⚠️ `lp_next_event` 不在这里暴露:有且仅有一个消费者线程能调它,
+/// 事件循环必须由 `CoreClient` 单线程独占并转发。
+pub trait LinPlayerCommands {
+    type Error;
+
+    /// 发一条命令并等待 result 事件返回。
+    fn call(&self, command: &str, args: Value) -> Result<Value, Self::Error>;
+""" % (abi, "\n".join(f'    "{c}",' for _, _, cs in groups for c in cs)))
+
+    seen = set()
+    for title, prefix, cmds in groups:
+        out.append(f"\n    // ---- {title} · {prefix}.* ({len(cmds)} 条) ----\n")
+        for c in cmds:
+            fn = snake(c)
+            if fn in seen:
+                sys.exit(f"Rust 方法名冲突: {c} -> {fn}")
+            seen.add(fn)
+            out.append(
+                f"    fn {fn}(&self, args: Value) -> Result<Value, Self::Error> {{\n"
+                f'        self.call("{c}", args)\n'
+                f"    }}\n"
+            )
+    out.append("}\n")
+    return "".join(out)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true", help="只校验产物是否最新,不写文件")
@@ -224,7 +275,11 @@ def main():
     abi = read_abi()
     total = sum(len(cs) for _, _, cs in groups)
 
-    targets = [(OUT_CS, gen_csharp(groups, abi)), (OUT_KT, gen_kotlin(groups, abi))]
+    targets = [
+        (OUT_CS, gen_csharp(groups, abi)),
+        (OUT_KT, gen_kotlin(groups, abi)),
+        (OUT_RS, gen_rust(groups, abi)),
+    ]
 
     stale = []
     for path, content in targets:

@@ -34,8 +34,11 @@ func (c *Client) postReport(ctx context.Context, s *Session, endpoint string, bo
 	req.Header.Set("X-Emby-Authorization", c.authHeader(s.DeviceID))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", c.UA)
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.do(req, s.Server)
 	if err != nil {
+		if StatusOf(err) != 0 {
+			return err
+		}
 		return fmt.Errorf("上报网络错误: %w", err)
 	}
 	defer resp.Body.Close()

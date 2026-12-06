@@ -105,8 +105,11 @@ func (c *Client) Login(ctx context.Context, server, username, password, deviceID
 	req.Header.Set("X-Emby-Authorization", c.authHeader(deviceID))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", c.UA)
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.do(req, server)
 	if err != nil {
+		if StatusOf(err) != 0 {
+			return nil, nil, err
+		}
 		return nil, nil, fmt.Errorf("网络错误: %w", err)
 	}
 	defer resp.Body.Close()
@@ -147,8 +150,11 @@ func (c *Client) Logout(ctx context.Context, s *Session) error {
 	req.Header.Set("X-Emby-Token", s.Token)
 	req.Header.Set("X-Emby-Authorization", c.authHeader(s.DeviceID))
 	req.Header.Set("User-Agent", c.UA)
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.do(req, s.Server)
 	if err != nil {
+		if StatusOf(err) != 0 {
+			return err
+		}
 		return fmt.Errorf("网络错误: %w", err)
 	}
 	defer resp.Body.Close()
@@ -171,8 +177,11 @@ func (c *Client) toggle(ctx context.Context, s *Session, u string, on bool) erro
 	}
 	req.Header.Set("X-Emby-Token", s.Token)
 	req.Header.Set("User-Agent", c.UA)
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.do(req, s.Server)
 	if err != nil {
+		if StatusOf(err) != 0 {
+			return err
+		}
 		return fmt.Errorf("网络错误: %w", err)
 	}
 	defer resp.Body.Close()
@@ -312,8 +321,11 @@ func (c *Client) postPlain(ctx context.Context, s *Session, u string) error {
 	// 无 body 的 POST,少了这个有的反代直接 411
 	req.Header.Set("Content-Length", "0")
 	req.Header.Set("User-Agent", c.UA)
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.do(req, s.Server)
 	if err != nil {
+		if StatusOf(err) != 0 {
+			return err
+		}
 		return fmt.Errorf("网络错误: %w", err)
 	}
 	defer resp.Body.Close()

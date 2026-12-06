@@ -80,8 +80,15 @@ type ItemDetail struct {
 	Tags    []string `json:"tags"`
 	Studios []Named  `json:"studios"`
 
-	Children []Item   `json:"children"` // Series/Season → 剧集;Movie/Episode → 空
-	People   []Person `json:"people"`
+	// OriginalTitle / FileName / TrailerURL: 供弹幕精准匹配（原名+发布文件名）与详情页预告片入口。
+	OriginalTitle *string `json:"original_title,omitempty"`
+	FileName      *string `json:"file_name,omitempty"`
+	TrailerURL    *string `json:"trailer_url,omitempty"`
+
+	Children        []Item   `json:"children"`                  // Series/Season → 剧集;Movie/Episode → 空
+	PartCount       int64    `json:"part_count,omitempty"`      // Emby 多 CD/多分段电影段数(>1 时 AdditionalParts 非空)
+	AdditionalParts []Item   `json:"additional_parts,omitempty"` // 多段电影完整分段表(含 CD1 自身 + 后续分段)
+	People          []Person `json:"people"`
 }
 
 // bgmFromProviders 从 Emby 的 ProviderIds 里抠 Bangumi 条目号。
@@ -150,7 +157,8 @@ func (c *Client) Detail(ctx context.Context, s *Session, itemID string, withChil
 	// 比画质标签有用得多。★ 电影没有 Status,Taglines 常为空数组 ——
 	// 两者都是可空,前端没值就**整行不画**,不留空位。
 	u := fmt.Sprintf("%s/Users/%s/Items/%s?Fields=Overview,Genres,Tags,Studios,ProductionYear,"+
-		"CommunityRating,PremiereDate,People,Taglines,OfficialRating,Status,ChildCount,ProviderIds",
+		"CommunityRating,PremiereDate,People,Taglines,OfficialRating,Status,ChildCount,PartCount,ProviderIds,"+
+		"OriginalTitle,Path,RemoteTrailers",
 		s.Server, url.PathEscape(s.UserID), url.PathEscape(itemID))
 
 	b, err := c.getBytes(ctx, s, u)
@@ -246,39 +254,121 @@ func (c *Client) Detail(ctx context.Context, s *Session, itemID string, withChil
 		bgm = c.seriesBgmID(ctx, s, jstr(j, "SeriesId"))
 	}
 
+	var fileName *string
+	if rawPath := jstr(j, "Path"); rawPath != "" {
+		norm := strings.ReplaceAll(rawPath, `\`, "/")
+		if idx := strings.LastIndex(norm, "/"); idx >= 0 && idx+1 < len(norm) {
+			bn := norm[idx+1:]
+			fileName = &bn
+		} else {
+			fileName = &norm
+		}
+	}
+	var trailerURL *string
+	if arr, ok := j["RemoteTrailers"].([]any); ok {
+		for _, it := range arr {
+			if m, ok := it.(map[string]any); ok {
+				if u := strings.TrimSpace(jstr(m, "Url")); strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
+					trailerURL = &u
+					break
+				}
+			}
+		}
+	}
+
+	// Emby 多 CD / 多分段电影(PartCount > 1):拉取 /Videos/{id}/AdditionalParts 并拼出完整分段列表 [CD1, CD2, ...]。
+	// 仅在 PartCount > 1 时请求,对普通单文件电影零额外网络开销。
+	partCount := jint64or0(j, "PartCount")
+	var addParts []Item
+	if partCount > 1 {
+		if extra, e := c.additionalParts(ctx, s, id); e == nil && len(extra) > 0 {
+			p1 := int64(1)
+			first := Item{
+				ID:          id,
+				Name:        jstr(j, "Name"),
+				Type:        typ,
+				EpisodeNo:   &p1,
+				RuntimeSecs: float64(jint64or0(j, "RunTimeTicks")) / 1e7,
+				ResumeSecs:  float64(jint64or0(ud, "PlaybackPositionTicks")) / 1e7,
+				Played:      jbool(ud, "Played"),
+				HasPrimary:  hasPrimary,
+			}
+			if first.Name == "" {
+				first.Name = "CD 1"
+			}
+			addParts = make([]Item, 0, 1+len(extra))
+			addParts = append(addParts, first)
+			for idx, ep := range extra {
+				pNo := int64(idx + 2)
+				ep.EpisodeNo = &pNo
+				if strings.TrimSpace(ep.Name) == "" {
+					ep.Name = fmt.Sprintf("CD %d", pNo)
+				}
+				addParts = append(addParts, ep)
+			}
+			if int64(len(addParts)) > partCount {
+				partCount = int64(len(addParts))
+			}
+		}
+	}
+
 	return &ItemDetail{
-		ID:          id,
-		Tags:        jstrList(j, "Tags"),
-		Studios:     jnamedList(j, "Studios"),
-		Name:        jstr(j, "Name"),
-		Type:        typ,
-		Overview:    jstr(j, "Overview"),
-		Year:        jint(j, "ProductionYear"),
-		Genres:      genres,
-		Rating:      jfloat(j, "CommunityRating"),
-		RuntimeSecs: float64(jint64or0(j, "RunTimeTicks")) / 1e7,
-		ResumeSecs:  float64(jint64or0(ud, "PlaybackPositionTicks")) / 1e7,
-		HasPrimary:  hasPrimary,
-		HasBackdrop: hasBackdrop,
-		IsFavorite:  jbool(ud, "IsFavorite"),
-		Played:      jbool(ud, "Played"),
-		SeasonID:    jstrPtr(j, "SeasonId"),
+		ID:              id,
+		Tags:            jstrList(j, "Tags"),
+		Studios:         jnamedList(j, "Studios"),
+		OriginalTitle:   jstrPtrNonEmpty(j, "OriginalTitle"),
+		FileName:        fileName,
+		TrailerURL:      trailerURL,
+		Name:            jstr(j, "Name"),
+		Type:            typ,
+		Overview:        jstr(j, "Overview"),
+		Year:            jint(j, "ProductionYear"),
+		Genres:          genres,
+		Rating:          jfloat(j, "CommunityRating"),
+		RuntimeSecs:     float64(jint64or0(j, "RunTimeTicks")) / 1e7,
+		ResumeSecs:      float64(jint64or0(ud, "PlaybackPositionTicks")) / 1e7,
+		HasPrimary:      hasPrimary,
+		HasBackdrop:     hasBackdrop,
+		IsFavorite:      jbool(ud, "IsFavorite"),
+		Played:          jbool(ud, "Played"),
+		SeasonID:        jstrPtr(j, "SeasonId"),
 		// ★ 这里**不**折空串 —— 与 Item 的映射不同。Rust 侧是 `.as_str().map(String::from)`,
 		//   没有 `.filter(非空)`。照搬,不许「统一一下」。
-		SeriesName: jstrPtr(j, "SeriesName"),
-		SeriesID:   jstrPtr(j, "SeriesId"),
-		SeasonNo:   jint(j, "ParentIndexNumber"),
-		EpisodeNo:  jint(j, "IndexNumber"),
+		SeriesName:      jstrPtr(j, "SeriesName"),
+		SeriesID:        jstrPtr(j, "SeriesId"),
+		SeasonNo:        jint(j, "ParentIndexNumber"),
+		EpisodeNo:       jint(j, "IndexNumber"),
 
-		BgmID: bgm,
+		BgmID:           bgm,
 
-		OfficialRating: jstrPtrNonEmpty(j, "OfficialRating"),
-		Status:         jstrPtrNonEmpty(j, "Status"),
-		Tagline:        tagline,
-		ChildCount:     jint(j, "ChildCount"),
-		Children:       children,
-		People:         people,
+		OfficialRating:  jstrPtrNonEmpty(j, "OfficialRating"),
+		Status:          jstrPtrNonEmpty(j, "Status"),
+		Tagline:         tagline,
+		ChildCount:      jint(j, "ChildCount"),
+		Children:        children,
+		PartCount:       partCount,
+		AdditionalParts: addParts,
+		People:          people,
 	}, nil
+}
+
+// additionalParts 拉取多 CD/多分段电影的后续分段(Part 2..N)。
+func (c *Client) additionalParts(ctx context.Context, s *Session, itemID string) ([]Item, error) {
+	u := fmt.Sprintf("%s/Videos/%s/AdditionalParts?UserId=%s&Fields=Overview,RunTimeTicks,UserData,ImageTags",
+		s.Server, url.PathEscape(itemID), url.PathEscape(s.UserID))
+	b, err := c.getBytes(ctx, s, u)
+	if err != nil {
+		return nil, err
+	}
+	var resp itemsResponse
+	if err := json.Unmarshal(b, &resp); err != nil {
+		return nil, err
+	}
+	out := make([]Item, 0, len(resp.Items))
+	for _, r := range resp.Items {
+		out = append(out, fromRaw(r))
+	}
+	return out, nil
 }
 
 // Seasons 某剧的季列表。
@@ -288,8 +378,8 @@ func (c *Client) Detail(ctx context.Context, s *Session, itemID string, withChil
 // 不回落的表现是「点进去一集都没有」,而且不报错。
 func (c *Client) Seasons(ctx context.Context, s *Session, seriesID string) ([]SeasonInfo, error) {
 	u := fmt.Sprintf("%s/Users/%s/Items?ParentId=%s&IncludeItemTypes=Season"+
-		"&SortBy=IndexNumber&SortOrder=Ascending&Fields=ChildCount",
-		s.Server, url.PathEscape(s.UserID), url.QueryEscape(seriesID))
+		"&SortBy=IndexNumber&SortOrder=Ascending&Fields=ChildCount&Limit=%d",
+		s.Server, url.PathEscape(s.UserID), url.QueryEscape(seriesID), ServerPageCap)
 	b, err := c.getBytes(ctx, s, u)
 	if err != nil {
 		return nil, err
@@ -325,9 +415,7 @@ func (c *Client) Seasons(ctx context.Context, s *Session, seriesID string) ([]Se
 // ★ **不走 fetchAllPaged** —— 这里要的就是「只拿这一页」,全量拉正是要避开的那件事。
 // ★ 带 `Fields=MediaSources` 才有分集卡那行「2160p · 45M · 18.4G」。
 func (c *Client) SeasonEpisodes(ctx context.Context, s *Session, parentID string, startIndex, limit int) (*Page, error) {
-	if limit > ServerPageCap {
-		limit = ServerPageCap
-	}
+	limit = clampLimit(limit, 60)
 	u := fmt.Sprintf("%s/Users/%s/Items?ParentId=%s&IncludeItemTypes=Episode&Recursive=true"+
 		"&SortBy=ParentIndexNumber,IndexNumber&SortOrder=Ascending"+
 		"&Fields=PrimaryImageAspectRatio,MediaSources,Overview,PremiereDate"+

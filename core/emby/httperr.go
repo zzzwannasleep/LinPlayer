@@ -16,14 +16,19 @@ import (
 	"net/http"
 )
 
-// StatusError 服务器回了非 2xx。带上状态码,好让命令层分出「认证问题」和「网络问题」。
+// StatusError 服务器回了非 2xx。带上状态码,好让命令层分出「认证问题」「限流」和「网络问题」。
 type StatusError struct {
 	Status int
 	// What 这一步在干什么(「登录」「取列表」),拼进给用户看的话里
 	What string
+	// Message 非空时直接作为用户可读文案(如 429 限流带剩余秒数)
+	Message string
 }
 
 func (e *StatusError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
 	switch e.Status {
 	case http.StatusUnauthorized:
 		return e.What + "失败:服务器说凭据不对(HTTP 401)"
@@ -33,6 +38,8 @@ func (e *StatusError) Error() string {
 		// ★ 404 在登录这一步几乎总是**地址填错**,不是「服务器没这个用户」。
 		//   写成「找不到」会把人往查账号的方向带。
 		return e.What + "失败:这个地址上没有 Emby 接口(HTTP 404),检查一下服务器地址"
+	case http.StatusTooManyRequests:
+		return "服务器请求过于频繁（HTTP 429 限流），请稍后重试"
 	}
 	return fmt.Sprintf("%s失败:服务器返回 HTTP %d", e.What, e.Status)
 }

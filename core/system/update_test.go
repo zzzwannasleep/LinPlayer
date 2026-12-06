@@ -266,3 +266,20 @@ func Test界面版本串保留构建号(t *testing.T) {
 		t.Fatalf("相邻两个构建显示成同一串 %q —— 用户没法分辨「新版本」到底新在哪", a)
 	}
 }
+
+func TestPickAsset_Windows优先选中Native原生包(t *testing.T) {
+	names := []string{
+		"LinPlayer-Windows-v2.0.0.zip",
+		"LinPlayer-Windows-Native-v2.0.0.zip",
+		"LinPlayer-Linux-v2.0.0.tar.gz",
+	}
+	idx := pickAsset(names, assetKeywordSetsFor("windows", "amd64"))
+	if idx != 1 {
+		t.Fatalf("Windows 应优先挑中 Native 包(idx=1), 实得 idx=%d (%v)", idx, names)
+	}
+	// 仅有旧命名时仍能兼容回退
+	legacy := []string{"LinPlayer-Linux-v2.0.0.tar.gz", "LinPlayer-Windows-v2.0.0.zip"}
+	if idx2 := pickAsset(legacy, assetKeywordSetsFor("windows", "amd64")); idx2 != 1 {
+		t.Fatalf("旧命名应回退命中 idx=1, 实得 %d", idx2)
+	}
+}

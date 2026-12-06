@@ -155,6 +155,10 @@ apps/android/.kotlin/
 apps/windows/**/bin/
 apps/windows/**/obj/
 
+# Rust + Slint 桌面端与 Rust 绑定层的编译产物
+apps/windows-slint/target/
+bindings/rust/target/
+
 # 自检 / 冒烟用的临时可执行文件(scripts/selfcheck-win.sh 会在 core/ 下兜底编一份)
 core/*.exe
 

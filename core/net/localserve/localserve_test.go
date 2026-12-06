@@ -2,12 +2,15 @@ package localserve
 
 import (
 	"net/http"
-	"net/url"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"linplayer/core/imgcache"
 	"linplayer/core/paths"
@@ -296,5 +299,129 @@ func TestAllowRejectsNonHTTPScheme(t *testing.T) {
 	s.Allow("https://example.invalid:8096", nil)
 	if _, ok := s.lookup("https://example.invalid:8096/Items/1/Images/Primary"); !ok {
 		t.Fatal("https 来源必须能登记 —— 不然这条测试证明不了任何事")
+	}
+}
+
+func TestImgSingleflightDeduplicatesConcurrentUpstream(t *testing.T) {
+	var hits atomic.Int32
+	s, up := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		time.Sleep(60 * time.Millisecond)
+		_, _ = w.Write(pngBytes)
+	})
+	s.MinFetchInterval = 0
+	s.Allow(up.URL, nil)
+
+	const n = 5
+	var wg sync.WaitGroup
+	errs := make(chan int, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r := get(t, s, "/img?src="+up.URL+"/Items/same/Images/Primary", true)
+			errs <- r.StatusCode
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for code := range errs {
+		if code != 200 {
+			t.Fatalf("并发同键请求都应返回 200,实得 %d", code)
+		}
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("并发同键请求应 singleflight 合并为 1 次上游回源,实得 %d 次", got)
+	}
+}
+
+func TestImgPropagates404InsteadOf502(t *testing.T) {
+	s, up := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	})
+	s.MinFetchInterval = 0
+	s.Allow(up.URL, nil)
+
+	r := get(t, s, "/img?src="+up.URL+"/Items/missing/Images/Logo", true)
+	if r.StatusCode != http.StatusNotFound {
+		t.Fatalf("上游 404 必须透传为 404 防止前端连重试 3 次,实得 %d", r.StatusCode)
+	}
+}
+
+func TestImg429SetsOriginCooldownAndPreservesCacheHits(t *testing.T) {
+	var hits atomic.Int32
+	s, up := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if strings.Contains(r.URL.Path, "cached") {
+			_, _ = w.Write(pngBytes)
+			return
+		}
+		w.Header().Set("Retry-After", "8")
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+	s.MinFetchInterval = 0
+	s.Allow(up.URL, nil)
+
+	// 先预热一张缓存图
+	if r := get(t, s, "/img?src="+up.URL+"/Items/cached/Images/Primary", true); r.StatusCode != 200 {
+		t.Fatalf("预热缓存图应 200,实得 %d", r.StatusCode)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("预热应命中上游 1 次,实得 %d", hits.Load())
+	}
+
+	// 第一次未缓存图撞 429 -> 透传 429 + Retry-After,并登记冷却
+	r1 := get(t, s, "/img?src="+up.URL+"/Items/a/Images/Primary", true)
+	if r1.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("上游 429 应透传 429,实得 %d", r1.StatusCode)
+	}
+	if r1.Header.Get("Retry-After") == "" {
+		t.Fatal("429 响应必须携带 Retry-After")
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("此时上游应为 2 次,实得 %d", hits.Load())
+	}
+
+	// 冷却期内另一张未缓存图应直接熔断,绝不再打上游
+	r2 := get(t, s, "/img?src="+up.URL+"/Items/b/Images/Primary", true)
+	if r2.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("冷却期内未缓存图应直接返回 429,实得 %d", r2.StatusCode)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("冷却期内不应继续打上游,实得 %d 次", hits.Load())
+	}
+
+	// 冷却期内已缓存的图照样 200 命中直出
+	r3 := get(t, s, "/img?src="+up.URL+"/Items/cached/Images/Primary", true)
+	if r3.StatusCode != 200 || r3.Header.Get("X-LP-Cache") != "hit" {
+		t.Fatalf("冷却期内缓存命中必须不受影响,实得 status=%d cache=%q", r3.StatusCode, r3.Header.Get("X-LP-Cache"))
+	}
+}
+
+func TestImgPerOriginPacingLimitsBurstRate(t *testing.T) {
+	s, up := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(pngBytes)
+	})
+	s.MinFetchInterval = 40 * time.Millisecond
+	s.Allow(up.URL, nil)
+
+	start := time.Now()
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		path := "/img?src=" + up.URL + "/Items/p" + string(rune('0'+i)) + "/Images/Primary"
+		go func(p string) {
+			defer wg.Done()
+			r := get(t, s, p, true)
+			if r.StatusCode != 200 {
+				t.Errorf("节流请求 %s 应 200,实得 %d", p, r.StatusCode)
+			}
+		}(path)
+	}
+	wg.Wait()
+	elapsed := time.Since(start)
+	// 4 张图至少隔 3 个 interval = 120ms(留 20ms 时钟抖动余量)
+	if elapsed < 100*time.Millisecond {
+		t.Fatalf("4 张未缓存图并发回源未触发单源节流,仅耗时 %v", elapsed)
 	}
 }

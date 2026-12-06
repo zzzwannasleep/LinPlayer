@@ -282,6 +282,39 @@ func TestPrefetchServers只留真实账号(t *testing.T) {
 	}
 }
 
+func TestPrefetchLines按线路独立生效(t *testing.T) {
+	setup(t)
+	c := config.Current()
+	c.Upsert(config.Account{
+		Server: "https://a",
+		Name:   "主服",
+		Token:  "t",
+		UserID: "u",
+		Lines: []config.ServerLine{
+			{ID: "l1", Name: "直连", URL: "https://a1.example.com"},
+			{ID: "l2", Name: "CF线", URL: "https://a2.example.com"},
+		},
+	})
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	r := call(t, 508, "prefs.setPrefetchSettings", map[string]any{"settings": map[string]any{
+		"lines":       []any{"https://a2.example.com/"},
+		"threads":     float64(3),
+		"cache_bytes": float64(config.PrefetchCacheMin),
+	}})
+	if !r.OK {
+		t.Fatalf("按线路设置失败: %s", r.Msg)
+	}
+	p := config.Current().PrefsOf()
+	if p.PrefetchEnabledForLine("https://a", "https://a1.example.com") {
+		t.Fatal("未勾选的直连线路不应开启多线程预取")
+	}
+	if !p.PrefetchEnabledForLine("https://a", "https://a2.example.com") {
+		t.Fatal("已勾选的 CF 线路应开启多线程预取")
+	}
+}
+
 // 删账号时,按服务器存的开关要跟着走。
 func TestRemoveAccount清掉预取开关(t *testing.T) {
 	setup(t)
@@ -463,5 +496,38 @@ func Test首页栏目只列Emby(t *testing.T) {
 	}
 	if len(list) != 1 || list[0].Server != "https://a" {
 		t.Fatalf("只该列出 Emby 那一台,得到 %s", b)
+	}
+}
+
+func TestSetPrefs记住媒体库排序(t *testing.T) {
+	setup(t)
+	r := call(t, 611, "prefs.setPrefs", map[string]any{
+		"library_sort": "DateLastContentAdded",
+		"library_sort_by_view": map[string]any{
+			"lib_anime": "DateLastContentAdded",
+			"lib_movie": "CommunityRating",
+		},
+	})
+	if !r.OK {
+		t.Fatalf("保存媒体库排序失败: %s %s", r.Code, r.Msg)
+	}
+	reloaded, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := reloaded.PrefsOf()
+	if p.LibrarySort != "DateLastContentAdded" {
+		t.Fatalf("library_sort 没落盘: %q", p.LibrarySort)
+	}
+	if p.LibrarySortByView["lib_anime"] != "DateLastContentAdded" || p.LibrarySortByView["lib_movie"] != "CommunityRating" {
+		t.Fatalf("library_sort_by_view 没落盘: %+v", p.LibrarySortByView)
+	}
+	// 非法排序值必须拒绝且保留原值
+	bad := call(t, 612, "prefs.setPrefs", map[string]any{"library_sort": "InvalidSort"})
+	if bad.OK {
+		t.Fatalf("非法排序值应该被拒绝")
+	}
+	if got := config.Current().PrefsOf().LibrarySort; got != "DateLastContentAdded" {
+		t.Fatalf("非法值不应覆盖原排序, 实得 %q", got)
 	}
 }

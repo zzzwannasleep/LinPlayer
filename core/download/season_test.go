@@ -32,8 +32,9 @@ func TestAllEpisodes_超过一页要翻到底(t *testing.T) {
 		t.Fatalf("该拿到 %d 集,实得 %d —— 服务端夹在 %d,少拿了不报错",
 			total, len(got), emby.ServerPageCap)
 	}
-	if calls != 3 {
-		t.Fatalf("443 集该翻 3 页,实得 %d 页", calls)
+	wantPages := (total + emby.ServerPageCap - 1) / emby.ServerPageCap
+	if calls != wantPages {
+		t.Fatalf("%d 集按每页 %d 集该翻 %d 页,实得 %d 页", total, emby.ServerPageCap, wantPages, calls)
 	}
 	if got[0].ID != "0" || got[total-1].ID != fmt.Sprint(total-1) {
 		t.Fatalf("翻页拼接错位:头 %q 尾 %q", got[0].ID, got[total-1].ID)

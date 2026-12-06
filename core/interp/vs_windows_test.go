@@ -14,7 +14,7 @@ func TestSpecOf认得每一档且不回落(t *testing.T) {
 			continue
 		}
 		s, err := SpecOf(l.ID)
-		if err != nil || s.Multi != l.Multi || s.Height <= 0 {
+		if err != nil || s.Multi != l.Multi || (s.Algo != "mpv" && s.Height <= 0) {
 			t.Errorf("%s → %+v, %v", l.ID, s, err)
 		}
 	}

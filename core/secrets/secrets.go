@@ -28,6 +28,9 @@ var (
 	tmdbKeyEnc      string
 )
 
+// 内置默认 TMDB 混淆载荷(AES-256-CBC/PKCS7,可由编译期 -ldflags tmdbKeyEnc 覆盖)。
+const builtinTMDBPayload = "fInZR+J2ZcyJVhEB/SdjAp/jGtjy+YIZlfh0x9x/LwL7unuqNaTMIITCt9JMLc39"
+
 // obfKey 与 core/cmd/sealsecrets 的同名常量必须逐字节一致。
 // 字面量里的 tmdb-ranking 是历史名字,改它 = CI 里的密文全部解不开。
 const obfKey = "LinPlayer-tmdb-ranking-key-v1!!!"
@@ -110,8 +113,13 @@ func DandanCreds() (string, string, bool) {
 // DandanConfigured 这个构建带没带弹弹Play 凭据。
 func DandanConfigured() bool { _, _, ok := DandanCreds(); return ok }
 
-// TMDBKey TMDB 密钥(密文注入,排行榜影视榜用)。空 = 未配置。
-func TMDBKey() string { return decrypt(tmdbKeyEnc) }
+// TMDBKey TMDB 密钥(密文注入或内置混淆载荷,排行榜影视榜用)。空 = 未配置。
+func TMDBKey() string {
+	if v := decrypt(tmdbKeyEnc); v != "" {
+		return v
+	}
+	return decrypt(builtinTMDBPayload)
+}
 
 // TMDBConfigured 这个构建带没带 TMDB 密钥。判据是**解得出明文**:密文非空但解不开时
 // 说「配了」,请求就会带着空 key 出去,拿回一句看不懂的鉴权失败。

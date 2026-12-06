@@ -25,12 +25,26 @@ type SearchHistory struct {
 	Items []string `json:"items"`
 }
 
+// PrefetchLineItem 设置页展示的每一条可选线路（格式：服务器名：线路名）。
+type PrefetchLineItem struct {
+	Server      string `json:"server"`
+	ServerName  string `json:"server_name"`
+	LineName    string `json:"line_name"`
+	LineURL     string `json:"line_url"`
+	DisplayName string `json:"display_name"`
+	Enabled     bool   `json:"enabled"`
+	Active      bool   `json:"active"`
+}
+
 // PrefetchSettings 多线程加载(预取代理)的设置。
 type PrefetchSettings struct {
-	// Servers 按账号主键开:能不能加速取决于对端,不给全开的入口。
-	Servers    []string `json:"servers"`
-	Threads    int      `json:"threads"`
-	CacheBytes int64    `json:"cache_bytes"`
+	// Servers 按账号主键开(兼容旧字段)。
+	Servers    []string           `json:"servers"`
+	// Lines 按线路 URL 开启多线程预取（默认空，不默认全开）。
+	Lines      []string           `json:"lines"`
+	AllLines   []PrefetchLineItem `json:"all_lines"`
+	Threads    int                `json:"threads"`
+	CacheBytes int64              `json:"cache_bytes"`
 }
 
 // RegisterCommands 由 lp_init 调用。version 是发行版本号(更新设置要用)。
@@ -89,6 +103,32 @@ func RegisterCommands(version string) {
 			}
 			p.LibraryView = v
 		}
+		if v, ok := a["library_sort"].(string); ok {
+			if !isValidLibrarySort(v) {
+				return nil, bus.NewErr(bus.EInvalid, "未知的媒体库排序: %s", v)
+			}
+			p.LibrarySort = v
+		}
+		if m, ok := a["library_sort_by_view"].(map[string]any); ok {
+			if p.LibrarySortByView == nil {
+				p.LibrarySortByView = map[string]string{}
+			}
+			for k, raw := range m {
+				sv, _ := raw.(string)
+				k = strings.TrimSpace(k)
+				if k == "" {
+					continue
+				}
+				if sv == "" {
+					delete(p.LibrarySortByView, k)
+					continue
+				}
+				if !isValidLibrarySort(sv) {
+					return nil, bus.NewErr(bus.EInvalid, "未知的媒体库排序: %s", sv)
+				}
+				p.LibrarySortByView[k] = sv
+			}
+		}
 		// 传空数组 = 清空搜索历史。这条是**整表替换**,加一条走 prefs.pushSearch
 		if _, ok := a["search_history"]; ok {
 			p.SearchHistory = config.ClampSearchHistory(strList(a, "search_history"))
@@ -134,10 +174,55 @@ func RegisterCommands(version string) {
 
 	// ---- 多线程加载 ----
 	bus.Register("prefs.getPrefetchSettings", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
-		p := config.Current().PrefsOf() // PrefsOf 已经钳过
+		c := config.Current()
+		p := c.PrefsOf() // PrefsOf 已经钳过
+		activeAcc := c.ActiveAccount()
+		activeLineNorm := ""
+		if activeAcc != nil {
+			activeLineNorm = config.NormLineURL(activeAcc.DirectLineURL())
+		}
+		allLines := make([]PrefetchLineItem, 0)
+		for _, acc := range c.AccountList {
+			if acc.IsFileBrowse() {
+				continue
+			}
+			sname := acc.DisplayName()
+			if len(acc.Lines) == 0 {
+				u := config.NormLineURL(acc.Server)
+				allLines = append(allLines, PrefetchLineItem{
+					Server:      acc.Server,
+					ServerName:  sname,
+					LineName:    "主线路",
+					LineURL:     u,
+					DisplayName: sname + "：主线路",
+					Enabled:     p.PrefetchEnabledForLine(acc.Server, u),
+					Active:      activeAcc != nil && activeAcc.Server == acc.Server && u == activeLineNorm,
+				})
+				continue
+			}
+			for idx, ln := range acc.Lines {
+				u := config.NormLineURL(ln.URL)
+				if u == "" {
+					continue
+				}
+				lname := strings.TrimSpace(ln.Name)
+				if lname == "" {
+					lname = "线路 " + string(rune('1'+idx))
+				}
+				allLines = append(allLines, PrefetchLineItem{
+					Server:      acc.Server,
+					ServerName:  sname,
+					LineName:    lname,
+					LineURL:     u,
+					DisplayName: sname + "：" + lname,
+					Enabled:     p.PrefetchEnabledForLine(acc.Server, u),
+					Active:      activeAcc != nil && activeAcc.Server == acc.Server && u == activeLineNorm,
+				})
+			}
+		}
 		return PrefetchSettings{
-			Servers: p.PrefetchServers, Threads: p.PrefetchThreads,
-			CacheBytes: p.PrefetchCacheBytes,
+			Servers: p.PrefetchServers, Lines: p.PrefetchLines, AllLines: allLines,
+			Threads: p.PrefetchThreads, CacheBytes: p.PrefetchCacheBytes,
 		}, nil
 	})
 	bus.Register("prefs.setPrefetchSettings", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
@@ -158,19 +243,43 @@ func RegisterCommands(version string) {
 				"缓存上限只支持 64MB~4GB(落盘环形缓存,决定磁盘占用),实得 %d 字节", cache)
 		}
 
-		// ★ 只留**真实存在**的账号:服务器删了它的 id 还赖在表里的话,
-		//   下次加同地址的服会「自己就开着」。
+		// ★ 只留**真实存在**的账号/线路
 		known := map[string]bool{}
+		knownLines := map[string]bool{}
 		for _, acc := range c.AccountList {
 			known[acc.Server] = true
-		}
-		kept := []string{}
-		for _, srv := range strList(s, "servers") {
-			if known[srv] {
-				kept = append(kept, srv)
+			knownLines[config.NormLineURL(acc.Server)] = true
+			for _, ln := range acc.Lines {
+				if u := config.NormLineURL(ln.URL); u != "" {
+					knownLines[u] = true
+				}
 			}
 		}
-		p.PrefetchServers = kept
+		if _, hasServers := s["servers"]; hasServers {
+			kept := []string{}
+			for _, srv := range strList(s, "servers") {
+				if known[srv] {
+					kept = append(kept, srv)
+				}
+			}
+			p.PrefetchServers = kept
+		}
+		if _, hasLines := s["lines"]; hasLines {
+			seen := map[string]bool{}
+			keptLines := []string{}
+			for _, l := range strList(s, "lines") {
+				norm := config.NormLineURL(l)
+				if knownLines[norm] && !seen[norm] {
+					seen[norm] = true
+					keptLines = append(keptLines, norm)
+				}
+			}
+			p.PrefetchLines = keptLines
+			// 显式按线路管理后清空旧的按服通配开关，防止误把所有线路都打开
+			if _, hasServers := s["servers"]; !hasServers {
+				p.PrefetchServers = []string{}
+			}
+		}
 		p.PrefetchThreads = threads
 		p.PrefetchCacheBytes = cache
 		return p, save(c, p)
@@ -402,6 +511,15 @@ func int64Arg(a map[string]any, k string, def int64) int64 {
 		return int64(v)
 	}
 	return def
+}
+
+func isValidLibrarySort(v string) bool {
+	switch v {
+	case "", "DateCreated", "DateLastContentAdded", "SortName", "SortNameAsc", "SortNameDesc",
+		"PremiereDate", "CommunityRating", "ProductionYear":
+		return true
+	}
+	return false
 }
 
 // UpdateSettings 更新设置的一次快照。

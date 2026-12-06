@@ -49,8 +49,13 @@ func warmSource(h int) string {
 	return fmt.Sprintf("av://lavfi:color=c=gray:s=%dx%d:r=24000/1001:d=2", h*16/9, h)
 }
 
-// warmTRT 依次为 DRBA、RIFE 的每一档建引擎。onStep(第几个, 共几个)。
-func warmTRT(ctx context.Context, onStep func(i, n int)) error {
+// warmTRT 依次为 DRBA、RIFE 的每一档建引擎。onStep(第几个, 共几个, 算法, 高度)。
+// 每档单独起/毁 mpv 实例释放 CUDA Graph 显存,并跳过已建好的有效引擎。
+func warmTRT(ctx context.Context, onStep func(i, n int, algo string, height int)) error {
+	if interp.EnginesBuilt() {
+		bus.Logf("info", "补帧:TensorRT 引擎文件已全部在盘上,直接标记就绪")
+		return interp.MarkEnginesReady()
+	}
 	if err := interp.Preload(); err != nil {
 		return err
 	}
@@ -58,6 +63,33 @@ func warmTRT(ctx context.Context, onStep func(i, n int)) error {
 	if err != nil {
 		return err
 	}
+	algos := []string{"drba", "rife"}
+	n := len(algos) * len(interp.TRTHeights)
+	step := 0
+	for _, algo := range algos {
+		if interp.EngineCount(algo) >= len(interp.TRTHeights) {
+			step += len(interp.TRTHeights)
+			bus.Logf("info", "补帧:%s 两档 TensorRT 引擎已存在,跳过", algo)
+			continue
+		}
+		for hi, height := range interp.TRTHeights {
+			step++
+			if onStep != nil {
+				onStep(step, n, algo, height)
+			}
+			if err := warmOneTRT(ctx, script, algo, height, hi+1); err != nil {
+				return err
+			}
+		}
+	}
+	if !interp.EnginesBuilt() {
+		return fmt.Errorf("N 卡加速引擎没建出来(显卡驱动或显存不够),继续用通用版")
+	}
+	return interp.MarkEnginesReady()
+}
+
+// warmOneTRT 在独立 mpv 实例里预建单档引擎,结束即销毁以释放 TRT CUDA Graph 上下文。
+func warmOneTRT(ctx context.Context, script, algo string, height, wantCount int) error {
 	h := C.mpv_create()
 	if h == nil {
 		return fmt.Errorf("mpv_create 失败")
@@ -79,68 +111,52 @@ func warmTRT(ctx context.Context, onStep func(i, n int)) error {
 	if r := C.mpv_initialize(h); r < 0 {
 		return fmt.Errorf("mpv_initialize 失败: %d", int(r))
 	}
-	// 收 error 级日志:建不出来时把 mpv / 脚本的原话带出去,不然只知道「没建出来」
 	cl := C.CString("error")
 	C.mpv_request_log_messages(h, cl)
 	C.free(unsafe.Pointer(cl))
-	algos := []string{"drba", "rife"}
-	n := len(algos) * len(interp.TRTHeights)
-	step := 0
-	for _, algo := range algos {
-		for hi, height := range interp.TRTHeights {
-			step++
-			if onStep != nil {
-				onStep(step, n)
-			}
-			vf := interp.FilterString(script, interp.Spec{Algo: algo, Multi: 2, Height: height, Backend: "trt"}, 0)
-			cn, cv := C.CString("vf"), C.CString(vf)
-			C.mpv_set_property_string(h, cn, cv)
-			C.free(unsafe.Pointer(cn))
-			C.free(unsafe.Pointer(cv))
-			/* ☠ 先把队列抽干,再等「这一段开始」,最后才等结束。第一版直接等 END_FILE:
-			   DRBA 那一段结束后队列里还留着事件,RIFE 刚 loadfile 就被当成「放完了」——
-			   RIFE 的引擎一次都没建(2026-09-18 实测:trtexec 日志都没有产生)。 */
-			for int(C.lp_warm_ev_id(C.mpv_wait_event(h, 0))) != 0 {
-			}
-			args := []*C.char{C.CString("loadfile"), C.CString(warmSource(height)), nil}
-			r := C.mpv_command(h, (**C.char)(unsafe.Pointer(&args[0])))
-			C.free(unsafe.Pointer(args[0]))
-			C.free(unsafe.Pointer(args[1]))
-			if r < 0 {
-				return fmt.Errorf("预建引擎 loadfile 失败: %d", int(r))
-			}
-			started := false
-			var lastErr string
-			deadline := time.Now().Add(10 * time.Minute)
-			for {
-				if ctx.Err() != nil {
-					return fmt.Errorf("已取消")
-				}
-				if time.Now().After(deadline) {
-					return fmt.Errorf("预建 %s %dp 引擎超过 10 分钟没完成", algo, height)
-				}
-				ev := C.mpv_wait_event(h, 0.5)
-				if t := C.lp_warm_log_text(ev); t != nil {
-					lastErr = strings.TrimSpace(C.GoString(t))
-					bus.Logf("warn", "补帧:预建 %s %dp 时 mpv 报错:%s", algo, height, lastErr)
-				}
-				switch int(C.lp_warm_ev_id(ev)) {
-				case evStartFile:
-					started = true
-				case evEndFile:
-					if started {
-						goto done
-					}
-				}
-			}
-		done:
-			if interp.EngineCount(algo) < hi+1 {
-				return fmt.Errorf("N 卡加速引擎(%s %dp)没建出来,继续用通用版。mpv 的原话:%s", algo, height, lastErr)
+
+	vf := interp.FilterString(script, interp.Spec{Algo: algo, Multi: 2, Height: height, Backend: "trt"}, 0)
+	cn, cv := C.CString("vf"), C.CString(vf)
+	C.mpv_set_property_string(h, cn, cv)
+	C.free(unsafe.Pointer(cn))
+	C.free(unsafe.Pointer(cv))
+
+	for int(C.lp_warm_ev_id(C.mpv_wait_event(h, 0))) != 0 {
+	}
+	args := []*C.char{C.CString("loadfile"), C.CString(warmSource(height)), nil}
+	r := C.mpv_command(h, (**C.char)(unsafe.Pointer(&args[0])))
+	C.free(unsafe.Pointer(args[0]))
+	C.free(unsafe.Pointer(args[1]))
+	if r < 0 {
+		return fmt.Errorf("预建引擎 loadfile 失败: %d", int(r))
+	}
+	started := false
+	var lastErr string
+	deadline := time.Now().Add(10 * time.Minute)
+	for {
+		if ctx.Err() != nil {
+			return fmt.Errorf("已取消")
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("预建 %s %dp 引擎超过 10 分钟没完成", algo, height)
+		}
+		ev := C.mpv_wait_event(h, 0.5)
+		if t := C.lp_warm_log_text(ev); t != nil {
+			lastErr = strings.TrimSpace(C.GoString(t))
+			bus.Logf("warn", "补帧:预建 %s %dp 时 mpv 报错:%s", algo, height, lastErr)
+		}
+		switch int(C.lp_warm_ev_id(ev)) {
+		case evStartFile:
+			started = true
+		case evEndFile:
+			if started || lastErr != "" || interp.EngineCount(algo) >= wantCount {
+				goto done
 			}
 		}
 	}
-	if !interp.EnginesBuilt() {
-		return fmt.Errorf("N 卡加速引擎没建出来(显卡驱动或显存不够),继续用通用版")
+done:
+	if interp.EngineCount(algo) < wantCount {
+		return fmt.Errorf("N 卡加速引擎(%s %dp)没建出来,继续用通用版。mpv 的原话:%s", algo, height, lastErr)
 	}
-	return interp.MarkEnginesReady()
+	return nil
 }

@@ -24,6 +24,6 @@ func registerSpeedTest() {
 		/* ★★ 这条要跑几十秒(256 个 IP × 4 次握手 + 8 次下载测速)。
 		   调用方必须给它一个可取消的上下文并且显示进度 ——
 		   一个转圈转 40 秒没有任何反馈的按钮,用户会当它卡死了然后反复点。 */
-		return map[string]any{"results": cf.SpeedTest(ctx, o), "configured": cf.TestURL() != ""}, nil
+		return map[string]any{"results": cf.SpeedTest(ctx, o), "configured": true}, nil
 	})
 }

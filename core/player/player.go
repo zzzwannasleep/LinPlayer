@@ -217,6 +217,8 @@ func baseOptions(hwdec, shaderCacheDir, confDir string) [][2]string {
 		[2]string{"hwdec", hwdec},
 		[2]string{"terminal", "no"},
 		[2]string{"keep-open", "yes"},
+		// 播放期间禁止触发系统屏保/息屏(配合宿主层 SetThreadExecutionState 双保险,解决笔记本播放中自动待机)
+		[2]string{"stop-screensaver", "yes"},
 		// N1:CVE-2026-8461。迁移必带清单的第一条,在这里就带上,别等以后补
 		[2]string{"vd", "-magicyuv"},
 		/* ☠ **`index` 这个默认值对图形字幕等于没开。** mkv 的 cue 索引通常只给

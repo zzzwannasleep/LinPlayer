@@ -44,7 +44,8 @@ type InterpState struct {
 	DownloadBytes int64         `json:"download_bytes"`
 	Levels        []InterpLevel `json:"levels"`
 	// Backend 现在补帧走哪条:"trt"(N 卡加速包 + 引擎都就绪)/ "dml" / 安卓为空
-	Backend string `json:"backend,omitempty"`
+	Backend   string  `json:"backend,omitempty"`
+	DisplayHz float64 `json:"display_hz,omitempty"`
 	// TRT 只有 N 卡才给;A 卡 / I 卡为 null,界面上不提这件事
 	TRT *InterpTRT `json:"trt,omitempty"`
 }
@@ -111,11 +112,19 @@ func rememberInterp(level string) {
 	}
 }
 
-// interpOff 撤掉滤镜。vf 会跨文件粘连,关的时候必须真的清掉。
+// interpOff 撤掉滤镜并恢复正常同步与硬解模式。vf / interpolation 会跨文件粘连,关的时候必须真的清掉。
 func interpOff() {
 	interpGen.Add(1)
 	setProp("vf", "")
+	setProp("interpolation", "no")
+	setProp("tscale", "oversample")
+	setProp("tscale-clamp", "0.0")
+	setProp("video-sync", "audio")
 	setProp("hr-seek-framedrop", "yes")
+	hw := config.Current().PrefsOf().Hwdec
+	if hw != "" {
+		setProp("hwdec", hw)
+	}
 	curInterp.Store("off")
 }
 
@@ -124,6 +133,19 @@ func mountInterp(level string) string {
 	spec, err := interp.SpecOf(level)
 	if err != nil {
 		return err.Error()
+	}
+	// 原生 mpv GPU 时域平滑补帧：tscale-clamp=1.0 夹紧 catmull_rom 负瓣，防止硬切镜与亮暗突变振铃闪屏。
+	if spec.Algo == "mpv" {
+		interpGen.Add(1)
+		setProp("vf", "")
+		setProp("hr-seek-framedrop", "yes")
+		setProp("video-sync", "display-resample")
+		setProp("tscale", "catmull_rom")
+		setProp("tscale-clamp", "1.0")
+		setProp("interpolation", "yes")
+		curInterp.Store(level)
+		bus.Logf("info", "补帧:开启原生 GPU 时域平滑补帧(video-sync=display-resample + tscale=catmull_rom + tscale-clamp=1.0)")
+		return ""
 	}
 	if interp.NeedsRuntime && !interp.Installed() {
 		return "补帧组件还没下载"
@@ -141,6 +163,13 @@ func mountInterp(level string) string {
 	}
 	takeInterpErr()
 	gen := interpGen.Add(1)
+	// VapourSynth 需要把硬解帧回传给 Python/DirectML/TensorRT，零拷贝 d3d11va 下切 auto-copy；
+	// AI 补帧保持 video-sync=audio 且关 interpolation，避免 display-resample+无插帧 在非整倍刷新率下强行重复/丢弃帧导致画面闪烁。
+	if config.Current().PrefsOf().Hwdec != "no" {
+		setProp("hwdec", "auto-copy")
+	}
+	setProp("interpolation", "no")
+	setProp("video-sync", "audio")
 	// 不设成 no 的话 seek 之后画面和时间轴会错开一段(mpv_PlayKit #123 里的配置)
 	setProp("hr-seek-framedrop", "no")
 	if interp.TRTReady() {
@@ -149,7 +178,7 @@ func mountInterp(level string) string {
 	vf := interp.FilterString(script, spec, idx)
 	setProp("vf", vf)
 	curInterp.Store(level)
-	bus.Logf("info", "补帧:挂上 %s(%s,设备 #%d %s)", level, vf, idx, name)
+	bus.Logf("info", "补帧:挂上 %s(%s,设备 #%d %s,hwdec=auto-copy)", level, vf, idx, name)
 	go guardInterp(gen, level, spec)
 	return ""
 }
@@ -283,7 +312,14 @@ func revertInterp(gen int64, level, note string) {
 		return
 	}
 	setProp("vf", "")
+	setProp("interpolation", "no")
+	setProp("tscale", "oversample")
+	setProp("tscale-clamp", "0.0")
+	setProp("video-sync", "audio")
 	setProp("hr-seek-framedrop", "yes")
+	if hw := config.Current().PrefsOf().Hwdec; hw != "" {
+		setProp("hwdec", hw)
+	}
 	curInterp.Store("off")
 	bus.Logf("warn", "补帧:%s 撤掉 —— %s", level, note)
 	bus.Emit("player.interpReverted", InterpApplied{Level: level, Reverted: true, Note: note}, "")
@@ -330,6 +366,7 @@ func registerInterp() {
 			return st, nil
 		}
 		st.GPU = name
+		st.DisplayHz = interp.DisplayHz()
 		if interp.NeedsRuntime {
 			st.Backend = "dml"
 			if interp.TRTReady() {
@@ -409,8 +446,10 @@ func registerInterp() {
 		pack, _ := a["pack"].(string)
 		if pack != "trt" {
 			if err := interp.Install(ctx, progress); err != nil {
+				bus.Emit("player.interpInstall", map[string]any{"stage": "error", "error": err.Error()}, "player.interpInstall")
 				return nil, bus.NewErr(bus.ENetwork, "%v", err)
 			}
+			bus.Emit("player.interpInstall", map[string]any{"stage": "done", "pack": ""}, "player.interpInstall")
 			return map[string]any{"ok": true}, nil
 		}
 		// 阶段进日志(desktop.log 收「补帧」开头的行):几 GB 的下载没有日志的话,排查时分不清卡在哪一步
@@ -426,6 +465,7 @@ func registerInterp() {
 			})
 			if err != nil {
 				bus.Logf("warn", "补帧:N 卡加速包没装上 —— %v", err)
+				bus.Emit("player.interpInstall", map[string]any{"stage": "error", "error": err.Error()}, "player.interpInstall")
 				return nil, bus.NewErr(bus.ENetwork, "%v", err)
 			}
 		}
@@ -433,10 +473,13 @@ func registerInterp() {
 		defer interpWarming.Store(false)
 		bus.Logf("info", "补帧:N 卡加速包装好(用时 %.0f 秒),开始预建引擎", time.Since(t0).Seconds())
 		t0 = time.Now()
-		if err := warmTRT(ctx, func(i, n int) {
-			bus.Emit("player.interpInstall", map[string]any{"stage": "prepare", "step": i, "steps": n}, "player.interpInstall")
+		if err := warmTRT(ctx, func(i, n int, algo string, height int) {
+			bus.Emit("player.interpInstall", map[string]any{
+				"stage": "prepare", "step": i, "steps": n, "algo": algo, "height": height,
+			}, "player.interpInstall")
 		}); err != nil {
 			bus.Logf("warn", "补帧:预建引擎失败 —— %v", err)
+			bus.Emit("player.interpInstall", map[string]any{"stage": "error", "error": err.Error()}, "player.interpInstall")
 			return nil, bus.NewErr(bus.EInternal, "%v", err)
 		}
 		bus.Logf("info", "补帧:引擎建好,用时 %.0f 秒,之后走 N 卡加速", time.Since(t0).Seconds())
@@ -446,6 +489,7 @@ func registerInterp() {
 				interpOff()
 			}
 		}
+		bus.Emit("player.interpInstall", map[string]any{"stage": "done", "pack": "trt"}, "player.interpInstall")
 		return map[string]any{"ok": true}, nil
 	})
 }
