@@ -82,6 +82,9 @@ fn main() -> Result<()> {
         local_progress: Arc::new(RwLock::new(HashMap::new())),
         data_dir: data_dir.clone(),
         detail_item_type: Arc::new(RwLock::new(String::new())),
+        detail_media_sources: Arc::new(RwLock::new(Vec::new())),
+        detail_file_name: Arc::new(RwLock::new(String::new())),
+        detail_season_episodes: Arc::new(RwLock::new(Vec::new())),
         hero_slides: Arc::new(RwLock::new(Vec::new())),
         hero_index: Arc::new(RwLock::new(0)),
         home_loaded_server: Arc::new(RwLock::new(String::new())),
@@ -286,12 +289,14 @@ fn main() -> Result<()> {
                 c.toast("已刷新当前页面", false);
             }
             "alt+left" => {
-                let route = ui_weak
+                let (route, in_person) = ui_weak
                     .upgrade()
-                    .map(|u| u.get_current_route().to_string())
+                    .map(|u| (u.get_current_route().to_string(), u.get_search_person_mode()))
                     .unwrap_or_default();
                 if route == "detail" {
                     detail::go_back(&c);
+                } else if route == "search" && in_person {
+                    search::clear_person_mode(&c);
                 } else {
                     c.go_back();
                 }
@@ -697,6 +702,14 @@ fn main() -> Result<()> {
     }
     {
         let c = ctx.clone();
+        main_ui.on_open_download_group(move |k| downloads::open_group(&c, k.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_close_download_group(move || downloads::close_group(&c));
+    }
+    {
+        let c = ctx.clone();
         let pc = Arc::clone(&player_ctrl);
         main_ui.on_play_downloaded(move |id| pc.play_downloaded(&c, id.into()));
     }
@@ -848,6 +861,10 @@ fn main() -> Result<()> {
     }
     {
         let c = ctx.clone();
+        main_ui.on_detail_select_episode(move |id| detail::select_episode(&c, id.into()));
+    }
+    {
+        let c = ctx.clone();
         main_ui.on_detail_select_version(move |id| detail::select_version(&c, id.into()));
     }
     {
@@ -873,6 +890,26 @@ fn main() -> Result<()> {
     {
         let c = ctx.clone();
         main_ui.on_detail_download(move || detail::enqueue_download(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_detail_open_download_picker(move || detail::open_download_picker(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_detail_dl_toggle_episode(move |id| detail::dl_toggle_episode(&c, id.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_detail_dl_select_all(move |v| detail::dl_select_all(&c, v));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_detail_dl_confirm_selected(move || detail::dl_confirm_selected(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_detail_dl_download_all(move || detail::dl_download_all(&c));
     }
     {
         let c = ctx.clone();
@@ -1310,6 +1347,23 @@ fn main() -> Result<()> {
     servers::refresh_accounts(&ctx);
     settings::load(&ctx, LP_VERSION);
     search::load_history(&ctx);
+
+    // 离线下载实时进度轮询（Go 核心层按设计不主动推送 download.progress，前端在下载页停留时 800ms 轮询）
+    {
+        let c = ctx.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            let ui_weak = c.ui.clone();
+            let c2 = c.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    if ui.get_current_route().as_str() == "downloads" && !ui.get_playing_active() {
+                        downloads::refresh(&c2);
+                    }
+                }
+            });
+        });
+    }
 
     // 自动轮播首页 Hero(每 8 秒轻柔切换,仅在首页且未播放时)
     {

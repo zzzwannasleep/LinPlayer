@@ -519,4 +519,6 @@ pub fn clear_person_mode(ctx: &AppCtx) {
             ui.set_search_results(to_slint_model(Vec::new()));
         }
     });
+    // 从详情页点击演职员进入人物页时压入了 "detail"，返回时必须弹栈回到原详情页，而不是停留在搜索页
+    ctx.go_back();
 }

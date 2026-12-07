@@ -1,298 +1,145 @@
 import {
     Theme, MediaItemData, SeasonItemData, EpisodeItemData,
-    PersonItemData, MediaSpecBadge, StreamChoiceData
+    PersonItemData, MediaSpecBadge, StreamChoiceData, MediaInfoBlock,
+    DownloadPickEpisodeData
 } from "../tokens.slint";
 import {
-    CinemaPlayButton, GlassButton, PillChip, MetaTag,
-    CinemaCastCard, CinemaPosterCard, ResponsivePosterGrid, ShelfHeader, SmoothScroll
+    SegmentedControl, CinemaPosterCard, ResponsivePosterGrid, ShelfHeader, SmoothScroll
 } from "../components.slint";
 
-// ── 桌面宽屏双列剧集卡片（左 16:9 剧照 + 进度条 + 悬停播放，右标题/时长/简介/直播） ──
-component WideEpisodeCard inherits Rectangle {
-    in property <EpisodeItemData> ep;
-    callback open-detail(string);
-    callback play-clicked(string);
+// ── 统一矩形圆角主播放按钮（border-radius: 8px） ───────────────────────────────
+component RectPlayButton inherits Rectangle {
+    in property <string> label: "立即播放";
+    callback clicked();
 
-    height: 132px;
-    border-radius: 12px;
-    background: root.ep.current
-        ? Theme.surface-hover
-        : (card-ta.has-hover ? Theme.surface-hover : Theme.surface-card);
-    border-width: root.ep.current ? 1.5px : 1px;
-    border-color: root.ep.current
-        ? Theme.primary-bg
-        : (card-ta.has-hover ? Theme.border-strong : Theme.border);
-    animate background { duration: Theme.dur-fast; }
-    animate border-color { duration: Theme.dur-fast; }
+    height: 42px;
+    width: max(124px, body.preferred-width);
+    background: transparent;
 
-    card-ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.open-detail(root.ep.id); }
-    }
+    body := Rectangle {
+        x: 0;
+        y: ta.pressed ? 2px : (ta.has-hover ? 0px : 1px);
+        width: parent.width;
+        height: 40px;
+        border-radius: 8px;
+        background: ta.pressed ? Theme.primary-hover : (ta.has-hover ? Theme.primary-hover : Theme.primary-bg);
+        animate y { duration: 130ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate background { duration: Theme.dur-fast; }
 
-    HorizontalLayout {
-        padding: 10px;
-        spacing: 14px;
-
-        // 左侧严格 16:9 剧照（198 × 112）
-        Rectangle {
-            width: 198px;
-            height: 112px;
-            border-radius: 8px;
-            clip: true;
-            background: Theme.placeholder-bg;
-
-            if !root.ep.has-thumb: Text {
-                text: root.ep.index-label != "" ? root.ep.index-label : "EP";
-                color: Theme.text-muted;
-                font-size: 16px;
+        HorizontalLayout {
+            padding-left: 18px;
+            padding-right: 20px;
+            spacing: 8px;
+            alignment: center;
+            VerticalLayout {
+                alignment: center;
+                Image {
+                    source: @image-url("../icons/play.svg");
+                    width: 14px;
+                    height: 14px;
+                    colorize: Theme.primary-text;
+                }
+            }
+            Text {
+                text: root.label;
+                color: Theme.primary-text;
+                font-size: 13.5px;
                 font-weight: 700;
-                horizontal-alignment: center;
                 vertical-alignment: center;
             }
-
-            if root.ep.has-thumb: Image {
-                source: root.ep.thumb;
-                width: 100%;
-                height: 100%;
-                image-fit: cover;
-            }
-
-            // 左上角集号徽章
-            if root.ep.index-label != "": Rectangle {
-                x: 7px;
-                y: 7px;
-                height: 22px;
-                width: idx-row.preferred-width;
-                border-radius: 5px;
-                background: root.ep.current ? Theme.primary-bg : #000000B8;
-                idx-row := HorizontalLayout {
-                    padding-left: 7px;
-                    padding-right: 7px;
-                    Text {
-                        text: root.ep.index-label;
-                        color: root.ep.current ? Theme.primary-text : #FFFFFF;
-                        font-size: 11px;
-                        font-weight: 700;
-                        vertical-alignment: center;
-                    }
-                }
-            }
-
-            // 右下角时长
-            if root.ep.duration != "": Rectangle {
-                x: parent.width - dur-row.preferred-width - 7px;
-                y: parent.height - 26px;
-                height: 20px;
-                width: dur-row.preferred-width;
-                border-radius: 4px;
-                background: #000000B8;
-                dur-row := HorizontalLayout {
-                    padding-left: 6px;
-                    padding-right: 6px;
-                    Text {
-                        text: root.ep.duration;
-                        color: #E5E5EA;
-                        font-size: 10.5px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-                }
-            }
-
-            // 悬停直播遮罩
-            if card-ta.has-hover || play-ta.has-hover: Rectangle {
-                width: 100%;
-                height: 100%;
-                background: #00000058;
-                Rectangle {
-                    width: 40px;
-                    height: 40px;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    border-radius: 20px;
-                    background: play-ta.has-hover ? #FFFFFF : #FFFFFFE0;
-                    Image {
-                        source: @image-url("../icons/play.svg");
-                        width: 15px;
-                        height: 15px;
-                        x: 14px;
-                        y: 12.5px;
-                        colorize: #000000;
-                    }
-                }
-            }
-
-            play-ta := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.play-clicked(root.ep.id); }
-            }
-
-            // 底部观看进度条
-            if root.ep.progress > 0.01: Rectangle {
-                x: 0;
-                y: parent.height - 3px;
-                width: parent.width;
-                height: 3px;
-                background: #FFFFFF28;
-                Rectangle {
-                    x: 0;
-                    y: 0;
-                    width: parent.width * clamp(root.ep.progress, 0.0, 1.0);
-                    height: 100%;
-                    background: #FFFFFF;
-                }
-            }
         }
-
-        // 右侧信息区
-        VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: space-between;
-            spacing: 6px;
-
-            VerticalLayout {
-                spacing: 5px;
-                HorizontalLayout {
-                    spacing: 8px;
-                    Text {
-                        horizontal-stretch: 1;
-                        text: root.ep.name != "" ? root.ep.name : root.ep.index-label;
-                        color: Theme.text;
-                        font-size: 14.5px;
-                        font-weight: 700;
-                        overflow: elide;
-                        vertical-alignment: center;
-                    }
-                    if root.ep.current: Rectangle {
-                        height: 22px;
-                        width: cur-row.preferred-width;
-                        border-radius: 5px;
-                        background: Theme.primary-bg;
-                        cur-row := HorizontalLayout {
-                            padding-left: 8px;
-                            padding-right: 8px;
-                            Text {
-                                text: "当前集";
-                                color: Theme.primary-text;
-                                font-size: 11px;
-                                font-weight: 700;
-                                vertical-alignment: center;
-                            }
-                        }
-                    }
-                    if !root.ep.current && root.ep.played: Rectangle {
-                        height: 22px;
-                        width: done-row.preferred-width;
-                        border-radius: 5px;
-                        background: Theme.success-soft;
-                        done-row := HorizontalLayout {
-                            padding-left: 8px;
-                            padding-right: 8px;
-                            Text {
-                                text: "已看";
-                                color: Theme.success;
-                                font-size: 11px;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                            }
-                        }
-                    }
-                }
-
-                Text {
-                    text: root.ep.overview != "" ? root.ep.overview : "点击进入单集详情或直接播放本集";
-                    color: Theme.text-secondary;
-                    font-size: 12.5px;
-                    wrap: word-wrap;
-                    max-height: 54px;
-                    overflow: elide;
-                }
-            }
-
-            HorizontalLayout {
-                alignment: space-between;
-                Text {
-                    text: root.ep.progress > 0.01 && !root.ep.played
-                        ? ("已观看 " + round(root.ep.progress * 100) + "%")
-                        : (root.ep.played ? "已完成观看" : "未观看");
-                    color: Theme.text-muted;
-                    font-size: 11.5px;
-                    vertical-alignment: center;
-                }
-                Text {
-                    text: "点剧照直播 · 点卡片看详情";
-                    color: Theme.text-muted;
-                    font-size: 11px;
-                    vertical-alignment: center;
-                }
-            }
-        }
-    }
-}
-
-// ── 紧凑选集按钮（适合 24~100+ 集长番快速跳集） ───────────────────────────────
-component CompactEpisodePill inherits Rectangle {
-    in property <EpisodeItemData> ep;
-    callback open-detail(string);
-    callback play-clicked(string);
-
-    height: 44px;
-    border-radius: 9px;
-    background: root.ep.current
-        ? Theme.primary-bg
-        : (ta.has-hover ? Theme.surface-hover : Theme.surface-card);
-    border-width: 1px;
-    border-color: root.ep.current
-        ? Theme.primary-bg
-        : (root.ep.played ? Theme.border : (ta.has-hover ? Theme.border-strong : Theme.border));
-    animate background { duration: Theme.dur-fast; }
-
-    HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        spacing: 6px;
-        Text {
-            text: root.ep.index-label != "" ? root.ep.index-label : root.ep.name;
-            color: root.ep.current ? Theme.primary-text : (root.ep.played ? Theme.text-muted : Theme.text);
-            font-size: 13px;
-            font-weight: 700;
-            vertical-alignment: center;
-        }
-        Text {
-            horizontal-stretch: 1;
-            text: root.ep.name;
-            color: root.ep.current ? Theme.primary-text : Theme.text-secondary;
-            font-size: 12px;
-            overflow: elide;
-            vertical-alignment: center;
-        }
-    }
-
-    if root.ep.progress > 0.02 && !root.ep.current: Rectangle {
-        x: 6px;
-        y: parent.height - 3px;
-        width: (parent.width - 12px) * clamp(root.ep.progress, 0.0, 1.0);
-        height: 2px;
-        border-radius: 1px;
-        background: Theme.text;
     }
 
     ta := TouchArea {
         mouse-cursor: pointer;
-        clicked => { root.open-detail(root.ep.id); }
-        double-clicked => { root.play-clicked(root.ep.id); }
+        clicked => { root.clicked(); }
     }
 }
 
-// ── 详情页操作按钮（克制、清晰、高对比） ──────────────────────────────────────
-component DetailToolBtn inherits Rectangle {
+// ── 统一矩形圆角图标按钮（已看 / 收藏 / 下载 / 更多，border-radius: 8px） ────────
+component RectIconButton inherits Rectangle {
+    in property <image> icon;
+    in property <bool> active: false;
+    in property <bool> success-active: false;
+    in property <bool> danger-active: false;
+    in property <string> tooltip: "";
+    callback clicked();
+
+    width: 40px;
+    height: 42px;
+    background: transparent;
+
+    body := Rectangle {
+        x: 0;
+        y: ta.pressed ? 2px : (ta.has-hover ? 0px : 1px);
+        width: 40px;
+        height: 40px;
+        border-radius: 8px;
+        background: root.danger-active
+            ? Theme.danger-soft
+            : (root.success-active
+                ? Theme.success-soft
+                : (root.active
+                    ? Theme.primary-bg
+                    : (ta.pressed ? Theme.surface-hover : (ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill))));
+        border-width: 1px;
+        border-color: root.danger-active
+            ? Theme.danger
+            : (root.success-active
+                ? Theme.success
+                : (root.active
+                    ? Theme.primary-bg
+                    : (ta.has-hover ? Theme.border-strong : Theme.border)));
+        animate y { duration: 130ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate background { duration: Theme.dur-fast; }
+        animate border-color { duration: Theme.dur-fast; }
+
+        Image {
+            source: root.icon;
+            width: 16px;
+            height: 16px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            colorize: root.danger-active
+                ? Theme.danger
+                : (root.success-active
+                    ? Theme.success
+                    : (root.active ? Theme.primary-text : Theme.text));
+        }
+    }
+
+    if ta.has-hover && root.tooltip != "": Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: -30px;
+        height: 24px;
+        width: tip-lbl.preferred-width + 14px;
+        border-radius: 6px;
+        background: Theme.dark ? #26262A : #1D1D1F;
+        border-width: 1px;
+        border-color: #FFFFFF1F;
+        tip-lbl := Text {
+            text: root.tooltip;
+            color: #FFFFFF;
+            font-size: 11px;
+            font-weight: 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 统一矩形圆角次级按钮（预告片 / 刷新元数据 / 屏蔽，border-radius: 8px） ───────
+component RectActionButton inherits Rectangle {
     in property <string> label;
     in property <image> icon;
     in property <bool> has-icon: false;
-    in property <bool> active: false;
     in property <bool> danger: false;
-    in property <length> btn-height: 34px;
+    in property <length> btn-height: 40px;
     callback clicked();
 
     height: root.btn-height;
@@ -300,35 +147,74 @@ component DetailToolBtn inherits Rectangle {
     border-radius: 8px;
     background: root.danger
         ? (ta.has-hover ? Theme.danger : Theme.danger-soft)
-        : (root.active
-            ? Theme.primary-bg
-            : (ta.pressed ? Theme.surface-hover : (ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill)));
-    border-width: root.active ? 0px : 1px;
-    border-color: root.danger ? Theme.danger : (ta.has-hover ? Theme.border-strong : Theme.border);
+        : (ta.pressed ? Theme.surface-hover : (ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill));
+    border-width: 1px;
+    border-color: root.danger
+        ? Theme.danger
+        : (ta.has-hover ? Theme.border-strong : Theme.border);
     animate background { duration: Theme.dur-fast; }
+    animate border-color { duration: Theme.dur-fast; }
 
     row := HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
+        padding-left: 13px;
+        padding-right: 13px;
         spacing: 6px;
         alignment: center;
         if root.has-icon: VerticalLayout {
             alignment: center;
             Image {
                 source: root.icon;
-                width: 14px;
-                height: 14px;
+                width: 13px;
+                height: 13px;
                 colorize: root.danger
                     ? (ta.has-hover ? #FFFFFF : Theme.danger)
-                    : (root.active ? Theme.primary-text : Theme.text-secondary);
+                    : Theme.text-secondary;
             }
         }
         Text {
             text: root.label;
             color: root.danger
                 ? (ta.has-hover ? #FFFFFF : Theme.danger)
-                : (root.active ? Theme.primary-text : Theme.text);
-            font-size: 13px;
+                : Theme.text;
+            font-size: 12.5px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 统一矩形圆角展开选项按钮（替代胶囊 PillChip，border-radius: 7px） ───────────
+component RectChoiceChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 30px;
+    width: row.preferred-width;
+    border-radius: 7px;
+    background: root.active
+        ? Theme.primary-bg
+        : (ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill);
+    border-width: 1px;
+    border-color: root.active
+        ? Theme.primary-bg
+        : (ta.has-hover ? Theme.border-strong : Theme.border);
+    animate background { duration: Theme.dur-fast; }
+    animate border-color { duration: Theme.dur-fast; }
+
+    row := HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: root.active ? Theme.primary-text : Theme.text-secondary;
+            font-size: 12px;
             font-weight: root.active ? 700 : 500;
             vertical-alignment: center;
         }
@@ -340,20 +226,564 @@ component DetailToolBtn inherits Rectangle {
     }
 }
 
-// ── 全新重构：电影 / 剧集 / 单集 / 合集 PC 宽屏影院详情页 ───────────────────────
+// ── 单行横向选择器按钮（线路 / 版本 / 音频 / 字幕 共处一行，border-radius: 8px） ──
+component InlineSelectChip inherits Rectangle {
+    in property <string> prefix;
+    in property <string> value;
+    in property <bool> open: false;
+    in property <length> max-chip-width: 230px;
+    callback clicked();
+
+    height: 32px;
+    width: min(root.max-chip-width, row.preferred-width);
+    border-radius: 8px;
+    background: root.open
+        ? Theme.primary-bg
+        : (ta.has-hover ? Theme.surface-hover : Theme.input-bg);
+    border-width: 1px;
+    border-color: root.open
+        ? Theme.primary-bg
+        : (ta.has-hover ? Theme.border-strong : Theme.border);
+    animate background { duration: Theme.dur-fast; }
+    animate border-color { duration: Theme.dur-fast; }
+
+    row := HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 9px;
+        spacing: 6px;
+        alignment: start;
+
+        Text {
+            text: root.prefix;
+            color: root.open ? Theme.primary-text : Theme.text-muted;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.value != "" ? root.value : "默认";
+            color: root.open ? Theme.primary-text : Theme.text;
+            font-size: 12px;
+            font-weight: 600;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("../icons/chevron-down.svg");
+                width: 12px;
+                height: 12px;
+                colorize: root.open ? Theme.primary-text : Theme.text-secondary;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── Emby 风格「季（Season）」2:3 海报卡片（统一矩形圆角） ────────────────────────
+component EmbySeasonCard inherits Rectangle {
+    in property <SeasonItemData> season;
+    in property <bool> selected: false;
+    callback clicked(string);
+
+    width: 136px;
+    height: 256px;
+    background: transparent;
+
+    property <length> box-y: ta.pressed ? 3px : (ta.has-hover ? 0px : 4px);
+    animate box-y { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+    Rectangle {
+        x: 0;
+        y: root.box-y;
+        width: 136px;
+        height: 204px;
+        border-radius: 8px;
+        clip: true;
+        background: Theme.placeholder-bg;
+        border-width: root.selected ? 2px : 1px;
+        border-color: root.selected
+            ? Theme.primary-bg
+            : (ta.has-hover ? Theme.border-strong : Theme.border);
+
+        if !root.season.has-poster: VerticalLayout {
+            alignment: center;
+            padding: 12px;
+            Text {
+                text: root.season.name;
+                color: Theme.text-muted;
+                font-size: 13px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+
+        Image {
+            source: root.season.poster;
+            width: 100%;
+            height: 100%;
+            image-fit: cover;
+            opacity: root.season.has-poster ? 1.0 : 0.0;
+            animate opacity { duration: Theme.dur-med; }
+        }
+
+        if root.season.unplayed-count > 0: Rectangle {
+            x: parent.width - self.width - 7px;
+            y: 7px;
+            height: 21px;
+            width: max(22px, unp-lbl.preferred-width + 10px);
+            border-radius: 5px;
+            background: Theme.success;
+            unp-lbl := Text {
+                text: root.season.unplayed-count;
+                color: #FFFFFF;
+                font-size: 11px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        if root.season.unplayed-count == 0 && root.season.episode-count > 0: Rectangle {
+            x: parent.width - 28px;
+            y: 7px;
+            width: 21px;
+            height: 21px;
+            border-radius: 5px;
+            background: Theme.success;
+            Image {
+                source: @image-url("../icons/check.svg");
+                width: 11px;
+                height: 11px;
+                x: 5px;
+                y: 5px;
+                colorize: #FFFFFF;
+            }
+        }
+
+        if root.selected: Rectangle {
+            x: 0;
+            y: parent.height - 3.5px;
+            width: parent.width;
+            height: 3.5px;
+            background: Theme.primary-bg;
+        }
+    }
+
+    VerticalLayout {
+        x: 0;
+        y: 212px;
+        width: parent.width;
+        spacing: 2px;
+        Text {
+            text: root.season.name;
+            color: root.selected ? Theme.text : Theme.text-secondary;
+            font-size: 13px;
+            font-weight: root.selected ? 700 : 600;
+            overflow: elide;
+        }
+        if root.season.episode-count > 0: Text {
+            text: "共 " + root.season.episode-count + " 集";
+            color: Theme.text-muted;
+            font-size: 11px;
+            overflow: elide;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(root.season.id); }
+    }
+}
+
+// ── 双列/三列分集卡片（单击选中刷新顶部参数 · 双击或点播放按钮直接播放） ────────
+component EmbyEpisodeCard inherits Rectangle {
+    in property <EpisodeItemData> ep;
+    callback select-episode(string);
+    callback play-clicked(string);
+
+    height: 132px;
+    border-radius: 8px;
+    background: root.ep.current
+        ? Theme.surface-hover
+        : (card-ta.has-hover || play-ta.has-hover ? Theme.surface-hover : Theme.surface-card);
+    border-width: root.ep.current ? 1.5px : 1px;
+    border-color: root.ep.current
+        ? Theme.primary-bg
+        : (card-ta.has-hover || play-ta.has-hover ? Theme.border-strong : Theme.border);
+    animate background { duration: Theme.dur-fast; }
+    animate border-color { duration: Theme.dur-fast; }
+
+    card-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.select-episode(root.ep.id); }
+        double-clicked => { root.play-clicked(root.ep.id); }
+    }
+
+    HorizontalLayout {
+        padding: 10px;
+        spacing: 14px;
+
+        // 左侧严格 16:9 剧照（196 × 110）
+        Rectangle {
+            width: 196px;
+            height: 110px;
+            background: transparent;
+
+            Rectangle {
+                width: 100%;
+                height: 100%;
+                border-radius: 6px;
+                clip: true;
+                background: Theme.placeholder-bg;
+
+                if !root.ep.has-thumb: Text {
+                    text: root.ep.index-label != "" ? root.ep.index-label : "EP";
+                    color: Theme.text-muted;
+                    font-size: 15px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                Image {
+                    source: root.ep.thumb;
+                    width: 100%;
+                    height: 100%;
+                    image-fit: cover;
+                    opacity: root.ep.has-thumb ? 1.0 : 0.0;
+                    animate opacity { duration: Theme.dur-med; }
+                }
+
+                if root.ep.duration != "": Rectangle {
+                    x: parent.width - dur-row.preferred-width - 6px;
+                    y: parent.height - 24px;
+                    height: 19px;
+                    width: dur-row.preferred-width;
+                    border-radius: 4px;
+                    background: #000000C4;
+                    dur-row := HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        Text {
+                            text: root.ep.duration;
+                            color: #F2F2F7;
+                            font-size: 10px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                if root.ep.played: Rectangle {
+                    x: parent.width - 26px;
+                    y: 6px;
+                    width: 20px;
+                    height: 20px;
+                    border-radius: 5px;
+                    background: Theme.success;
+                    Image {
+                        source: @image-url("../icons/check.svg");
+                        width: 10px;
+                        height: 10px;
+                        x: 5px;
+                        y: 5px;
+                        colorize: #FFFFFF;
+                    }
+                }
+
+                if root.ep.progress > 0.01: Rectangle {
+                    x: 0;
+                    y: parent.height - 3px;
+                    width: parent.width;
+                    height: 3px;
+                    background: #FFFFFF28;
+                    Rectangle {
+                        x: 0;
+                        y: 0;
+                        width: parent.width * clamp(root.ep.progress, 0.0, 1.0);
+                        height: 100%;
+                        background: Theme.success;
+                    }
+                }
+            }
+
+            // 悬停播放按钮（圆角外置避免失效 FBO 缓存，统一矩形圆角）
+            Rectangle {
+                width: 100%;
+                height: 100%;
+                border-radius: 6px;
+                background: #0000004C;
+                opacity: card-ta.has-hover || play-ta.has-hover ? 1.0 : 0.0;
+                visible: self.opacity > 0.01;
+                animate opacity { duration: 130ms; }
+
+                Rectangle {
+                    width: 38px;
+                    height: 38px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 8px;
+                    background: play-ta.has-hover ? #FFFFFF : #FFFFFFEC;
+
+                    Image {
+                        source: @image-url("../icons/play.svg");
+                        width: 15px;
+                        height: 15px;
+                        x: 12.5px;
+                        y: 11.5px;
+                        colorize: #000000;
+                    }
+
+                    play-ta := TouchArea {
+                        enabled: card-ta.has-hover || self.has-hover;
+                        mouse-cursor: pointer;
+                        clicked => { root.play-clicked(root.ep.id); }
+                    }
+                }
+            }
+        }
+
+        // 右侧：集号 + 标题 + 集简介
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: start;
+            spacing: 6px;
+            padding-top: 2px;
+
+            HorizontalLayout {
+                spacing: 7px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 6px;
+                    alignment: start;
+
+                    if root.ep.index-label != "": Text {
+                        text: root.ep.index-label;
+                        color: root.ep.current ? Theme.text : Theme.text-muted;
+                        font-size: 13px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.ep.name != "" ? root.ep.name : root.ep.index-label;
+                        color: Theme.text;
+                        font-size: 14px;
+                        font-weight: 700;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if root.ep.current: Rectangle {
+                    height: 20px;
+                    width: cur-row.preferred-width;
+                    border-radius: 5px;
+                    background: Theme.primary-bg;
+                    cur-row := HorizontalLayout {
+                        padding-left: 7px;
+                        padding-right: 7px;
+                        Text {
+                            text: "当前集";
+                            color: Theme.primary-text;
+                            font-size: 10.5px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                if !root.ep.current && root.ep.progress > 0.01 && !root.ep.played: Text {
+                    text: round(root.ep.progress * 100) + "%";
+                    color: Theme.success;
+                    font-size: 11px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+
+            Text {
+                text: root.ep.overview != "" ? root.ep.overview : "暂无本集简介";
+                color: root.ep.overview != "" ? Theme.text-secondary : Theme.text-muted;
+                font-size: 12.5px;
+                wrap: word-wrap;
+                max-height: 76px;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// ── 紧凑选集方块（单击选中刷新顶部参数 · 双击直接播放） ─────────────────────────
+component CompactEpisodePill inherits Rectangle {
+    in property <EpisodeItemData> ep;
+    callback select-episode(string);
+    callback play-clicked(string);
+
+    height: 44px;
+    border-radius: 8px;
+    background: root.ep.current
+        ? Theme.primary-bg
+        : (ta.has-hover ? Theme.surface-hover : Theme.surface-card);
+    border-width: 1px;
+    border-color: root.ep.current
+        ? Theme.primary-bg
+        : (ta.has-hover ? Theme.border-strong : Theme.border);
+    animate background { duration: Theme.dur-fast; }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 6px;
+        Text {
+            text: root.ep.index-label != "" ? root.ep.index-label : root.ep.name;
+            color: root.ep.current ? Theme.primary-text : (root.ep.played ? Theme.text-muted : Theme.text);
+            font-size: 12.5px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.ep.name;
+            color: root.ep.current ? Theme.primary-text : Theme.text-secondary;
+            font-size: 12px;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        if root.ep.played && !root.ep.current: VerticalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("../icons/check.svg");
+                width: 12px;
+                height: 12px;
+                colorize: Theme.success;
+            }
+        }
+    }
+
+    if root.ep.progress > 0.02 && !root.ep.current: Rectangle {
+        x: 6px;
+        y: parent.height - 3px;
+        width: (parent.width - 12px) * clamp(root.ep.progress, 0.0, 1.0);
+        height: 2.5px;
+        border-radius: 1.5px;
+        background: Theme.success;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.select-episode(root.ep.id); }
+        double-clicked => { root.play-clicked(root.ep.id); }
+    }
+}
+
+// ── Emby 风格竖版演职员人像卡（2:3 矩形圆角人像 + 姓名与角色） ──────────────────
+component EmbyCastCard inherits Rectangle {
+    in property <PersonItemData> person;
+    callback clicked(string, string);
+
+    width: 124px;
+    height: 230px;
+    background: transparent;
+
+    property <length> box-y: ta.pressed ? 3px : (ta.has-hover ? 0px : 4px);
+    animate box-y { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+    Rectangle {
+        x: 0;
+        y: root.box-y;
+        width: 124px;
+        height: 176px;
+        border-radius: 8px;
+        clip: true;
+        background: Theme.placeholder-bg;
+        border-width: 1px;
+        border-color: ta.has-hover ? Theme.border-strong : Theme.border;
+        animate border-color { duration: Theme.dur-fast; }
+
+        if !root.person.has-photo: Text {
+            text: root.person.initial;
+            color: Theme.text-muted;
+            font-size: 36px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        Image {
+            source: root.person.photo;
+            width: 100%;
+            height: 100%;
+            image-fit: cover;
+            opacity: root.person.has-photo ? 1.0 : 0.0;
+            animate opacity { duration: Theme.dur-med; }
+        }
+    }
+
+    VerticalLayout {
+        x: 0;
+        y: 186px;
+        width: parent.width;
+        spacing: 2px;
+        Text {
+            text: root.person.name;
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text {
+            text: root.person.role;
+            color: Theme.text-muted;
+            font-size: 11.5px;
+            overflow: elide;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(root.person.id, root.person.name); }
+    }
+}
+
+// ── 统一详情页（剧集 / 电影 / 合集统一设计 · 全页矩形圆角 · Emby 纯参数媒体卡） ───
 export component DetailPage inherits Rectangle {
+    in-out property <length> scroll-y: 0px;
     in property <string> item-id;
-    in property <string> item-type: "Movie"; // Movie | Series | Episode | BoxSet
+    in property <string> item-type: "Movie"; // Movie | Series | BoxSet
     in property <string> series-id: "";
     in property <string> series-name: "";
     in property <string> episode-badge: "";
     in property <string> title;
+    in property <string> original-title: "";
+    in property <string> tagline: "";
     in property <string> overview;
+    in property <bool> overview-long: false;
     in property <string> trailer-url: "";
     in property <string> year;
+    in property <string> official-rating: "";
+    in property <string> status: "";
     in property <string> rating;
     in property <string> duration;
     in property <string> genres;
+    in property <[string]> genre-tags;
+    in property <string> directors: "";
+    in property <string> studios: "";
+    in property <string> tags: "";
+    in property <float> progress: 0.0;
     in property <string> play-cta: "立即播放";
     in property <bool> is-favorite: false;
     in property <bool> is-played: false;
@@ -361,6 +791,8 @@ export component DetailPage inherits Rectangle {
     in property <image> poster;
     in property <bool> has-backdrop: false;
     in property <image> backdrop;
+    in property <bool> has-logo: false;
+    in property <image> logo;
     in property <bool> loading: false;
 
     in property <[MediaSpecBadge]> spec-badges;
@@ -370,34 +802,42 @@ export component DetailPage inherits Rectangle {
     in property <[StreamChoiceData]> subtitle-choices;
     in property <[StreamChoiceData]> lines;
     in property <string> lines-error: "";
+    in property <string> active-line-label: "";
+    in property <string> active-version-label: "";
     in property <string> active-audio-label: "自动 (按设置偏好)";
     in property <string> active-sub-label: "自动 (按设置偏好)";
+    in property <[MediaInfoBlock]> media-info;
 
     in property <[SeasonItemData]> seasons;
     in property <string> active-season-id;
+    in property <string> active-season-name: "";
     in property <[EpisodeItemData]> episodes;
     in property <[PersonItemData]> cast;
     in property <[MediaItemData]> similar-items;
     in property <[MediaItemData]> collection-movies;
     in property <[MediaItemData]> collection-series;
+    in-out property <bool> dl-modal-open: false;
+    in property <[DownloadPickEpisodeData]> dl-episodes;
+    in property <int> dl-selected-count: 0;
 
     private property <bool> overview-expanded: false;
-    private property <bool> show-audio-menu: false;
-    private property <bool> show-sub-menu: false;
+    private property <bool> more-open: false;
+    private property <string> open-selector: ""; // "" | "line" | "version" | "audio" | "sub"
     private property <bool> compact-episodes: false;
 
-    property <bool> has-playback-panel:
+    property <length> backdrop-h: clamp(root.width * 0.34, 420px, 560px);
+    property <bool> has-selectors:
         root.lines.length > 1 || root.lines-error != ""
         || root.media-versions.length > 1
         || root.audio-choices.length > 0
-        || root.subtitle-choices.length > 0
-        || root.tech-summary != "";
+        || root.subtitle-choices.length > 0;
 
     callback back();
     callback play-main();
     callback play-episode(string);
     callback open-item(string);
     callback select-season(string);
+    callback select-episode(string);
     callback select-version(string);
     callback select-line(string);
     callback select-audio(string);
@@ -405,479 +845,619 @@ export component DetailPage inherits Rectangle {
     callback toggle-favorite();
     callback toggle-played();
     callback download();
+    callback open-download-picker();
+    callback dl-toggle-episode(string);
+    callback dl-select-all(bool);
+    callback dl-confirm-selected();
+    callback dl-download-all();
     callback open-trailer(string);
     callback block-item();
     callback refresh-metadata();
     callback open-person(string, string);
     callback context-requested(string, string, string, length, length, bool);
 
+    changed item-id => {
+        root.overview-expanded = false;
+        root.more-open = false;
+        root.open-selector = "";
+    }
+
     background: Theme.bg;
 
+    // 滚动视口从顶栏正下方开始，Backdrop 与顶栏彻底分离，绝不被顶栏遮挡
     SmoothScroll {
-        width: 100%;
-        height: 100%;
+        x: 0;
+        y: Theme.topbar-h;
+        width: root.width;
+        height: max(0px, root.height - Theme.topbar-h);
+        content-y <=> root.scroll-y;
         content-width: root.width;
-        content-height: col.preferred-height + 56px;
+        content-height: max(self.height, col.preferred-height + 40px);
 
-        col := VerticalLayout {
+        // ── 1) 通透清晰的宽幅 Backdrop 舞台（顶栏正下方完整展开 · 顶部对齐不切头 · 仅底缘克制融底） ──
+        Rectangle {
+            x: 0;
+            y: 0;
             width: root.width;
-            padding-top: Theme.topbar-h + 14px;
-            padding-left: 20px;
-            padding-right: 20px;
-            padding-bottom: 52px;
-            spacing: 22px;
+            height: root.backdrop-h;
+            clip: true;
+            background: Theme.dark ? #111114 : #1E2026;
 
-            // ── 1) 顶部轻盈面包屑与辅助工具栏（与主播放条彻底解耦） ──────────
-            HorizontalLayout {
-                alignment: space-between;
-                height: 36px;
-
-                HorizontalLayout {
-                    spacing: 10px;
-                    alignment: start;
-
-                    DetailToolBtn {
-                        label: "返回";
-                        icon: @image-url("../icons/back.svg");
-                        has-icon: true;
-                        clicked => { root.back(); }
-                    }
-
-                    if root.item-type == "Episode" && root.series-name != "": DetailToolBtn {
-                        label: "剧集 · " + root.series-name;
-                        clicked => {
-                            if root.series-id != "" {
-                                root.open-item(root.series-id);
-                            }
-                        }
-                    }
-
-                    VerticalLayout {
-                        alignment: center;
-                        MetaTag {
-                            label: root.item-type == "BoxSet" ? "合集"
-                                : (root.item-type == "Series" ? (root.seasons.length > 0 ? ("剧集 · 共 " + root.seasons.length + " 季") : "剧集")
-                                : (root.item-type == "Episode" ? (root.episode-badge != "" ? "单集 · " + root.episode-badge : "单集") : "电影"));
-                            accent: true;
-                        }
-                    }
-                }
-
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: end;
-                    if root.trailer-url != "": DetailToolBtn {
-                        label: "预告片";
-                        clicked => { root.open-trailer(root.trailer-url); }
-                    }
-                    DetailToolBtn {
-                        label: "刷新元数据";
-                        icon: @image-url("../icons/refresh.svg");
-                        has-icon: true;
-                        clicked => { root.refresh-metadata(); }
-                    }
-                    DetailToolBtn {
-                        label: "屏蔽";
-                        clicked => { root.block-item(); }
-                    }
-                }
+            Image {
+                source: root.backdrop;
+                width: 100%;
+                height: 100%;
+                image-fit: cover;
+                horizontal-alignment: center;
+                vertical-alignment: top;
+                opacity: root.has-backdrop ? 1.0 : 0.0;
+                animate opacity { duration: Theme.dur-slow; }
             }
 
-            // ── 2) 有界影院头图舞台（16px 圆角画框，仅保留核心视觉与主操作） ──
+            // 仅在最底缘 28% 做短而自然的融底过渡，上方 72% 保持完全清透锐利
             Rectangle {
-                height: root.item-type == "Episode" ? 344px : 396px;
-                border-radius: 16px;
-                clip: true;
-                background: #101012;
-                border-width: 1px;
-                border-color: Theme.border-strong;
+                x: 0;
+                y: parent.height * 0.72;
+                width: 100%;
+                height: parent.height * 0.28 + 2px;
+                background: @linear-gradient(180deg,
+                    Theme.scrim-clear 0%,
+                    Theme.scrim-mid 58%,
+                    Theme.bg 100%);
+            }
 
-                Image {
-                    source: root.backdrop;
-                    width: 100%;
-                    height: 100%;
-                    image-fit: cover;
-                    opacity: root.has-backdrop ? 1.0 : 0.0;
-                    animate opacity { duration: Theme.dur-slow; }
-                }
+            // 艺术字 ClearLogo 置于屏幕右侧 Backdrop 留白区
+            if root.has-logo: Image {
+                source: root.logo;
+                width: min(360px, parent.width * 0.28);
+                height: 112px;
+                x: parent.width - self.width - 42px;
+                y: 36px;
+                image-fit: contain;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
 
-                // 左侧深度压暗 + 右侧保留通透画幅
-                Rectangle {
-                    width: 100%;
-                    height: 100%;
-                    background: @linear-gradient(90deg, #000000E6 0%, #000000B0 48%, #00000038 100%);
-                }
-                Rectangle {
-                    y: parent.height * 0.42;
-                    width: 100%;
-                    height: parent.height * 0.58;
-                    background: @linear-gradient(180deg, #00000000 0%, #000000D4 100%);
-                }
+        // ── 2) 主内容流 ───────────────────────────────────────────────────────
+        col := VerticalLayout {
+            width: root.width;
+            padding-top: 176px;
+            padding-left: 38px;
+            padding-right: 38px;
+            padding-bottom: 64px;
+            spacing: 32px;
 
-                HorizontalLayout {
-                    padding: 28px;
-                    spacing: 28px;
+            // ── A. 双栏主信息区（左 2:3 精装海报 · 右正经中文标题/类型标签/操作/一行选择条/简介） ──
+            HorizontalLayout {
+                spacing: 32px;
+                alignment: start;
+
+                // 左侧 2:3 精装海报（232 × 348，矩形圆角 8px）
+                VerticalLayout {
                     alignment: start;
 
-                    // 左侧海报（电影/剧集严格 2:3；单集严格 16:9 剧照）
-                    VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            width: root.item-type == "Episode" ? 352px : 212px;
-                            height: root.item-type == "Episode" ? 198px : 318px;
-                            border-radius: 12px;
-                            clip: true;
-                            background: #1B1B1E;
-                            border-width: 1px;
-                            border-color: #FFFFFF30;
-                            drop-shadow-blur: 28px;
-                            drop-shadow-color: #000000CC;
+                    Rectangle {
+                        width: 232px;
+                        height: 348px;
+                        border-radius: 8px;
+                        clip: true;
+                        background: Theme.placeholder-bg;
+                        border-width: 1px;
+                        border-color: Theme.dark ? #FFFFFF26 : #0000001F;
+                        drop-shadow-blur: 24px;
+                        drop-shadow-offset-y: 8px;
+                        drop-shadow-color: Theme.shadow-card;
 
-                            if !root.has-poster: Text {
+                        if !root.has-poster: VerticalLayout {
+                            alignment: center;
+                            padding: 18px;
+                            Text {
                                 text: root.title;
-                                color: #8E8E93;
+                                color: Theme.text-muted;
                                 font-size: 15px;
                                 font-weight: 600;
                                 horizontal-alignment: center;
-                                vertical-alignment: center;
                                 wrap: word-wrap;
                             }
+                        }
 
+                        Image {
+                            source: root.poster;
+                            width: 100%;
+                            height: 100%;
+                            image-fit: cover;
+                            opacity: root.has-poster ? 1.0 : 0.0;
+                            animate opacity { duration: Theme.dur-med; }
+                        }
+
+                        if root.is-played: Rectangle {
+                            x: parent.width - 32px;
+                            y: 10px;
+                            width: 22px;
+                            height: 22px;
+                            border-radius: 5px;
+                            background: Theme.success;
                             Image {
-                                source: root.poster;
-                                width: 100%;
-                                height: 100%;
-                                image-fit: cover;
-                                opacity: root.has-poster ? 1.0 : 0.0;
-                                animate opacity { duration: Theme.dur-med; }
+                                source: @image-url("../icons/check.svg");
+                                width: 12px;
+                                height: 12px;
+                                x: 5px;
+                                y: 5px;
+                                colorize: #FFFFFF;
                             }
+                        }
 
-                            if root.item-type == "Episode" && root.episode-badge != "": Rectangle {
-                                x: 10px;
-                                y: 10px;
-                                height: 24px;
-                                width: ep-bdg.preferred-width;
+                        if root.progress > 0.01 && !root.is-played: Rectangle {
+                            x: 0;
+                            y: parent.height - 4px;
+                            width: parent.width;
+                            height: 4px;
+                            background: #FFFFFF30;
+                            Rectangle {
+                                x: 0;
+                                y: 0;
+                                width: parent.width * clamp(root.progress, 0.0, 1.0);
+                                height: 100%;
+                                background: Theme.success;
+                            }
+                        }
+
+                        if root.item-type != "BoxSet" && poster-ta.has-hover: Rectangle {
+                            width: 100%;
+                            height: 100%;
+                            background: #00000048;
+                            Rectangle {
+                                width: 48px;
+                                height: 48px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 10px;
+                                background: #FFFFFFF0;
+                                Image {
+                                    source: @image-url("../icons/play.svg");
+                                    width: 18px;
+                                    height: 18px;
+                                    x: 16.5px;
+                                    y: 15px;
+                                    colorize: #000000;
+                                }
+                            }
+                        }
+
+                        poster-ta := TouchArea {
+                            enabled: root.item-type != "BoxSet";
+                            mouse-cursor: root.item-type != "BoxSet" ? pointer : default;
+                            clicked => { root.play-main(); }
+                        }
+                    }
+                }
+
+                // 右侧主信息区
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    padding-top: 84px;
+                    spacing: 12px;
+                    alignment: start;
+
+                    // 1) 正经主标题（单一默认中文名）
+                    Text {
+                        text: root.title != "" ? root.title : (root.loading ? "正在加载详情..." : "");
+                        color: Theme.text;
+                        font-size: 32px;
+                        font-weight: 800;
+                        wrap: word-wrap;
+                    }
+
+                    // 2) 单行元信息条（年份 · 时长 · 分级 · 完结状态 · 季数 · 评分）
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: start;
+
+                        if root.year != "": Text {
+                            text: root.year;
+                            color: Theme.text-secondary;
+                            font-size: 14px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                        }
+
+                        if root.duration != "": Text {
+                            text: root.duration;
+                            color: Theme.text-secondary;
+                            font-size: 14px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                        }
+
+                        if root.official-rating != "": VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                height: 23px;
+                                width: or-lbl.preferred-width + 12px;
                                 border-radius: 6px;
-                                background: #000000C8;
+                                background: Theme.dark ? #12141AE0 : #FFFFFFEB;
                                 border-width: 1px;
-                                border-color: #FFFFFF28;
-                                ep-bdg := HorizontalLayout {
-                                    padding-left: 9px;
-                                    padding-right: 9px;
+                                border-color: Theme.dark ? #FFFFFF38 : #00000028;
+                                or-lbl := Text {
+                                    text: root.official-rating;
+                                    color: Theme.text;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        if root.status != "": VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                height: 23px;
+                                width: st-row.preferred-width;
+                                border-radius: 6px;
+                                background: root.status == "连载中"
+                                    ? (Theme.dark ? #112A19E6 : #EBF9EFEF)
+                                    : (Theme.dark ? #12141AE0 : #FFFFFFEB);
+                                border-width: 1px;
+                                border-color: root.status == "连载中"
+                                    ? Theme.success
+                                    : (Theme.dark ? #FFFFFF38 : #00000028);
+                                st-row := HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    spacing: 5px;
+                                    alignment: center;
+                                    if root.status == "连载中": VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 6px;
+                                            height: 6px;
+                                            border-radius: 2px;
+                                            background: Theme.success;
+                                        }
+                                    }
                                     Text {
-                                        text: root.episode-badge;
-                                        color: #FFFFFF;
-                                        font-size: 12px;
-                                        font-weight: 700;
+                                        text: root.status;
+                                        color: root.status == "连载中" ? Theme.success : Theme.text;
+                                        font-size: 11px;
+                                        font-weight: 600;
                                         vertical-alignment: center;
                                     }
                                 }
                             }
                         }
-                    }
 
-                    // 右侧核心信息 + 纯净主操作条
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        spacing: 14px;
-
-                        if root.item-type == "Episode" && root.series-name != "": Text {
-                            text: root.series-name + (root.episode-badge != "" ? (" · " + root.episode-badge) : "");
-                            color: #D1D1D6;
+                        if root.item-type == "Series" && root.seasons.length > 0: Text {
+                            text: "共 " + root.seasons.length + " 季";
+                            color: Theme.text-secondary;
                             font-size: 14px;
-                            font-weight: 600;
+                            font-weight: 500;
+                            vertical-alignment: center;
                         }
 
-                        Text {
-                            text: root.title != "" ? root.title : (root.loading ? "正在加载详情..." : "");
-                            color: #FFFFFF;
-                            font-size: root.item-type == "Episode" ? 30px : 36px;
-                            font-weight: 800;
-                            wrap: word-wrap;
-                        }
-
-                        // 基础元信息行（评分 / 年份 / 时长 / 类型）
-                        HorizontalLayout {
-                            spacing: 8px;
+                        if root.rating != "": HorizontalLayout {
+                            spacing: 4px;
                             alignment: start;
-                            if root.rating != "": MetaTag { label: "★ " + root.rating; gold: true; }
-                            if root.year != "": MetaTag { label: root.year; on-dark-media: true; }
-                            if root.duration != "": MetaTag { label: root.duration; on-dark-media: true; }
-                            if root.genres != "": MetaTag { label: root.genres; on-dark-media: true; }
-                        }
-
-                        // 画质/音频规格徽章行（4K / HDR / DV / HEVC / 5.1）
-                        if root.spec-badges.length > 0: HorizontalLayout {
-                            spacing: 7px;
-                            alignment: start;
-                            for badge in root.spec-badges: MetaTag {
-                                label: badge.label;
-                                gold: badge.highlight;
-                                on-dark-media: !badge.highlight;
-                            }
-                        }
-
-                        // 克制的一行 4 键主操作条
-                        HorizontalLayout {
-                            spacing: 12px;
-                            alignment: start;
-                            padding-top: 6px;
-
-                            if root.item-type != "BoxSet": CinemaPlayButton {
-                                label: root.play-cta;
-                                force-dark-hero: true;
-                                clicked => { root.play-main(); }
-                            }
-                            GlassButton {
-                                label: root.is-favorite ? "已收藏" : "收藏";
-                                icon: root.is-favorite ? @image-url("../icons/heart-fill.svg") : @image-url("../icons/heart.svg");
-                                has-icon: true;
-                                danger: root.is-favorite;
-                                on-dark-media: !root.is-favorite;
-                                pill: true;
-                                btn-height: 44px;
-                                clicked => { root.toggle-favorite(); }
-                            }
-                            if root.item-type != "BoxSet": GlassButton {
-                                label: root.is-played ? "已观看" : "标记已看";
-                                icon: @image-url("../icons/check.svg");
-                                has-icon: true;
-                                active: root.is-played;
-                                on-dark-media: true;
-                                pill: true;
-                                btn-height: 44px;
-                                clicked => { root.toggle-played(); }
-                            }
-                            if root.item-type != "BoxSet": GlassButton {
-                                label: root.item-type == "Series" ? "下载整季" : "离线下载";
-                                icon: @image-url("../icons/download.svg");
-                                has-icon: true;
-                                on-dark-media: true;
-                                pill: true;
-                                btn-height: 44px;
-                                clicked => { root.download(); }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // ── 3) 双列编辑信息带：左剧情简介卡 + 右起播线路/片源/音轨/字幕控制台 ──
-            if root.overview != "" || root.has-playback-panel: HorizontalLayout {
-                spacing: 16px;
-                alignment: stretch;
-
-                // 左侧剧情简介
-                if root.overview != "": Rectangle {
-                    horizontal-stretch: root.has-playback-panel ? 6 : 10;
-                    border-radius: 13px;
-                    background: Theme.surface-card;
-                    border-width: 1px;
-                    border-color: Theme.border;
-
-                    VerticalLayout {
-                        padding: 18px;
-                        spacing: 10px;
-                        alignment: start;
-
-                        HorizontalLayout {
-                            alignment: space-between;
                             Text {
-                                text: "剧情简介";
-                                color: Theme.text;
-                                font-size: 15.5px;
+                                text: "★";
+                                color: Theme.gold;
+                                font-size: 14px;
                                 font-weight: 700;
                                 vertical-alignment: center;
                             }
-                            Rectangle {
-                                width: exp-lbl.preferred-width + 16px;
+                            Text {
+                                text: root.rating;
+                                color: Theme.text;
+                                font-size: 14px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    // 3) 类型与标签（高对比磨砂遮罩底，彻底避免 Backdrop 透出导致模糊）
+                    if root.genre-tags.length > 0: Flickable {
+                        height: 28px;
+                        interactive: true;
+                        content-height: 28px;
+                        content-width: tag-row.preferred-width;
+                        tag-row := HorizontalLayout {
+                            spacing: 7px;
+                            alignment: start;
+                            for tag in root.genre-tags: Rectangle {
                                 height: 26px;
+                                width: tag-lbl.preferred-width + 16px;
                                 border-radius: 6px;
-                                background: exp-ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill;
-                                exp-lbl := Text {
-                                    text: root.overview-expanded ? "收起" : "展开全文";
-                                    color: Theme.text-secondary;
-                                    font-size: 12px;
+                                background: Theme.dark ? #12141AE4 : #FFFFFFEE;
+                                border-width: 1px;
+                                border-color: Theme.dark ? #FFFFFF36 : #00000026;
+                                tag-lbl := Text {
+                                    text: tag;
+                                    color: Theme.dark ? #F5F5F7 : #1D1D1F;
+                                    font-size: 11.5px;
+                                    font-weight: 600;
                                     horizontal-alignment: center;
                                     vertical-alignment: center;
                                 }
-                                exp-ta := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.overview-expanded = !root.overview-expanded; }
-                                }
                             }
-                        }
-
-                        Text {
-                            text: root.overview;
-                            color: Theme.text-secondary;
-                            font-size: 14px;
-                            wrap: word-wrap;
-                            height: root.overview-expanded ? self.preferred-height : min(self.preferred-height, 92px);
-                            overflow: elide;
                         }
                     }
-                }
 
-                // 右侧播放参数与音轨/字幕预选卡（完全脱离背景图，清晰易读）
-                if root.has-playback-panel: Rectangle {
-                    horizontal-stretch: 4;
-                    border-radius: 13px;
-                    background: Theme.surface-card;
-                    border-width: 1px;
-                    border-color: Theme.border;
-
-                    VerticalLayout {
-                        padding: 18px;
-                        spacing: 12px;
+                    // 4) 统一矩形圆角主操作栏
+                    HorizontalLayout {
+                        spacing: 9px;
                         alignment: start;
+                        padding-top: 2px;
 
-                        Text {
-                            text: "播放源与轨道预选";
-                            color: Theme.text;
-                            font-size: 15.5px;
-                            font-weight: 700;
+                        if root.item-type != "BoxSet": RectPlayButton {
+                            label: root.play-cta;
+                            clicked => { root.play-main(); }
                         }
 
-                        // 线路选择
-                        if root.lines.length > 1 || root.lines-error != "": VerticalLayout {
-                            spacing: 6px;
-                            Text { text: "播放线路"; color: Theme.text-muted; font-size: 12px; font-weight: 600; }
-                            if root.lines-error != "": Text {
-                                text: root.lines-error;
-                                color: Theme.danger;
-                                font-size: 12.5px;
-                                wrap: word-wrap;
-                            }
-                            if root.lines.length > 1: Flickable {
-                                height: 34px;
-                                interactive: true;
-                                content-height: 34px;
-                                content-width: ln-row.preferred-width;
-                                ln-row := HorizontalLayout {
-                                    spacing: 6px;
-                                    alignment: start;
-                                    for ln in root.lines: PillChip {
-                                        label: ln.label;
-                                        active: ln.active;
-                                        clicked => { root.select-line(ln.id); }
-                                    }
+                        if root.item-type != "BoxSet": RectIconButton {
+                            icon: @image-url("../icons/check.svg");
+                            success-active: root.is-played;
+                            tooltip: root.is-played ? "已观看（点击取消）" : "标记为已看";
+                            clicked => { root.toggle-played(); }
+                        }
+
+                        RectIconButton {
+                            icon: root.is-favorite ? @image-url("../icons/heart-fill.svg") : @image-url("../icons/heart.svg");
+                            danger-active: root.is-favorite;
+                            tooltip: root.is-favorite ? "取消收藏" : "收藏";
+                            clicked => { root.toggle-favorite(); }
+                        }
+
+                        if root.item-type != "BoxSet": RectIconButton {
+                            icon: @image-url("../icons/download.svg");
+                            tooltip: (root.item-type == "Series" || root.episodes.length > 0) ? "选择下载集数" : "离线下载";
+                            clicked => {
+                                if root.item-type == "Series" || root.episodes.length > 0 {
+                                    root.open-download-picker();
+                                } else {
+                                    root.download();
                                 }
                             }
                         }
 
-                        // 多版本切换
-                        if root.media-versions.length > 1: VerticalLayout {
-                            spacing: 6px;
-                            Text { text: "片源版本"; color: Theme.text-muted; font-size: 12px; font-weight: 600; }
-                            Flickable {
-                                height: 34px;
-                                interactive: true;
-                                content-height: 34px;
-                                content-width: mv-row.preferred-width;
-                                mv-row := HorizontalLayout {
-                                    spacing: 6px;
-                                    alignment: start;
-                                    for mv in root.media-versions: PillChip {
-                                        label: mv.label;
-                                        active: mv.active;
-                                        clicked => { root.select-version(mv.id); }
-                                    }
-                                }
+                        if root.trailer-url != "": VerticalLayout {
+                            alignment: center;
+                            RectActionButton {
+                                label: "预告片";
+                                icon: @image-url("../icons/play.svg");
+                                has-icon: true;
+                                btn-height: 40px;
+                                clicked => { root.open-trailer(root.trailer-url); }
                             }
                         }
 
-                        // 音轨 / 字幕下拉展开器
-                        if root.audio-choices.length > 0: VerticalLayout {
-                            spacing: 6px;
+                        RectIconButton {
+                            icon: @image-url("../icons/more-horiz.svg");
+                            active: root.more-open;
+                            tooltip: "更多操作";
+                            clicked => { root.more-open = !root.more-open; }
+                        }
+
+                        if root.more-open: VerticalLayout {
+                            alignment: center;
                             HorizontalLayout {
-                                spacing: 10px;
-                                alignment: space-between;
-                                Text { text: "默认音轨"; color: Theme.text-muted; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
-                                DetailToolBtn {
-                                    label: root.active-audio-label;
-                                    icon: @image-url("../icons/chevron-down.svg");
+                                spacing: 8px;
+                                RectActionButton {
+                                    label: "刷新元数据";
+                                    icon: @image-url("../icons/refresh.svg");
                                     has-icon: true;
-                                    btn-height: 32px;
-                                    active: root.show-audio-menu;
+                                    btn-height: 36px;
                                     clicked => {
-                                        root.show-audio-menu = !root.show-audio-menu;
-                                        root.show-sub-menu = false;
+                                        root.more-open = false;
+                                        root.refresh-metadata();
+                                    }
+                                }
+                                RectActionButton {
+                                    label: "屏蔽";
+                                    danger: true;
+                                    btn-height: 36px;
+                                    clicked => {
+                                        root.more-open = false;
+                                        root.block-item();
                                     }
                                 }
                             }
-                            if root.show-audio-menu: Flickable {
-                                height: 34px;
-                                interactive: true;
-                                content-height: 34px;
-                                content-width: audio-row.preferred-width;
-                                audio-row := HorizontalLayout {
-                                    spacing: 6px;
-                                    alignment: start;
-                                    for a in root.audio-choices: PillChip {
-                                        label: a.label;
-                                        active: a.active;
-                                        clicked => {
-                                            root.select-audio(a.id);
-                                            root.show-audio-menu = false;
-                                        }
+                        }
+                    }
+
+                    // 5) 线路 / 版本 / 音频 / 字幕 同一行矩形圆角选择条
+                    if root.has-selectors: VerticalLayout {
+                        spacing: 8px;
+                        padding-top: 2px;
+
+                        Flickable {
+                            height: 34px;
+                            interactive: true;
+                            content-height: 34px;
+                            content-width: sel-bar.preferred-width;
+
+                            sel-bar := HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+
+                                if root.lines.length > 1: InlineSelectChip {
+                                    prefix: "线路";
+                                    value: root.active-line-label;
+                                    open: root.open-selector == "line";
+                                    max-chip-width: 190px;
+                                    clicked => {
+                                        root.open-selector = root.open-selector == "line" ? "" : "line";
+                                    }
+                                }
+
+                                if root.media-versions.length > 1: InlineSelectChip {
+                                    prefix: "版本";
+                                    value: root.active-version-label;
+                                    open: root.open-selector == "version";
+                                    max-chip-width: 240px;
+                                    clicked => {
+                                        root.open-selector = root.open-selector == "version" ? "" : "version";
+                                    }
+                                }
+
+                                if root.audio-choices.length > 0: InlineSelectChip {
+                                    prefix: "音频";
+                                    value: root.active-audio-label;
+                                    open: root.open-selector == "audio";
+                                    max-chip-width: 230px;
+                                    clicked => {
+                                        root.open-selector = root.open-selector == "audio" ? "" : "audio";
+                                    }
+                                }
+
+                                if root.subtitle-choices.length > 0: InlineSelectChip {
+                                    prefix: "字幕";
+                                    value: root.active-sub-label;
+                                    open: root.open-selector == "sub";
+                                    max-chip-width: 230px;
+                                    clicked => {
+                                        root.open-selector = root.open-selector == "sub" ? "" : "sub";
                                     }
                                 }
                             }
                         }
 
-                        if root.subtitle-choices.length > 0: VerticalLayout {
-                            spacing: 6px;
-                            HorizontalLayout {
-                                spacing: 10px;
-                                alignment: space-between;
-                                Text { text: "默认字幕"; color: Theme.text-muted; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
-                                DetailToolBtn {
-                                    label: root.active-sub-label;
-                                    icon: @image-url("../icons/chevron-down.svg");
-                                    has-icon: true;
-                                    btn-height: 32px;
-                                    active: root.show-sub-menu;
-                                    clicked => {
-                                        root.show-sub-menu = !root.show-sub-menu;
-                                        root.show-audio-menu = false;
-                                    }
-                                }
-                            }
-                            if root.show-sub-menu: Flickable {
-                                height: 34px;
-                                interactive: true;
-                                content-height: 34px;
-                                content-width: sub-row.preferred-width;
-                                sub-row := HorizontalLayout {
-                                    spacing: 6px;
-                                    alignment: start;
-                                    for s in root.subtitle-choices: PillChip {
-                                        label: s.label;
-                                        active: s.active;
-                                        clicked => {
-                                            root.select-subtitle(s.id);
-                                            root.show-sub-menu = false;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if root.tech-summary != "": Text {
-                            text: root.tech-summary;
-                            color: Theme.text-muted;
+                        if root.lines-error != "": Text {
+                            text: root.lines-error;
+                            color: Theme.danger;
                             font-size: 12px;
                             wrap: word-wrap;
+                        }
+
+                        if root.open-selector == "line" && root.lines.length > 1: Flickable {
+                            height: 32px;
+                            interactive: true;
+                            content-height: 32px;
+                            content-width: line-opts.preferred-width;
+                            line-opts := HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                for ln in root.lines: RectChoiceChip {
+                                    label: ln.label;
+                                    active: ln.active;
+                                    clicked => {
+                                        root.select-line(ln.id);
+                                        root.open-selector = "";
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.open-selector == "version" && root.media-versions.length > 1: Flickable {
+                            height: 32px;
+                            interactive: true;
+                            content-height: 32px;
+                            content-width: ver-opts.preferred-width;
+                            ver-opts := HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                for mv in root.media-versions: RectChoiceChip {
+                                    label: mv.label;
+                                    active: mv.active;
+                                    clicked => {
+                                        root.select-version(mv.id);
+                                        root.open-selector = "";
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.open-selector == "audio" && root.audio-choices.length > 0: Flickable {
+                            height: 32px;
+                            interactive: true;
+                            content-height: 32px;
+                            content-width: aud-opts.preferred-width;
+                            aud-opts := HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                for a in root.audio-choices: RectChoiceChip {
+                                    label: a.label;
+                                    active: a.active;
+                                    clicked => {
+                                        root.select-audio(a.id);
+                                        root.open-selector = "";
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.open-selector == "sub" && root.subtitle-choices.length > 0: Flickable {
+                            height: 32px;
+                            interactive: true;
+                            content-height: 32px;
+                            content-width: sub-opts.preferred-width;
+                            sub-opts := HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                for s in root.subtitle-choices: RectChoiceChip {
+                                    label: s.label;
+                                    active: s.active;
+                                    clicked => {
+                                        root.select-subtitle(s.id);
+                                        root.open-selector = "";
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 6) 标语（若有）+ 剧情简介（干净呈现，不重复堆叠演职员信息）
+                    if root.tagline != "" || root.overview != "": VerticalLayout {
+                        spacing: 7px;
+                        padding-top: 2px;
+
+                        if root.tagline != "": Text {
+                            text: root.tagline;
+                            color: Theme.text;
+                            font-size: 14.5px;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                        }
+
+                        if root.overview != "": VerticalLayout {
+                            spacing: 5px;
+                            Text {
+                                text: root.overview;
+                                color: Theme.text-secondary;
+                                font-size: 14px;
+                                wrap: word-wrap;
+                                max-height: root.overview-expanded ? 2400px : 88px;
+                                overflow: elide;
+                            }
+
+                            if root.overview-long: HorizontalLayout {
+                                alignment: start;
+                                Rectangle {
+                                    width: exp-lbl.preferred-width;
+                                    height: 22px;
+                                    background: transparent;
+                                    exp-lbl := Text {
+                                        text: root.overview-expanded ? "收起简介" : "展开全部";
+                                        color: exp-ta.has-hover ? Theme.text : Theme.text-muted;
+                                        font-size: 12.5px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                    exp-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.overview-expanded = !root.overview-expanded; }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            // ── 4) 合集(BoxSet)成员区 ───────────────────────────────────────
+            // ── B. 合集（BoxSet）成员区 ─────────────────────────────────────
             if root.collection-movies.length > 0: VerticalLayout {
-                spacing: 12px;
+                spacing: 14px;
                 ShelfHeader {
                     title: "合集影片";
                     subtitle: "共 " + root.collection-movies.length + " 部";
@@ -893,7 +1473,7 @@ export component DetailPage inherits Rectangle {
             }
 
             if root.collection-series.length > 0: VerticalLayout {
-                spacing: 12px;
+                spacing: 14px;
                 ShelfHeader {
                     title: "合集剧集";
                     subtitle: "共 " + root.collection-series.length + " 部";
@@ -908,8 +1488,43 @@ export component DetailPage inherits Rectangle {
                 }
             }
 
-            // ── 5) 剧集分集区（PC 宽屏双列富图文卡 + 紧凑选集切换） ────────────
-            if root.seasons.length > 0 || root.episodes.length > 0: VerticalLayout {
+            // ── C. 剧集多季「季（Seasons）」海报横架 ────────────────────────
+            if root.item-type == "Series" && root.seasons.length > 1: VerticalLayout {
+                spacing: 14px;
+
+                ShelfHeader {
+                    title: "季";
+                    subtitle: "共 " + root.seasons.length + " 季";
+                    show-arrows: root.seasons.length > 6;
+                    scroll-left => {
+                        season-fl.content-x = min(0px, season-fl.content-x + 560px);
+                    }
+                    scroll-right => {
+                        season-fl.content-x = max(-(max(0px, season-fl.content-width - season-fl.width)), season-fl.content-x - 560px);
+                    }
+                }
+
+                season-fl := Flickable {
+                    height: 262px;
+                    interactive: true;
+                    content-height: 262px;
+                    content-width: season-row.preferred-width;
+                    animate content-x { duration: Theme.dur-slow; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+                    season-row := HorizontalLayout {
+                        spacing: 16px;
+                        alignment: start;
+                        for s in root.seasons: EmbySeasonCard {
+                            season: s;
+                            selected: s.id == root.active-season-id;
+                            clicked(id) => { root.select-season(id); }
+                        }
+                    }
+                }
+            }
+
+            // ── D. 分集选择（响应式双列/三列图文卡 + 紧凑选集网格） ──────────
+            if root.episodes.length > 0: VerticalLayout {
                 spacing: 14px;
 
                 HorizontalLayout {
@@ -917,17 +1532,18 @@ export component DetailPage inherits Rectangle {
                     height: 36px;
 
                     HorizontalLayout {
-                        spacing: 12px;
+                        spacing: 10px;
+                        alignment: start;
                         Text {
                             text: root.item-type == "Movie"
                                 ? "影片分段（多 CD）"
-                                : (root.item-type == "Episode" ? "同季分集" : "分集列表");
+                                : (root.active-season-name != "" ? root.active-season-name : "分集");
                             color: Theme.text;
                             font-size: 20px;
-                            font-weight: 800;
+                            font-weight: 700;
                             vertical-alignment: center;
                         }
-                        if root.episodes.length > 0: Text {
+                        Text {
                             text: root.item-type == "Movie"
                                 ? ("共 " + root.episodes.length + " 段")
                                 : ("共 " + root.episodes.length + " 集");
@@ -937,67 +1553,35 @@ export component DetailPage inherits Rectangle {
                         }
                     }
 
-                    HorizontalLayout {
-                        spacing: 6px;
-                        VerticalLayout {
-                            alignment: center;
-                            PillChip {
-                                label: "图文宽卡";
-                                active: !root.compact-episodes;
-                                clicked => { root.compact-episodes = false; }
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            PillChip {
-                                label: "紧凑选集";
-                                active: root.compact-episodes;
-                                clicked => { root.compact-episodes = true; }
-                            }
-                        }
+                    SegmentedControl {
+                        width: 176px;
+                        seg-height: 32px;
+                        options: ["图文卡片", "紧凑选集"];
+                        active-index: root.compact-episodes ? 1 : 0;
+                        selected(idx) => { root.compact-episodes = (idx == 1); }
                     }
                 }
 
-                // 选季条
-                if root.seasons.length > 1: Flickable {
-                    height: 36px;
-                    interactive: true;
-                    content-height: 36px;
-                    content-width: season-row.preferred-width;
-                    animate content-x { duration: Theme.dur-med; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-                    season-row := HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
-                        for s in root.seasons: PillChip {
-                            label: s.name;
-                            active: s.id == root.active-season-id;
-                            clicked => { root.select-season(s.id); }
-                        }
-                    }
-                }
-
-                // 双列图文宽卡（默认，充分利用 PC 宽屏展示 16:9 剧照与剧情摘要）
-                if !root.compact-episodes && root.episodes.length > 0: Rectangle {
-                    property <int> cols: self.width >= 960px ? 2 : 1;
+                if !root.compact-episodes: Rectangle {
+                    property <int> cols: self.width >= 1660px ? 3 : (self.width >= 920px ? 2 : 1);
                     property <length> gap: 14px;
                     property <length> card-w: (self.width - (self.cols - 1) * self.gap) / self.cols;
                     property <int> rows: floor((root.episodes.length + self.cols - 1) / self.cols);
                     height: self.rows * 146px - 14px;
                     background: transparent;
 
-                    for ep[idx] in root.episodes: WideEpisodeCard {
+                    for ep[idx] in root.episodes: EmbyEpisodeCard {
                         x: mod(idx, parent.cols) * (parent.card-w + parent.gap);
                         y: floor(idx / parent.cols) * 146px;
                         width: parent.card-w;
                         ep: ep;
-                        open-detail(id) => { root.open-item(id); }
+                        select-episode(id) => { root.select-episode(id); }
                         play-clicked(id) => { root.play-episode(id); }
                     }
                 }
 
-                // 紧凑选集网格（4~6 列，适合多集长番）
-                if root.compact-episodes && root.episodes.length > 0: Rectangle {
-                    property <int> cols: max(3, floor((self.width + 10px) / 210px));
+                if root.compact-episodes: Rectangle {
+                    property <int> cols: max(3, floor((self.width + 10px) / 216px));
                     property <length> gap: 10px;
                     property <length> cell-w: (self.width - (self.cols - 1) * self.gap) / self.cols;
                     property <int> rows: floor((root.episodes.length + self.cols - 1) / self.cols);
@@ -1009,37 +1593,38 @@ export component DetailPage inherits Rectangle {
                         y: floor(idx / parent.cols) * 54px;
                         width: parent.cell-w;
                         ep: ep;
-                        open-detail(id) => { root.open-item(id); }
+                        select-episode(id) => { root.select-episode(id); }
                         play-clicked(id) => { root.play-episode(id); }
                     }
                 }
             }
 
-            // ── 6) 演职人员 ─────────────────────────────────────────────────
+            // ── E. 演职人员（Emby 竖版 2:3 人像横架） ───────────────────────
             if root.cast.length > 0: VerticalLayout {
-                spacing: 12px;
+                spacing: 14px;
                 ShelfHeader {
                     title: "演职人员";
-                    subtitle: "共 " + root.cast.length + " 人 · 点击查看参演作品";
-                    show-arrows: root.cast.length > 8;
+                    subtitle: "共 " + root.cast.length + " 人";
+                    show-arrows: root.cast.length > 7;
                     scroll-left => {
-                        cast-fl.content-x = min(0px, cast-fl.content-x + 560px);
+                        cast-fl.content-x = min(0px, cast-fl.content-x + 620px);
                     }
                     scroll-right => {
-                        cast-fl.content-x = max(-(max(0px, cast-fl.content-width - cast-fl.width)), cast-fl.content-x - 560px);
+                        cast-fl.content-x = max(-(max(0px, cast-fl.content-width - cast-fl.width)), cast-fl.content-x - 620px);
                     }
                 }
 
                 cast-fl := Flickable {
-                    height: 146px;
+                    height: 236px;
                     interactive: true;
-                    content-height: 146px;
+                    content-height: 236px;
                     content-width: cast-row.preferred-width;
                     animate content-x { duration: Theme.dur-slow; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
                     cast-row := HorizontalLayout {
                         spacing: 16px;
                         alignment: start;
-                        for p in root.cast: CinemaCastCard {
+                        for p in root.cast: EmbyCastCard {
                             person: p;
                             clicked(id, name) => { root.open-person(id, name); }
                         }
@@ -1047,11 +1632,11 @@ export component DetailPage inherits Rectangle {
                 }
             }
 
-            // ── 7) 更多类似作品 ─────────────────────────────────────────────
+            // ── F. 更多类似内容 ─────────────────────────────────────────────
             if root.similar-items.length > 0: VerticalLayout {
-                spacing: 12px;
+                spacing: 14px;
                 ShelfHeader {
-                    title: "更多类似作品";
+                    title: "更多类似内容";
                     show-arrows: root.similar-items.length > 5;
                     scroll-left => {
                         sim-fl.content-x = min(0px, sim-fl.content-x + 680px);
@@ -1067,6 +1652,7 @@ export component DetailPage inherits Rectangle {
                     content-height: 312px;
                     content-width: sim-row.preferred-width;
                     animate content-x { duration: Theme.dur-slow; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
                     sim-row := HorizontalLayout {
                         spacing: 16px;
                         alignment: start;
@@ -1074,6 +1660,390 @@ export component DetailPage inherits Rectangle {
                             item: item;
                             clicked(id) => { root.open-item(id); }
                             play-clicked(id) => { root.play-episode(id); }
+                        }
+                    }
+                }
+            }
+
+            // ── G. 最底部 Emby 风格纯参数「媒体信息」横向竖卡书架（可左右滑动） ──
+            if root.media-info.length > 0: VerticalLayout {
+                spacing: 14px;
+
+                ShelfHeader {
+                    title: "媒体信息";
+                    show-arrows: root.media-info.length > 3;
+                    scroll-left => {
+                        mi-fl.content-x = min(0px, mi-fl.content-x + 600px);
+                    }
+                    scroll-right => {
+                        mi-fl.content-x = max(-(max(0px, mi-fl.content-width - mi-fl.width)), mi-fl.content-x - 600px);
+                    }
+                }
+
+                mi-fl := Flickable {
+                    height: 236px;
+                    interactive: true;
+                    content-height: 236px;
+                    content-width: mi-row.preferred-width;
+                    animate content-x { duration: Theme.dur-slow; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+                    mi-row := HorizontalLayout {
+                        spacing: 14px;
+                        alignment: start;
+
+                        for blk in root.media-info: Rectangle {
+                            width: 284px;
+                            height: 232px;
+                            border-radius: 8px;
+                            clip: true;
+                            background: Theme.surface-card;
+                            border-width: 1px;
+                            border-color: Theme.border;
+
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 9px;
+                                alignment: start;
+
+                                Text {
+                                    text: blk.category;
+                                    color: Theme.text;
+                                    font-size: 13.5px;
+                                    font-weight: 700;
+                                }
+
+                                Rectangle {
+                                    height: 1px;
+                                    background: Theme.border-subtle;
+                                }
+
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    alignment: start;
+
+                                    for kv in blk.rows: HorizontalLayout {
+                                        spacing: 10px;
+                                        alignment: start;
+
+                                        Text {
+                                            width: 56px;
+                                            text: kv.key;
+                                            color: Theme.text-muted;
+                                            font-size: 12px;
+                                            font-weight: 500;
+                                        }
+
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: kv.value;
+                                            color: Theme.text-secondary;
+                                            font-size: 12px;
+                                            font-weight: 500;
+                                            wrap: word-wrap;
+                                            max-height: 36px;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── 3) 选择下载集数弹窗（紧凑集数格 · 支持切季 · 支持下载所选与下载全集） ────────
+    if root.dl-modal-open: Rectangle {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        background: #00000088;
+
+        // 点外部遮罩关闭弹窗
+        TouchArea {
+            width: 100%;
+            height: 100%;
+            clicked => { root.dl-modal-open = false; }
+        }
+
+        dl-dialog := Rectangle {
+            property <length> dlg-w: min(760px, root.width - 64px);
+            property <length> dlg-h: min(560px, root.height - 110px);
+            property <int> pick-cols: self.dlg-w >= 640px ? 3 : 2;
+            property <length> pick-gap: 9px;
+            property <length> pick-inner-w: max(200px, self.dlg-w - 64px);
+            property <length> pick-cell-w: (self.pick-inner-w - (self.pick-cols - 1) * self.pick-gap) / self.pick-cols;
+            property <length> pick-row-h: 46px;
+            property <int> pick-rows: root.dl-episodes.length == 0 ? 0 : floor((root.dl-episodes.length + self.pick-cols - 1) / self.pick-cols);
+
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: self.dlg-w;
+            height: self.dlg-h;
+            border-radius: 12px;
+            background: Theme.surface-card;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: 32px;
+            drop-shadow-color: Theme.shadow-card;
+            clip: true;
+
+            // 拦截弹窗内空白点击，防止穿透到外部遮罩
+            TouchArea {
+                width: 100%;
+                height: 100%;
+            }
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+
+                // 顶栏：标题 + 关闭键
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: 12px;
+
+                    VerticalLayout {
+                        spacing: 3px;
+                        Text {
+                            text: "离线下载 · " + root.title;
+                            color: Theme.text;
+                            font-size: 16px;
+                            font-weight: 700;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.active-season-name != ""
+                                ? (root.active-season-name + " · 点击集数勾选，或直接下载全集")
+                                : "点击集数勾选需要下载的分集，或直接下载全集";
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            overflow: elide;
+                        }
+                    }
+
+                    Rectangle {
+                        width: 32px;
+                        height: 32px;
+                        border-radius: 8px;
+                        background: close-dl-ta.has-hover ? Theme.surface-hover : Theme.surface-pill;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        Image {
+                            source: @image-url("../icons/win-close.svg");
+                            width: 12px;
+                            height: 12px;
+                            x: 10px;
+                            y: 10px;
+                            colorize: Theme.text-secondary;
+                        }
+                        close-dl-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.dl-modal-open = false; }
+                        }
+                    }
+                }
+
+                // 多季切换条
+                if root.seasons.length > 1: Flickable {
+                    height: 32px;
+                    interactive: true;
+                    content-height: 32px;
+                    content-width: dl-season-row.preferred-width;
+                    dl-season-row := HorizontalLayout {
+                        spacing: 7px;
+                        alignment: start;
+                        for s in root.seasons: RectChoiceChip {
+                            label: s.name;
+                            active: s.id == root.active-season-id;
+                            clicked => { root.select-season(s.id); }
+                        }
+                    }
+                }
+
+                // 分集紧凑网格（可滚动）
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 8px;
+                    background: Theme.bg-elevated;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    clip: true;
+
+                    if root.dl-episodes.length == 0: Text {
+                        text: "暂无可选择的分集";
+                        color: Theme.text-muted;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    if root.dl-episodes.length > 0: SmoothScroll {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
+                        content-width: parent.width;
+                        content-height: dl-dialog.pick-rows * (dl-dialog.pick-row-h + dl-dialog.pick-gap) + 16px;
+
+                        for ep[idx] in root.dl-episodes: pick-cell := Rectangle {
+                            property <bool> locked: ep.state != "";
+                            x: 10px + mod(idx, dl-dialog.pick-cols) * (dl-dialog.pick-cell-w + dl-dialog.pick-gap);
+                            y: 10px + floor(idx / dl-dialog.pick-cols) * (dl-dialog.pick-row-h + dl-dialog.pick-gap);
+                            width: dl-dialog.pick-cell-w;
+                            height: dl-dialog.pick-row-h;
+                            border-radius: 8px;
+                            background: self.locked
+                                ? Theme.surface-pill
+                                : (ep.selected
+                                    ? Theme.primary-bg
+                                    : (ep-pick-ta.has-hover ? Theme.surface-hover : Theme.surface-card));
+                            border-width: 1px;
+                            border-color: self.locked
+                                ? Theme.border
+                                : (ep.selected
+                                    ? Theme.primary-bg
+                                    : (ep-pick-ta.has-hover ? Theme.border-strong : Theme.border));
+                            animate background { duration: Theme.dur-fast; }
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 7px;
+
+                                Text {
+                                    text: ep.index-label != "" ? ep.index-label : ("E" + (idx + 1));
+                                    color: pick-cell.locked
+                                        ? Theme.text-muted
+                                        : (ep.selected ? Theme.primary-text : Theme.text);
+                                    font-size: 12.5px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: ep.name;
+                                    color: pick-cell.locked
+                                        ? Theme.text-muted
+                                        : (ep.selected ? Theme.primary-text : Theme.text-secondary);
+                                    font-size: 12px;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                }
+
+                                if ep.state == "completed": Text {
+                                    text: "已下载";
+                                    color: Theme.success;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+
+                                if ep.state != "" && ep.state != "completed": Text {
+                                    text: "队列中";
+                                    color: Theme.gold;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+
+                                if ep.state == "" && ep.selected: VerticalLayout {
+                                    alignment: center;
+                                    Image {
+                                        source: @image-url("../icons/check.svg");
+                                        width: 13px;
+                                        height: 13px;
+                                        colorize: Theme.primary-text;
+                                    }
+                                }
+                            }
+
+                            ep-pick-ta := TouchArea {
+                                enabled: ep.state == "";
+                                mouse-cursor: ep.state == "" ? pointer : default;
+                                clicked => { root.dl-toggle-episode(ep.id); }
+                            }
+                        }
+                    }
+                }
+
+                // 底部操作栏：全选/清空 + 下载全集 + 下载所选
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: 12px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+
+                        RectActionButton {
+                            label: "全选本季";
+                            btn-height: 36px;
+                            clicked => { root.dl-select-all(true); }
+                        }
+
+                        RectActionButton {
+                            label: "取消全选";
+                            btn-height: 36px;
+                            clicked => { root.dl-select-all(false); }
+                        }
+
+                        Text {
+                            text: "已选 " + root.dl-selected-count + " 集";
+                            color: Theme.text-muted;
+                            font-size: 12.5px;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: end;
+
+                        RectActionButton {
+                            label: "下载全集";
+                            icon: @image-url("../icons/download.svg");
+                            has-icon: true;
+                            btn-height: 38px;
+                            clicked => { root.dl-download-all(); }
+                        }
+
+                        Rectangle {
+                            height: 38px;
+                            width: dl-ok-row.preferred-width;
+                            border-radius: 8px;
+                            opacity: root.dl-selected-count > 0 ? 1.0 : 0.45;
+                            background: root.dl-selected-count > 0
+                                ? (dl-ok-ta.has-hover ? Theme.primary-hover : Theme.primary-bg)
+                                : Theme.surface-pill;
+                            border-width: 1px;
+                            border-color: root.dl-selected-count > 0 ? Theme.primary-bg : Theme.border;
+                            animate background { duration: Theme.dur-fast; }
+
+                            dl-ok-row := HorizontalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                spacing: 6px;
+                                alignment: center;
+                                Text {
+                                    text: root.dl-selected-count > 0
+                                        ? ("下载所选 (" + root.dl-selected-count + ")")
+                                        : "下载所选";
+                                    color: root.dl-selected-count > 0 ? Theme.primary-text : Theme.text-muted;
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            dl-ok-ta := TouchArea {
+                                enabled: root.dl-selected-count > 0;
+                                mouse-cursor: root.dl-selected-count > 0 ? pointer : default;
+                                clicked => { root.dl-confirm-selected(); }
+                            }
                         }
                     }
                 }

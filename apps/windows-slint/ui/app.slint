@@ -1,10 +1,10 @@
 import {
     Theme, MediaItemData, HeroSlideData, HomeShelfData, LibraryViewData, LocalFileEntry,
     ServerItemData, ServerLineItem, BatchPreviewItem, IconPresetItem,
-    SeasonItemData, EpisodeItemData, PersonItemData, MediaSpecBadge, StreamChoiceData,
+    SeasonItemData, EpisodeItemData, PersonItemData, MediaSpecBadge, StreamChoiceData, MediaInfoKv, MediaInfoBlock,
     AggregateSearchGroup, RankingCategoryData, CalendarDayTabData, CalendarEntryData,
     CalendarTimelineGroup, AggregateOverviewCard,
-    DownloadItemData, ShaderLevelData, NetworkLineRow, InterpLevelData, ShortcutRowData,
+    DownloadItemData, DownloadGroupData, DownloadPickEpisodeData, ShaderLevelData, NetworkLineRow, InterpLevelData, ShortcutRowData,
     DanmakuSourceRow, CfSpeedResultRow, WatchHistoryRow, BlockedItemRow, HomeServerToggleRow,
     PluginItemData, PluginMarketItem, PluginRepoItem, PluginTakeoverSlot,
     PluginSettingField, PluginSurfaceNode, TrackItemData, DanmakuLineData,
@@ -30,10 +30,10 @@ export { PlayerOverlayWindow } from "pages/player_overlay.slint";
 export {
     Theme, MediaItemData, HeroSlideData, HomeShelfData, LibraryViewData, LocalFileEntry,
     ServerItemData, ServerLineItem, BatchPreviewItem, IconPresetItem,
-    SeasonItemData, EpisodeItemData, PersonItemData, MediaSpecBadge, StreamChoiceData,
+    SeasonItemData, EpisodeItemData, PersonItemData, MediaSpecBadge, StreamChoiceData, MediaInfoKv, MediaInfoBlock,
     AggregateSearchGroup, RankingCategoryData, CalendarDayTabData, CalendarEntryData,
     CalendarTimelineGroup, AggregateOverviewCard,
-    DownloadItemData, ShaderLevelData, NetworkLineRow, InterpLevelData, ShortcutRowData,
+    DownloadItemData, DownloadGroupData, DownloadPickEpisodeData, ShaderLevelData, NetworkLineRow, InterpLevelData, ShortcutRowData,
     DanmakuSourceRow, CfSpeedResultRow, WatchHistoryRow, BlockedItemRow, HomeServerToggleRow,
     PluginItemData, PluginMarketItem, PluginRepoItem, PluginTakeoverSlot,
     PluginSettingField, PluginSurfaceNode, TrackItemData, DanmakuLineData,
@@ -154,25 +154,39 @@ export component MainWindow inherits Window {
     in-out property <[LocalFileEntry]> library-local-entries;
 
     // ── 详情页状态(Movie / Series / Episode / BoxSet 四形态) ────────
+    in-out property <length> detail-scroll-y: 0px;
     in-out property <string> detail-item-id: "";
     in-out property <string> detail-item-type: "Movie";
     in-out property <string> detail-series-id: "";
     in-out property <string> detail-series-name: "";
     in-out property <string> detail-episode-badge: "";
     in-out property <string> detail-title: "";
+    in-out property <string> detail-original-title: "";
+    in-out property <string> detail-tagline: "";
     in-out property <string> detail-overview: "";
+    in-out property <bool> detail-overview-long: false;
     in-out property <string> detail-trailer-url: "";
     in-out property <string> detail-year: "";
+    in-out property <string> detail-official-rating: "";
+    in-out property <string> detail-status: "";
     in-out property <string> detail-rating: "";
     in-out property <string> detail-duration: "";
     in-out property <string> detail-genres: "";
+    in-out property <[string]> detail-genre-tags;
+    in-out property <string> detail-directors: "";
+    in-out property <string> detail-studios: "";
+    in-out property <string> detail-tags: "";
+    in-out property <float> detail-progress: 0.0;
     in-out property <string> detail-play-cta: "立即播放";
+    in-out property <string> detail-play-target-id: "";
     in-out property <bool> detail-is-favorite: false;
     in-out property <bool> detail-is-played: false;
     in-out property <bool> detail-has-poster: false;
     in-out property <image> detail-poster;
     in-out property <bool> detail-has-backdrop: false;
     in-out property <image> detail-backdrop;
+    in-out property <bool> detail-has-logo: false;
+    in-out property <image> detail-logo;
     in-out property <bool> detail-loading: false;
     in-out property <[MediaSpecBadge]> detail-spec-badges;
     in-out property <string> detail-tech-summary: "";
@@ -181,15 +195,22 @@ export component MainWindow inherits Window {
     in-out property <[StreamChoiceData]> detail-subtitle-choices;
     in-out property <[StreamChoiceData]> detail-lines;
     in-out property <string> detail-lines-error: "";
+    in-out property <string> detail-active-line-label: "";
+    in-out property <string> detail-active-version-label: "";
     in-out property <string> detail-active-audio-label: "自动 (按设置偏好)";
     in-out property <string> detail-active-sub-label: "自动 (按设置偏好)";
+    in-out property <[MediaInfoBlock]> detail-media-info;
     in-out property <[SeasonItemData]> detail-seasons;
     in-out property <string> detail-active-season: "";
+    in-out property <string> detail-active-season-name: "";
     in-out property <[EpisodeItemData]> detail-episodes;
     in-out property <[PersonItemData]> detail-cast;
     in-out property <[MediaItemData]> detail-similar;
     in-out property <[MediaItemData]> detail-collection-movies;
     in-out property <[MediaItemData]> detail-collection-series;
+    in-out property <bool> detail-dl-modal-open: false;
+    in-out property <[DownloadPickEpisodeData]> detail-dl-episodes;
+    in-out property <int> detail-dl-selected-count: 0;
 
     // ── 搜索与人物详情状态 ─────────────────────────────────────────
     in-out property <string> search-query: "";
@@ -231,6 +252,12 @@ export component MainWindow inherits Window {
 
     // ── 下载与插件中心状态 ─────────────────────────────────────────
     in-out property <[DownloadItemData]> downloads-tasks;
+    in-out property <[DownloadGroupData]> downloads-groups;
+    in-out property <bool> downloads-modal-open: false;
+    in-out property <string> downloads-modal-group-key: "";
+    in-out property <string> downloads-modal-title: "";
+    in-out property <string> downloads-modal-subtitle: "";
+    in-out property <[DownloadItemData]> downloads-modal-tasks;
     in-out property <int> downloads-threads: 2;
 
     in-out property <[PluginItemData]> plugins-list;
@@ -410,6 +437,7 @@ export component MainWindow inherits Window {
     // ── 详情页回调 ─────────────────────────────────────────────────
     callback detail-back();
     callback detail-select-season(string);
+    callback detail-select-episode(string);
     callback detail-select-version(string);
     callback detail-select-line(string);
     callback detail-select-audio(string);
@@ -417,6 +445,11 @@ export component MainWindow inherits Window {
     callback detail-toggle-favorite();
     callback detail-toggle-played();
     callback detail-download();
+    callback detail-open-download-picker();
+    callback detail-dl-toggle-episode(string);
+    callback detail-dl-select-all(bool);
+    callback detail-dl-confirm-selected();
+    callback detail-dl-download-all();
     callback detail-open-trailer(string);
     callback detail-block-item();
     callback detail-refresh-metadata();
@@ -446,6 +479,8 @@ export component MainWindow inherits Window {
     // ── 下载回调 ───────────────────────────────────────────────────
     callback refresh-downloads();
     callback set-download-threads(int);
+    callback open-download-group(string);
+    callback close-download-group();
     callback play-downloaded(string);
     callback pause-download(string);
     callback resume-download(string);
@@ -567,6 +602,8 @@ export component MainWindow inherits Window {
                 if root.shortcuts-help-open { root.shortcuts-help-open = false; return accept; }
                 if root.key-hints-open { root.key-hints-open = false; return accept; }
                 if root.server-menu-open { root.server-menu-open = false; return accept; }
+                if root.detail-dl-modal-open { root.detail-dl-modal-open = false; return accept; }
+                if root.downloads-modal-open { root.close-download-group(); return accept; }
                 return reject;
             }
             if root.key-hints-open {
@@ -715,18 +752,29 @@ export component MainWindow inherits Window {
             if root.current-route == "detail": DetailPage {
                 width: 100%;
                 height: 100%;
+                scroll-y <=> root.detail-scroll-y;
                 item-id: root.detail-item-id;
                 item-type: root.detail-item-type;
                 series-id: root.detail-series-id;
                 series-name: root.detail-series-name;
                 episode-badge: root.detail-episode-badge;
                 title: root.detail-title;
+                original-title: root.detail-original-title;
+                tagline: root.detail-tagline;
                 overview: root.detail-overview;
+                overview-long: root.detail-overview-long;
                 trailer-url: root.detail-trailer-url;
                 year: root.detail-year;
+                official-rating: root.detail-official-rating;
+                status: root.detail-status;
                 rating: root.detail-rating;
                 duration: root.detail-duration;
                 genres: root.detail-genres;
+                genre-tags: root.detail-genre-tags;
+                directors: root.detail-directors;
+                studios: root.detail-studios;
+                tags: root.detail-tags;
+                progress: root.detail-progress;
                 play-cta: root.detail-play-cta;
                 is-favorite: root.detail-is-favorite;
                 is-played: root.detail-is-played;
@@ -734,6 +782,8 @@ export component MainWindow inherits Window {
                 poster: root.detail-poster;
                 has-backdrop: root.detail-has-backdrop;
                 backdrop: root.detail-backdrop;
+                has-logo: root.detail-has-logo;
+                logo: root.detail-logo;
                 loading: root.detail-loading;
                 spec-badges: root.detail-spec-badges;
                 tech-summary: root.detail-tech-summary;
@@ -742,20 +792,30 @@ export component MainWindow inherits Window {
                 subtitle-choices: root.detail-subtitle-choices;
                 lines: root.detail-lines;
                 lines-error: root.detail-lines-error;
+                active-line-label: root.detail-active-line-label;
+                active-version-label: root.detail-active-version-label;
                 active-audio-label: root.detail-active-audio-label;
                 active-sub-label: root.detail-active-sub-label;
+                media-info: root.detail-media-info;
                 seasons: root.detail-seasons;
                 active-season-id: root.detail-active-season;
+                active-season-name: root.detail-active-season-name;
                 episodes: root.detail-episodes;
                 cast: root.detail-cast;
                 similar-items: root.detail-similar;
                 collection-movies: root.detail-collection-movies;
                 collection-series: root.detail-collection-series;
+                dl-modal-open <=> root.detail-dl-modal-open;
+                dl-episodes: root.detail-dl-episodes;
+                dl-selected-count: root.detail-dl-selected-count;
                 back => { root.detail-back(); }
-                play-main => { root.play-item(root.detail-item-id); }
+                play-main => {
+                    root.play-item(root.detail-play-target-id != "" ? root.detail-play-target-id : root.detail-item-id);
+                }
                 play-episode(id) => { root.play-item(id); }
                 open-item(id) => { root.open-item(id); }
                 select-season(id) => { root.detail-select-season(id); }
+                select-episode(id) => { root.detail-select-episode(id); }
                 select-version(id) => { root.detail-select-version(id); }
                 select-line(id) => { root.detail-select-line(id); }
                 select-audio(id) => { root.detail-select-audio(id); }
@@ -763,6 +823,11 @@ export component MainWindow inherits Window {
                 toggle-favorite => { root.detail-toggle-favorite(); }
                 toggle-played => { root.detail-toggle-played(); }
                 download => { root.detail-download(); }
+                open-download-picker => { root.detail-open-download-picker(); }
+                dl-toggle-episode(id) => { root.detail-dl-toggle-episode(id); }
+                dl-select-all(v) => { root.detail-dl-select-all(v); }
+                dl-confirm-selected => { root.detail-dl-confirm-selected(); }
+                dl-download-all => { root.detail-dl-download-all(); }
                 open-trailer(u) => { root.detail-open-trailer(u); }
                 block-item => { root.detail-block-item(); }
                 refresh-metadata => { root.detail-refresh-metadata(); }
@@ -871,10 +936,16 @@ export component MainWindow inherits Window {
             if root.current-route == "downloads": DownloadsPage {
                 width: 100%;
                 height: 100%;
-                tasks: root.downloads-tasks;
+                groups: root.downloads-groups;
+                modal-open: root.downloads-modal-open;
+                modal-title: root.downloads-modal-title;
+                modal-subtitle: root.downloads-modal-subtitle;
+                modal-tasks: root.downloads-modal-tasks;
                 threads: root.downloads-threads;
                 refresh => { root.refresh-downloads(); }
                 set-threads(n) => { root.set-download-threads(n); }
+                open-group(k) => { root.open-download-group(k); }
+                close-group => { root.close-download-group(); }
                 play-downloaded(id) => { root.play-downloaded(id); }
                 pause-task(id) => { root.pause-download(id); }
                 resume-task(id) => { root.resume-download(id); }
@@ -1157,7 +1228,8 @@ export component MainWindow inherits Window {
                 spacing: 10px;
                 alignment: start;
 
-                Rectangle {
+                // 非详情页展示应用图标与名称；详情页直接将统一矩形圆角返回键放在此位置
+                if root.current-route != "detail": Rectangle {
                     width: self.preferred-width;
                     height: 36px;
                     y: 11px;
@@ -1184,6 +1256,53 @@ export component MainWindow inherits Window {
                     TouchArea {
                         mouse-cursor: pointer;
                         clicked => { root.server-menu-open = false; root.navigate("home"); }
+                    }
+                }
+
+                if root.current-route == "detail": VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 34px;
+                        width: top-back-row.preferred-width;
+                        border-radius: 8px;
+                        background: top-back-ta.pressed
+                            ? Theme.surface-hover
+                            : (top-back-ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill);
+                        border-width: 1px;
+                        border-color: top-back-ta.has-hover ? Theme.border-strong : Theme.border;
+                        animate background { duration: Theme.dur-fast; }
+                        animate border-color { duration: Theme.dur-fast; }
+
+                        top-back-row := HorizontalLayout {
+                            padding-left: 11px;
+                            padding-right: 13px;
+                            spacing: 6px;
+                            alignment: center;
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    source: @image-url("icons/back.svg");
+                                    width: 14px;
+                                    height: 14px;
+                                    colorize: Theme.text;
+                                }
+                            }
+                            Text {
+                                text: "返回";
+                                color: Theme.text;
+                                font-size: 13px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        top-back-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.server-menu-open = false;
+                                root.detail-back();
+                            }
+                        }
                     }
                 }
             }

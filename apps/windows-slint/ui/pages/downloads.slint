@@ -1,13 +1,373 @@
-import { Theme, DownloadItemData } from "../tokens.slint";
-import { GlassButton, AccentButton, CircleIconButton, PillChip, SmoothScroll } from "../components.slint";
+import { Theme, DownloadItemData, DownloadGroupData } from "../tokens.slint";
+import { SmoothScroll } from "../components.slint";
 
-// 下载管理页(并发线程数 pill · 实时进度 · 已完成可直播 · 清除记录不删文件, UI_PC.md §7.9)
+// ── 统一矩形圆角按钮（8px 圆角） ──────────────────────────────────────────────
+component DlRectBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    in property <length> btn-height: 34px;
+    callback clicked();
+
+    height: root.btn-height;
+    width: row.preferred-width;
+    border-radius: 8px;
+    background: root.danger
+        ? (ta.has-hover ? Theme.danger : Theme.danger-soft)
+        : (root.active
+            ? Theme.primary-bg
+            : (ta.pressed ? Theme.surface-hover : (ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill)));
+    border-width: 1px;
+    border-color: root.danger
+        ? Theme.danger
+        : (root.active
+            ? Theme.primary-bg
+            : (ta.has-hover ? Theme.border-strong : Theme.border));
+    animate background { duration: Theme.dur-fast; }
+    animate border-color { duration: Theme.dur-fast; }
+
+    row := HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: root.danger
+                ? (ta.has-hover ? #FFFFFF : Theme.danger)
+                : (root.active ? Theme.primary-text : Theme.text);
+            font-size: 12px;
+            font-weight: root.active ? 700 : 500;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component DlMiniIconBtn inherits Rectangle {
+    in property <image> icon;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    callback clicked();
+
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    background: root.danger
+        ? (ta.has-hover ? Theme.danger : Theme.danger-soft)
+        : (root.primary
+            ? (ta.has-hover ? Theme.primary-hover : Theme.primary-bg)
+            : (ta.has-hover ? Theme.surface-hover : Theme.surface-pill));
+    border-width: 1px;
+    border-color: root.danger
+        ? Theme.danger
+        : (root.primary ? Theme.primary-bg : Theme.border);
+    animate background { duration: Theme.dur-fast; }
+
+    Image {
+        source: root.icon;
+        width: 12px;
+        height: 12px;
+        x: 8px;
+        y: 8px;
+        colorize: root.danger
+            ? (ta.has-hover ? #FFFFFF : Theme.danger)
+            : (root.primary ? Theme.primary-text : Theme.text);
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 流媒体风格下载剧集/电影海报卡（2:3 海报 + 底部总进度条 + 剧名） ─────────────
+component DownloadPosterCard inherits Rectangle {
+    in property <DownloadGroupData> group;
+    in property <length> card-width: 168px;
+    callback clicked(string);
+
+    property <length> poster-h: root.card-width * 3 / 2;
+    property <length> box-y: ta.pressed ? 3px : (ta.has-hover ? 0px : 4px);
+    animate box-y { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+    width: root.card-width;
+    height: root.poster-h + 54px;
+    background: transparent;
+
+    Rectangle {
+        x: 0;
+        y: root.box-y;
+        width: root.card-width;
+        height: root.poster-h;
+        border-radius: 8px;
+        clip: true;
+        background: Theme.placeholder-bg;
+        border-width: ta.has-hover ? 1.5px : 1px;
+        border-color: root.group.active-downloading
+            ? Theme.primary-bg
+            : (ta.has-hover ? Theme.border-strong : Theme.border);
+        animate border-color { duration: Theme.dur-fast; }
+
+        if !root.group.has-poster: VerticalLayout {
+            alignment: center;
+            padding: 14px;
+            Text {
+                text: root.group.title;
+                color: Theme.text-muted;
+                font-size: 13px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+
+        Image {
+            source: root.group.poster;
+            width: 100%;
+            height: 100%;
+            image-fit: cover;
+            opacity: root.group.has-poster ? 1.0 : 0.0;
+            animate opacity { duration: Theme.dur-med; }
+        }
+
+        // 右上角集数 / 完成态徽标
+        if root.group.badge-text != "": Rectangle {
+            x: parent.width - self.width - 7px;
+            y: 7px;
+            height: 22px;
+            width: max(26px, badge-lbl.preferred-width + 12px);
+            border-radius: 5px;
+            background: root.group.completed-count == root.group.total-count && root.group.total-count > 0
+                ? Theme.success
+                : #000000CC;
+            border-width: 1px;
+            border-color: #FFFFFF26;
+
+            badge-lbl := Text {
+                text: root.group.badge-text;
+                color: #FFFFFF;
+                font-size: 11px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        // 海报底部实时下载总进度条
+        if root.group.overall-progress > 0.005 || root.group.active-downloading: Rectangle {
+            x: 0;
+            y: parent.height - 4px;
+            width: parent.width;
+            height: 4px;
+            background: #00000072;
+
+            Rectangle {
+                x: 0;
+                y: 0;
+                height: 100%;
+                width: parent.width * clamp(root.group.overall-progress, 0.02, 1.0);
+                background: root.group.completed-count == root.group.total-count && root.group.total-count > 0
+                    ? Theme.success
+                    : #FFFFFF;
+                animate width { duration: 220ms; }
+            }
+        }
+    }
+
+    VerticalLayout {
+        x: 0;
+        y: root.poster-h + 10px;
+        width: root.card-width;
+        spacing: 2px;
+
+        Text {
+            text: root.group.title;
+            color: Theme.text;
+            font-size: 13.5px;
+            font-weight: 600;
+            overflow: elide;
+        }
+
+        Text {
+            text: root.group.subtitle;
+            color: root.group.active-downloading
+                ? Theme.gold
+                : (root.group.completed-count == root.group.total-count && root.group.total-count > 0
+                    ? Theme.success
+                    : Theme.text-muted);
+            font-size: 11.5px;
+            font-weight: 500;
+            overflow: elide;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(root.group.group-key); }
+    }
+}
+
+// ── 弹窗内紧凑分集下载方块（与详情页紧凑选集样式统一 + 实时进度条与快捷操作） ──
+component CompactDownloadEpisodePill inherits Rectangle {
+    in property <DownloadItemData> task;
+    callback play-clicked(string);
+    callback pause-clicked(string);
+    callback resume-clicked(string);
+    callback remove-clicked(string);
+
+    height: 70px;
+    border-radius: 8px;
+    background: root.task.status == "downloading"
+        ? Theme.surface-hover
+        : (card-ta.has-hover ? Theme.surface-hover : Theme.surface-card);
+    border-width: 1px;
+    border-color: root.task.status == "downloading"
+        ? Theme.primary-bg
+        : (root.task.completed
+            ? Theme.border-strong
+            : (card-ta.has-hover ? Theme.border-strong : Theme.border));
+    clip: true;
+    animate background { duration: Theme.dur-fast; }
+    animate border-color { duration: Theme.dur-fast; }
+
+    // 整卡点击：已完成直接播放本地文件
+    card-ta := TouchArea {
+        enabled: root.task.completed;
+        mouse-cursor: root.task.completed ? pointer : default;
+        clicked => { root.play-clicked(root.task.id); }
+    }
+
+    VerticalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        padding-top: 9px;
+        padding-bottom: 10px;
+        spacing: 6px;
+
+        // 上排：集号 + 集名 + 快捷动作键
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: space-between;
+
+            HorizontalLayout {
+                horizontal-stretch: 1;
+                spacing: 6px;
+                alignment: start;
+
+                Text {
+                    text: root.task.episode-label;
+                    color: root.task.completed ? Theme.success : Theme.text;
+                    font-size: 12.5px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.task.title;
+                    color: Theme.text;
+                    font-size: 12.5px;
+                    font-weight: 500;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 5px;
+                alignment: end;
+
+                if root.task.completed: DlMiniIconBtn {
+                    icon: @image-url("../icons/play.svg");
+                    primary: true;
+                    clicked => { root.play-clicked(root.task.id); }
+                }
+
+                if !root.task.completed && root.task.status == "downloading": DlMiniIconBtn {
+                    icon: @image-url("../icons/pause.svg");
+                    clicked => { root.pause-clicked(root.task.id); }
+                }
+
+                if !root.task.completed && root.task.status != "downloading": DlMiniIconBtn {
+                    icon: @image-url("../icons/play.svg");
+                    clicked => { root.resume-clicked(root.task.id); }
+                }
+
+                DlMiniIconBtn {
+                    icon: @image-url("../icons/trash.svg");
+                    danger: true;
+                    clicked => { root.remove-clicked(root.task.id); }
+                }
+            }
+        }
+
+        // 下排：状态 + 大小 + 实时网速
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: space-between;
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.task.size-text != ""
+                    ? (root.task.status-label + " · " + root.task.size-text)
+                    : root.task.status-label;
+                color: root.task.status == "failed"
+                    ? Theme.danger
+                    : (root.task.completed ? Theme.success : Theme.text-muted);
+                font-size: 11px;
+                font-weight: 500;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+
+            if root.task.speed != "": Text {
+                text: root.task.speed;
+                color: Theme.gold;
+                font-size: 11px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // 底部实时进度条（下载中、暂停、已完成均清晰展示）
+    Rectangle {
+        x: 0;
+        y: parent.height - 3.5px;
+        width: parent.width;
+        height: 3.5px;
+        background: Theme.progress-track;
+
+        Rectangle {
+            x: 0;
+            y: 0;
+            height: 100%;
+            width: parent.width * clamp(root.task.progress, 0.0, 1.0);
+            background: root.task.completed
+                ? Theme.success
+                : (root.task.status == "failed" ? Theme.danger : Theme.primary-bg);
+            animate width { duration: 220ms; }
+        }
+    }
+}
+
+// ── 仿流媒体离线下载页（海报网格 + 点击弹紧凑分集进度弹窗） ───────────────────
 export component DownloadsPage inherits Rectangle {
-    in property <[DownloadItemData]> tasks;
+    in property <[DownloadGroupData]> groups;
+    in property <bool> modal-open: false;
+    in property <string> modal-title: "";
+    in property <string> modal-subtitle: "";
+    in property <[DownloadItemData]> modal-tasks;
     in property <int> threads: 2;
 
     callback refresh();
     callback set-threads(int);
+    callback open-group(string);
+    callback close-group();
     callback play-downloaded(string);
     callback pause-task(string);
     callback resume-task(string);
@@ -17,17 +377,17 @@ export component DownloadsPage inherits Rectangle {
     background: Theme.bg;
 
     SmoothScroll {
-        width: 100%;
-        height: 100%;
+        x: 0;
+        y: Theme.topbar-h;
+        width: root.width;
+        height: max(0px, root.height - Theme.topbar-h);
         content-width: root.width;
-        content-height: body.preferred-height + 80px;
+        content-height: body.preferred-height + 56px;
 
         body := VerticalLayout {
-            x: max(0px, (root.width - 1200px) / 2);
-            width: min(root.width, 1200px);
-            padding-top: Theme.topbar-h + 24px;
-            padding-left: 48px;
-            padding-right: 48px;
+            padding-top: 24px;
+            padding-left: 38px;
+            padding-right: 38px;
             padding-bottom: 56px;
             spacing: 22px;
 
@@ -40,59 +400,73 @@ export component DownloadsPage inherits Rectangle {
                     Text {
                         text: "离线下载";
                         color: Theme.text;
-                        font-size: 26px;
+                        font-size: 24px;
                         font-weight: 700;
                     }
                     Text {
-                        text: "支持断点续传与离线播放（播放时自动同步进度回服务器）";
+                        text: "点击海报查看各集下载进度与离线播放";
                         color: Theme.text-muted;
                         font-size: 12px;
                     }
                 }
 
                 HorizontalLayout {
-                    spacing: 10px;
+                    spacing: 8px;
                     alignment: end;
 
-                    // 并发分段数 pill(1~4)
                     HorizontalLayout {
-                        spacing: 6px;
+                        spacing: 5px;
                         Text {
                             text: "分段线程";
                             color: Theme.text-muted;
                             font-size: 12px;
                             vertical-alignment: center;
                         }
-                        for n in [1, 2, 3, 4]: PillChip {
+                        for n in [1, 2, 3, 4]: DlRectBtn {
                             label: n + "x";
                             active: root.threads == n;
+                            btn-height: 32px;
                             clicked => { root.set-threads(n); }
                         }
                     }
 
-                    GlassButton {
+                    DlRectBtn {
                         label: "清除已完成记录";
-                        btn-height: 34px;
+                        btn-height: 32px;
                         clicked => { root.clear-completed(); }
                     }
 
-                    CircleIconButton {
-                        icon: @image-url("../icons/refresh.svg");
-                        size: 34px;
-                        icon-size: 15px;
-                        clicked => { root.refresh(); }
+                    Rectangle {
+                        width: 32px;
+                        height: 32px;
+                        border-radius: 8px;
+                        background: ref-ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill;
+                        border-width: 1px;
+                        border-color: ref-ta.has-hover ? Theme.border-strong : Theme.border;
+                        Image {
+                            source: @image-url("../icons/refresh.svg");
+                            width: 14px;
+                            height: 14px;
+                            x: 9px;
+                            y: 9px;
+                            colorize: Theme.text;
+                        }
+                        ref-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.refresh(); }
+                        }
                     }
                 }
             }
 
-            if root.tasks.length == 0: Rectangle {
-                height: 200px;
-                border-radius: Theme.radius-md;
+            if root.groups.length == 0: Rectangle {
+                height: 220px;
+                border-radius: 10px;
                 background: Theme.surface;
                 border-width: 1px;
                 border-color: Theme.border;
                 Text {
-                    text: "暂无离线下载任务，可在影片详情页或卡片右键点击「离线下载 / 下载整季」";
+                    text: "暂无离线下载任务，可在详情页点击下载按钮选择单集或下载全集";
                     color: Theme.text-muted;
                     font-size: 13.5px;
                     horizontal-alignment: center;
@@ -100,103 +474,141 @@ export component DownloadsPage inherits Rectangle {
                 }
             }
 
-            if root.tasks.length > 0: VerticalLayout {
-                spacing: 10px;
-                for task in root.tasks: Rectangle {
-                    height: 82px;
-                    border-radius: Theme.radius-md;
-                    background: Theme.surface-card;
-                    border-width: 1px;
-                    border-color: Theme.border;
+            // 响应式流媒体海报网格
+            if root.groups.length > 0: poster-grid := Rectangle {
+                property <length> card-w: 168px;
+                property <length> card-h: 306px;
+                property <length> gap: 18px;
+                property <int> cols: max(2, floor((max(360px, root.width - 76px) + self.gap) / (self.card-w + self.gap)));
+                property <int> rows: floor((root.groups.length + self.cols - 1) / self.cols);
 
-                    HorizontalLayout {
-                        padding-left: 18px;
-                        padding-right: 16px;
-                        spacing: 16px;
+                height: self.rows * (self.card-h + 18px);
+                background: transparent;
 
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            alignment: center;
-                            spacing: 6px;
+                for grp[idx] in root.groups: DownloadPosterCard {
+                    group: grp;
+                    card-width: poster-grid.card-w;
+                    x: mod(idx, poster-grid.cols) * (poster-grid.card-w + poster-grid.gap);
+                    y: floor(idx / poster-grid.cols) * (poster-grid.card-h + 18px);
+                    clicked(k) => { root.open-group(k); }
+                }
+            }
+        }
+    }
 
-                            HorizontalLayout {
-                                alignment: space-between;
-                                Text {
-                                    text: task.title;
-                                    color: Theme.text;
-                                    font-size: 14px;
-                                    font-weight: 600;
-                                    overflow: elide;
-                                }
-                                HorizontalLayout {
-                                    spacing: 10px;
-                                    if task.speed != "": Text {
-                                        text: task.speed;
-                                        color: Theme.gold;
-                                        font-size: 12px;
-                                        font-weight: 600;
-                                    }
-                                    Text {
-                                        text: task.size-text != "" ? task.size-text : task.status;
-                                        color: Theme.text-muted;
-                                        font-size: 12px;
-                                    }
-                                }
-                            }
+    // ── 点击海报弹出的紧凑分集进度弹窗 ────────────────────────────────────────
+    if root.modal-open: Rectangle {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        background: #00000088;
 
-                            Rectangle {
-                                height: 4px;
-                                border-radius: 2px;
-                                background: Theme.progress-track;
-                                Rectangle {
-                                    x: 0;
-                                    y: 0;
-                                    height: 100%;
-                                    width: parent.width * clamp(task.progress, 0, 1);
-                                    border-radius: 2px;
-                                    background: task.completed ? Theme.success : Theme.primary-bg;
-                                    animate width { duration: 180ms; }
-                                }
-                            }
+        TouchArea {
+            width: 100%;
+            height: 100%;
+            clicked => { root.close-group(); }
+        }
+
+        ep-modal := Rectangle {
+            property <length> dlg-w: min(860px, root.width - 64px);
+            property <length> dlg-h: min(580px, root.height - 110px);
+            property <int> ep-cols: self.dlg-w >= 760px ? 2 : 1;
+            property <length> ep-gap: 10px;
+            property <length> ep-inner-w: max(240px, self.dlg-w - 64px);
+            property <length> ep-cell-w: (self.ep-inner-w - (self.ep-cols - 1) * self.ep-gap) / self.ep-cols;
+            property <length> ep-row-h: 70px;
+            property <int> ep-rows: root.modal-tasks.length == 0 ? 0 : floor((root.modal-tasks.length + self.ep-cols - 1) / self.ep-cols);
+
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: self.dlg-w;
+            height: self.dlg-h;
+            border-radius: 12px;
+            background: Theme.surface-card;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: 32px;
+            drop-shadow-color: Theme.shadow-card;
+            clip: true;
+
+            TouchArea {
+                width: 100%;
+                height: 100%;
+            }
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: 12px;
+
+                    VerticalLayout {
+                        spacing: 3px;
+                        Text {
+                            text: root.modal-title;
+                            color: Theme.text;
+                            font-size: 17px;
+                            font-weight: 700;
+                            overflow: elide;
                         }
+                        Text {
+                            text: root.modal-subtitle;
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            overflow: elide;
+                        }
+                    }
 
-                        HorizontalLayout {
-                            spacing: 8px;
-                            alignment: end;
+                    Rectangle {
+                        width: 32px;
+                        height: 32px;
+                        border-radius: 8px;
+                        background: close-ta.has-hover ? Theme.surface-hover : Theme.surface-pill;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        Image {
+                            source: @image-url("../icons/win-close.svg");
+                            width: 12px;
+                            height: 12px;
+                            x: 10px;
+                            y: 10px;
+                            colorize: Theme.text-secondary;
+                        }
+                        close-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.close-group(); }
+                        }
+                    }
+                }
 
-                            if task.completed: VerticalLayout {
-                                alignment: center;
-                                AccentButton {
-                                    label: "播放";
-                                    btn-height: 32px;
-                                    clicked => { root.play-downloaded(task.id); }
-                                }
-                            }
-                            if !task.completed && task.status == "downloading": VerticalLayout {
-                                alignment: center;
-                                GlassButton {
-                                    label: "暂停";
-                                    btn-height: 32px;
-                                    clicked => { root.pause-task(task.id); }
-                                }
-                            }
-                            if !task.completed && task.status != "downloading": VerticalLayout {
-                                alignment: center;
-                                GlassButton {
-                                    label: "继续";
-                                    btn-height: 32px;
-                                    clicked => { root.resume-task(task.id); }
-                                }
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                GlassButton {
-                                    label: "删除";
-                                    danger: true;
-                                    btn-height: 32px;
-                                    clicked => { root.remove-task(task.id); }
-                                }
-                            }
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 8px;
+                    background: Theme.bg-elevated;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    clip: true;
+
+                    SmoothScroll {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
+                        content-width: parent.width;
+                        content-height: ep-modal.ep-rows * (ep-modal.ep-row-h + ep-modal.ep-gap) + 20px;
+
+                        for task[idx] in root.modal-tasks: CompactDownloadEpisodePill {
+                            task: task;
+                            x: 10px + mod(idx, ep-modal.ep-cols) * (ep-modal.ep-cell-w + ep-modal.ep-gap);
+                            y: 10px + floor(idx / ep-modal.ep-cols) * (ep-modal.ep-row-h + ep-modal.ep-gap);
+                            width: ep-modal.ep-cell-w;
+                            play-clicked(id) => { root.play-downloaded(id); }
+                            pause-clicked(id) => { root.pause-task(id); }
+                            resume-clicked(id) => { root.resume-task(id); }
+                            remove-clicked(id) => { root.remove-task(id); }
                         }
                     }
                 }

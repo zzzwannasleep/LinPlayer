@@ -166,6 +166,20 @@ export struct SeasonItemData {
     id: string,
     name: string,
     index: int,
+    episode-count: int,
+    unplayed-count: int,
+    poster: image,
+    has-poster: bool,
+}
+
+export struct MediaInfoKv {
+    key: string,
+    value: string,
+}
+
+export struct MediaInfoBlock {
+    category: string,
+    rows: [MediaInfoKv],
 }
 
 export struct EpisodeItemData {
@@ -261,12 +275,35 @@ export struct AggregateOverviewCard {
 export struct DownloadItemData {
     id: string,
     item-id: string,
+    episode-label: string,
     title: string,
     status: string,
+    status-label: string,
     progress: float,
     speed: string,
     size-text: string,
     completed: bool,
+}
+
+export struct DownloadGroupData {
+    group-key: string,
+    title: string,
+    subtitle: string,
+    badge-text: string,
+    total-count: int,
+    completed-count: int,
+    active-downloading: bool,
+    overall-progress: float,
+    poster: image,
+    has-poster: bool,
+}
+
+export struct DownloadPickEpisodeData {
+    id: string,
+    index-label: string,
+    name: string,
+    selected: bool,
+    state: string, // "" | "completed" | "downloading" | "queued" | "paused"
 }
 
 // ── 设置页扩展结构 ───────────────────────────────────────────────────

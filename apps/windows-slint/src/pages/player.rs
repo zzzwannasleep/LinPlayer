@@ -950,11 +950,15 @@ impl PlayerController {
                 }
             });
         }
+        // 播放页右上角退出键：仅退出播放回到主界面，绝不直接关闭整个软件
         {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_window_close(move || {
-                ctrl_c.shutdown_app(&ctx);
+                if let Some(ov) = ctrl_c.overlay.upgrade() {
+                    ov.set_drawer_tab("".into());
+                }
+                ctrl_c.stop(&ctx);
             });
         }
 

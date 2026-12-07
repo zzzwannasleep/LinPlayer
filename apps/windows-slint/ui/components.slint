@@ -838,57 +838,13 @@ export component CinemaContinueCard inherits Rectangle {
         }
 
         Rectangle {
-            y: parent.height - 64px;
+            y: parent.height - 44px;
             width: parent.width;
-            height: 64px;
-            background: @linear-gradient(180deg, #00000000 0%, #000000CC 100%);
+            height: 44px;
+            background: @linear-gradient(180deg, #00000000 0%, #00000099 100%);
         }
 
-        if root.item.badge != "": Rectangle {
-            x: 10px;
-            y: 10px;
-            height: 22px;
-            width: self.preferred-width;
-            border-radius: Theme.radius-xs;
-            background: #000000C4;
-            border-width: 1px;
-            border-color: #FFFFFF22;
-            HorizontalLayout {
-                padding-left: 8px;
-                padding-right: 8px;
-                alignment: center;
-                Text {
-                    text: root.item.badge;
-                    color: #FFFFFF;
-                    font-size: 11px;
-                    font-weight: 700;
-                    vertical-alignment: center;
-                }
-            }
-        }
-
-        if root.item.remaining != "": Rectangle {
-            x: parent.width - self.width - 10px;
-            y: 10px;
-            height: 22px;
-            width: self.preferred-width;
-            border-radius: Theme.radius-xs;
-            background: #000000B8;
-            HorizontalLayout {
-                padding-left: 8px;
-                padding-right: 8px;
-                alignment: center;
-                Text {
-                    text: root.item.remaining;
-                    color: #E5E5EA;
-                    font-size: 10px;
-                    font-weight: 500;
-                    vertical-alignment: center;
-                }
-            }
-        }
-
-        Rectangle {
+        if root.item.progress > 0.01: Rectangle {
             x: 0;
             y: parent.height - 3.5px;
             width: parent.width;
@@ -897,7 +853,7 @@ export component CinemaContinueCard inherits Rectangle {
             Rectangle {
                 x: 0;
                 y: 0;
-                width: parent.width * clamp(root.item.progress, 0.04, 1);
+                width: parent.width * clamp(root.item.progress, 0.02, 1);
                 height: 100%;
                 background: #FFFFFF;
             }
@@ -965,11 +921,24 @@ export component CinemaContinueCard inherits Rectangle {
             font-weight: 600;
             overflow: elide;
         }
-        Text {
-            text: root.item.subtitle;
-            color: Theme.text-muted;
-            font-size: 11px;
-            overflow: elide;
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: space-between;
+            Text {
+                horizontal-stretch: 1;
+                text: root.item.subtitle;
+                color: Theme.text-muted;
+                font-size: 11px;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            if root.item.remaining != "": Text {
+                text: root.item.remaining;
+                color: Theme.text-muted;
+                font-size: 11px;
+                font-weight: 500;
+                vertical-alignment: center;
+            }
         }
     }
 }

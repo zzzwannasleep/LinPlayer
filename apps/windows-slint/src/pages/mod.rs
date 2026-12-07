@@ -52,6 +52,9 @@ pub struct AppCtx {
     pub local_progress: Arc<RwLock<HashMap<String, f64>>>,
     pub data_dir: std::path::PathBuf,
     pub detail_item_type: Arc<RwLock<String>>,
+    pub detail_media_sources: Arc<RwLock<Vec<Value>>>,
+    pub detail_file_name: Arc<RwLock<String>>,
+    pub detail_season_episodes: Arc<RwLock<Vec<detail::DetailEpisodeMeta>>>,
     pub hero_slides: Arc<RwLock<Vec<home::HeroSlideDto>>>,
     pub hero_index: Arc<RwLock<usize>>,
     pub home_loaded_server: Arc<RwLock<String>>,
@@ -515,11 +518,13 @@ impl AppCtx {
             }
             "item.download" => {
                 let c = self.clone();
+                let poster_url = images::emby_image_url(&sess.server, &target.id, "Primary");
                 std::thread::spawn(move || match c.core.download_enqueue(json!({
                     "item_id": target.id,
                     "type_": "Movie",
                     "title": target.title,
                     "container": "mkv",
+                    "poster_url": poster_url,
                 })) {
                     Ok(_) => c.toast("已加入离线下载队列", false),
                     Err(e) => c.toast(e.advice(), true),
