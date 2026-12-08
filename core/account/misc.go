@@ -58,6 +58,16 @@ func registerMiscCommands() {
 					out[i] = r
 					return
 				}
+				if acc.IsUHD() && ProbeAccountHook != nil {
+					if ms := ProbeAccountHook(ctx, &acc, acc.ActiveLineURL()); ms != nil {
+						r.OK = true
+						r.MS = *ms
+					} else {
+						r.Error = "UHD 线路不可达或凭证已失效"
+					}
+					out[i] = r
+					return
+				}
 				if ms := probeOne(ctx, httpx.Client(), acc.ActiveLineURL()); ms != nil {
 					r.OK = true
 					r.MS = *ms

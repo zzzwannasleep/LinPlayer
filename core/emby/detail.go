@@ -23,6 +23,7 @@ type Person struct {
 	Role       *string `json:"role"`
 	Type       string  `json:"type_"`
 	HasPrimary bool    `json:"has_primary"`
+	ImageURL   string  `json:"image_url,omitempty"`
 }
 
 // SeasonInfo 季。
@@ -33,6 +34,7 @@ type SeasonInfo struct {
 	ChildCount int64  `json:"child_count"`
 	Unplayed   int64  `json:"unplayed"`
 	HasPrimary bool   `json:"has_primary"`
+	PosterURL  string `json:"poster_url,omitempty"`
 }
 
 // ItemDetail 条目详情。
@@ -89,6 +91,15 @@ type ItemDetail struct {
 	PartCount       int64    `json:"part_count,omitempty"`      // Emby 多 CD/多分段电影段数(>1 时 AdditionalParts 非空)
 	AdditionalParts []Item   `json:"additional_parts,omitempty"` // 多段电影完整分段表(含 CD1 自身 + 后续分段)
 	People          []Person `json:"people"`
+
+	// 可选直连图片地址与 UHD 元数据（Emby 留空，完全向后兼容）。
+	PosterURL      string `json:"poster_url,omitempty"`
+	BackdropURL    string `json:"backdrop_url,omitempty"`
+	LogoURL        string `json:"logo_url,omitempty"`
+	ResumeItemID   string `json:"resume_item_id,omitempty"`
+	NextUpItemID   string `json:"next_up_item_id,omitempty"`
+	NextUpLabel    string `json:"next_up_label,omitempty"`
+	TMDBID         *int64 `json:"tmdb_id,omitempty"`
 }
 
 // bgmFromProviders 从 Emby 的 ProviderIds 里抠 Bangumi 条目号。
@@ -153,6 +164,9 @@ func (c *Client) seriesBgmID(ctx context.Context, s *Session, seriesID string) *
 //	实测最长的剧 2648 集,全量拉是 1813.9KB / 1841ms,分页 30 条是 20.0KB / 435ms。
 //	`content-visibility` 只省渲染,省不掉这 1.8MB 的下载和解析。
 func (c *Client) Detail(ctx context.Context, s *Session, itemID string, withChildren bool) (*ItemDetail, error) {
+	if p := BackendForSession(s); p != nil {
+		return p.Detail(ctx, s, itemID, withChildren)
+	}
 	// Taglines / OfficialRating / Status:「这剧完结没有」是选片时真会问的问题,
 	// 比画质标签有用得多。★ 电影没有 Status,Taglines 常为空数组 ——
 	// 两者都是可空,前端没值就**整行不画**,不留空位。
@@ -377,6 +391,9 @@ func (c *Client) additionalParts(ctx context.Context, s *Session, itemID string)
 // 调用方要回落到「拿 seriesId 当 parent 直接分页拉集」——
 // 不回落的表现是「点进去一集都没有」,而且不报错。
 func (c *Client) Seasons(ctx context.Context, s *Session, seriesID string) ([]SeasonInfo, error) {
+	if p := BackendForSession(s); p != nil {
+		return p.Seasons(ctx, s, seriesID)
+	}
 	u := fmt.Sprintf("%s/Users/%s/Items?ParentId=%s&IncludeItemTypes=Season"+
 		"&SortBy=IndexNumber&SortOrder=Ascending&Fields=ChildCount&Limit=%d",
 		s.Server, url.PathEscape(s.UserID), url.QueryEscape(seriesID), ServerPageCap)
@@ -415,6 +432,9 @@ func (c *Client) Seasons(ctx context.Context, s *Session, seriesID string) ([]Se
 // ★ **不走 fetchAllPaged** —— 这里要的就是「只拿这一页」,全量拉正是要避开的那件事。
 // ★ 带 `Fields=MediaSources` 才有分集卡那行「2160p · 45M · 18.4G」。
 func (c *Client) SeasonEpisodes(ctx context.Context, s *Session, parentID string, startIndex, limit int) (*Page, error) {
+	if p := BackendForSession(s); p != nil {
+		return p.SeasonEpisodes(ctx, s, parentID, startIndex, limit)
+	}
 	limit = clampLimit(limit, 60)
 	u := fmt.Sprintf("%s/Users/%s/Items?ParentId=%s&IncludeItemTypes=Episode&Recursive=true"+
 		"&SortBy=ParentIndexNumber,IndexNumber&SortOrder=Ascending"+

@@ -153,6 +153,9 @@ func rangeLabel(s rawMediaStream) *string {
 // 打的是同一个 PlaybackInfo 端点、同一批 MediaSource、同一套匹配文本,
 // 所以这里标出来的那条,就是真起播时会被选中的那条。
 func (c *Client) MediaVersions(ctx context.Context, s *Session, itemID, versionRegex string) ([]MediaVersion, error) {
+	if p := BackendForSession(s); p != nil {
+		return p.MediaVersions(ctx, s, itemID, versionRegex)
+	}
 	u := fmt.Sprintf("%s/Items/%s/PlaybackInfo?UserId=%s",
 		s.Server, url.PathEscape(itemID), url.QueryEscape(s.UserID))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader([]byte("{}")))
@@ -247,6 +250,9 @@ const heroMaxFetch = ServerPageCap
 // ★ 一条都挑不出来时**退回只按剧照挑**:那种库(一张 Logo 都没刮)如果直接给空表,
 // 首页顶上就是一块什么都没有的洞 —— 比风格不统一更糟。
 func (c *Client) RandomPicks(ctx context.Context, s *Session, limit int) ([]Item, error) {
+	if p := BackendForSession(s); p != nil {
+		return p.RandomPicks(ctx, s, limit)
+	}
 	if limit <= 0 {
 		limit = 8
 	}

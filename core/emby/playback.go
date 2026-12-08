@@ -31,13 +31,16 @@ type ExternalSub struct {
 // ★ PlaySessionID **必须贯穿 start/progress/stopped 三次上报** ——
 // 不贯穿的表现是「看一半退出,续播进度不落地」。
 type PlaybackTarget struct {
-	URL           string        `json:"url"`
-	ItemID        string        `json:"item_id"`
-	MediaSourceID string        `json:"media_source_id"`
-	PlaySessionID string        `json:"play_session_id"`
-	PlayMethod    string        `json:"play_method"` // "DirectStream" | "Transcode"
-	IsDolbyVision bool          `json:"is_dolby_vision"`
-	ExternalSubs  []ExternalSub `json:"external_subs"`
+	URL           string            `json:"url"`
+	ItemID        string            `json:"item_id"`
+	MediaSourceID string            `json:"media_source_id"`
+	PlaySessionID string            `json:"play_session_id"`
+	PlayMethod    string            `json:"play_method"` // "DirectStream" | "Transcode"
+	IsDolbyVision bool              `json:"is_dolby_vision"`
+	ExternalSubs  []ExternalSub     `json:"external_subs"`
+	Headers       map[string]string `json:"headers,omitempty"`
+	UHDItemType   string            `json:"uhd_item_type,omitempty"`
+	UHDAssetID    string            `json:"uhd_asset_id,omitempty"`
 }
 
 // deviceProfile 是发给 PlaybackInfo 的宽松档案:声明啥都能直连,促使服务器返回 DirectStreamUrl。
@@ -88,6 +91,9 @@ var deviceProfile = map[string]any{
 // versionRegex 只在 mediaSourceID 为空 —— 也就是用户**没有手动指定版本**时才参与。
 // 手动选的永远优先。
 func (c *Client) ResolveStream(ctx context.Context, s *Session, itemID, mediaSourceID, versionRegex string) (*PlaybackTarget, error) {
+	if p := BackendForSession(s); p != nil {
+		return p.ResolveStream(ctx, s, itemID, mediaSourceID, versionRegex)
+	}
 	u := fmt.Sprintf("%s/Items/%s/PlaybackInfo?UserId=%s",
 		s.Server, url.PathEscape(itemID), url.QueryEscape(s.UserID))
 	body, _ := json.Marshal(deviceProfile)

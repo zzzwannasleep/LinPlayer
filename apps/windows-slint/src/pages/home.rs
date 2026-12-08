@@ -279,10 +279,32 @@ pub fn load(ctx: &AppCtx) {
                         })
                         .unwrap_or_default();
                     let overview = str_field(it, "overview");
+                    let direct_bg = str_field(it, "backdrop_url");
+                    let direct_poster = str_field(it, "poster_url");
+                    let direct_logo = str_field(it, "logo_url");
+                    let backdrop_url = if !direct_bg.is_empty() {
+                        direct_bg
+                    } else if !direct_poster.is_empty() {
+                        direct_poster.clone()
+                    } else {
+                        images::emby_image_url(&sess.server, &id, "Backdrop")
+                    };
+                    let fallback_url = if !direct_poster.is_empty() {
+                        direct_poster
+                    } else {
+                        images::emby_image_url(&sess.server, &id, "Primary")
+                    };
+                    let logo_url = if !direct_logo.is_empty() {
+                        direct_logo
+                    } else if sess.is_uhd() {
+                        String::new()
+                    } else {
+                        images::emby_image_url(&sess.server, &id, "Logo")
+                    };
                     slides.push(HeroSlideDto {
-                        backdrop_url: images::emby_image_url(&sess.server, &id, "Backdrop"),
-                        fallback_url: images::emby_image_url(&sess.server, &id, "Primary"),
-                        logo_url: images::emby_image_url(&sess.server, &id, "Logo"),
+                        backdrop_url,
+                        fallback_url,
+                        logo_url,
                         id,
                         title,
                         overview,
@@ -409,7 +431,14 @@ pub fn load(ctx: &AppCtx) {
                 let ctype = str_field(view, "collection_type");
                 let blocked = view.get("blocked").and_then(Value::as_bool).unwrap_or(false)
                     || blocked_ids.contains(&vid);
-                let cover_url = images::emby_image_url(&sess.server, &vid, "Primary");
+                let direct_cover = str_field(view, "poster_url");
+                let cover_url = if !direct_cover.is_empty() {
+                    direct_cover
+                } else if sess.is_uhd() {
+                    String::new()
+                } else {
+                    images::emby_image_url(&sess.server, &vid, "Primary")
+                };
 
                 let dto = (vid.clone(), vname.clone(), ctype, blocked);
                 let all_idx = all_views.len();

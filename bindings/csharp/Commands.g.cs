@@ -342,6 +342,42 @@ public static class LinPlayerCommandNames
         "plugin.ui.unmount",
         "plugin.ui.event",
         "plugin.ui.viewport",
+        "uhd.login",
+        "uhd.loginCode",
+        "uhd.buildAuthorizeUrl",
+        "uhd.logout",
+        "uhd.traffic",
+        "uhd.subscription",
+        "uhd.getLibraryPrefs",
+        "uhd.setLibraryPrefs",
+        "uhd.hot",
+        "uhd.calendarDays",
+        "uhd.calendarItems",
+        "uhd.speedTestNetworkInfo",
+        "uhd.speedTestRun",
+        "uhd.watchPartyCreate",
+        "uhd.watchPartyJoin",
+        "uhd.watchPartyStatus",
+        "uhd.watchPartyControl",
+        "uhd.watchPartyLeave",
+        "uhd.watchPartyKick",
+        "uhd.watchPartySetLocked",
+        "uhd.watchPartyTransferHost",
+        "uhd.watchPartyClose",
+        "uhd.teamSetApiKey",
+        "uhd.teamHasApiKey",
+        "uhd.teamOverview",
+        "uhd.teamUpdateSettings",
+        "uhd.teamCollections",
+        "uhd.teamUploadCollectionCover",
+        "uhd.teamDeleteCollectionCover",
+        "uhd.teamMembers",
+        "uhd.teamCreateMember",
+        "uhd.teamGetMember",
+        "uhd.teamUpdateMember",
+        "uhd.teamDeleteMember",
+        "uhd.teamSetMemberPassword",
+        "uhd.teamSetMemberTraffic",
     ];
 }
 
@@ -974,4 +1010,78 @@ public static class LinPlayerCommandsExtensions
         => c.CallAsync("plugin.ui.event", args, ct);
     public static Task<JsonElement> PluginUiViewport(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("plugin.ui.viewport", args, ct);
+
+    // ---- UHD 原生流媒体 · uhd.* (36 条) ----
+    public static Task<JsonElement> UhdLogin(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.login", args, ct);
+    public static Task<JsonElement> UhdLoginCode(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.loginCode", args, ct);
+    public static Task<JsonElement> UhdBuildAuthorizeUrl(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.buildAuthorizeUrl", args, ct);
+    public static Task<JsonElement> UhdLogout(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.logout", args, ct);
+    public static Task<JsonElement> UhdTraffic(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.traffic", args, ct);
+    public static Task<JsonElement> UhdSubscription(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.subscription", args, ct);
+    public static Task<JsonElement> UhdGetLibraryPrefs(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.getLibraryPrefs", args, ct);
+    public static Task<JsonElement> UhdSetLibraryPrefs(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.setLibraryPrefs", args, ct);
+    public static Task<JsonElement> UhdHot(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.hot", args, ct);
+    public static Task<JsonElement> UhdCalendarDays(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.calendarDays", args, ct);
+    public static Task<JsonElement> UhdCalendarItems(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.calendarItems", args, ct);
+    public static Task<JsonElement> UhdSpeedTestNetworkInfo(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.speedTestNetworkInfo", args, ct);
+    public static Task<JsonElement> UhdSpeedTestRun(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.speedTestRun", args, ct);
+    public static Task<JsonElement> UhdWatchPartyCreate(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.watchPartyCreate", args, ct);
+    public static Task<JsonElement> UhdWatchPartyJoin(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.watchPartyJoin", args, ct);
+    public static Task<JsonElement> UhdWatchPartyStatus(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.watchPartyStatus", args, ct);
+    public static Task<JsonElement> UhdWatchPartyControl(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.watchPartyControl", args, ct);
+    public static Task<JsonElement> UhdWatchPartyLeave(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.watchPartyLeave", args, ct);
+    public static Task<JsonElement> UhdWatchPartyKick(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.watchPartyKick", args, ct);
+    public static Task<JsonElement> UhdWatchPartySetLocked(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.watchPartySetLocked", args, ct);
+    public static Task<JsonElement> UhdWatchPartyTransferHost(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.watchPartyTransferHost", args, ct);
+    public static Task<JsonElement> UhdWatchPartyClose(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.watchPartyClose", args, ct);
+    public static Task<JsonElement> UhdTeamSetApiKey(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.teamSetApiKey", args, ct);
+    public static Task<JsonElement> UhdTeamHasApiKey(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.teamHasApiKey", args, ct);
+    public static Task<JsonElement> UhdTeamOverview(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.teamOverview", args, ct);
+    public static Task<JsonElement> UhdTeamUpdateSettings(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.teamUpdateSettings", args, ct);
+    public static Task<JsonElement> UhdTeamCollections(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.teamCollections", args, ct);
+    public static Task<JsonElement> UhdTeamUploadCollectionCover(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.teamUploadCollectionCover", args, ct);
+    public static Task<JsonElement> UhdTeamDeleteCollectionCover(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.teamDeleteCollectionCover", args, ct);
+    public static Task<JsonElement> UhdTeamMembers(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.teamMembers", args, ct);
+    public static Task<JsonElement> UhdTeamCreateMember(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.teamCreateMember", args, ct);
+    public static Task<JsonElement> UhdTeamGetMember(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.teamGetMember", args, ct);
+    public static Task<JsonElement> UhdTeamUpdateMember(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.teamUpdateMember", args, ct);
+    public static Task<JsonElement> UhdTeamDeleteMember(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.teamDeleteMember", args, ct);
+    public static Task<JsonElement> UhdTeamSetMemberPassword(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.teamSetMemberPassword", args, ct);
+    public static Task<JsonElement> UhdTeamSetMemberTraffic(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("uhd.teamSetMemberTraffic", args, ct);
 }

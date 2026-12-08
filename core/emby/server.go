@@ -145,6 +145,9 @@ func (c *Client) ExtDomains(ctx context.Context, s *Session) ([]ExtDomain, error
 // 少要 HistoryFields 的话匹配会静默降级到「剧名+季集号」,那正是跨服续播
 // 最容易假装能用的失败形态。
 func (c *Client) ItemForHistory(ctx context.Context, s *Session, itemID string) (*Item, error) {
+	if p := BackendForSession(s); p != nil {
+		return p.ItemForHistory(ctx, s, itemID)
+	}
 	u := fmt.Sprintf("%s/Users/%s/Items/%s?Fields=Genres,ProductionYear,CommunityRating,%s",
 		s.Server, url.PathEscape(s.UserID), url.PathEscape(itemID), HistoryFields)
 	b, err := c.getBytes(ctx, s, u)
@@ -178,6 +181,9 @@ var (
 // 各缓各的等于同一部剧问好几趟,而答案在同一个响应里。
 // 剧不存在 / 没刮削 → 返回 nil,**不是错误**:没刮削的库属正常。
 func (c *Client) SeriesProviders(ctx context.Context, s *Session, seriesID string) map[string]string {
+	if p := BackendForSession(s); p != nil {
+		return p.SeriesProviders(ctx, s, seriesID)
+	}
 	key := s.Server + "|" + seriesID
 	tmdbMu.Lock()
 	if v, ok := provCache[key]; ok {

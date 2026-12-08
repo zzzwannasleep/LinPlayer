@@ -70,16 +70,29 @@ func RegisterCommands() {
 		}
 		acc := config.Current().ActiveAccount()
 		if acc == nil || acc.IsFileBrowse() {
-			return nil, bus.NewErr(bus.EAuth, "请先登录 Emby 服务器")
+			return nil, bus.NewErr(bus.EAuth, "请先登录媒体服务器")
 		}
-		server := strings.TrimRight(acc.ActiveLineURL(), "/")
-		url := server + "/Items/" + itemID + "/Download?api_key=" + acc.Token
+		var url string
+		container := str(a, "container")
+		if p := emby.BackendOf(acc.SourceKind()); p != nil {
+			dlURL, ct, err := p.ResolveDownloadURL(ctx, acc, itemID, str(a, "asset_id"))
+			if err != nil {
+				return nil, &bus.Err{Code: bus.ENetwork, Msg: err.Error(), Retryable: true}
+			}
+			url = dlURL
+			if container == "" && ct != "" {
+				container = ct
+			}
+		} else {
+			server := strings.TrimRight(acc.ActiveLineURL(), "/")
+			url = server + "/Items/" + itemID + "/Download?api_key=" + acc.Token
+		}
 
 		it := &Item{
 			ItemID:    itemID,
 			Type:      str(a, "type_"),
 			Title:     str(a, "title"),
-			Container: str(a, "container"),
+			Container: container,
 			URL:       url,
 		}
 		// 剧名 / 季集号是**文件名**要用的:只给「第 12 集」的话两部剧各下一集
@@ -114,11 +127,12 @@ func RegisterCommands() {
 		}
 		acc := config.Current().ActiveAccount()
 		if acc == nil || acc.IsFileBrowse() {
-			return nil, bus.NewErr(bus.EAuth, "请先登录 Emby 服务器")
+			return nil, bus.NewErr(bus.EAuth, "请先登录媒体服务器")
 		}
 		sess := &emby.Session{
 			Server: acc.ActiveLineURL(), Token: acc.Token,
 			UserID: acc.UserID, DeviceID: config.Current().DeviceID,
+			SourceKind: acc.SourceKind(),
 		}
 		eps, err := allEpisodes(func(start int) (*emby.Page, error) {
 			return emby.Shared().SeasonEpisodes(ctx, sess, parentID, start, emby.ServerPageCap)
@@ -154,13 +168,24 @@ func RegisterCommands() {
 				out.Skipped++
 				continue
 			}
+			dlURL := server + "/Items/" + ep.ID + "/Download?api_key=" + acc.Token
+			ct := ""
+			if p := emby.BackendOf(acc.SourceKind()); p != nil {
+				u, c, err := p.ResolveDownloadURL(ctx, acc, ep.ID, "")
+				if err != nil {
+					continue
+				}
+				dlURL = u
+				ct = c
+			}
 			it := &Item{
 				ItemID: ep.ID,
 				Type:   ep.Type,
 				Title:  ep.Name,
 				// 列表命令不发 container,交给核心层兜底(默认 mkv)——
 				// 和卡片右键那条「下载」同一个口径。
-				URL:           server + "/Items/" + ep.ID + "/Download?api_key=" + acc.Token,
+				Container:     ct,
+				URL:           dlURL,
 				SeriesID:      ep.SeriesID,
 				SeriesName:    ep.SeriesName,
 				SeasonNumber:  ep.SeasonNo,

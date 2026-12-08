@@ -29,6 +29,7 @@ import (
 	"linplayer/core/sourcecmd"
 	lpsync "linplayer/core/sync"
 	"linplayer/core/system"
+	"linplayer/core/uhd"
 )
 
 // RegisterAll 注册全部命令。version 进 UA 与 system.info。
@@ -51,4 +52,5 @@ func RegisterAll(version string) {
 	companion.RegisterCommands()
 	plugin.RegisterCommands()
 	datasource.RegisterCommands(version)
+	uhd.RegisterCommands()
 }

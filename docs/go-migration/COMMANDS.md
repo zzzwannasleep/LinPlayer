@@ -411,4 +411,45 @@
 | [x] | `plugin.ui.unmount` | **新增** | `surface` | `—` | ✅ |
 | [x] | `plugin.ui.event` | **新增** | `surface, fn, args?` | `—` | ✅ |
 | [x] | `plugin.ui.viewport` | **新增** | `surface, width, height, breakpoint, formFactor, insets` | `—` | ✅ |
+
+### UHD 原生流媒体 · `uhd.*` — 36 条
+
+| 移植 | 新命令名 | 现有名 | 参数 | 返回 | 安卓已注册 |
+|:--:|---|---|---|---|:--:|
+| [x] | `uhd.login` | **新增** | `server, username, password, name?` | `{server, api_base, user_id, user_name, expires_at, line_count, source_kind}` | — |
+| [x] | `uhd.loginCode` | **新增** | `server, code, name?` | `{server, api_base, user_id, user_name, expires_at, line_count, source_kind}` | — |
+| [x] | `uhd.buildAuthorizeUrl` | **新增** | `server, callback?, client?` | `{url, state}` | — |
+| [x] | `uhd.logout` | **新增** | `server_id?` | `{ok}` | — |
+| [x] | `uhd.traffic` | **新增** | `server_id?` | `TrafficDTO` | — |
+| [x] | `uhd.subscription` | **新增** | `server_id?` | `Subscription` | — |
+| [x] | `uhd.getLibraryPrefs` | **新增** | `server_id?` | `LibraryOverview` | — |
+| [x] | `uhd.setLibraryPrefs` | **新增** | `server_id?, mode, collection_ids?` | `LibraryPreferences` | — |
+| [x] | `uhd.hot` | **新增** | `server_id?, mode?, type?, limit?` | `[]emby.Item` | — |
+| [x] | `uhd.calendarDays` | **新增** | `server_id?, mode?` | `[]CalendarDay` | — |
+| [x] | `uhd.calendarItems` | **新增** | `server_id?, mode?, weekday` | `[]CalendarMediaItem` | — |
+| [x] | `uhd.speedTestNetworkInfo` | **新增** | `server_id?, domain_id?` | `SpeedTestNetworkInfo` | — |
+| [x] | `uhd.speedTestRun` | **新增** | `server_id?, domain_id?, domain_name?, size_mib?` | `SpeedTestResult` | — |
+| [x] | `uhd.watchPartyCreate` | **新增** | `server_id?, asset_id?, item_id?, max_members?` | `WatchPartyCreated` | — |
+| [x] | `uhd.watchPartyJoin` | **新增** | `server_id?, invite` | `WatchPartyJoined` | — |
+| [x] | `uhd.watchPartyStatus` | **新增** | `—` | `WatchPartySnapshot?` | — |
+| [x] | `uhd.watchPartyControl` | **新增** | `type, ...` | `{ok}` | — |
+| [x] | `uhd.watchPartyLeave` | **新增** | `server_id?, room_id?` | `{ok}` | — |
+| [x] | `uhd.watchPartyKick` | **新增** | `server_id?, room_id?, user_id` | `{ok}` | — |
+| [x] | `uhd.watchPartySetLocked` | **新增** | `server_id?, room_id?, locked` | `{locked}` | — |
+| [x] | `uhd.watchPartyTransferHost` | **新增** | `server_id?, room_id?, user_id` | `{ok}` | — |
+| [x] | `uhd.watchPartyClose` | **新增** | `server_id?, room_id?` | `{ok}` | — |
+| [x] | `uhd.teamSetApiKey` | **新增** | `server_id?, api_key` | `{has_key}` | — |
+| [x] | `uhd.teamHasApiKey` | **新增** | `server_id?` | `{has_key}` | — |
+| [x] | `uhd.teamOverview` | **新增** | `server_id?` | `TeamOverview` | — |
+| [x] | `uhd.teamUpdateSettings` | **新增** | `server_id?, active_video_delivery_limit?, allow_download?` | `TeamSettings` | — |
+| [x] | `uhd.teamCollections` | **新增** | `server_id?` | `[]TeamCollection` | — |
+| [x] | `uhd.teamUploadCollectionCover` | **新增** | `server_id?, collection_id, file_path` | `{poster_url}` | — |
+| [x] | `uhd.teamDeleteCollectionCover` | **新增** | `server_id?, collection_id` | `{ok}` | — |
+| [x] | `uhd.teamMembers` | **新增** | `server_id?, q?, expired?, sort_by?, sort_order?, limit?, cursor?` | `TeamMemberPage` | — |
+| [x] | `uhd.teamCreateMember` | **新增** | `server_id?, username, password, expires_at, traffic_limit_bytes, renew_day?, active_video_delivery_limit?, allow_download?` | `TeamMember` | — |
+| [x] | `uhd.teamGetMember` | **新增** | `server_id?, member_id` | `TeamMember` | — |
+| [x] | `uhd.teamUpdateMember` | **新增** | `server_id?, member_id, expires_at?, traffic_limit_bytes?, renew_day?, active_video_delivery_limit?, allow_download?` | `TeamMember` | — |
+| [x] | `uhd.teamDeleteMember` | **新增** | `server_id?, member_id` | `{ok}` | — |
+| [x] | `uhd.teamSetMemberPassword` | **新增** | `server_id?, member_id, password` | `{ok}` | — |
+| [x] | `uhd.teamSetMemberTraffic` | **新增** | `server_id?, member_id, traffic_used_bytes` | `{ok}` | — |
 <!-- END GENERATED -->

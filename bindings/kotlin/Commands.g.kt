@@ -332,6 +332,42 @@ object LinPlayerCommandNames {
         "plugin.ui.unmount",
         "plugin.ui.event",
         "plugin.ui.viewport",
+        "uhd.login",
+        "uhd.loginCode",
+        "uhd.buildAuthorizeUrl",
+        "uhd.logout",
+        "uhd.traffic",
+        "uhd.subscription",
+        "uhd.getLibraryPrefs",
+        "uhd.setLibraryPrefs",
+        "uhd.hot",
+        "uhd.calendarDays",
+        "uhd.calendarItems",
+        "uhd.speedTestNetworkInfo",
+        "uhd.speedTestRun",
+        "uhd.watchPartyCreate",
+        "uhd.watchPartyJoin",
+        "uhd.watchPartyStatus",
+        "uhd.watchPartyControl",
+        "uhd.watchPartyLeave",
+        "uhd.watchPartyKick",
+        "uhd.watchPartySetLocked",
+        "uhd.watchPartyTransferHost",
+        "uhd.watchPartyClose",
+        "uhd.teamSetApiKey",
+        "uhd.teamHasApiKey",
+        "uhd.teamOverview",
+        "uhd.teamUpdateSettings",
+        "uhd.teamCollections",
+        "uhd.teamUploadCollectionCover",
+        "uhd.teamDeleteCollectionCover",
+        "uhd.teamMembers",
+        "uhd.teamCreateMember",
+        "uhd.teamGetMember",
+        "uhd.teamUpdateMember",
+        "uhd.teamDeleteMember",
+        "uhd.teamSetMemberPassword",
+        "uhd.teamSetMemberTraffic",
     )
 }
 
@@ -962,3 +998,77 @@ suspend fun LinPlayerCommands.pluginUiEvent(args: Map<String, Any?>? = null): Js
     call("plugin.ui.event", args)
 suspend fun LinPlayerCommands.pluginUiViewport(args: Map<String, Any?>? = null): JsonElement =
     call("plugin.ui.viewport", args)
+
+// ---- UHD 原生流媒体 · uhd.* (36 条) ----
+suspend fun LinPlayerCommands.uhdLogin(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.login", args)
+suspend fun LinPlayerCommands.uhdLoginCode(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.loginCode", args)
+suspend fun LinPlayerCommands.uhdBuildAuthorizeUrl(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.buildAuthorizeUrl", args)
+suspend fun LinPlayerCommands.uhdLogout(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.logout", args)
+suspend fun LinPlayerCommands.uhdTraffic(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.traffic", args)
+suspend fun LinPlayerCommands.uhdSubscription(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.subscription", args)
+suspend fun LinPlayerCommands.uhdGetLibraryPrefs(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.getLibraryPrefs", args)
+suspend fun LinPlayerCommands.uhdSetLibraryPrefs(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.setLibraryPrefs", args)
+suspend fun LinPlayerCommands.uhdHot(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.hot", args)
+suspend fun LinPlayerCommands.uhdCalendarDays(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.calendarDays", args)
+suspend fun LinPlayerCommands.uhdCalendarItems(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.calendarItems", args)
+suspend fun LinPlayerCommands.uhdSpeedTestNetworkInfo(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.speedTestNetworkInfo", args)
+suspend fun LinPlayerCommands.uhdSpeedTestRun(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.speedTestRun", args)
+suspend fun LinPlayerCommands.uhdWatchPartyCreate(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.watchPartyCreate", args)
+suspend fun LinPlayerCommands.uhdWatchPartyJoin(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.watchPartyJoin", args)
+suspend fun LinPlayerCommands.uhdWatchPartyStatus(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.watchPartyStatus", args)
+suspend fun LinPlayerCommands.uhdWatchPartyControl(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.watchPartyControl", args)
+suspend fun LinPlayerCommands.uhdWatchPartyLeave(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.watchPartyLeave", args)
+suspend fun LinPlayerCommands.uhdWatchPartyKick(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.watchPartyKick", args)
+suspend fun LinPlayerCommands.uhdWatchPartySetLocked(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.watchPartySetLocked", args)
+suspend fun LinPlayerCommands.uhdWatchPartyTransferHost(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.watchPartyTransferHost", args)
+suspend fun LinPlayerCommands.uhdWatchPartyClose(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.watchPartyClose", args)
+suspend fun LinPlayerCommands.uhdTeamSetApiKey(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.teamSetApiKey", args)
+suspend fun LinPlayerCommands.uhdTeamHasApiKey(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.teamHasApiKey", args)
+suspend fun LinPlayerCommands.uhdTeamOverview(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.teamOverview", args)
+suspend fun LinPlayerCommands.uhdTeamUpdateSettings(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.teamUpdateSettings", args)
+suspend fun LinPlayerCommands.uhdTeamCollections(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.teamCollections", args)
+suspend fun LinPlayerCommands.uhdTeamUploadCollectionCover(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.teamUploadCollectionCover", args)
+suspend fun LinPlayerCommands.uhdTeamDeleteCollectionCover(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.teamDeleteCollectionCover", args)
+suspend fun LinPlayerCommands.uhdTeamMembers(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.teamMembers", args)
+suspend fun LinPlayerCommands.uhdTeamCreateMember(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.teamCreateMember", args)
+suspend fun LinPlayerCommands.uhdTeamGetMember(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.teamGetMember", args)
+suspend fun LinPlayerCommands.uhdTeamUpdateMember(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.teamUpdateMember", args)
+suspend fun LinPlayerCommands.uhdTeamDeleteMember(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.teamDeleteMember", args)
+suspend fun LinPlayerCommands.uhdTeamSetMemberPassword(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.teamSetMemberPassword", args)
+suspend fun LinPlayerCommands.uhdTeamSetMemberTraffic(args: Map<String, Any?>? = null): JsonElement =
+    call("uhd.teamSetMemberTraffic", args)

@@ -149,12 +149,27 @@ impl ShortcutRegistry {
         None
     }
 
-    #[allow(dead_code)]
     pub fn resolve_command(&self, scope: &str, combo: &str) -> Option<&'static str> {
         let norm = normalize_combo(combo);
+        if norm.is_empty() {
+            return None;
+        }
         for d in SHORTCUT_DEFS {
             if d.scope == scope && d.editable && self.effective_combo(d) == norm {
                 return Some(d.id);
+            }
+        }
+        // Shift+? 与 ? 在不同键盘/输入习惯下等价匹配
+        let alt_norm = match norm.as_str() {
+            "shift+?" => Some("?"),
+            "?" => Some("shift+?"),
+            _ => None,
+        };
+        if let Some(alt) = alt_norm {
+            for d in SHORTCUT_DEFS {
+                if d.scope == scope && d.editable && self.effective_combo(d) == alt {
+                    return Some(d.id);
+                }
             }
         }
         None
@@ -228,6 +243,120 @@ pub fn normalize_combo(raw: &str) -> String {
     parts.join("+")
 }
 
+/// 把 Slint KeyEvent（text + modifiers）转换为规范 combo（如 "ctrl+k" / "f5" / "shift+left" / "space"）。
+/// 兼容 Windows winit 的 Ctrl 控制字符（\x01..\x1A）、Slint 特殊功能键码位以及中文输入法全角标点。
+pub fn combo_from_slint_key(
+    text: &str,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    meta: bool,
+) -> Option<String> {
+    use slint::platform::Key;
+    let ch = text.chars().next()?;
+
+    // 忽略纯修饰键自身触发
+    if ch == char::from(Key::Shift)
+        || ch == char::from(Key::Control)
+        || ch == char::from(Key::Alt)
+        || ch == char::from(Key::Meta)
+        || ch == char::from(Key::ShiftR)
+        || ch == char::from(Key::ControlR)
+        || ch == char::from(Key::AltGr)
+        || ch == char::from(Key::CapsLock)
+    {
+        return None;
+    }
+
+    let key: String = if ch == char::from(Key::Space) || ch == ' ' || ch == '\u{3000}' {
+        "space".into()
+    } else if ch == char::from(Key::LeftArrow) {
+        "left".into()
+    } else if ch == char::from(Key::RightArrow) {
+        "right".into()
+    } else if ch == char::from(Key::UpArrow) {
+        "up".into()
+    } else if ch == char::from(Key::DownArrow) {
+        "down".into()
+    } else if ch == char::from(Key::Backspace) {
+        "backspace".into()
+    } else if ch == char::from(Key::Escape) {
+        "escape".into()
+    } else if ch == char::from(Key::Tab) {
+        "tab".into()
+    } else if ch == char::from(Key::Return) || ch == '\r' || ch == '\n' {
+        "enter".into()
+    } else if ch == char::from(Key::Delete) {
+        "delete".into()
+    } else if ch == char::from(Key::Home) {
+        "home".into()
+    } else if ch == char::from(Key::End) {
+        "end".into()
+    } else if ch == char::from(Key::PageUp) {
+        "pageup".into()
+    } else if ch == char::from(Key::PageDown) {
+        "pagedown".into()
+    } else if ch == char::from(Key::Insert) {
+        "insert".into()
+    } else if ch == char::from(Key::F1) {
+        "f1".into()
+    } else if ch == char::from(Key::F2) {
+        "f2".into()
+    } else if ch == char::from(Key::F3) {
+        "f3".into()
+    } else if ch == char::from(Key::F4) {
+        "f4".into()
+    } else if ch == char::from(Key::F5) {
+        "f5".into()
+    } else if ch == char::from(Key::F6) {
+        "f6".into()
+    } else if ch == char::from(Key::F7) {
+        "f7".into()
+    } else if ch == char::from(Key::F8) {
+        "f8".into()
+    } else if ch == char::from(Key::F9) {
+        "f9".into()
+    } else if ch == char::from(Key::F10) {
+        "f10".into()
+    } else if ch == char::from(Key::F11) {
+        "f11".into()
+    } else if ch == char::from(Key::F12) {
+        "f12".into()
+    } else if ctrl && (ch as u32) >= 1 && (ch as u32) <= 26 {
+        // Windows winit 按下 Ctrl+A..Z 时可能送来 ASCII 控制码 0x01..0x1A
+        let letter = ((ch as u8) - 1 + b'a') as char;
+        letter.to_string()
+    } else {
+        // 兼容中文输入法全角标点
+        match ch {
+            '；' => ";".into(),
+            '？' => "?".into(),
+            '【' => "[".into(),
+            '】' => "]".into(),
+            '，' => ",".into(),
+            '。' => ".".into(),
+            c if !c.is_control() => c.to_ascii_lowercase().to_string(),
+            _ => return None,
+        }
+    };
+
+    let mut parts = Vec::new();
+    if ctrl {
+        parts.push("ctrl");
+    }
+    if alt {
+        parts.push("alt");
+    }
+    if shift {
+        parts.push("shift");
+    }
+    if meta {
+        parts.push("meta");
+    }
+    parts.push(key.as_str());
+    Some(parts.join("+"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,5 +375,39 @@ mod tests {
         let row = reg.rows().into_iter().find(|r| r.id == "global.refresh").unwrap();
         assert!(row.conflict);
         assert_eq!(reg.resolve_command("global", "Ctrl+K"), Some("global.search"));
+    }
+
+    #[test]
+    fn slint_keys_and_windows_ctrl_bytes_convert() {
+        use slint::platform::Key;
+        assert_eq!(
+            combo_from_slint_key("\u{000b}", true, false, false, false).as_deref(),
+            Some("ctrl+k")
+        );
+        assert_eq!(
+            combo_from_slint_key("\u{0003}", true, false, true, false).as_deref(),
+            Some("ctrl+shift+c")
+        );
+        let f5 = char::from(Key::F5).to_string();
+        assert_eq!(
+            combo_from_slint_key(&f5, false, false, false, false).as_deref(),
+            Some("f5")
+        );
+        let left = char::from(Key::LeftArrow).to_string();
+        assert_eq!(
+            combo_from_slint_key(&left, false, true, false, false).as_deref(),
+            Some("alt+left")
+        );
+        assert_eq!(
+            combo_from_slint_key("；", false, false, false, false).as_deref(),
+            Some(";")
+        );
+        assert_eq!(
+            combo_from_slint_key("?", false, false, true, false).as_deref(),
+            Some("shift+?")
+        );
+        let reg = ShortcutRegistry::default();
+        assert_eq!(reg.resolve_command("global", "?"), Some("global.help"));
+        assert_eq!(reg.resolve_command("global", "shift+?"), Some("global.help"));
     }
 }

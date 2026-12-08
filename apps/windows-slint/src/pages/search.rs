@@ -413,24 +413,26 @@ pub fn open_person_works(ctx: &AppCtx, person_id: String, person_name: String) {
     images::begin_scope(Scope::Search);
     ctx.navigate("search");
 
-    // 1) 人物头像
-    let photo_url = images::emby_image_url(&sess.server, &person_id, "Primary");
-    let ui_w_img = ctx.ui.clone();
-    images::load_with_priority(
-        &ctx.core,
-        Scope::Search,
-        Priority::Hero,
-        photo_url,
-        320,
-        move |dec| {
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = ui_w_img.upgrade() {
-                    ui.set_person_photo(dec.to_slint());
-                    ui.set_person_has_photo(true);
-                }
-            });
-        },
-    );
+    // 1) 人物头像（Emby 直接取 Primary；UHD 从 person_detail 的 image_url 补载）
+    if !sess.is_uhd() {
+        let photo_url = images::emby_image_url(&sess.server, &person_id, "Primary");
+        let ui_w_img = ctx.ui.clone();
+        images::load_with_priority(
+            &ctx.core,
+            Scope::Search,
+            Priority::Hero,
+            photo_url,
+            320,
+            move |dec| {
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_w_img.upgrade() {
+                        ui.set_person_photo(dec.to_slint());
+                        ui.set_person_has_photo(true);
+                    }
+                });
+            },
+        );
+    }
 
     // 2) 并发拉取人物详情(简介/出生地/生日)
     {
@@ -467,6 +469,25 @@ pub fn open_person_works(ctx: &AppCtx, person_id: String, person_name: String) {
                     meta_parts.push(places);
                 }
                 let meta = meta_parts.join("  ·  ");
+                let direct_img = str_field(&d, "image_url");
+                if !direct_img.is_empty() {
+                    let ui_w_img = c.ui.clone();
+                    images::load_with_priority(
+                        &c.core,
+                        Scope::Search,
+                        Priority::Hero,
+                        direct_img,
+                        320,
+                        move |dec| {
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = ui_w_img.upgrade() {
+                                    ui.set_person_photo(dec.to_slint());
+                                    ui.set_person_has_photo(true);
+                                }
+                            });
+                        },
+                    );
+                }
                 let ui_w = c.ui.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_w.upgrade() {

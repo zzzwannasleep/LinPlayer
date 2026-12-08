@@ -88,9 +88,25 @@ func probeAll(ctx context.Context, hc *http.Client, urls []string) []LineProbe {
 
 func registerProbeCommands() {
 	bus.Register("account.probeLines", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
-		urls, err := lineURLs(config.Current(), str(a, "server_id"))
+		c := config.Current()
+		srvID := str(a, "server_id")
+		acc := c.Find(srvID)
+		urls, err := lineURLs(c, srvID)
 		if err != nil {
 			return nil, err
+		}
+		if acc != nil && acc.IsUHD() && ProbeAccountHook != nil {
+			out := make([]LineProbe, len(urls))
+			var wg sync.WaitGroup
+			for i, u := range urls {
+				wg.Add(1)
+				go func(i int, u string) {
+					defer wg.Done()
+					out[i] = LineProbe{Index: i, URL: u, MS: ProbeAccountHook(ctx, acc, u)}
+				}(i, u)
+			}
+			wg.Wait()
+			return out, nil
 		}
 		return probeAll(ctx, client.HTTP, urls), nil
 	})
@@ -100,13 +116,19 @@ func registerProbeCommands() {
 	//   用户连切到能用的线路都做不到。用户 2026-07-16 明确要求过:
 	//   「先显示线路再去探测,不然一条探得久就一直卡在那」。
 	bus.Register("account.probeLine", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
-		urls, err := lineURLs(config.Current(), str(a, "server_id"))
+		c := config.Current()
+		srvID := str(a, "server_id")
+		acc := c.Find(srvID)
+		urls, err := lineURLs(c, srvID)
 		if err != nil {
 			return nil, err
 		}
 		i := intArg(a, "index", -1)
 		if i < 0 || i >= len(urls) {
 			return nil, bus.NewErr(bus.EInvalid, "线路下标越界: %d(共 %d 条)", i, len(urls))
+		}
+		if acc != nil && acc.IsUHD() && ProbeAccountHook != nil {
+			return LineProbe{Index: i, URL: urls[i], MS: ProbeAccountHook(ctx, acc, urls[i])}, nil
 		}
 		return LineProbe{Index: i, URL: urls[i], MS: probeOne(ctx, client.HTTP, urls[i])}, nil
 	})

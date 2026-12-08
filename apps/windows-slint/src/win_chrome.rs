@@ -30,7 +30,7 @@ use windows::Win32::System::Power::{
     ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
 };
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, ReleaseCapture};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, ReleaseCapture, SetFocus};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     DragAcceptFiles, DragFinish, DragQueryFileW, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
@@ -45,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LoadImageW, MINMAXINFO, PostMessageW, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SM_CXDOUBLECLK,
     SM_CXICON, SM_CXSMICON, SM_CYDOUBLECLK, SM_CYICON, SM_CYSMICON, SPI_GETWHEELSCROLLLINES,
     SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SendMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     SystemParametersInfoW, WM_DROPFILES, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCHITTEST,
     WM_NCLBUTTONDOWN, WM_SETICON, WM_SIZE, WM_SYSCOMMAND, WM_WINDOWPOSCHANGED, WNDPROC,
@@ -117,6 +117,17 @@ pub fn attach_player_overlay(
     }
     unsafe {
         sync_linked_overlay(parent_hwnd);
+    }
+}
+
+/// 将 Win32 键盘焦点切到指定窗口（用于播放态聚焦覆盖窗、退播交回主窗）。
+pub fn focus_window(window: &slint::Window) {
+    let Some(hwnd) = hwnd_of(window) else {
+        return;
+    };
+    unsafe {
+        let _ = SetForegroundWindow(hwnd);
+        let _ = SetFocus(hwnd);
     }
 }
 

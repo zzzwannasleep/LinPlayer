@@ -8,6 +8,7 @@ pub mod plugins;
 pub mod search;
 pub mod servers;
 pub mod settings;
+pub mod uhd;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -77,6 +78,7 @@ impl AppCtx {
 
     pub fn set_session(&self, s: Option<Session>) {
         let has = s.is_some();
+        let is_uhd = s.as_ref().map(|x| x.is_uhd()).unwrap_or(false);
         let name = s
             .as_ref()
             .map(|x| x.server_name.clone())
@@ -90,6 +92,7 @@ impl AppCtx {
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_has_server(has);
+                ui.set_is_uhd_server(is_uhd);
                 ui.set_server_name(name.into());
             }
         });
@@ -297,6 +300,8 @@ impl AppCtx {
             if let Some(ui) = ui_weak.upgrade() {
                 if ui.get_current_route().as_str() != route {
                     ui.set_current_route(route.into());
+                    // 切页后主动归位主 FocusScope，防止卸载旧页面输入框导致快捷键失焦
+                    ui.invoke_focus_root();
                     // 轻微淡入（0.55 -> 1.0），不闪白/黑，配合顶栏药丸滑块丝滑过渡
                     ui.set_page_opacity(0.55);
                     std::thread::spawn(move || {

@@ -1,0 +1,1768 @@
+import {
+    Theme, UhdLibraryItem, UhdSpeedLineItem, UhdWatchPartyMemberItem
+} from "../tokens.slint";
+import {
+    CinemaInput, AccentButton, GlassButton, CircleIconButton, SegmentedControl, SmoothScroll
+} from "../components.slint";
+
+// ── 紧凑状态标签（永不拉伸变形、深浅双主题高对比） ─────────────────────────
+component BadgePill inherits Rectangle {
+    in property <string> label: "";
+    in property <color> bg: Theme.surface-pill;
+    in property <color> fg: Theme.text-secondary;
+    in property <color> bd: transparent;
+    in property <bool> show-dot: false;
+
+    horizontal-stretch: 0;
+    height: 22px;
+    width: pill-row.preferred-width;
+    border-radius: 999px;
+    background: root.bg;
+    border-width: root.bd == transparent ? 0px : 1px;
+    border-color: root.bd;
+
+    pill-row := HorizontalLayout {
+        padding-left: root.show-dot ? 7px : 9px;
+        padding-right: 9px;
+        spacing: 5px;
+        alignment: center;
+
+        if root.show-dot: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: root.fg;
+            }
+        }
+        Text {
+            text: root.label;
+            color: root.fg;
+            font-size: 11px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// ── 紧凑图标小按钮（媒体库排序 ↑ / ↓） ───────────────────────────────────────
+component CompactIconBtn inherits Rectangle {
+    in property <string> symbol: "↑";
+    in property <bool> enabled: true;
+    callback clicked();
+
+    horizontal-stretch: 0;
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    background: !root.enabled
+        ? transparent
+        : (ta.pressed ? Theme.surface-hover : (ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill));
+    border-width: 1px;
+    border-color: !root.enabled ? Theme.border-subtle : (ta.has-hover ? Theme.border-strong : Theme.border);
+    opacity: root.enabled ? 1.0 : 0.38;
+    animate background { duration: Theme.dur-fast; }
+    animate border-color { duration: Theme.dur-fast; }
+
+    Text {
+        text: root.symbol;
+        color: Theme.text;
+        font-size: 12.5px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: 100%;
+        height: 100%;
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 媒体库显示/隐藏切换按钮（与其他操作按钮统一放右侧） ───────────────────────
+component VisibilityBtn inherits Rectangle {
+    in property <bool> visible-on: true;
+    callback clicked();
+
+    horizontal-stretch: 0;
+    height: 28px;
+    width: 58px;
+    border-radius: 7px;
+    background: root.visible-on
+        ? (ta.has-hover ? Theme.success.with-alpha(0.22) : Theme.success-soft)
+        : (ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill);
+    border-width: 1px;
+    border-color: root.visible-on
+        ? Theme.success.with-alpha(0.38)
+        : (ta.has-hover ? Theme.border-strong : Theme.border);
+    animate background { duration: Theme.dur-fast; }
+    animate border-color { duration: Theme.dur-fast; }
+
+    Text {
+        text: root.visible-on ? "已显示" : "已隐藏";
+        color: root.visible-on ? Theme.success : Theme.text-muted;
+        font-size: 11.5px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: 100%;
+        height: 100%;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 媒体库单行条目（供宽屏双列 / 窄屏单列复用） ─────────────────────────────
+component LibraryRowCard inherits Rectangle {
+    in property <int> idx: 0;
+    in property <int> total: 0;
+    in property <UhdLibraryItem> item;
+    callback toggle();
+    callback move-up();
+    callback move-down();
+
+    height: 44px;
+    border-radius: Theme.radius-sm;
+    background: root.item.visible ? Theme.bg-elevated : Theme.bg;
+    border-width: 1px;
+    border-color: root.item.visible ? Theme.border : Theme.border-subtle;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 10px;
+        alignment: space-between;
+
+        // 左侧：序号 + 名称 + 类型
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            alignment: start;
+            spacing: 8px;
+
+            Text {
+                text: root.idx + 1;
+                color: Theme.text-muted;
+                font-size: 11.5px;
+                font-weight: 600;
+                width: 20px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.item.name;
+                color: root.item.visible ? Theme.text : Theme.text-muted;
+                font-size: 13.5px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            VerticalLayout {
+                alignment: center;
+                BadgePill {
+                    label: root.item.media-type == "tv" ? "剧集" : "电影";
+                    bg: Theme.surface-pill;
+                    fg: Theme.text-muted;
+                }
+            }
+        }
+
+        // 右侧：统一操作按钮组（显示/隐藏 + 上移 + 下移）
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: end;
+            VerticalLayout {
+                alignment: center;
+                VisibilityBtn {
+                    visible-on: root.item.visible;
+                    clicked => { root.toggle(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                CompactIconBtn {
+                    symbol: "↑";
+                    enabled: root.idx > 0;
+                    clicked => { root.move-up(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                CompactIconBtn {
+                    symbol: "↓";
+                    enabled: root.idx + 1 < root.total;
+                    clicked => { root.move-down(); }
+                }
+            }
+        }
+    }
+}
+
+// ── 测速线路单行（嵌入左侧统一卡片内，隐藏线路 URL） ─────────────────────────
+component SpeedLineRow inherits Rectangle {
+    in property <UhdSpeedLineItem> line;
+    in property <bool> speed-running: false;
+    callback select-line();
+    callback run-test();
+
+    height: 54px;
+    border-radius: Theme.radius-sm;
+    background: root.line.testing
+        ? Theme.surface-hover
+        : (root.line.active ? Theme.surface-hover : Theme.bg-elevated);
+    border-width: 1px;
+    border-color: root.line.testing
+        ? Theme.success.with-alpha(0.55)
+        : (root.line.active ? Theme.border-strong : Theme.border);
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 12px;
+        spacing: 10px;
+        alignment: space-between;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                Text {
+                    text: root.line.name;
+                    color: Theme.text;
+                    font-size: 13.5px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if root.line.active: VerticalLayout {
+                    alignment: center;
+                    BadgePill {
+                        label: "当前";
+                        show-dot: true;
+                        bg: Theme.success-soft;
+                        fg: Theme.success;
+                        bd: Theme.success.with-alpha(0.32);
+                    }
+                }
+            }
+            Text {
+                text: root.line.result-text != ""
+                    ? root.line.result-text
+                    : (root.line.description != "" ? root.line.description : "待测速");
+                color: root.line.result-text != "" ? Theme.text-secondary : Theme.text-muted;
+                font-size: 11.5px;
+                font-weight: root.line.result-text != "" ? 600 : 400;
+                overflow: elide;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: end;
+            if !root.line.active: VerticalLayout {
+                alignment: center;
+                GlassButton {
+                    label: "切换";
+                    btn-height: 28px;
+                    enabled: !root.speed-running;
+                    clicked => { root.select-line(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                AccentButton {
+                    label: root.line.testing ? "测速中..." : "测速";
+                    btn-height: 28px;
+                    enabled: !root.speed-running;
+                    clicked => { root.run-test(); }
+                }
+            }
+        }
+    }
+}
+
+// ── 精密刻度测速仪表盘（31 格放射刻度 + 4px 柔光外弧 + 精密指针 + 极简底栏指标）──
+component SpeedometerCard inherits Rectangle {
+    in property <string> target-name: "";
+    in property <bool> running: false;
+    in property <float> progress: 0.0;
+    in property <float> gauge-ratio: 0.0;
+    in property <string> mbps-text: "0.0";
+    in property <string> mbs-text: "";
+    in property <string> live-text: "";
+    in property <string> avg-text: "—";
+    in property <string> peak-text: "—";
+    in property <string> meta-text: "—";
+
+    property <float> disp-ratio: clamp(root.gauge-ratio, 0.0, 1.0);
+    animate disp-ratio { duration: 220ms; easing: ease-out; }
+    property <angle> cur-angle: 150deg + 240deg * max(0.002, root.disp-ratio);
+    // 统一克制色阶（深浅主题高对比，无斑驳双色跳变）
+    property <color> dial-accent: Theme.dark
+        ? (root.disp-ratio >= 0.4 ? #34D399 : (root.disp-ratio >= 0.16 ? #38BDF8 : #A1A1AA))
+        : (root.disp-ratio >= 0.4 ? #059669 : (root.disp-ratio >= 0.16 ? #0284C7 : #52525B));
+
+    height: max(gauge-body.preferred-height, 392px);
+    border-radius: Theme.radius-lg;
+    background: Theme.surface-card;
+    border-width: 1px;
+    border-color: Theme.border;
+
+    gauge-body := VerticalLayout {
+        padding-left: 24px;
+        padding-right: 24px;
+        padding-top: 20px;
+        padding-bottom: 20px;
+        spacing: 14px;
+        alignment: space-between;
+
+        // 顶栏：测速目标线路 + 状态胶囊
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 10px;
+            Text {
+                text: root.target-name != "" ? root.target-name : "实时速率仪表";
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 700;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            VerticalLayout {
+                alignment: center;
+                BadgePill {
+                    label: root.running ? "测速中" : (root.avg-text != "—" ? "已完成" : "就绪");
+                    show-dot: root.running || root.avg-text != "—";
+                    bg: root.running
+                        ? Theme.gold-soft
+                        : (root.avg-text != "—" ? Theme.success-soft : Theme.surface-pill);
+                    fg: root.running
+                        ? Theme.gold
+                        : (root.avg-text != "—" ? Theme.success : Theme.text-muted);
+                    bd: root.running
+                        ? Theme.gold-border
+                        : (root.avg-text != "—" ? Theme.success.with-alpha(0.32) : transparent);
+                }
+            }
+        }
+
+        // 中央 320×212 精密刻度仪表盘（圆心 160, 132）
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 320px;
+                height: 212px;
+                background: transparent;
+
+                // 1) 极细外环轨道（r = 102, 4px 纤细弧）
+                Path {
+                    width: 320px;
+                    height: 212px;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 320;
+                    viewbox-height: 212;
+                    stroke: Theme.border;
+                    stroke-width: 4px;
+                    stroke-line-cap: round;
+                    fill: transparent;
+
+                    MoveTo { x: 71.67; y: 183.0; }
+                    ArcTo {
+                        radius-x: 102;
+                        radius-y: 102;
+                        x: 248.33;
+                        y: 183.0;
+                        sweep: true;
+                        large-arc: true;
+                    }
+                }
+
+                // 2) 柔光外弧光晕
+                if root.disp-ratio > 0.004: Path {
+                    width: 320px;
+                    height: 212px;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 320;
+                    viewbox-height: 212;
+                    stroke: root.dial-accent.with-alpha(Theme.dark ? 0.16 : 0.12);
+                    stroke-width: 10px;
+                    stroke-line-cap: round;
+                    fill: transparent;
+
+                    MoveTo { x: 71.67; y: 183.0; }
+                    ArcTo {
+                        radius-x: 102;
+                        radius-y: 102;
+                        x: 160 + 102 * cos(root.cur-angle);
+                        y: 132 + 102 * sin(root.cur-angle);
+                        sweep: true;
+                        large-arc: root.disp-ratio > 0.75;
+                    }
+                }
+
+                // 3) 纤细实时主弧
+                if root.disp-ratio > 0.004: Path {
+                    width: 320px;
+                    height: 212px;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 320;
+                    viewbox-height: 212;
+                    stroke: root.dial-accent;
+                    stroke-width: 4px;
+                    stroke-line-cap: round;
+                    fill: transparent;
+
+                    MoveTo { x: 71.67; y: 183.0; }
+                    ArcTo {
+                        radius-x: 102;
+                        radius-y: 102;
+                        x: 160 + 102 * cos(root.cur-angle);
+                        y: 132 + 102 * sin(root.cur-angle);
+                        sweep: true;
+                        large-arc: root.disp-ratio > 0.75;
+                    }
+                }
+
+                // 4) 31 格放射精密刻度线（点亮区统一主色，整齐克制）
+                for i in [
+                    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+                    11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+                    21, 22, 23, 24, 25, 26, 27, 28, 29, 30
+                ]: Path {
+                    property <bool> is-major: mod(i, 6) == 0;
+                    property <bool> is-lit: root.disp-ratio > 0.004 && (i / 30.0) <= root.disp-ratio + 0.005;
+                    property <angle> ang: 150deg + 8deg * i;
+                    property <float> r-in: self.is-major ? 81.0 : 87.0;
+                    property <float> r-out: 94.0;
+
+                    width: 320px;
+                    height: 212px;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 320;
+                    viewbox-height: 212;
+                    stroke: self.is-lit
+                        ? root.dial-accent
+                        : (self.is-major ? Theme.border-strong : Theme.border);
+                    stroke-width: self.is-major ? 2.1px : 1.3px;
+                    stroke-line-cap: round;
+                    fill: transparent;
+
+                    MoveTo {
+                        x: 160 + r-in * cos(ang);
+                        y: 132 + r-in * sin(ang);
+                    }
+                    LineTo {
+                        x: 160 + r-out * cos(ang);
+                        y: 132 + r-out * sin(ang);
+                    }
+                }
+
+                // 5) 内圈悬浮精密指针
+                if root.disp-ratio > 0.004: Path {
+                    width: 320px;
+                    height: 212px;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 320;
+                    viewbox-height: 212;
+                    stroke: root.dial-accent;
+                    stroke-width: 2.6px;
+                    stroke-line-cap: round;
+                    fill: transparent;
+
+                    MoveTo {
+                        x: 160 + 66 * cos(root.cur-angle);
+                        y: 132 + 66 * sin(root.cur-angle);
+                    }
+                    LineTo {
+                        x: 160 + 79 * cos(root.cur-angle);
+                        y: 132 + 79 * sin(root.cur-angle);
+                    }
+                }
+
+                // 6) 6 档刻度数字（0 / 50 / 100 / 250 / 500 / 1G）
+                for tick in [
+                    { t: 0.0, lbl: "0" },
+                    { t: 0.2, lbl: "50" },
+                    { t: 0.4, lbl: "100" },
+                    { t: 0.6, lbl: "250" },
+                    { t: 0.8, lbl: "500" },
+                    { t: 1.0, lbl: "1G" },
+                ]: Text {
+                    x: (160 + 120 * cos(150deg + 240deg * tick.t)) * 1px - 18px;
+                    y: (132 + 120 * sin(150deg + 240deg * tick.t)) * 1px - 7px;
+                    width: 36px;
+                    text: tick.lbl;
+                    color: root.disp-ratio >= tick.t && root.disp-ratio > 0.004
+                        ? Theme.text-secondary
+                        : Theme.text-muted;
+                    font-size: 10.5px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+
+                // 7) 表盘中心大字读数（必须显式指定 height: self.preferred-height 防止撑满父高导致下沉叠字！）
+                VerticalLayout {
+                    x: 74px;
+                    y: 98px;
+                    width: 172px;
+                    height: self.preferred-height;
+                    alignment: start;
+                    spacing: 4px;
+
+                    Text {
+                        text: root.mbps-text;
+                        color: Theme.text;
+                        font-size: 40px;
+                        font-weight: 800;
+                        letter-spacing: -1px;
+                        horizontal-alignment: center;
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 6px;
+                        Text {
+                            text: "Mbps";
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        if root.mbs-text != "": Text {
+                            text: root.mbs-text;
+                            color: Theme.text-secondary;
+                            font-size: 11.5px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 独立流式采样进度条（正常文档流排版，绝不与下方指标重叠，90ms linear 顺滑衔接 40ms 高频采样）
+        HorizontalLayout {
+            alignment: center;
+            VerticalLayout {
+                width: 260px;
+                spacing: 6px;
+                alignment: start;
+
+                Rectangle {
+                    height: 4px;
+                    border-radius: 2px;
+                    background: Theme.progress-track;
+                    clip: true;
+                    Rectangle {
+                        x: 0;
+                        y: 0;
+                        height: 100%;
+                        width: parent.width * clamp(root.progress, 0.0, 1.0);
+                        border-radius: 2px;
+                        background: root.dial-accent;
+                        animate width { duration: 90ms; easing: linear; }
+                    }
+                }
+                Text {
+                    text: root.live-text != ""
+                        ? root.live-text
+                        : (root.target-name == "" ? "点击左侧线路开始测速" : "采样完成");
+                    color: Theme.text-muted;
+                    font-size: 11.5px;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+
+        // 底部发丝分隔三列遥测读数（上下留足呼吸间距）
+        VerticalLayout {
+            spacing: 14px;
+            Rectangle { height: 1px; background: Theme.border-subtle; }
+            HorizontalLayout {
+                alignment: stretch;
+                spacing: 0px;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 4px;
+                    Text { text: "平均速度"; color: Theme.text-muted; font-size: 11.5px; horizontal-alignment: center; }
+                    Text { text: root.avg-text; color: Theme.text; font-size: 14.5px; font-weight: 700; horizontal-alignment: center; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle { width: 1px; height: 28px; background: Theme.border-subtle; }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 4px;
+                    Text { text: "峰值速度"; color: Theme.text-muted; font-size: 11.5px; horizontal-alignment: center; }
+                    Text { text: root.peak-text; color: Theme.text; font-size: 14.5px; font-weight: 700; horizontal-alignment: center; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle { width: 1px; height: 28px; background: Theme.border-subtle; }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 4px;
+                    Text { text: "采样耗时"; color: Theme.text-muted; font-size: 11.5px; horizontal-alignment: center; }
+                    Text { text: root.meta-text; color: Theme.text; font-size: 14.5px; font-weight: 700; horizontal-alignment: center; }
+                }
+            }
+        }
+    }
+}
+
+// ── 馆别紧凑切换卡 ──────────────────────────────────────────────────────────
+component HallChoiceCard inherits Rectangle {
+    in property <string> title: "";
+    in property <string> subtitle: "";
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 54px;
+    border-radius: Theme.radius-md;
+    background: root.active ? Theme.surface-hover : (ta.has-hover ? Theme.surface-hover : Theme.surface-card);
+    border-width: root.active ? 1.5px : 1px;
+    border-color: root.active ? Theme.border-strong : (ta.has-hover ? Theme.border-strong : Theme.border);
+    animate background { duration: Theme.dur-fast; }
+    animate border-color { duration: Theme.dur-fast; }
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 14px;
+        alignment: space-between;
+        spacing: 10px;
+
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            alignment: start;
+            spacing: 10px;
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: 14.5px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.subtitle;
+                color: Theme.text-muted;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        if root.active: VerticalLayout {
+            alignment: center;
+            BadgePill {
+                label: "当前";
+                show-dot: true;
+                bg: Theme.success-soft;
+                fg: Theme.success;
+                bd: Theme.success.with-alpha(0.32);
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// UHD 专属中心（宽屏多栏一屏呈现）：概览 / 媒体库 / 线路测速 / 同看
+export component UhdPage inherits Rectangle {
+    in-out property <int> active-tab: 0; // 0=概览 1=媒体库 2=线路测速 3=同看
+    in property <bool> loading: false;
+    in property <string> status-text: "";
+
+    // 1. 订阅、流量与弹幕同步
+    in property <bool> traffic-unlimited: false;
+    in property <string> traffic-headline: "—";
+    in property <string> traffic-detail: "";
+    in property <float> traffic-ratio: 0.0;
+    in property <string> traffic-updated: "";
+    in property <string> sub-plan-name: "";
+    in property <string> sub-plan-type: "";
+    in property <bool> sub-is-trial: false;
+    in property <string> sub-expires-at: "";
+    in property <string> sub-subscribed-at: "";
+    in property <string> sub-renew-text: "";
+    in property <string> sub-limits-text: "";
+    in property <bool> sub-allow-download: false;
+    in property <string> danmu-url: "";
+    in property <string> danmu-display: "";
+
+    // 2. 媒体库开关与排序
+    in-out property <string> library-mode: "normal";
+    in property <[UhdLibraryItem]> library-items;
+
+    // 3. 线路与测速（不展示任何线路 URL 或本机 IP）
+    in property <string> net-info-text: "待探测";
+    in-out property <int> speed-size-mib: 32; // 32 | 64 | 100
+    in property <bool> speed-running: false;
+    in property <float> speed-progress: 0.0;
+    in property <string> speed-live-text: "";
+    in property <string> speed-target-name: "";
+    in property <string> speed-mbps-text: "0.0";
+    in property <string> speed-mbs-text: "";
+    in property <float> speed-gauge-ratio: 0.0;
+    in property <string> speed-avg-text: "—";
+    in property <string> speed-peak-text: "—";
+    in property <string> speed-meta-text: "—";
+    in property <[UhdSpeedLineItem]> speed-lines;
+
+    // 4. 同看（Watch Party）
+    in property <bool> wp-connected: false;
+    in property <bool> wp-is-host: false;
+    in property <string> wp-room-id: "";
+    in property <string> wp-invite: "";
+    in property <string> wp-share-url: "";
+    in property <string> wp-phase: "";
+    in property <bool> wp-locked: false;
+    in property <string> wp-media-title: "";
+    in property <string> wp-media-info: "";
+    in property <string> wp-media-item-id: "";
+    in property <string> wp-media-asset-id: "";
+    in property <string> wp-end-reason: "";
+    in property <[UhdWatchPartyMemberItem]> wp-members;
+    private property <string> wp-join-code: "";
+
+    // 宽屏响应式开关（窗口宽 >= 980px 启用双栏一屏平铺，窄窗平滑降级为单栏）
+    property <bool> wide-layout: root.width >= 980px;
+    property <int> lib-split: floor((root.library-items.length + 1) / 2);
+
+    // 回调
+    callback refresh-account();
+    callback sync-lines();
+    callback sync-danmu();
+    callback copy-text(string, string);
+    callback open-portal(string);
+
+    callback load-library-prefs();
+    callback switch-library-mode(string);
+    callback toggle-library-item(int);
+    callback enable-all-library();
+    callback move-library-item(int, int);
+    callback save-library-prefs();
+    callback reset-library-prefs();
+
+    callback load-speed-panel();
+    callback run-speed-test(string, string, int);
+    callback select-speed-line(string);
+
+    callback wp-join(string);
+    callback wp-toggle-lock(bool);
+    callback wp-play-sync();
+    callback wp-leave();
+    callback wp-close();
+    callback wp-kick(string);
+    callback wp-transfer-host(string);
+    callback wp-refresh();
+
+    background: Theme.bg;
+
+    SmoothScroll {
+        width: 100%;
+        height: 100%;
+        content-width: root.width;
+        content-height: body.preferred-height + 40px;
+
+        body := VerticalLayout {
+            x: max(28px, (root.width - 1280px) / 2);
+            width: min(root.width - 56px, 1280px);
+            height: self.preferred-height;
+            alignment: start;
+            padding-top: Theme.topbar-h + 20px;
+            padding-bottom: 36px;
+            spacing: 16px;
+
+            // ── 极简单行顶栏：标题 + 紧凑分段导航 + 刷新 ───────────────────
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 16px;
+
+                Text {
+                    text: "UHD 中心";
+                    color: Theme.text;
+                    font-size: 24px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: end;
+
+                    VerticalLayout {
+                        alignment: center;
+                        width: 340px;
+                        SegmentedControl {
+                            options: ["概览", "媒体库", "线路测速", "同看"];
+                            active-index: root.active-tab;
+                            selected(i) => {
+                                root.active-tab = i;
+                                if i == 0 { root.refresh-account(); }
+                                else if i == 1 { root.load-library-prefs(); }
+                                else if i == 2 { root.load-speed-panel(); }
+                                else { root.wp-refresh(); }
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        CircleIconButton {
+                            icon: @image-url("../icons/refresh.svg");
+                            size: 34px;
+                            icon-size: 15px;
+                            clicked => {
+                                if !root.loading {
+                                    if root.active-tab == 0 { root.refresh-account(); }
+                                    else if root.active-tab == 1 { root.load-library-prefs(); }
+                                    else if root.active-tab == 2 { root.load-speed-panel(); }
+                                    else { root.wp-refresh(); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.status-text != "": Rectangle {
+                height: st-row.preferred-height;
+                border-radius: Theme.radius-md;
+                background: Theme.danger-soft;
+                border-width: 1px;
+                border-color: Theme.danger.with-alpha(0.35);
+                st-row := HorizontalLayout {
+                    padding: 12px;
+                    Text {
+                        text: root.status-text;
+                        color: Theme.danger;
+                        font-size: 12.5px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // ════════════════════════════════════════════════════════
+            // TAB 0: 概览（宽屏左右双栏一屏完整呈现：左=订阅+流量+弹幕，右=播放线路）
+            // ════════════════════════════════════════════════════════
+            if root.active-tab == 0: HorizontalLayout {
+                spacing: 16px;
+                alignment: stretch;
+
+                // 左栏：订阅 + 流量 + 官方弹幕
+                VerticalLayout {
+                    horizontal-stretch: 5;
+                    alignment: start;
+                    spacing: 14px;
+
+                    // 订阅卡（已移除冗余/错误的并发流与设备上限行）
+                    Rectangle {
+                        height: sub-col.preferred-height;
+                        border-radius: Theme.radius-lg;
+                        background: Theme.surface-card;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        sub-col := VerticalLayout {
+                            alignment: start;
+                            padding: 18px;
+                            spacing: 12px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text {
+                                    text: "当前订阅";
+                                    color: Theme.text-muted;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: end;
+                                    if root.sub-is-trial: BadgePill {
+                                        label: "体验";
+                                        bg: Theme.gold-soft;
+                                        fg: Theme.gold;
+                                        bd: Theme.gold-border;
+                                    }
+                                    BadgePill {
+                                        label: root.sub-allow-download ? "可下载" : "仅在线";
+                                        bg: root.sub-allow-download ? Theme.success-soft : Theme.surface-pill;
+                                        fg: root.sub-allow-download ? Theme.success : Theme.text-muted;
+                                        bd: root.sub-allow-download ? Theme.success.with-alpha(0.32) : transparent;
+                                    }
+                                }
+                            }
+
+                            Text {
+                                text: root.sub-plan-name != "" ? root.sub-plan-name : "—";
+                                color: Theme.text;
+                                font-size: 21px;
+                                font-weight: 700;
+                                overflow: elide;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 16px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: start;
+                                    spacing: 2px;
+                                    Text { text: "到期"; color: Theme.text-muted; font-size: 11px; }
+                                    Text {
+                                        text: root.sub-expires-at != "" ? root.sub-expires-at : "—";
+                                        color: Theme.text;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: start;
+                                    spacing: 2px;
+                                    Text { text: "续费"; color: Theme.text-muted; font-size: 11px; }
+                                    Text {
+                                        text: root.sub-renew-text != "" ? root.sub-renew-text : "—";
+                                        color: Theme.text;
+                                        font-size: 13px;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 流量卡
+                    Rectangle {
+                        height: tr-col.preferred-height;
+                        border-radius: Theme.radius-lg;
+                        background: Theme.surface-card;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        tr-col := VerticalLayout {
+                            alignment: start;
+                            padding: 18px;
+                            spacing: 10px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text {
+                                    text: root.traffic-unlimited ? "月度流量" : "本月剩余";
+                                    color: Theme.text-muted;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                                if root.traffic-updated != "": Text {
+                                    text: root.traffic-updated;
+                                    color: Theme.text-muted;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Text {
+                                text: root.traffic-headline;
+                                color: Theme.text;
+                                font-size: 24px;
+                                font-weight: 700;
+                            }
+
+                            Rectangle {
+                                height: 6px;
+                                border-radius: 3px;
+                                background: Theme.progress-track;
+                                clip: true;
+
+                                Rectangle {
+                                    x: 0;
+                                    y: 0;
+                                    height: 100%;
+                                    width: root.traffic-unlimited
+                                        ? parent.width
+                                        : parent.width * clamp(root.traffic-ratio, 0.0, 1.0);
+                                    border-radius: 3px;
+                                    background: root.traffic-unlimited ? Theme.success
+                                        : (root.traffic-ratio > 0.92 ? Theme.danger
+                                            : (root.traffic-ratio > 0.78 ? Theme.gold : Theme.progress-fill));
+                                    animate width { duration: 240ms; }
+                                }
+                            }
+
+                            Text {
+                                text: root.traffic-detail != "" ? root.traffic-detail : "—";
+                                color: Theme.text-secondary;
+                                font-size: 12.5px;
+                            }
+                        }
+                    }
+
+                    // 官方弹幕（紧凑单行，不暴露域名/令牌）
+                    Rectangle {
+                        height: dm-row.preferred-height;
+                        border-radius: Theme.radius-lg;
+                        background: Theme.surface-card;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        dm-row := HorizontalLayout {
+                            padding-left: 18px;
+                            padding-right: 14px;
+                            padding-top: 14px;
+                            padding-bottom: 14px;
+                            spacing: 10px;
+                            alignment: space-between;
+
+                            HorizontalLayout {
+                                horizontal-stretch: 1;
+                                alignment: start;
+                                spacing: 8px;
+                                Text {
+                                    text: "官方弹幕";
+                                    color: Theme.text;
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    BadgePill {
+                                        label: root.danmu-url != "" ? "已同步" : "未同步";
+                                        show-dot: root.danmu-url != "";
+                                        bg: root.danmu-url != "" ? Theme.success-soft : Theme.surface-pill;
+                                        fg: root.danmu-url != "" ? Theme.success : Theme.text-muted;
+                                        bd: root.danmu-url != "" ? Theme.success.with-alpha(0.32) : transparent;
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: end;
+                                VerticalLayout {
+                                    alignment: center;
+                                    GlassButton {
+                                        label: "复制";
+                                        btn-height: 28px;
+                                        enabled: root.danmu-url != "";
+                                        clicked => { root.copy-text(root.danmu-url, "弹幕 API 链接"); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    GlassButton {
+                                        label: "同步";
+                                        btn-height: 28px;
+                                        clicked => { root.sync-danmu(); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 右栏：播放线路列表（与左栏并排，隐藏地址保护隐私）
+                Rectangle {
+                    horizontal-stretch: 7;
+                    height: max(srv-col.preferred-height, 320px);
+                    border-radius: Theme.radius-lg;
+                    background: Theme.surface-card;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    srv-col := VerticalLayout {
+                        alignment: start;
+                        padding: 18px;
+                        spacing: 10px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: "播放线路";
+                                color: Theme.text;
+                                font-size: 14.5px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                            GlassButton {
+                                label: "刷新线路";
+                                btn-height: 28px;
+                                clicked => { root.sync-lines(); }
+                            }
+                        }
+
+                        if root.speed-lines.length == 0: Text {
+                            text: "暂无可用线路";
+                            color: Theme.text-muted;
+                            font-size: 12.5px;
+                        }
+
+                        for line in root.speed-lines: Rectangle {
+                            height: 46px;
+                            border-radius: Theme.radius-sm;
+                            background: line.active ? Theme.surface-hover : Theme.bg-elevated;
+                            border-width: 1px;
+                            border-color: line.active ? Theme.border-strong : Theme.border;
+
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 12px;
+                                spacing: 10px;
+                                alignment: space-between;
+
+                                HorizontalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: start;
+                                    spacing: 8px;
+
+                                    Text {
+                                        text: line.name;
+                                        color: Theme.text;
+                                        font-size: 13.5px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                    if line.active: VerticalLayout {
+                                        alignment: center;
+                                        BadgePill {
+                                            label: "当前";
+                                            show-dot: true;
+                                            bg: Theme.success-soft;
+                                            fg: Theme.success;
+                                            bd: Theme.success.with-alpha(0.32);
+                                        }
+                                    }
+                                    if line.description != "": Text {
+                                        text: line.description;
+                                        color: Theme.text-muted;
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: end;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        GlassButton {
+                                            label: "复制地址";
+                                            btn-height: 28px;
+                                            clicked => { root.copy-text(line.url, "线路地址"); }
+                                        }
+                                    }
+                                    if !line.active: VerticalLayout {
+                                        alignment: center;
+                                        GlassButton {
+                                            label: "切换";
+                                            btn-height: 28px;
+                                            clicked => { root.select-speed-line(line.id); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ════════════════════════════════════════════════════════
+            // TAB 1: 媒体库（宽屏双列顺序排布一屏看完 + 右侧统一操作按钮）
+            // ════════════════════════════════════════════════════════
+            if root.active-tab == 1: VerticalLayout {
+                alignment: start;
+                spacing: 14px;
+
+                // 顶部：馆别切换双卡（紧凑 54px 高）
+                HorizontalLayout {
+                    spacing: 14px;
+                    HallChoiceCard {
+                        horizontal-stretch: 1;
+                        title: "UHDNow";
+                        subtitle: "普通馆 · 综合影音全库";
+                        active: root.library-mode != "anime";
+                        clicked => {
+                            if root.library-mode != "normal" {
+                                root.library-mode = "normal";
+                                root.switch-library-mode("normal");
+                            }
+                        }
+                    }
+                    HallChoiceCard {
+                        horizontal-stretch: 1;
+                        title: "UHDAnime";
+                        subtitle: "动画馆 · 番剧与动画电影";
+                        active: root.library-mode == "anime";
+                        clicked => {
+                            if root.library-mode != "anime" {
+                                root.library-mode = "anime";
+                                root.switch-library-mode("anime");
+                            }
+                        }
+                    }
+                }
+
+                // 媒体库列表卡（条目 > 5 且宽屏时自动双列顺序排布，一屏全部可见）
+                Rectangle {
+                    height: cols-box.preferred-height;
+                    border-radius: Theme.radius-lg;
+                    background: Theme.surface-card;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    cols-box := VerticalLayout {
+                        alignment: start;
+                        padding: 16px;
+                        spacing: 10px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: "媒体库列表（" + root.library-items.length + "）";
+                                color: Theme.text;
+                                font-size: 14.5px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: end;
+                                GlassButton {
+                                    label: "全显";
+                                    btn-height: 28px;
+                                    clicked => { root.enable-all-library(); }
+                                }
+                                GlassButton {
+                                    label: "重置";
+                                    btn-height: 28px;
+                                    clicked => { root.reset-library-prefs(); }
+                                }
+                                AccentButton {
+                                    label: "保存";
+                                    btn-height: 28px;
+                                    clicked => { root.save-library-prefs(); }
+                                }
+                            }
+                        }
+
+                        if root.library-items.length == 0: Text {
+                            text: "暂无媒体库";
+                            color: Theme.text-muted;
+                            font-size: 12.5px;
+                        }
+
+                        // 宽屏且多于 5 项：左右顺序双列（左 1..N/2，右 N/2+1..N），零下滑一屏看完
+                        if root.wide-layout && root.library-items.length > 5: HorizontalLayout {
+                            spacing: 14px;
+                            alignment: stretch;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: start;
+                                spacing: 0px;
+                                for col[idx] in root.library-items: VerticalLayout {
+                                    if idx < root.lib-split: VerticalLayout {
+                                        padding-bottom: 8px;
+                                        LibraryRowCard {
+                                            idx: idx;
+                                            total: root.library-items.length;
+                                            item: col;
+                                            toggle => { root.toggle-library-item(idx); }
+                                            move-up => { root.move-library-item(idx, idx - 1); }
+                                            move-down => { root.move-library-item(idx, idx + 1); }
+                                        }
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: start;
+                                spacing: 0px;
+                                for col[idx] in root.library-items: VerticalLayout {
+                                    if idx >= root.lib-split: VerticalLayout {
+                                        padding-bottom: 8px;
+                                        LibraryRowCard {
+                                            idx: idx;
+                                            total: root.library-items.length;
+                                            item: col;
+                                            toggle => { root.toggle-library-item(idx); }
+                                            move-up => { root.move-library-item(idx, idx - 1); }
+                                            move-down => { root.move-library-item(idx, idx + 1); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 条目较少（如动画馆 5 项）或窄窗：紧凑单列（最大 620px 不拉长）
+                        if !(root.wide-layout && root.library-items.length > 5) && root.library-items.length > 0: VerticalLayout {
+                            width: min(parent.width, 620px);
+                            alignment: start;
+                            spacing: 8px;
+                            for col[idx] in root.library-items: LibraryRowCard {
+                                idx: idx;
+                                total: root.library-items.length;
+                                item: col;
+                                toggle => { root.toggle-library-item(idx); }
+                                move-up => { root.move-library-item(idx, idx - 1); }
+                                move-down => { root.move-library-item(idx, idx + 1); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ════════════════════════════════════════════════════════
+            // TAB 2: 线路测速（左侧主线+备用全部线路，右侧实时测速仪表盘；只显示地区不显示 IP/URL）
+            // ════════════════════════════════════════════════════════
+            if root.active-tab == 2: VerticalLayout {
+                alignment: start;
+                spacing: 14px;
+
+                // 顶部紧凑控制条：出口地区 + 采样包大小
+                Rectangle {
+                    height: sp-top.preferred-height;
+                    border-radius: Theme.radius-lg;
+                    background: Theme.surface-card;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    sp-top := HorizontalLayout {
+                        padding-left: 18px;
+                        padding-right: 16px;
+                        padding-top: 12px;
+                        padding-bottom: 12px;
+                        alignment: space-between;
+
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 10px;
+                            Text {
+                                text: "出口地区";
+                                color: Theme.text-muted;
+                                font-size: 12.5px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.net-info-text;
+                                color: Theme.text;
+                                font-size: 15px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            width: 228px;
+                            SegmentedControl {
+                                options: ["32 MiB", "64 MiB", "100 MiB"];
+                                active-index: root.speed-size-mib == 100 ? 2 : (root.speed-size-mib == 64 ? 1 : 0);
+                                selected(i) => {
+                                    root.speed-size-mib = i == 2 ? 100 : (i == 1 ? 64 : 32);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 宽屏左右对称双卡：左=测速线路卡片（主线+备用），右=精密测速仪表盘
+                if root.wide-layout: HorizontalLayout {
+                    spacing: 16px;
+                    alignment: stretch;
+
+                    Rectangle {
+                        horizontal-stretch: 5;
+                        height: max(sp-lines-col.preferred-height, 392px);
+                        border-radius: Theme.radius-lg;
+                        background: Theme.surface-card;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        sp-lines-col := VerticalLayout {
+                            alignment: start;
+                            padding: 18px;
+                            spacing: 10px;
+
+                            Text {
+                                text: "测速线路";
+                                color: Theme.text;
+                                font-size: 14.5px;
+                                font-weight: 700;
+                            }
+
+                            if root.speed-lines.length == 0: Text {
+                                text: "暂无可用线路";
+                                color: Theme.text-muted;
+                                font-size: 12.5px;
+                            }
+
+                            for line in root.speed-lines: SpeedLineRow {
+                                line: line;
+                                speed-running: root.speed-running;
+                                select-line => { root.select-speed-line(line.id); }
+                                run-test => { root.run-speed-test(line.id, line.name, root.speed-size-mib); }
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 7;
+                        alignment: start;
+                        SpeedometerCard {
+                            target-name: root.speed-target-name;
+                            running: root.speed-running;
+                            progress: root.speed-progress;
+                            gauge-ratio: root.speed-gauge-ratio;
+                            mbps-text: root.speed-mbps-text;
+                            mbs-text: root.speed-mbs-text;
+                            live-text: root.speed-live-text;
+                            avg-text: root.speed-avg-text;
+                            peak-text: root.speed-peak-text;
+                            meta-text: root.speed-meta-text;
+                        }
+                    }
+                }
+
+                // 窄窗降级上下排列：仪表盘在上、线路在下
+                if !root.wide-layout: VerticalLayout {
+                    alignment: start;
+                    spacing: 12px;
+                    SpeedometerCard {
+                        target-name: root.speed-target-name;
+                        running: root.speed-running;
+                        progress: root.speed-progress;
+                        gauge-ratio: root.speed-gauge-ratio;
+                        mbps-text: root.speed-mbps-text;
+                        mbs-text: root.speed-mbs-text;
+                        live-text: root.speed-live-text;
+                        avg-text: root.speed-avg-text;
+                        peak-text: root.speed-peak-text;
+                        meta-text: root.speed-meta-text;
+                    }
+                    Rectangle {
+                        height: sp-narrow-col.preferred-height;
+                        border-radius: Theme.radius-lg;
+                        background: Theme.surface-card;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        sp-narrow-col := VerticalLayout {
+                            alignment: start;
+                            padding: 16px;
+                            spacing: 10px;
+                            for line in root.speed-lines: SpeedLineRow {
+                                line: line;
+                                speed-running: root.speed-running;
+                                select-line => { root.select-speed-line(line.id); }
+                                run-test => { root.run-speed-test(line.id, line.name, root.speed-size-mib); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ════════════════════════════════════════════════════════
+            // TAB 3: 同看（Watch Party，宽屏双栏：左=房间与控制，右=成员列表）
+            // ════════════════════════════════════════════════════════
+            if root.active-tab == 3: VerticalLayout {
+                alignment: start;
+                spacing: 14px;
+
+                Rectangle {
+                    height: wp-join-box.preferred-height;
+                    border-radius: Theme.radius-lg;
+                    background: Theme.surface-card;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    wp-join-box := HorizontalLayout {
+                        padding: 14px;
+                        spacing: 10px;
+                        CinemaInput {
+                            horizontal-stretch: 1;
+                            text <=> root.wp-join-code;
+                            placeholder: "输入 8 位邀请码加入房间（保留前导 0）";
+                            accepted => { root.wp-join(root.wp-join-code); }
+                        }
+                        AccentButton {
+                            label: "加入房间";
+                            btn-height: 38px;
+                            enabled: root.wp-join-code != "";
+                            clicked => { root.wp-join(root.wp-join-code); }
+                        }
+                    }
+                }
+
+                if root.wp-room-id != "": HorizontalLayout {
+                    spacing: 16px;
+                    alignment: stretch;
+
+                    // 左栏：房间信息 + 邀请码 + 控制
+                    Rectangle {
+                        horizontal-stretch: 3;
+                        height: wp-left.preferred-height;
+                        border-radius: Theme.radius-lg;
+                        background: Theme.surface-card;
+                        border-width: 1px;
+                        border-color: Theme.border-strong;
+
+                        wp-left := VerticalLayout {
+                            alignment: start;
+                            padding: 20px;
+                            spacing: 14px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: 14px;
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: start;
+                                    spacing: 6px;
+
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        spacing: 8px;
+                                        BadgePill {
+                                            label: root.wp-is-host ? "房主" : "成员";
+                                            bg: root.wp-is-host ? Theme.primary-bg : Theme.surface-pill;
+                                            fg: root.wp-is-host ? Theme.primary-text : Theme.text-secondary;
+                                        }
+                                        BadgePill {
+                                            label: root.wp-connected ? ("已连 · " + root.wp-phase) : "已断开";
+                                            show-dot: root.wp-connected;
+                                            bg: root.wp-connected ? Theme.success-soft : Theme.danger-soft;
+                                            fg: root.wp-connected ? Theme.success : Theme.danger;
+                                            bd: root.wp-connected ? Theme.success.with-alpha(0.32) : Theme.danger.with-alpha(0.32);
+                                        }
+                                        if root.wp-locked: BadgePill {
+                                            label: "已锁定";
+                                            bg: Theme.gold-soft;
+                                            fg: Theme.gold;
+                                            bd: Theme.gold-border;
+                                        }
+                                    }
+
+                                    Text {
+                                        text: root.wp-media-title != "" ? root.wp-media-title : "同看房间";
+                                        color: Theme.text;
+                                        font-size: 19px;
+                                        font-weight: 700;
+                                        overflow: elide;
+                                    }
+
+                                    if root.wp-media-info != "": Text {
+                                        text: root.wp-media-info;
+                                        color: Theme.text-secondary;
+                                        font-size: 12.5px;
+                                    }
+                                    if root.wp-end-reason != "": Text {
+                                        text: root.wp-end-reason;
+                                        color: Theme.gold;
+                                        font-size: 12px;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    AccentButton {
+                                        label: "进入播放";
+                                        btn-height: 38px;
+                                        enabled: root.wp-media-item-id != "";
+                                        clicked => { root.wp-play-sync(); }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                height: inv-row.preferred-height;
+                                border-radius: Theme.radius-md;
+                                background: Theme.bg-elevated;
+                                border-width: 1px;
+                                border-color: Theme.border;
+
+                                inv-row := HorizontalLayout {
+                                    padding: 12px;
+                                    spacing: 12px;
+                                    alignment: space-between;
+
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        spacing: 10px;
+                                        Text {
+                                            text: "邀请码";
+                                            color: Theme.text-muted;
+                                            font-size: 12px;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            text: root.wp-invite != "" ? root.wp-invite : root.wp-room-id;
+                                            color: Theme.text;
+                                            font-size: 18px;
+                                            font-weight: 700;
+                                            letter-spacing: 2px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: end;
+                                        GlassButton {
+                                            label: "复制邀请码";
+                                            btn-height: 30px;
+                                            enabled: root.wp-invite != "";
+                                            clicked => { root.copy-text(root.wp-invite, " 8 位邀请码"); }
+                                        }
+                                        GlassButton {
+                                            label: "复制链接";
+                                            btn-height: 30px;
+                                            enabled: root.wp-share-url != "";
+                                            clicked => { root.copy-text(root.wp-share-url, "同看链接"); }
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: 8px;
+                                if root.wp-is-host: GlassButton {
+                                    label: root.wp-locked ? "解锁房间" : "锁定房间";
+                                    btn-height: 30px;
+                                    clicked => { root.wp-toggle-lock(!root.wp-locked); }
+                                }
+                                GlassButton {
+                                    label: "离开房间";
+                                    btn-height: 30px;
+                                    clicked => { root.wp-leave(); }
+                                }
+                                if root.wp-is-host: GlassButton {
+                                    label: "解散房间";
+                                    danger: true;
+                                    btn-height: 30px;
+                                    clicked => { root.wp-close(); }
+                                }
+                            }
+                        }
+                    }
+
+                    // 右栏：成员列表
+                    Rectangle {
+                        horizontal-stretch: 2;
+                        height: max(wp-right.preferred-height, wp-left.preferred-height);
+                        border-radius: Theme.radius-lg;
+                        background: Theme.surface-card;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        wp-right := VerticalLayout {
+                            alignment: start;
+                            padding: 18px;
+                            spacing: 10px;
+
+                            Text {
+                                text: "成员（" + root.wp-members.length + "）";
+                                color: Theme.text;
+                                font-size: 14px;
+                                font-weight: 700;
+                            }
+
+                            for mem in root.wp-members: Rectangle {
+                                height: 44px;
+                                border-radius: Theme.radius-sm;
+                                background: Theme.bg-elevated;
+                                border-width: 1px;
+                                border-color: Theme.border;
+
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 10px;
+                                    spacing: 8px;
+                                    alignment: space-between;
+
+                                    HorizontalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: start;
+                                        spacing: 8px;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                width: 7px;
+                                                height: 7px;
+                                                border-radius: 4px;
+                                                background: mem.online ? Theme.success : Theme.text-muted;
+                                            }
+                                        }
+                                        Text {
+                                            text: mem.name + (mem.is-host ? "（房主）" : "");
+                                            color: Theme.text;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: mem.status;
+                                            color: Theme.text-muted;
+                                            font-size: 11.5px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    if root.wp-is-host && !mem.is-host: HorizontalLayout {
+                                        spacing: 6px;
+                                        alignment: end;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            GlassButton {
+                                                label: "转房主";
+                                                btn-height: 26px;
+                                                clicked => { root.wp-transfer-host(mem.user-id); }
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            GlassButton {
+                                                label: "移出";
+                                                danger: true;
+                                                btn-height: 26px;
+                                                clicked => { root.wp-kick(mem.user-id); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

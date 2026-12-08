@@ -143,6 +143,9 @@ func (c *Client) Login(ctx context.Context, server, username, password, deviceID
 // ★ **尽力而为**:实测某 fork 该端点 404 且 token 登出后仍可用,
 // 所以**不能**让它的失败挡住本地删账号 —— 调用方忽略返回值即可。
 func (c *Client) Logout(ctx context.Context, s *Session) error {
+	if p := BackendForSession(s); p != nil {
+		return p.Logout(ctx, s)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.Server+"/Sessions/Logout", nil)
 	if err != nil {
 		return fmt.Errorf("请求构造失败: %w", err)
@@ -193,12 +196,18 @@ func (c *Client) toggle(ctx context.Context, s *Session, u string, on bool) erro
 
 // SetFavorite 收藏 / 取消收藏。
 func (c *Client) SetFavorite(ctx context.Context, s *Session, itemID string, fav bool) error {
+	if p := BackendForSession(s); p != nil {
+		return p.SetFavorite(ctx, s, itemID, fav)
+	}
 	return c.toggle(ctx, s, fmt.Sprintf("%s/Users/%s/FavoriteItems/%s",
 		s.Server, url.PathEscape(s.UserID), url.PathEscape(itemID)), fav)
 }
 
 // SetPlayed 标记已看 / 未看。
 func (c *Client) SetPlayed(ctx context.Context, s *Session, itemID string, played bool) error {
+	if p := BackendForSession(s); p != nil {
+		return p.SetPlayed(ctx, s, itemID, played)
+	}
 	return c.toggle(ctx, s, fmt.Sprintf("%s/Users/%s/PlayedItems/%s",
 		s.Server, url.PathEscape(s.UserID), url.PathEscape(itemID)), played)
 }
@@ -243,6 +252,9 @@ func (c *Client) IsAdmin(ctx context.Context, s *Session) (bool, error) {
 // (2026-09-06,Emby 4.9.5)。缺 Policy / 缺这个字段一律判**否** ——
 // 摆一个必定 403 的下载按钮,比不摆更糟。
 func (c *Client) Permissions(ctx context.Context, s *Session) (map[string]any, error) {
+	if p := BackendForSession(s); p != nil {
+		return p.Permissions(ctx, s)
+	}
 	b, err := c.getBytes(ctx, s, fmt.Sprintf("%s/Users/%s", s.Server, url.PathEscape(s.UserID)))
 	if err != nil {
 		return nil, err

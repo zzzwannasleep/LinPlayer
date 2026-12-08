@@ -368,10 +368,11 @@ func RegisterCommands(version string) {
 			// ★ 调用方拿这个 server 直接拼封面 / 背景图地址,所以必须是**当前生效线路**,
 			//   不能是账号主键 —— 否则用户切到备用线路后 API 走新线、封面还打老线,
 			//   表现为「封面全白但不报错」。
-			"server":    a.ActiveLineURL(),
-			"token":     a.Token,
-			"user_id":   a.UserID,
-			"user_name": a.UserName,
+			"server":      a.ActiveLineURL(),
+			"token":       a.Token,
+			"user_id":     a.UserID,
+			"user_name":   a.UserName,
+			"source_kind": a.SourceKind(),
 			// 头像 tag 只在登录那一刻有意义(用来建服务器图标,已存进 icon_url);
 			// 恢复会话时没有也不需要重新取。
 			"primary_image_tag": nil,
@@ -390,6 +391,27 @@ func RegisterCommands(version string) {
 		acc := c.Find(id)
 		if acc == nil {
 			return nil, bus.NewErr(bus.ENotFound, "找不到该服务器: %s", id)
+		}
+		if p := BackendOf(acc.SourceKind()); p != nil {
+			tok, err := p.Relogin(ctx, acc, user, pw)
+			if err != nil {
+				return nil, &bus.Err{Code: bus.EAuth, Msg: err.Error()}
+			}
+			acc.Token = tok
+			if user != "" {
+				acc.UserName = user
+			}
+			if pw != "" {
+				acc.Password = &pw
+			}
+			if err := c.Save(); err != nil {
+				return nil, bus.NewErr(bus.EInternal, "配置保存失败: %v", err)
+			}
+			localserve.AllowDefault(acc.Server, http.Header{"Authorization": {acc.Token}})
+			for _, l := range acc.Lines {
+				localserve.AllowDefault(l.URL, http.Header{"Authorization": {acc.Token}})
+			}
+			return map[string]any{"server_id": id, "user_name": acc.UserName}, nil
 		}
 		_, res, err := defaultClient.Login(ctx, acc.DirectLineURL(), user, pw, c.DeviceID)
 		if err != nil {
@@ -549,15 +571,25 @@ func sessionFrom(args map[string]any) (*Session, error) {
 		if !ok {
 			return nil, bus.NewErr(bus.ENotFound, "没有这个服务器:"+id)
 		}
-		return &Session{Server: srv, Token: tok, UserID: uid, DeviceID: dev}, nil
+		kind := "emby"
+		if acc := config.Current().Resolve(id); acc != nil {
+			kind = acc.SourceKind()
+		}
+		return &Session{Server: srv, Token: tok, UserID: uid, DeviceID: dev, SourceKind: kind}, nil
 	}
 	s := &Session{
-		Server:   get("server"),
-		Token:    get("token"),
-		UserID:   get("user_id"),
-		DeviceID: get("device_id"),
+		Server:     get("server"),
+		Token:      get("token"),
+		UserID:     get("user_id"),
+		DeviceID:   get("device_id"),
+		SourceKind: get("source_kind"),
 	}
-	if s.Server == "" || s.UserID == "" {
+	if s.SourceKind == "" && s.Server != "" {
+		if acc := config.Current().Resolve(s.Server); acc != nil {
+			s.SourceKind = acc.SourceKind()
+		}
+	}
+	if s.Server == "" || (s.UserID == "" && s.SourceKind != "uhd") {
 		return nil, bus.NewErr(bus.EInvalid, "缺少 server 或 user_id")
 	}
 	return s, nil

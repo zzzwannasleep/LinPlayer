@@ -133,12 +133,14 @@ export component GlassButton inherits Rectangle {
     in property <bool> danger: false;
     in property <bool> pill: false;
     in property <bool> on-dark-media: false;
+    in property <bool> enabled: true;
     in property <length> btn-height: 36px;
     callback clicked();
 
     height: root.btn-height + 2px;
     width: body.preferred-width;
     background: transparent;
+    opacity: root.enabled ? 1.0 : 0.45;
 
     property <color> fg: root.danger
         ? Theme.danger
@@ -194,7 +196,8 @@ export component GlassButton inherits Rectangle {
     }
 
     ta := TouchArea {
-        mouse-cursor: pointer;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
         clicked => { root.clicked(); }
     }
 }

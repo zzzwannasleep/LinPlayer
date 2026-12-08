@@ -35,6 +35,9 @@ const filterCacheTTL = 5 * time.Minute
 
 // FiltersOf 取某库的筛选分面。带 5 分钟缓存，且限并发为 2 避免打开媒体库时瞬发 6 路突发请求。
 func (c *Client) FiltersOf(ctx context.Context, s *Session, parentID string) (*Filters, error) {
+	if p := BackendForSession(s); p != nil {
+		return p.FiltersOf(ctx, s, parentID)
+	}
 	key := s.Server + "|" + s.UserID + "|" + parentID
 	filterCacheMu.Lock()
 	if e, ok := filterCache[key]; ok && time.Now().Before(e.exp) {

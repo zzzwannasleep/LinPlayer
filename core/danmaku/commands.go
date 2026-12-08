@@ -49,17 +49,39 @@ func OfficialSource() (SourceConfig, bool) {
 	}, ok
 }
 
-// allSources 官方源(如果可用)+ 用户自建源。
+// ExtraSourcesFunc 允许 UHD 等原生后端动态提供内置弹幕源（例如 UHD /api/v1/danmu/{token}）。
+var ExtraSourcesFunc func() []SourceConfig
+
+// allSources 官方源(如果可用)+ 动态内置源(UHD) + 用户自建源（按 ID 去重）。
 //
-// allowOfficial=false 时**只留自建源**(见 AllowOfficialFor)。
+// allowOfficial=false 时**只留自建与内置源**(见 AllowOfficialFor)。
 func allSources(allowOfficial bool) []SourceConfig {
 	out := []SourceConfig{}
+	seen := map[string]bool{}
+	add := func(s SourceConfig) {
+		if s.ID != "" && seen[s.ID] {
+			return
+		}
+		if s.ID != "" {
+			seen[s.ID] = true
+		}
+		out = append(out, s)
+	}
 	if allowOfficial {
 		if o, ok := OfficialSource(); ok {
-			out = append(out, o)
+			add(o)
 		}
 	}
-	return append(out, LoadSources()...)
+	saved := LoadSources()
+	for _, s := range saved {
+		add(s)
+	}
+	if ExtraSourcesFunc != nil {
+		for _, s := range ExtraSourcesFunc() {
+			add(s)
+		}
+	}
+	return out
 }
 
 // hasOfficial 这批源里有没有官方源(决定要不要过搜索闸门)。

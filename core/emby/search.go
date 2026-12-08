@@ -20,6 +20,9 @@ const cardFields = "PrimaryImageAspectRatio,Genres,ProductionYear,CommunityRatin
 
 // Search 全局 / 库内搜索。
 func (c *Client) Search(ctx context.Context, s *Session, query string, types []string, limit int, parentID string) ([]Item, error) {
+	if p := BackendForSession(s); p != nil {
+		return p.Search(ctx, s, query, types, limit, parentID)
+	}
 	items, err := c.fetchItems(ctx, s, searchURL(s, query, types, limit, parentID))
 	if err != nil {
 		return nil, err
@@ -97,6 +100,9 @@ func searchURL(s *Session, query string, types []string, limit int, parentID str
 //
 // 复用 fetchItems —— 返回结构和列表端点同构,不另造解析。
 func (c *Client) Similar(ctx context.Context, s *Session, itemID string, limit int) ([]Item, error) {
+	if p := BackendForSession(s); p != nil {
+		return p.Similar(ctx, s, itemID, limit)
+	}
 	limit = clampLimit(limit, 12)
 	u := fmt.Sprintf("%s/Items/%s/Similar?UserId=%s&Limit=%d&Fields=%s,%s",
 		s.Server, url.PathEscape(itemID), url.QueryEscape(s.UserID), limit, cardFields, HistoryFields)
@@ -124,10 +130,15 @@ type PersonDetail struct {
 	DeathDay *string `json:"death_day"`
 	// 出生地(ProductionLocations[0])。
 	BirthPlace *string `json:"birth_place"`
+	ImageURL   string  `json:"image_url,omitempty"`
+	Favorite   bool    `json:"favorite,omitempty"`
 }
 
 // Person 演职员详情。
 func (c *Client) Person(ctx context.Context, s *Session, personID string) (*PersonDetail, error) {
+	if p := BackendForSession(s); p != nil {
+		return p.Person(ctx, s, personID)
+	}
 	u := fmt.Sprintf("%s/Users/%s/Items/%s?Fields=Overview,PremiereDate,EndDate,ProductionLocations",
 		s.Server, url.PathEscape(s.UserID), url.PathEscape(personID))
 	b, err := c.getBytes(ctx, s, u)
@@ -170,6 +181,9 @@ func (c *Client) Person(ctx context.Context, s *Session, personID string) (*Pers
 //
 // ★ 按首播时间倒序 —— 演员页的通用口径是「最近的作品在前」。
 func (c *Client) PersonItems(ctx context.Context, s *Session, personID string, limit int) ([]Item, error) {
+	if p := BackendForSession(s); p != nil {
+		return p.PersonItems(ctx, s, personID, limit)
+	}
 	limit = clampLimit(limit, 60)
 	u := fmt.Sprintf("%s/Users/%s/Items?PersonIds=%s&Recursive=true&IncludeItemTypes=Movie,Series"+
 		"&SortBy=PremiereDate&SortOrder=Descending&Limit=%d&Fields=%s",

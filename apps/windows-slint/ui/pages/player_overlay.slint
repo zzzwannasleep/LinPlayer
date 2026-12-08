@@ -342,112 +342,27 @@ export component PlayerOverlayWindow inherits Window {
     callback close-player();
     callback exit-player();
     callback pointer-activity();
+    callback dispatch-player-key(string, bool, bool, bool, bool) -> bool;
 
-    // ── 完整键盘快捷键监听(对齐 UI_PC.md §5.1) ──────────────────────
-    FocusScope {
+    public function focus-player() {
+        player-focus.focus();
+    }
+
+    // ── 完整键盘快捷键监听（走 ShortcutRegistry 动态绑定，支持用户改键与全角/Ctrl 兼容）──
+    player-focus := FocusScope {
         width: 100%;
         height: 100%;
+        init => { self.focus(); }
 
         key-pressed(ev) => {
             root.pointer-activity();
-            if ev.text == " " || ev.text == "k" || ev.text == "K" {
-                root.toggle-pause();
-                return accept;
-            }
-            if ev.text == Key.LeftArrow {
-                root.seek-relative(ev.modifiers.shift ? -60.0 : -10.0);
-                return accept;
-            }
-            if ev.text == Key.RightArrow {
-                root.seek-relative(ev.modifiers.shift ? 60.0 : 10.0);
-                return accept;
-            }
-            if ev.text == Key.UpArrow {
-                root.set-volume(root.volume + 5);
-                return accept;
-            }
-            if ev.text == Key.DownArrow {
-                root.set-volume(root.volume - 5);
-                return accept;
-            }
-            if ev.text == Key.Backspace {
-                root.set-speed(1.0);
-                return accept;
-            }
-            if ev.text == "[" {
-                root.set-speed(max(0.25, root.speed - 0.25));
-                return accept;
-            }
-            if ev.text == "]" {
-                root.set-speed(min(4.0, root.speed + 0.25));
-                return accept;
-            }
-            if ev.text == "m" || ev.text == "M" {
-                root.toggle-mute();
-                return accept;
-            }
-            if ev.text == "f" || ev.text == "F" {
-                root.toggle-fullscreen();
-                return accept;
-            }
-            if ev.text == "p" || ev.text == "P" {
-                root.step-episode(-1);
-                return accept;
-            }
-            if ev.text == "n" || ev.text == "N" {
-                root.step-episode(1);
-                return accept;
-            }
-            if ev.text == "s" || ev.text == "S" {
-                root.take-screenshot();
-                return accept;
-            }
-            if ev.modifiers.control && ev.modifiers.shift && (ev.text == "c" || ev.text == "C") {
-                root.copy-current-time();
-                return accept;
-            }
-            if ev.modifiers.shift && (ev.text == "d" || ev.text == "D") {
-                root.open-drawer(root.drawer-tab == "danmaku" ? "" : "danmaku");
-                return accept;
-            }
-            if ev.text == "d" || ev.text == "D" {
-                root.toggle-danmaku();
-                return accept;
-            }
-            if ev.text == "e" || ev.text == "E" {
-                root.open-drawer(root.drawer-tab == "episodes" ? "" : "episodes");
-                return accept;
-            }
-            if ev.text == "a" || ev.text == "A" {
-                root.open-drawer(root.drawer-tab == "audio" ? "" : "audio");
-                return accept;
-            }
-            if ev.text == "c" || ev.text == "C" {
-                root.open-drawer(root.drawer-tab == "subtitle" ? "" : "subtitle");
-                return accept;
-            }
-            if ev.text == "u" || ev.text == "U" {
-                root.open-drawer(root.drawer-tab == "quality" ? "" : "quality");
-                return accept;
-            }
-            if ev.text == "l" || ev.text == "L" {
-                root.open-drawer(root.drawer-tab == "lines" ? "" : "lines");
-                return accept;
-            }
-            if ev.text == "v" || ev.text == "V" {
-                root.open-drawer(root.drawer-tab == "versions" ? "" : "versions");
-                return accept;
-            }
-            if ev.text == "r" || ev.text == "R" {
-                root.open-drawer(root.drawer-tab == "speed" ? "" : "speed");
-                return accept;
-            }
-            if ev.text == "o" || ev.text == "O" {
-                root.open-drawer(root.drawer-tab == "more" ? "" : "more");
-                return accept;
-            }
-            if ev.text == Key.Escape {
-                root.close-player();
+            if root.dispatch-player-key(
+                ev.text,
+                ev.modifiers.control,
+                ev.modifiers.alt,
+                ev.modifiers.shift,
+                ev.modifiers.meta,
+            ) {
                 return accept;
             }
             root.forward-key-to-mpv(ev.text, ev.modifiers.control, ev.modifiers.alt, ev.modifiers.shift);
@@ -501,6 +416,7 @@ export component PlayerOverlayWindow inherits Window {
                 }
                 if ev.button == PointerEventButton.left {
                     if ev.kind == PointerEventKind.down {
+                        player-focus.focus();
                         root.canvas-down-x = self.mouse-x;
                         root.canvas-down-y = self.mouse-y;
                         root.canvas-drag-armed = !root.is-fullscreen && root.drawer-tab == "";

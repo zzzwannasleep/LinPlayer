@@ -198,6 +198,12 @@ pub fn load(ctx: &AppCtx, app_version: &str) {
         let preview_thumbs = pb.get("preview_thumbs").and_then(Value::as_bool).unwrap_or(true);
         let dolby_auto_sw = pb.get("dolby_auto_sw").and_then(Value::as_bool).unwrap_or(true);
         let external_player = str_field(&pb, "external_player");
+        let external_player_default = pb
+            .get("external_player_default")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            && !external_player.trim().is_empty();
+        let external_player_name = external_player_display_name(&external_player);
 
         if let Some(sc_map) = pb.get("shortcuts").and_then(Value::as_object) {
             if let Ok(mut reg) = ctx.shortcuts.write() {
@@ -372,6 +378,8 @@ pub fn load(ctx: &AppCtx, app_version: &str) {
                 ui.set_pref_preview_thumbs(preview_thumbs);
                 ui.set_pref_dolby_auto_sw(dolby_auto_sw);
                 ui.set_pref_external_player(external_player.into());
+                ui.set_pref_external_player_default(external_player_default);
+                ui.set_pref_external_player_name(external_player_name.into());
                 ui.set_pref_sub_enabled(sub_enabled);
                 ui.set_pref_audio_lang(audio_lang.into());
                 ui.set_pref_sub_lang(sub_lang.into());
@@ -893,6 +901,18 @@ pub fn pick_screenshot_dir(ctx: &AppCtx) {
     });
 }
 
+pub fn external_player_display_name(path: &str) -> String {
+    let p = path.trim();
+    if p.is_empty() {
+        return String::new();
+    }
+    std::path::Path::new(p)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(p)
+        .to_string()
+}
+
 pub fn pick_external_player(ctx: &AppCtx) {
     let ctx = ctx.clone();
     std::thread::spawn(move || {
@@ -911,17 +931,60 @@ pub fn set_external_player(ctx: &AppCtx, path: String) {
     {
         Ok(_) => {
             let p_ui = path.trim().to_string();
+            let name_ui = external_player_display_name(&p_ui);
+            let cleared = p_ui.is_empty();
             let ui_weak = ctx.ui.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
                     ui.set_pref_external_player(p_ui.into());
+                    ui.set_pref_external_player_name(name_ui.into());
+                    if cleared {
+                        ui.set_pref_external_player_default(false);
+                    }
                 }
             });
             ctx.toast(
-                if path.trim().is_empty() {
-                    "已切回内置 libmpv 零拷贝播放器"
+                if cleared {
+                    "已清空外部播放器路径（默认使用内置播放器）"
                 } else {
-                    "已配置外部播放器"
+                    "外部播放器路径已保存"
+                },
+                false,
+            );
+        }
+        Err(e) => ctx.toast(e.advice(), true),
+    });
+}
+
+pub fn set_external_player_default(ctx: &AppCtx, use_external: bool) {
+    let has_path = ctx
+        .ui
+        .upgrade()
+        .map(|ui| !ui.get_pref_external_player().trim().is_empty())
+        .unwrap_or(false);
+    if use_external && !has_path {
+        if let Some(ui) = ctx.ui.upgrade() {
+            ui.set_pref_external_player_default(false);
+        }
+        ctx.toast("请先在下方选择外部播放器程序路径，再设为默认", true);
+        return;
+    }
+    let ctx = ctx.clone();
+    std::thread::spawn(move || match ctx.core.player_set_playback_prefs(json!({
+        "settings": { "external_player_default": use_external }
+    })) {
+        Ok(_) => {
+            let ui_weak = ctx.ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_pref_external_player_default(use_external);
+                }
+            });
+            ctx.toast(
+                if use_external {
+                    "已设为默认使用外部播放器（详情页下拉仍可临时切内置）"
+                } else {
+                    "已设为默认使用内置播放器（详情页下拉可临时切外部）"
                 },
                 false,
             );
@@ -986,6 +1049,12 @@ pub fn update_shortcut(ctx: &AppCtx, id: String, combo: String) {
         }
     }
     sync_shortcuts_to_ui(ctx);
+    let ui_weak = ctx.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.invoke_focus_root();
+        }
+    });
     let c = ctx.clone();
     std::thread::spawn(move || {
         let _ = c
@@ -999,6 +1068,12 @@ pub fn reset_shortcuts(ctx: &AppCtx) {
         reg.reset_all();
     }
     sync_shortcuts_to_ui(ctx);
+    let ui_weak = ctx.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.invoke_focus_root();
+        }
+    });
     let c = ctx.clone();
     std::thread::spawn(move || {
         let _ = c

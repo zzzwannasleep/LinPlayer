@@ -93,6 +93,13 @@ struct SeasonTrackPref {
     secondary_sub: Option<TrackSig>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayTarget {
+    Default,
+    Internal,
+    External,
+}
+
 pub struct PlayerController {
     host: Mutex<VideoSurfaceHost>,
     overlay: slint::Weak<PlayerOverlayWindow>,
@@ -146,11 +153,11 @@ impl PlayerController {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_toggle_pause(move || {
-                let next_paused = {
+                let (next_paused, cur_pos, cur_speed) = {
                     let mut c = ctrl_c.clock.lock().unwrap();
                     c.paused = !c.paused;
                     c.updated_at = Instant::now();
-                    c.paused
+                    (c.paused, c.base_pos, c.speed)
                 };
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     ov.set_paused(next_paused);
@@ -159,6 +166,7 @@ impl PlayerController {
                     }
                 }
                 win_chrome::set_keep_awake(win_chrome::should_keep_awake(true, next_paused));
+                super::uhd::on_host_control(&ctx, cur_pos, next_paused, cur_speed);
                 let c = ctx.clone();
                 std::thread::spawn(move || {
                     let _ = c.core.player_set_pause(json!({ "paused": next_paused }));
@@ -171,14 +179,16 @@ impl PlayerController {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_seek(move |sec| {
-                {
+                let (clamped_pos, cur_paused, cur_speed) = {
                     let mut ck = ctrl_c.clock.lock().unwrap();
                     if ck.duration <= 0.0 {
                         return;
                     }
                     ck.base_pos = (sec as f64).clamp(0.0, ck.duration);
                     ck.updated_at = Instant::now();
-                }
+                    (ck.base_pos, ck.paused, ck.speed)
+                };
+                super::uhd::on_host_control(&ctx, clamped_pos, cur_paused, cur_speed);
                 let c = ctx.clone();
                 std::thread::spawn(move || {
                     let _ = c.core.player_seek(json!({ "pos": sec }));
@@ -190,7 +200,7 @@ impl PlayerController {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_seek_relative(move |delta| {
-                let target = {
+                let (target, cur_paused, cur_speed) = {
                     let mut ck = ctrl_c.clock.lock().unwrap();
                     if ck.duration <= 0.0 {
                         return;
@@ -203,8 +213,9 @@ impl PlayerController {
                     let next = (now_pos + delta as f64).clamp(0.0, ck.duration);
                     ck.base_pos = next;
                     ck.updated_at = Instant::now();
-                    next
+                    (next, ck.paused, ck.speed)
                 };
+                super::uhd::on_host_control(&ctx, target, cur_paused, cur_speed);
                 let c = ctx.clone();
                 std::thread::spawn(move || {
                     let _ = c.core.player_seek(json!({ "pos": target }));
@@ -255,13 +266,15 @@ impl PlayerController {
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_set_speed(move |spd| {
                 let clamped = (spd as f64).clamp(0.25, 4.0);
-                {
+                let (cur_pos, cur_paused) = {
                     let mut ck = ctrl_c.clock.lock().unwrap();
                     ck.speed = clamped;
-                }
+                    (ck.base_pos, ck.paused)
+                };
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     ov.set_speed(clamped as f32);
                 }
+                super::uhd::on_host_control(&ctx, cur_pos, cur_paused, clamped);
                 let c = ctx.clone();
                 std::thread::spawn(move || {
                     let _ = c.core.player_set_speed(json!({ "speed": clamped }));
@@ -493,6 +506,14 @@ impl PlayerController {
                         .core
                         .player_mpv_command(json!({ "args": ["keypress", mpv_key] }));
                 });
+            });
+        }
+
+        {
+            let ctx = ctx.clone();
+            let ctrl_c = Arc::clone(&ctrl);
+            overlay.on_dispatch_player_key(move |text, ctrl_mod, alt_mod, shift_mod, meta_mod| {
+                ctrl_c.dispatch_shortcut_key(&ctx, text.as_str(), ctrl_mod, alt_mod, shift_mod, meta_mod)
             });
         }
 
@@ -878,6 +899,8 @@ impl PlayerController {
                     ov.set_drawer_tab(tab);
                     if !t.is_empty() {
                         ov.set_osd_visible(true);
+                    } else {
+                        ov.invoke_focus_player();
                     }
                 }
                 if t == "lines" {
@@ -904,6 +927,8 @@ impl PlayerController {
                     if let Some(ov) = ov_weak.upgrade() {
                         ov.set_is_fullscreen(fs);
                         ov.set_is_maximized(win_chrome::is_maximized(ui.window()));
+                        win_chrome::focus_window(ov.window());
+                        ov.invoke_focus_player();
                     }
                 }
             });
@@ -1048,7 +1073,7 @@ impl PlayerController {
                     String::new()
                 };
 
-                let (dur, skip_label, should_finish) = {
+                let (dur, skip_label, should_finish, cur_speed) = {
                     let mut ck = ctrl_c.clock.lock().unwrap();
                     // UI_PC.md §8.4: 不许用 0 盖掉已知时长
                     if dur_raw > 0.0 {
@@ -1076,8 +1101,12 @@ impl PlayerController {
                     if fire_eof {
                         ck.eof_handled = true;
                     }
-                    (eff_dur, skip, fire_eof)
+                    (eff_dur, skip, fire_eof, ck.speed)
                 };
+
+                if super::uhd::is_watch_party_active() {
+                    super::uhd::on_player_status(&ctx_sub, pos, paused, cur_speed, should_finish);
+                }
 
                 let time_text = format!("{} / {}", fmt_time(pos), fmt_time(dur));
                 // #67: 实时同步防待机状态（播放中防息屏，暂停即恢复系统电源策略）
@@ -1127,13 +1156,118 @@ impl PlayerController {
         ctrl
     }
 
+    pub fn is_playing(&self) -> bool {
+        *self.playing.lock().unwrap()
+    }
+
+    /// 播放态统一快捷键分发（支持用户自定义改键 + 主窗/浮层双窗口兜底 + 中文输入法全角标点）。
+    pub fn dispatch_shortcut_key(
+        &self,
+        ctx: &AppCtx,
+        text: &str,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        meta: bool,
+    ) -> bool {
+        let Some(combo) = crate::shortcuts::combo_from_slint_key(text, ctrl, alt, shift, meta) else {
+            return false;
+        };
+        let Some(ov) = self.overlay.upgrade() else {
+            return false;
+        };
+        ov.invoke_pointer_activity();
+
+        if combo == "escape" {
+            ov.invoke_close_player();
+            return true;
+        }
+
+        let cmd = ctx
+            .shortcuts
+            .read()
+            .ok()
+            .and_then(|reg| reg.resolve_command("player", &combo));
+
+        let Some(cmd) = cmd else {
+            return false;
+        };
+
+        let toggle_drawer = |tab: &str| {
+            let next = if ov.get_drawer_tab().as_str() == tab {
+                ""
+            } else {
+                tab
+            };
+            ov.invoke_open_drawer(next.into());
+        };
+
+        match cmd {
+            "player.pause" | "player.pause_alt" => ov.invoke_toggle_pause(),
+            "player.seek_back" => ov.invoke_seek_relative(-10.0),
+            "player.seek_fwd" => ov.invoke_seek_relative(10.0),
+            "player.seek_back_long" => ov.invoke_seek_relative(-60.0),
+            "player.seek_fwd_long" => ov.invoke_seek_relative(60.0),
+            "player.vol_up" => ov.invoke_set_volume(ov.get_volume() + 5.0),
+            "player.vol_down" => ov.invoke_set_volume(ov.get_volume() - 5.0),
+            "player.mute" => ov.invoke_toggle_mute(),
+            "player.fullscreen" => ov.invoke_toggle_fullscreen(),
+            "player.prev_ep" => ov.invoke_step_episode(-1),
+            "player.next_ep" => ov.invoke_step_episode(1),
+            "player.speed_down" => ov.invoke_set_speed((ov.get_speed() - 0.25).max(0.25)),
+            "player.speed_up" => ov.invoke_set_speed((ov.get_speed() + 0.25).min(4.0)),
+            "player.speed_reset" => ov.invoke_set_speed(1.0),
+            "player.screenshot" => ov.invoke_take_screenshot(),
+            "player.copy_time" => ov.invoke_copy_current_time(),
+            "player.danmaku" => ov.invoke_toggle_danmaku(),
+            "panel.episodes" => toggle_drawer("episodes"),
+            "panel.audio" => toggle_drawer("audio"),
+            "panel.sub" => toggle_drawer("subtitle"),
+            "panel.danmaku" => toggle_drawer("danmaku"),
+            "panel.quality" => toggle_drawer("quality"),
+            "panel.lines" => toggle_drawer("lines"),
+            "panel.versions" => toggle_drawer("versions"),
+            "panel.speed" => toggle_drawer("speed"),
+            "panel.more" => toggle_drawer("more"),
+            _ => return false,
+        }
+        true
+    }
+
     pub fn play_item(self: &Arc<Self>, ctx: &AppCtx, item_id: String) {
-        self.play_item_at(ctx, item_id, 0.0);
+        self.play_item_with_target(ctx, item_id, 0.0, PlayTarget::Default);
+    }
+
+    pub fn play_item_with_mode(self: &Arc<Self>, ctx: &AppCtx, item_id: String, use_external: bool) {
+        self.play_item_with_target(
+            ctx,
+            item_id,
+            0.0,
+            if use_external {
+                PlayTarget::External
+            } else {
+                PlayTarget::Internal
+            },
+        );
     }
 
     pub fn play_item_at(self: &Arc<Self>, ctx: &AppCtx, item_id: String, resume_override: f64) {
+        self.play_item_with_target(ctx, item_id, resume_override, PlayTarget::Default);
+    }
+
+    pub fn play_item_internal_at(self: &Arc<Self>, ctx: &AppCtx, item_id: String, resume_override: f64) {
+        self.play_item_with_target(ctx, item_id, resume_override, PlayTarget::Internal);
+    }
+
+    fn play_item_with_target(
+        self: &Arc<Self>,
+        ctx: &AppCtx,
+        item_id: String,
+        resume_override: f64,
+        target: PlayTarget,
+    ) {
         let Some(sess) = ctx.current_session() else {
-            ctx.toast("请先连接 Emby 服务器", true);
+            ctx.toast("请先连接媒体服务器", true);
             return;
         };
         let ms_id = ctx
@@ -1143,28 +1277,45 @@ impl PlayerController {
             .unwrap_or_default();
 
         // UI_PC.md §8.4: 外部播放器必须在调 player.play 之前判断(杜绝双播放器同时出声!)
-        if let Ok(pb) = ctx.core.player_get_playback_prefs(json!({})) {
-            let ext = str_field(&pb, "external_player");
-            if !ext.trim().is_empty() {
-                let c = ctx.clone();
-                let sess_c = sess.clone();
-                let iid = item_id.clone();
-                let ms = ms_id.clone();
-                std::thread::spawn(move || {
-                    let mut payload = json!({
-                        "item_id": iid,
-                        "resume_secs": resume_override,
-                        "engine": ext,
+        // 默认以设置里的 external_player_default 为准（默认 false = 内置播放器）；
+        // 详情页播放键右侧下拉可显式覆盖为 Internal / External。
+        if target != PlayTarget::Internal {
+            if let Ok(pb) = ctx.core.player_get_playback_prefs(json!({})) {
+                let ext = str_field(&pb, "external_player");
+                let ext_default = pb
+                    .get("external_player_default")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let want_ext = match target {
+                    PlayTarget::External => true,
+                    PlayTarget::Default => ext_default && !ext.trim().is_empty(),
+                    PlayTarget::Internal => false,
+                };
+                if want_ext {
+                    if ext.trim().is_empty() {
+                        ctx.toast("尚未配置外部播放器，请先在「设置 → 播放」指定程序路径", true);
+                        return;
+                    }
+                    let c = ctx.clone();
+                    let sess_c = sess.clone();
+                    let iid = item_id.clone();
+                    let ms = ms_id.clone();
+                    std::thread::spawn(move || {
+                        let mut payload = json!({
+                            "item_id": iid,
+                            "resume_secs": resume_override,
+                            "engine": ext,
+                        });
+                        if !ms.is_empty() {
+                            payload["media_source_id"] = json!(ms);
+                        }
+                        match c.core.player_play_external(sess_c.to_args_with(payload)) {
+                            Ok(_) => c.toast("已调用外部播放器打开影片", false),
+                            Err(e) => c.toast(e.advice(), true),
+                        }
                     });
-                    if !ms.is_empty() {
-                        payload["media_source_id"] = json!(ms);
-                    }
-                    match c.core.player_play_external(sess_c.to_args_with(payload)) {
-                        Ok(_) => c.toast("已调用外部播放器打开影片", false),
-                        Err(e) => c.toast(e.advice(), true),
-                    }
-                });
-                return;
+                    return;
+                }
             }
         }
 
@@ -1578,6 +1729,9 @@ impl PlayerController {
             let vid_hwnd = self.host.lock().unwrap().video_hwnd();
             win_chrome::attach_player_overlay(ui.window(), ov.window(), vid_hwnd);
             self.sync_overlay_geometry(parent_hwnd, &ov);
+            // 起播后把 Win32 键盘焦点与 Slint FocusScope 同步交到覆盖窗，确保所有播放快捷键即刻生效
+            win_chrome::focus_window(ov.window());
+            ov.invoke_focus_player();
             self.refresh_shader_level(ctx);
             self.refresh_interp_levels(ctx);
             let mut drop_reg = self.overlay_drop_installed.lock().unwrap();
@@ -1859,7 +2013,10 @@ impl PlayerController {
             if cur {
                 cur_idx = i;
             }
-            if ep.get("has_primary").and_then(Value::as_bool).unwrap_or(true) {
+            let direct_ep_poster = str_field(ep, "poster_url");
+            if !direct_ep_poster.is_empty() {
+                urls.push((i, direct_ep_poster));
+            } else if ep.get("has_primary").and_then(Value::as_bool).unwrap_or(true) {
                 urls.push((i, images::emby_image_url(&sess.server, &id, "Primary")));
             }
             dtos.push((id, idx_label, str_field(ep, "name"), dur, played, cur));
@@ -2319,6 +2476,7 @@ impl PlayerController {
     }
 
     pub fn stop(&self, ctx: &AppCtx) {
+        super::uhd::on_player_stopped();
         self.stop_inner(ctx, false);
     }
 
@@ -2437,6 +2595,9 @@ impl PlayerController {
             if ui.window().is_fullscreen() {
                 let _ = win_chrome::set_fullscreen_safe(ui.window(), false);
             }
+            // 退播后把键盘焦点交回主窗 FocusScope，全局快捷键立即恢复响应
+            win_chrome::focus_window(ui.window());
+            ui.invoke_focus_root();
         }
         if was_playing {
             let c = ctx.clone();

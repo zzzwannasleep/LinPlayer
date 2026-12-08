@@ -8,7 +8,8 @@ import {
     DanmakuSourceRow, CfSpeedResultRow, WatchHistoryRow, BlockedItemRow, HomeServerToggleRow,
     PluginItemData, PluginMarketItem, PluginRepoItem, PluginTakeoverSlot,
     PluginSettingField, PluginSurfaceNode, TrackItemData, DanmakuLineData,
-    ChapterMarkData, DanmakuSearchHit, DanmakuEpisodeHit, ContextMenuAction
+    ChapterMarkData, DanmakuSearchHit, DanmakuEpisodeHit, ContextMenuAction,
+    UhdLibraryItem, UhdSpeedLineItem, UhdWatchPartyMemberItem
 } from "tokens.slint";
 import {
     CircleIconButton, ToastBanner, GlobalContextMenu, QuickSearchOverlay,
@@ -26,6 +27,7 @@ import { AggregatePage } from "pages/aggregate.slint";
 import { DownloadsPage } from "pages/downloads.slint";
 import { PluginsPage } from "pages/plugins.slint";
 import { SettingsPage } from "pages/settings.slint";
+import { UhdPage } from "pages/uhd.slint";
 export { PlayerOverlayWindow } from "pages/player_overlay.slint";
 export {
     Theme, MediaItemData, HeroSlideData, HomeShelfData, LibraryViewData, LocalFileEntry,
@@ -37,7 +39,8 @@ export {
     DanmakuSourceRow, CfSpeedResultRow, WatchHistoryRow, BlockedItemRow, HomeServerToggleRow,
     PluginItemData, PluginMarketItem, PluginRepoItem, PluginTakeoverSlot,
     PluginSettingField, PluginSurfaceNode, TrackItemData, DanmakuLineData,
-    ChapterMarkData, DanmakuSearchHit, DanmakuEpisodeHit, ContextMenuAction
+    ChapterMarkData, DanmakuSearchHit, DanmakuEpisodeHit, ContextMenuAction,
+    UhdLibraryItem, UhdSpeedLineItem, UhdWatchPartyMemberItem
 }
 
 component WinControlBtn inherits Rectangle {
@@ -88,6 +91,7 @@ export component MainWindow inherits Window {
     in-out property <bool> dark-theme: true;
     in-out property <bool> is-maximized: false;
     in-out property <bool> has-server: false;
+    in-out property <bool> is-uhd-server: false;
     in-out property <string> server-name: "";
     in-out property <string> toast-message: "";
     in-out property <bool> playing-active: false;
@@ -185,6 +189,7 @@ export component MainWindow inherits Window {
     in-out property <image> detail-poster;
     in-out property <bool> detail-has-backdrop: false;
     in-out property <image> detail-backdrop;
+    in-out property <bool> detail-backdrop-dark: true;
     in-out property <bool> detail-has-logo: false;
     in-out property <image> detail-logo;
     in-out property <bool> detail-loading: false;
@@ -306,6 +311,8 @@ export component MainWindow inherits Window {
     in-out property <bool> pref-preview-thumbs: true;
     in-out property <bool> pref-dolby-auto-sw: true;
     in-out property <string> pref-external-player: "";
+    in-out property <bool> pref-external-player-default: false;
+    in-out property <string> pref-external-player-name: "";
     in-out property <bool> pref-sub-enabled: true;
     in-out property <string> pref-audio-lang: "";
     in-out property <string> pref-sub-lang: "";
@@ -401,6 +408,7 @@ export component MainWindow inherits Window {
     callback window-close();
     callback set-dark-theme(bool);
     callback global-shortcut(string);
+    callback dispatch-key(string, bool, bool, bool, bool) -> bool;
     callback open-context-menu(string, string, string, float, float, bool);
     callback run-context-action(string);
     callback quick-search-edited(string);
@@ -410,6 +418,7 @@ export component MainWindow inherits Window {
     callback navigate(string);
     callback open-item(string);
     callback play-item(string);
+    callback play-item-with-mode(string, bool);
     callback hero-prev();
     callback hero-next();
     callback hero-select(int);
@@ -509,8 +518,85 @@ export component MainWindow inherits Window {
     callback open-plugin-surface(string);
     callback trigger-plugin-action(string);
 
+    // ── UHD 专属中心状态 ───────────────────────────────────────────
+    in-out property <int> uhd-active-tab: 0;
+    in-out property <bool> uhd-loading: false;
+    in-out property <string> uhd-status: "";
+    in-out property <bool> uhd-traffic-unlimited: false;
+    in-out property <string> uhd-traffic-headline: "—";
+    in-out property <string> uhd-traffic-detail: "";
+    in-out property <float> uhd-traffic-ratio: 0.0;
+    in-out property <string> uhd-traffic-updated: "";
+    in-out property <string> uhd-sub-plan-name: "";
+    in-out property <string> uhd-sub-plan-type: "";
+    in-out property <bool> uhd-sub-is-trial: false;
+    in-out property <string> uhd-sub-expires-at: "";
+    in-out property <string> uhd-sub-subscribed-at: "";
+    in-out property <string> uhd-sub-renew-text: "";
+    in-out property <string> uhd-sub-limits-text: "";
+    in-out property <bool> uhd-sub-allow-download: false;
+    in-out property <string> uhd-danmu-url: "";
+    in-out property <string> uhd-danmu-display: "";
+    in-out property <string> uhd-library-mode: "normal";
+    in-out property <[UhdLibraryItem]> uhd-library-items;
+    in-out property <string> uhd-net-info-text: "待探测";
+    in-out property <int> uhd-speed-size-mib: 32;
+    in-out property <bool> uhd-speed-running: false;
+    in-out property <float> uhd-speed-progress: 0.0;
+    in-out property <string> uhd-speed-live-text: "";
+    in-out property <string> uhd-speed-target-name: "";
+    in-out property <string> uhd-speed-mbps-text: "0.0";
+    in-out property <string> uhd-speed-mbs-text: "";
+    in-out property <float> uhd-speed-gauge-ratio: 0.0;
+    in-out property <string> uhd-speed-avg-text: "—";
+    in-out property <string> uhd-speed-peak-text: "—";
+    in-out property <string> uhd-speed-meta-text: "—";
+    in-out property <[UhdSpeedLineItem]> uhd-speed-lines;
+    in-out property <bool> uhd-wp-connected: false;
+    in-out property <bool> uhd-wp-is-host: false;
+    in-out property <string> uhd-wp-room-id: "";
+    in-out property <string> uhd-wp-invite: "";
+    in-out property <string> uhd-wp-share-url: "";
+    in-out property <string> uhd-wp-phase: "";
+    in-out property <bool> uhd-wp-locked: false;
+    in-out property <string> uhd-wp-media-title: "";
+    in-out property <string> uhd-wp-media-info: "";
+    in-out property <string> uhd-wp-media-item-id: "";
+    in-out property <string> uhd-wp-media-asset-id: "";
+    in-out property <string> uhd-wp-end-reason: "";
+    in-out property <[UhdWatchPartyMemberItem]> uhd-wp-members;
+
     // ── 服务器与线路回调 ───────────────────────────────────────────
     callback add-server(string, string, string, string);
+    callback add-uhd-server(string, string, string, string);
+    callback add-uhd-code(string, string, string);
+    callback open-uhd-authorize(string);
+    callback detail-start-watch-party();
+
+    // ── UHD 专属中心回调 ───────────────────────────────────────────
+    callback uhd-refresh-account();
+    callback uhd-sync-lines();
+    callback uhd-sync-danmu();
+    callback uhd-copy-text(string, string);
+    callback uhd-open-portal(string);
+    callback uhd-load-library-prefs();
+    callback uhd-switch-library-mode(string);
+    callback uhd-toggle-library-item(int);
+    callback uhd-enable-all-library();
+    callback uhd-move-library-item(int, int);
+    callback uhd-save-library-prefs();
+    callback uhd-reset-library-prefs();
+    callback uhd-load-speed-panel();
+    callback uhd-run-speed-test(string, string, int);
+    callback uhd-select-speed-line(string);
+    callback uhd-wp-join(string);
+    callback uhd-wp-toggle-lock(bool);
+    callback uhd-wp-play-sync();
+    callback uhd-wp-leave();
+    callback uhd-wp-close();
+    callback uhd-wp-kick(string);
+    callback uhd-wp-transfer-host(string);
+    callback uhd-wp-refresh();
     callback test-connection(string);
     callback select-server(string);
     callback remove-server(string);
@@ -545,6 +631,7 @@ export component MainWindow inherits Window {
     callback pick-screenshot-dir();
     callback pick-external-player();
     callback set-external-player(string);
+    callback set-external-player-default(bool);
     callback save-mpv-conf(string);
     callback select-interp-level(string);
     callback install-interp(string);
@@ -590,21 +677,30 @@ export component MainWindow inherits Window {
     callback send-feedback(string);
     callback refresh-diagnostics();
 
-    // ── 全局键盘快捷键监听(Ctrl+K / F5 / Alt+← / Alt+T / Alt+1..7 / ; / Shift+? / Esc) ──
-    FocusScope {
+    public function focus-root() {
+        root-focus.focus();
+    }
+
+    // ── 全局键盘快捷键监听（走 ShortcutRegistry 动态绑定；播放态焦点落主窗时自动兜底转播放快捷键）──
+    root-focus := FocusScope {
         width: 100%;
         height: 100%;
+        init => { self.focus(); }
 
         key-pressed(ev) => {
             if ev.text == Key.Escape {
-                if root.ctx-menu-open { root.ctx-menu-open = false; return accept; }
-                if root.quick-search-open { root.quick-search-open = false; return accept; }
-                if root.shortcuts-help-open { root.shortcuts-help-open = false; return accept; }
-                if root.key-hints-open { root.key-hints-open = false; return accept; }
-                if root.server-menu-open { root.server-menu-open = false; return accept; }
-                if root.detail-dl-modal-open { root.detail-dl-modal-open = false; return accept; }
-                if root.downloads-modal-open { root.close-download-group(); return accept; }
-                return reject;
+                if root.ctx-menu-open { root.ctx-menu-open = false; root-focus.focus(); return accept; }
+                if root.quick-search-open { root.quick-search-open = false; root-focus.focus(); return accept; }
+                if root.shortcuts-help-open { root.shortcuts-help-open = false; root-focus.focus(); return accept; }
+                if root.key-hints-open { root.key-hints-open = false; root-focus.focus(); return accept; }
+                if root.server-menu-open { root.server-menu-open = false; root-focus.focus(); return accept; }
+                if root.detail-dl-modal-open { root.detail-dl-modal-open = false; root-focus.focus(); return accept; }
+                if root.downloads-modal-open { root.close-download-group(); root-focus.focus(); return accept; }
+                if root.dispatch-key(ev.text, ev.modifiers.control, ev.modifiers.alt, ev.modifiers.shift, ev.modifiers.meta) {
+                    return accept;
+                }
+                root-focus.focus();
+                return accept;
             }
             if root.key-hints-open {
                 root.key-hints-open = false;
@@ -621,37 +717,7 @@ export component MainWindow inherits Window {
                 if ev.text == "b" || ev.text == "B" { root.global-shortcut("alt+left"); return accept; }
                 return accept;
             }
-            if ev.modifiers.control && (ev.text == "k" || ev.text == "K") {
-                root.quick-search-open = !root.quick-search-open;
-                return accept;
-            }
-            if ev.text == Key.F5 {
-                root.global-shortcut("f5");
-                return accept;
-            }
-            if ev.modifiers.alt && ev.text == Key.LeftArrow {
-                root.global-shortcut("alt+left");
-                return accept;
-            }
-            if ev.modifiers.alt && (ev.text == "t" || ev.text == "T") {
-                root.set-dark-theme(!root.dark-theme);
-                return accept;
-            }
-            if ev.modifiers.alt && ev.text == "1" { root.navigate("home"); return accept; }
-            if ev.modifiers.alt && ev.text == "2" { root.navigate("library"); return accept; }
-            if ev.modifiers.alt && ev.text == "3" { root.navigate("discover"); return accept; }
-            if ev.modifiers.alt && ev.text == "4" { root.navigate("favorites"); return accept; }
-            if ev.modifiers.alt && ev.text == "5" { root.navigate("calendar"); return accept; }
-            if ev.modifiers.alt && ev.text == "6" { root.navigate("aggregate"); return accept; }
-            if ev.modifiers.alt && ev.text == "7" { root.navigate("downloads"); return accept; }
-            if ev.modifiers.alt && ev.text == "8" { root.navigate("plugins"); return accept; }
-            if ev.modifiers.alt && ev.text == "9" { root.navigate("settings"); return accept; }
-            if ev.text == "?" {
-                root.shortcuts-help-open = !root.shortcuts-help-open;
-                return accept;
-            }
-            if ev.text == ";" {
-                root.key-hints-open = !root.key-hints-open;
+            if root.dispatch-key(ev.text, ev.modifiers.control, ev.modifiers.alt, ev.modifiers.shift, ev.modifiers.meta) {
                 return accept;
             }
             reject
@@ -782,6 +848,7 @@ export component MainWindow inherits Window {
                 poster: root.detail-poster;
                 has-backdrop: root.detail-has-backdrop;
                 backdrop: root.detail-backdrop;
+                backdrop-is-dark: root.detail-backdrop-dark;
                 has-logo: root.detail-has-logo;
                 logo: root.detail-logo;
                 loading: root.detail-loading;
@@ -808,9 +875,20 @@ export component MainWindow inherits Window {
                 dl-modal-open <=> root.detail-dl-modal-open;
                 dl-episodes: root.detail-dl-episodes;
                 dl-selected-count: root.detail-dl-selected-count;
+                is-uhd: root.is-uhd-server;
+                external-player-default: root.pref-external-player-default;
+                external-player-path: root.pref-external-player;
+                external-player-name: root.pref-external-player-name;
                 back => { root.detail-back(); }
                 play-main => {
                     root.play-item(root.detail-play-target-id != "" ? root.detail-play-target-id : root.detail-item-id);
+                }
+                play-main-with-mode(ext) => {
+                    root.play-item-with-mode(root.detail-play-target-id != "" ? root.detail-play-target-id : root.detail-item-id, ext);
+                }
+                open-external-player-settings => {
+                    root.settings-active-tab = 1;
+                    root.navigate("settings");
                 }
                 play-episode(id) => { root.play-item(id); }
                 open-item(id) => { root.open-item(id); }
@@ -829,6 +907,7 @@ export component MainWindow inherits Window {
                 dl-confirm-selected => { root.detail-dl-confirm-selected(); }
                 dl-download-all => { root.detail-dl-download-all(); }
                 open-trailer(u) => { root.detail-open-trailer(u); }
+                start-watch-party => { root.detail-start-watch-party(); }
                 block-item => { root.detail-block-item(); }
                 refresh-metadata => { root.detail-refresh-metadata(); }
                 open-person(id, name) => { root.open-person(id, name); }
@@ -1005,6 +1084,9 @@ export component MainWindow inherits Window {
                 batch-modal-open <=> root.batch-modal-open;
                 batch-preview-items: root.batch-preview-items;
                 add-server(n, u, us, p) => { root.add-server(n, u, us, p); }
+                add-uhd-server(n, u, us, p) => { root.add-uhd-server(n, u, us, p); }
+                add-uhd-code(n, u, c) => { root.add-uhd-code(n, u, c); }
+                open-uhd-authorize(u) => { root.open-uhd-authorize(u); }
                 test-connection(u) => { root.test-connection(u); }
                 select-server(id) => { root.select-server(id); }
                 remove-server(id) => { root.remove-server(id); }
@@ -1022,6 +1104,80 @@ export component MainWindow inherits Window {
                 parse-batch(t) => { root.parse-batch-servers(t); }
                 commit-batch(t, u, p) => { root.commit-batch-servers(t, u, p); }
                 open-local-folder => { root.open-local-folder(); }
+            }
+
+            if root.current-route == "uhd": UhdPage {
+                width: 100%;
+                height: 100%;
+                active-tab <=> root.uhd-active-tab;
+                loading: root.uhd-loading;
+                status-text: root.uhd-status;
+                traffic-unlimited: root.uhd-traffic-unlimited;
+                traffic-headline: root.uhd-traffic-headline;
+                traffic-detail: root.uhd-traffic-detail;
+                traffic-ratio: root.uhd-traffic-ratio;
+                traffic-updated: root.uhd-traffic-updated;
+                sub-plan-name: root.uhd-sub-plan-name;
+                sub-plan-type: root.uhd-sub-plan-type;
+                sub-is-trial: root.uhd-sub-is-trial;
+                sub-expires-at: root.uhd-sub-expires-at;
+                sub-subscribed-at: root.uhd-sub-subscribed-at;
+                sub-renew-text: root.uhd-sub-renew-text;
+                sub-limits-text: root.uhd-sub-limits-text;
+                sub-allow-download: root.uhd-sub-allow-download;
+                danmu-url: root.uhd-danmu-url;
+                danmu-display: root.uhd-danmu-display;
+                library-mode <=> root.uhd-library-mode;
+                library-items: root.uhd-library-items;
+                net-info-text: root.uhd-net-info-text;
+                speed-size-mib <=> root.uhd-speed-size-mib;
+                speed-running: root.uhd-speed-running;
+                speed-progress: root.uhd-speed-progress;
+                speed-live-text: root.uhd-speed-live-text;
+                speed-lines: root.uhd-speed-lines;
+                speed-target-name: root.uhd-speed-target-name;
+                speed-mbps-text: root.uhd-speed-mbps-text;
+                speed-mbs-text: root.uhd-speed-mbs-text;
+                speed-gauge-ratio: root.uhd-speed-gauge-ratio;
+                speed-avg-text: root.uhd-speed-avg-text;
+                speed-peak-text: root.uhd-speed-peak-text;
+                speed-meta-text: root.uhd-speed-meta-text;
+                wp-connected: root.uhd-wp-connected;
+                wp-is-host: root.uhd-wp-is-host;
+                wp-room-id: root.uhd-wp-room-id;
+                wp-invite: root.uhd-wp-invite;
+                wp-share-url: root.uhd-wp-share-url;
+                wp-phase: root.uhd-wp-phase;
+                wp-locked: root.uhd-wp-locked;
+                wp-media-title: root.uhd-wp-media-title;
+                wp-media-info: root.uhd-wp-media-info;
+                wp-media-item-id: root.uhd-wp-media-item-id;
+                wp-media-asset-id: root.uhd-wp-media-asset-id;
+                wp-end-reason: root.uhd-wp-end-reason;
+                wp-members: root.uhd-wp-members;
+                refresh-account => { root.uhd-refresh-account(); }
+                sync-lines => { root.uhd-sync-lines(); }
+                sync-danmu => { root.uhd-sync-danmu(); }
+                copy-text(t, l) => { root.uhd-copy-text(t, l); }
+                open-portal(p) => { root.uhd-open-portal(p); }
+                load-library-prefs => { root.uhd-load-library-prefs(); }
+                switch-library-mode(m) => { root.uhd-switch-library-mode(m); }
+                toggle-library-item(i) => { root.uhd-toggle-library-item(i); }
+                enable-all-library => { root.uhd-enable-all-library(); }
+                move-library-item(f, t) => { root.uhd-move-library-item(f, t); }
+                save-library-prefs => { root.uhd-save-library-prefs(); }
+                reset-library-prefs => { root.uhd-reset-library-prefs(); }
+                load-speed-panel => { root.uhd-load-speed-panel(); }
+                run-speed-test(id, nm, sz) => { root.uhd-run-speed-test(id, nm, sz); }
+                select-speed-line(id) => { root.uhd-select-speed-line(id); }
+                wp-join(c) => { root.uhd-wp-join(c); }
+                wp-toggle-lock(v) => { root.uhd-wp-toggle-lock(v); }
+                wp-play-sync => { root.uhd-wp-play-sync(); }
+                wp-leave => { root.uhd-wp-leave(); }
+                wp-close => { root.uhd-wp-close(); }
+                wp-kick(u) => { root.uhd-wp-kick(u); }
+                wp-transfer-host(u) => { root.uhd-wp-transfer-host(u); }
+                wp-refresh => { root.uhd-wp-refresh(); }
             }
 
             if root.current-route == "settings": SettingsPage {
@@ -1047,6 +1203,7 @@ export component MainWindow inherits Window {
                 preview-thumbs: root.pref-preview-thumbs;
                 dolby-auto-sw: root.pref-dolby-auto-sw;
                 external-player <=> root.pref-external-player;
+                external-player-default <=> root.pref-external-player-default;
                 sub-enabled: root.pref-sub-enabled;
                 audio-lang <=> root.pref-audio-lang;
                 sub-lang <=> root.pref-sub-lang;
@@ -1144,6 +1301,7 @@ export component MainWindow inherits Window {
                 pick-screenshot-dir => { root.pick-screenshot-dir(); }
                 pick-external-player => { root.pick-external-player(); }
                 set-external-player(p) => { root.set-external-player(p); }
+                set-external-player-default(v) => { root.set-external-player-default(v); }
                 save-mpv-conf(t) => { root.save-mpv-conf(t); }
                 select-interp-level(id) => { root.select-interp-level(id); }
                 install-interp(pack) => { root.install-interp(pack); }
@@ -1318,13 +1476,14 @@ export component MainWindow inherits Window {
                     root.current-route == "calendar" ? 4 :
                     root.current-route == "aggregate" ? 5 :
                     root.current-route == "downloads" ? 6 :
-                    root.current-route == "plugins" ? 7 : -1;
+                    root.current-route == "plugins" ? 7 :
+                    (root.is-uhd-server && root.current-route == "uhd") ? 8 : -1;
                 property <length> tab-w: 58px;
 
                 x: max(136px, min((parent.width - self.width) / 2, parent.width - 372px - self.width));
                 y: 9px;
                 height: 40px;
-                width: 8px + 8 * self.tab-w;
+                width: 8px + (root.is-uhd-server ? 9 : 8) * self.tab-w;
                 border-radius: Theme.radius-pill;
                 background: Theme.surface-glass;
                 border-width: 1px;
@@ -1395,6 +1554,36 @@ export component MainWindow inherits Window {
                         clicked => {
                             root.server-menu-open = false;
                             root.navigate(item.route);
+                        }
+                    }
+                }
+
+                if root.is-uhd-server: Rectangle {
+                    x: 4px + 8 * nav-dock.tab-w;
+                    y: 4px;
+                    width: nav-dock.tab-w;
+                    height: 32px;
+                    border-radius: Theme.radius-pill;
+                    background: 8 != nav-dock.nav-idx && uhd-nav-ta.has-hover ? Theme.surface-pill-h : transparent;
+                    animate background { duration: Theme.dur-fast; }
+
+                    Text {
+                        text: "UHD";
+                        color: 8 == nav-dock.nav-idx ? Theme.primary-text : (uhd-nav-ta.has-hover ? Theme.text : Theme.text-secondary);
+                        font-size: 13px;
+                        font-weight: 8 == nav-dock.nav-idx ? 700 : 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        width: 100%;
+                        height: 100%;
+                        animate color { duration: 220ms; }
+                    }
+
+                    uhd-nav-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.server-menu-open = false;
+                            root.navigate("uhd");
                         }
                     }
                 }
@@ -1652,14 +1841,14 @@ export component MainWindow inherits Window {
                 root.quick-search-open = false;
                 root.open-item(id);
             }
-            dismissed => { root.quick-search-open = false; }
+            dismissed => { root.quick-search-open = false; root-focus.focus(); }
         }
 
         // ── Shift+? 快捷键一览弹窗 ─────────────────────────────────────
         ShortcutsHelpModal {
             open: root.shortcuts-help-open;
             rows: root.shortcuts-rows;
-            dismissed => { root.shortcuts-help-open = false; }
+            dismissed => { root.shortcuts-help-open = false; root-focus.focus(); }
         }
 
         // ── ; 按键提示标签层 ───────────────────────────────────────────
@@ -1679,7 +1868,7 @@ export component MainWindow inherits Window {
                 else if k == "R" { root.global-shortcut("f5"); }
                 else if k == "B" { root.global-shortcut("alt+left"); }
             }
-            dismissed => { root.key-hints-open = false; }
+            dismissed => { root.key-hints-open = false; root-focus.focus(); }
         }
 
         // ── 全局底部悬浮通知条(始终置于最上层, 盖过对话框, UI_PC.md §6.1) ──

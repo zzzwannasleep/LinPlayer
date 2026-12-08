@@ -225,8 +225,10 @@ type Prefs struct {
 	// 杜比视界自动软解:识别到 DV 时强制 hwdec=no。默认 true ——
 	// DV 走硬解在多数 Windows 显卡上出色偏移(发绿/发紫),软解画面才是对的。
 	DolbyAutoSW bool `json:"dolby_auto_sw"`
-	// 外部播放器可执行文件路径。非空 = 起播时交给它,不走内置 mpv。
+	// 外部播放器可执行文件路径。配合 ExternalPlayerDefault 使用，或由详情页播放下拉菜单临时调用。
 	ExternalPlayer string `json:"external_player"`
+	// ExternalPlayerDefault 是否默认使用外部播放器（默认 false = 默认使用内置播放器）。
+	ExternalPlayerDefault bool `json:"external_player_default"`
 	// 截图保存目录。nil = 系统图片文件夹下的 LinPlayer/。
 	//
 	// ★ 截图是**用户要拿去用的产物**,不是程序残留 —— 所以默认落系统图片文件夹(好找),

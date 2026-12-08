@@ -142,8 +142,30 @@ func (a *Account) SetRestValue(key string, v any) {
 	a.rest[key] = b
 }
 
+// IsUHD 判断该账号是否为 UHD 原生流媒体账号。
+func (a Account) IsUHD() bool { return a.SourceKind() == "uhd" }
+
 // IsFileBrowse 是不是浏览型源(网盘 / 局域网 / 资源站)。
-func (a Account) IsFileBrowse() bool { return a.SourceKind() != "emby" }
+// ★ Emby 与 UHD 均为原生流媒体服务器（有完整媒体库、详情、播放进度与下载接口）。
+func (a Account) IsFileBrowse() bool {
+	k := a.SourceKind()
+	return k != "emby" && k != "uhd"
+}
+
+// ActiveLineID 返回当前生效线路的 ID（UHD 调用 /playback/domains/{domain_id}/resolve 时需要）。
+func (a Account) ActiveLineID() string {
+	if len(a.Lines) == 0 {
+		return ""
+	}
+	i := a.ActiveLine
+	if i >= len(a.Lines) {
+		i = len(a.Lines) - 1
+	}
+	if i < 0 {
+		i = 0
+	}
+	return a.Lines[i].ID
+}
 
 // DirectLineURL 当前生效的线路地址(原始上游)。
 //

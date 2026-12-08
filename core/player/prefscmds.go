@@ -39,6 +39,7 @@ type PlaybackPrefs struct {
 	PreviewThumbs           bool              `json:"preview_thumbs"`
 	DolbyAutoSW             bool              `json:"dolby_auto_sw"`
 	ExternalPlayer          string            `json:"external_player"`
+	ExternalPlayerDefault   bool              `json:"external_player_default"`
 	WatchedThresholdPercent int64             `json:"watched_threshold_percent"`
 	Shortcuts               map[string]string `json:"shortcuts"`
 }
@@ -295,6 +296,7 @@ func registerPrefsCommands(version string) {
 			SkipAuto: p.SkipAuto, SkipUseOnline: p.SkipUseOnline,
 			PreviewThumbs: p.PreviewThumbs, DolbyAutoSW: p.DolbyAutoSW,
 			ExternalPlayer:          p.ExternalPlayer,
+			ExternalPlayerDefault:   p.ExternalPlayerDefault,
 			WatchedThresholdPercent: p.WatchedThresholdPercent,
 			Shortcuts:               p.Shortcuts,
 		}, nil
@@ -329,6 +331,13 @@ func registerPrefsCommands(version string) {
 				}
 			}
 			p.ExternalPlayer = ext
+			// 清空外部播放器路径时同步退回内置默认，避免默认外部却无可执行路径
+			if ext == "" {
+				p.ExternalPlayerDefault = false
+			}
+		}
+		if v, ok := s["external_player_default"].(bool); ok {
+			p.ExternalPlayerDefault = v && strings.TrimSpace(p.ExternalPlayer) != ""
 		}
 		// ★ 片头片尾是**两个**开关,别用一个字段喂两行
 		if v, ok := s["skip_intro"].(bool); ok {
@@ -445,21 +454,33 @@ func sessionFrom(a map[string]any) (*emby.Session, error) {
 		if !ok {
 			return nil, bus.NewErr(bus.ENotFound, "没有这个服务器:"+id)
 		}
-		return &emby.Session{Server: srv, Token: tok, UserID: uid, DeviceID: dev}, nil
+		kind := "emby"
+		if acc := config.Current().Resolve(id); acc != nil {
+			kind = acc.SourceKind()
+		}
+		return &emby.Session{Server: srv, Token: tok, UserID: uid, DeviceID: dev, SourceKind: kind}, nil
 	}
-	if get("server") != "" && get("user_id") != "" {
+	if get("server") != "" && (get("user_id") != "" || get("source_kind") == "uhd") {
+		kind := get("source_kind")
+		if kind == "" {
+			if acc := config.Current().Resolve(get("server")); acc != nil {
+				kind = acc.SourceKind()
+			}
+		}
 		return &emby.Session{
 			Server: get("server"), Token: get("token"),
 			UserID: get("user_id"), DeviceID: get("device_id"),
+			SourceKind: kind,
 		}, nil
 	}
 	c := config.Current()
 	acc := c.ActiveAccount()
 	if acc == nil || acc.IsFileBrowse() {
-		return nil, bus.NewErr(bus.EAuth, "没有活跃的 Emby 账号")
+		return nil, bus.NewErr(bus.EAuth, "没有活跃的媒体服务器账号")
 	}
 	return &emby.Session{
 		Server: acc.ActiveLineURL(), Token: acc.Token,
 		UserID: acc.UserID, DeviceID: c.DeviceID,
+		SourceKind: acc.SourceKind(),
 	}, nil
 }

@@ -603,6 +603,7 @@ export component SettingsPage inherits Rectangle {
     in property <bool> preview-thumbs: true;
     in property <bool> dolby-auto-sw: true;
     in-out property <string> external-player: "";
+    in-out property <bool> external-player-default: false;
     in property <bool> sub-enabled: true;
     in-out property <string> audio-lang: "";
     in-out property <string> sub-lang: "";
@@ -728,6 +729,7 @@ export component SettingsPage inherits Rectangle {
     callback pick-screenshot-dir();
     callback pick-external-player();
     callback set-external-player(string);
+    callback set-external-player-default(bool);
     callback save-mpv-conf(string);
     callback select-interp-level(string);
     callback install-interp(string);
@@ -1192,14 +1194,26 @@ export component SettingsPage inherits Rectangle {
                                 }
 
                                 SettingRow {
-                                    title: "外部播放器";
-                                    subtitle: "留空使用内置播放器";
+                                    title: "默认播放方式";
+                                    subtitle: "默认使用内置播放器；也可在详情页播放键右侧下拉临时切换";
+                                    SegmentedControl {
+                                        options: ["内置播放器", "外部播放器"];
+                                        active-index: root.external-player-default ? 1 : 0;
+                                        width: 210px;
+                                        selected(i) => { root.set-external-player-default(i == 1); }
+                                    }
+                                }
+
+                                SettingRow {
+                                    title: "外部播放器程序";
+                                    subtitle: "PotPlayer / mpv / VLC 等可执行文件路径";
                                     divider: false;
                                     HorizontalLayout {
                                         spacing: 8px;
-                                        CinemaInput { text <=> root.external-player; placeholder: "例如 PotPlayerMini64.exe"; width: 220px; input-height: 36px; }
+                                        CinemaInput { text <=> root.external-player; placeholder: "例如 PotPlayerMini64.exe"; width: 200px; input-height: 36px; }
                                         SettingActionBtn { label: "浏览"; clicked => { root.pick-external-player(); } }
                                         SettingActionBtn { label: "保存"; primary: true; clicked => { root.set-external-player(root.external-player); } }
+                                        if root.external-player != "": SettingActionBtn { label: "清空"; danger: true; clicked => { root.set-external-player(""); } }
                                     }
                                 }
                             }
@@ -2170,8 +2184,10 @@ export component SettingsPage inherits Rectangle {
                                 for f in [
                                     { id: "all", label: "全部" },
                                     { id: "全局", label: "全局" },
+                                    { id: "页面", label: "页面" },
                                     { id: "播放", label: "播放" },
-                                    { id: "鼠标", label: "鼠标" },
+                                    { id: "面板", label: "面板" },
+                                    { id: "手势", label: "手势" },
                                 ]: PillChip {
                                     label: f.label;
                                     active: root.shortcut-scope-filter == f.id;

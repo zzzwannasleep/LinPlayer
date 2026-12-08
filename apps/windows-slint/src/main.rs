@@ -25,7 +25,7 @@ use slint::{ComponentHandle, LogicalSize};
 use crate::core::CoreClient;
 use crate::pages::{
     AppCtx, ContextTarget, detail, downloads, favorites, home, library, player::PlayerController,
-    plugins, search, servers, settings,
+    plugins, search, servers, settings, uhd,
 };
 use crate::shortcuts::ShortcutRegistry;
 
@@ -106,6 +106,7 @@ fn main() -> Result<()> {
     // 订阅核心层全局下行事件(data.invalidate / download.progress / update.available / player.interpInstall)
     {
         let c = ctx.clone();
+        let ctrl_ev = player_ctrl.clone();
         core.subscribe(move |ev| match ev.name.as_str() {
             "data.invalidate" => {
                 let scope = ev.data.get("scope").and_then(Value::as_str).unwrap_or("all");
@@ -133,6 +134,20 @@ fn main() -> Result<()> {
                         }
                     }
                 });
+            }
+            "uhd.speedTestProgress" => {
+                uhd::handle_speed_progress_event(&c, &ev.data);
+            }
+            "uhd.watchPartyState" => {
+                uhd::apply_watch_party_snapshot(&c, Some(&ctrl_ev), &ev.data);
+            }
+            "uhd.watchPartyError" => {
+                let msg = ev
+                    .data
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("同看同步异常");
+                c.toast(format!("同看提示：{msg}"), true);
             }
             "update.available" => {
                 let ver = ev
@@ -267,41 +282,102 @@ fn main() -> Result<()> {
     {
         let c = ctx.clone();
         let ui_weak = main_ui.as_weak();
+        let refresh_current_route = move |c: &AppCtx, ui_weak: &slint::Weak<MainWindow>| {
+            let route = ui_weak
+                .upgrade()
+                .map(|u| u.get_current_route().to_string())
+                .unwrap_or_else(|| "home".into());
+            match route.as_str() {
+                "home" => home::load(c),
+                "library" => library::open_overview(c),
+                "discover" => favorites::load_rankings(c, true),
+                "favorites" => favorites::load_favorites(c),
+                "calendar" => favorites::load_calendar(c),
+                "aggregate" => favorites::load_aggregate(c),
+                "downloads" => downloads::refresh(c),
+                "plugins" => plugins::refresh(c),
+                "servers" => servers::refresh_accounts(c),
+                "uhd" => uhd::load_account_panel(c),
+                "settings" => settings::load(c, LP_VERSION),
+                _ => {}
+            }
+            c.toast("已刷新当前页面", false);
+        };
+        let go_back_route = move |c: &AppCtx, ui_weak: &slint::Weak<MainWindow>| {
+            let (route, in_person) = ui_weak
+                .upgrade()
+                .map(|u| (u.get_current_route().to_string(), u.get_search_person_mode()))
+                .unwrap_or_default();
+            if route == "detail" {
+                detail::go_back(c);
+            } else if route == "search" && in_person {
+                search::clear_person_mode(c);
+            } else {
+                c.go_back();
+            }
+        };
+
+        let c_gs = c.clone();
+        let ui_gs = ui_weak.clone();
         main_ui.on_global_shortcut(move |combo| match combo.as_str() {
-            "f5" => {
-                let route = ui_weak
-                    .upgrade()
-                    .map(|u| u.get_current_route().to_string())
-                    .unwrap_or_else(|| "home".into());
-                match route.as_str() {
-                    "home" => home::load(&c),
-                    "library" => library::open_overview(&c),
-                    "discover" => favorites::load_rankings(&c, true),
-                    "favorites" => favorites::load_favorites(&c),
-                    "calendar" => favorites::load_calendar(&c),
-                    "aggregate" => favorites::load_aggregate(&c),
-                    "downloads" => downloads::refresh(&c),
-                    "plugins" => plugins::refresh(&c),
-                    "servers" => servers::refresh_accounts(&c),
-                    "settings" => settings::load(&c, LP_VERSION),
-                    _ => {}
-                }
-                c.toast("已刷新当前页面", false);
-            }
-            "alt+left" => {
-                let (route, in_person) = ui_weak
-                    .upgrade()
-                    .map(|u| (u.get_current_route().to_string(), u.get_search_person_mode()))
-                    .unwrap_or_default();
-                if route == "detail" {
-                    detail::go_back(&c);
-                } else if route == "search" && in_person {
-                    search::clear_person_mode(&c);
-                } else {
-                    c.go_back();
-                }
-            }
+            "f5" => refresh_current_route(&c_gs, &ui_gs),
+            "alt+left" => go_back_route(&c_gs, &ui_gs),
             _ => {}
+        });
+
+        // 统一键盘分发：
+        // 1) 播放态若 Win32 焦点落在主窗（Alt+Tab / 任务栏点击 / 拖窗后），无缝转交播放快捷键
+        // 2) 非播放态走 ShortcutRegistry 动态查表（含用户改键 + Ctrl 控制码 / 全角标点兼容）
+        let c_dk = c.clone();
+        let ui_dk = ui_weak.clone();
+        let pc_dk = Arc::clone(&player_ctrl);
+        main_ui.on_dispatch_key(move |text, ctrl_mod, alt_mod, shift_mod, meta_mod| {
+            if pc_dk.is_playing() {
+                return pc_dk.dispatch_shortcut_key(
+                    &c_dk,
+                    text.as_str(),
+                    ctrl_mod,
+                    alt_mod,
+                    shift_mod,
+                    meta_mod,
+                );
+            }
+            let Some(combo) =
+                shortcuts::combo_from_slint_key(text.as_str(), ctrl_mod, alt_mod, shift_mod, meta_mod)
+            else {
+                return false;
+            };
+            let cmd = c_dk
+                .shortcuts
+                .read()
+                .ok()
+                .and_then(|reg| reg.resolve_command("global", &combo));
+            let Some(cmd) = cmd else {
+                return false;
+            };
+            let Some(ui) = ui_dk.upgrade() else {
+                return false;
+            };
+            match cmd {
+                "global.search" => ui.set_quick_search_open(!ui.get_quick_search_open()),
+                "global.refresh" => refresh_current_route(&c_dk, &ui_dk),
+                "global.back" => go_back_route(&c_dk, &ui_dk),
+                "global.theme" => {
+                    let next = !ui.get_dark_theme();
+                    settings::set_dark_theme(&c_dk, next);
+                }
+                "global.hints" => ui.set_key_hints_open(!ui.get_key_hints_open()),
+                "global.help" => ui.set_shortcuts_help_open(!ui.get_shortcuts_help_open()),
+                "nav.1" => ui.invoke_navigate("home".into()),
+                "nav.2" => ui.invoke_navigate("library".into()),
+                "nav.3" => ui.invoke_navigate("discover".into()),
+                "nav.4" => ui.invoke_navigate("downloads".into()),
+                "nav.5" => ui.invoke_navigate("plugins".into()),
+                "nav.6" => ui.invoke_navigate("servers".into()),
+                "nav.7" => ui.invoke_navigate("settings".into()),
+                _ => return false,
+            }
+            true
         });
     }
     {
@@ -379,6 +455,18 @@ fn main() -> Result<()> {
                         "search" => search::load_history(&c_run),
                         "downloads" => downloads::refresh(&c_run),
                         "plugins" => plugins::refresh(&c_run),
+                        "uhd" => {
+                            let tab = ui_chk
+                                .upgrade()
+                                .map(|u| u.get_uhd_active_tab())
+                                .unwrap_or(0);
+                            match tab {
+                                0 => uhd::load_account_panel(&c_run),
+                                1 => uhd::load_library_prefs(&c_run),
+                                2 => uhd::load_speed_panel(&c_run),
+                                _ => uhd::refresh_watch_party(&c_run),
+                            }
+                        }
                         "servers" => servers::refresh_accounts_silent(&c_run),
                         "settings" => settings::load(&c_run, LP_VERSION),
                         _ => {}
@@ -421,6 +509,126 @@ fn main() -> Result<()> {
         main_ui.on_add_server(move |name, url, user, pass| {
             servers::add_server(&c, name.into(), url.into(), user.into(), pass.into());
         });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_add_uhd_server(move |name, url, user, pass| {
+            servers::add_uhd_server(&c, name.into(), url.into(), user.into(), pass.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_add_uhd_code(move |name, url, code| {
+            servers::add_uhd_code(&c, name.into(), url.into(), code.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_open_uhd_authorize(move |url| {
+            servers::open_uhd_authorize(&c, url.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_detail_start_watch_party(move || {
+            uhd::create_watch_party_for_current_detail(&c);
+        });
+    }
+    // ── UHD 专属中心全部回调 ─────────────────────────────────────────
+    {
+        let c = ctx.clone();
+        main_ui.on_uhd_refresh_account(move || uhd::load_account_panel(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_uhd_sync_lines(move || uhd::sync_lines(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_uhd_sync_danmu(move || uhd::sync_danmu_source(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_uhd_copy_text(move |t, l| uhd::copy_text(&c, t.into(), l.as_str()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_uhd_open_portal(move |p| uhd::open_portal(&c, p.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_uhd_load_library_prefs(move || uhd::load_library_prefs(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_uhd_switch_library_mode(move |m| uhd::switch_library_mode(&c, m.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_uhd_toggle_library_item(move |i| uhd::toggle_library_item(&c, i));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_uhd_enable_all_library(move || uhd::enable_all_library_items(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_uhd_move_library_item(move |f, t| uhd::move_library_item(&c, f, t));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_uhd_save_library_prefs(move || uhd::save_library_prefs(&c, false));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_uhd_reset_library_prefs(move || uhd::save_library_prefs(&c, true));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_uhd_load_speed_panel(move || uhd::load_speed_panel(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_uhd_run_speed_test(move |id, nm, sz| {
+            uhd::run_speed_test(&c, id.into(), nm.into(), sz);
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_uhd_select_speed_line(move |id| uhd::select_speed_line(&c, id.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_uhd_wp_join(move |code| uhd::wp_join(&c, code.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_uhd_wp_toggle_lock(move |v| uhd::wp_toggle_lock(&c, v));
+    }
+    {
+        let c = ctx.clone();
+        let ctrl = player_ctrl.clone();
+        main_ui.on_uhd_wp_play_sync(move || uhd::wp_play_sync(&c, &ctrl));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_uhd_wp_leave(move || uhd::wp_leave(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_uhd_wp_close(move || uhd::wp_close(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_uhd_wp_kick(move |u| uhd::wp_kick(&c, u.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_uhd_wp_transfer_host(move |u| uhd::wp_transfer_host(&c, u.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_uhd_wp_refresh(move || uhd::refresh_watch_party(&c));
     }
     {
         let c = ctx.clone();
@@ -853,6 +1061,11 @@ fn main() -> Result<()> {
     }
     {
         let c = ctx.clone();
+        let pc = Arc::clone(&player_ctrl);
+        main_ui.on_play_item_with_mode(move |id, ext| pc.play_item_with_mode(&c, id.into(), ext));
+    }
+    {
+        let c = ctx.clone();
         main_ui.on_detail_back(move || detail::go_back(&c));
     }
     {
@@ -1076,6 +1289,10 @@ fn main() -> Result<()> {
     }
     {
         let c = ctx.clone();
+        main_ui.on_set_external_player_default(move |v| settings::set_external_player_default(&c, v));
+    }
+    {
+        let c = ctx.clone();
         main_ui.on_save_mpv_conf(move |t| settings::save_mpv_conf(&c, t.into()));
     }
     {
@@ -1252,6 +1469,7 @@ fn main() -> Result<()> {
 
     // 显示无边框窗口 + 注入 Win11 圆角 / rcWork 防溢出 / 8向缩放 / 最大化态回读 / 拖放本地视频 / 任务栏大图标
     main_ui.show()?;
+    main_ui.invoke_focus_root();
     {
         let install_once = |ui: &MainWindow,
                             c_drop: AppCtx,

@@ -482,3 +482,30 @@ export struct ContextMenuAction {
     danger: bool,
     separator-before: bool,
 }
+
+// ── UHD 专属数据模型 ─────────────────────────────────────────────────
+export struct UhdLibraryItem {
+    id: string,
+    name: string,
+    media-type: string,
+    kind: string,
+    visible: bool,
+}
+
+export struct UhdSpeedLineItem {
+    id: string,
+    name: string,
+    url: string,
+    description: string,
+    active: bool,
+    result-text: string,
+    testing: bool,
+}
+
+export struct UhdWatchPartyMemberItem {
+    user-id: string,
+    name: string,
+    online: bool,
+    status: string,
+    is-host: bool,
+}

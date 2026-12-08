@@ -127,7 +127,14 @@ pub fn load_views_only(ctx: &AppCtx) {
                 let ctype = str_field(item, "collection_type");
                 let blocked = item.get("blocked").and_then(Value::as_bool).unwrap_or(false)
                     || blocked_ids.contains(&id);
-                let cover_url = images::emby_image_url(&sess.server, &id, "Primary");
+                let direct_cover = str_field(item, "poster_url");
+                let cover_url = if !direct_cover.is_empty() {
+                    direct_cover
+                } else if sess.is_uhd() {
+                    String::new()
+                } else {
+                    images::emby_image_url(&sess.server, &id, "Primary")
+                };
 
                 let idx_all = all_views.len();
                 let dto = LibraryViewDto {

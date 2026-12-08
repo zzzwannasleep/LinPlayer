@@ -145,7 +145,11 @@ func syncImageAllowlist(c *config.AppConfig) {
 		for _, a := range c.AccountList {
 			h := http.Header{}
 			if a.Token != "" {
-				h.Set("X-Emby-Token", a.Token)
+				if a.IsUHD() {
+					h.Set("Authorization", a.Token)
+				} else {
+					h.Set("X-Emby-Token", a.Token)
+				}
 			}
 			// 服务器本体 + 每一条线路都要放行:换条线路看封面是很常见的操作,
 			// 只放行 server 的话切线之后图全空。
@@ -172,6 +176,12 @@ func AllowImageOrigin(origin string, headers http.Header) {
 	extraMu.Unlock()
 	localserve.AllowDefault(origin, headers)
 }
+
+// SyncLinesHook 允许特定 source_kind（如 UHD）接管 account.syncLines 线路同步。
+var SyncLinesHook func(ctx context.Context, acc *config.Account) (int, error)
+
+// ProbeAccountHook 允许特定 source_kind（如 UHD）接管账号与线路连通性探测。
+var ProbeAccountHook func(ctx context.Context, acc *config.Account, lineURL string) *int64
 
 var client *emby.Client
 
@@ -288,6 +298,16 @@ func RegisterCommands(version string) {
 		acc := c.Find(str(a, "server_id"))
 		if acc == nil {
 			return nil, bus.NewErr(bus.ENotFound, "没有这个服务器")
+		}
+		if acc.IsUHD() && SyncLinesHook != nil {
+			added, err := SyncLinesHook(ctx, acc)
+			if err != nil {
+				return nil, &bus.Err{Code: bus.EAuth, Msg: err.Error()}
+			}
+			if err := commit(c); err != nil {
+				return nil, err
+			}
+			return map[string]any{"added": added, "accounts": listOf(c)}, nil
 		}
 		s := &emby.Session{Server: acc.Server, Token: acc.Token, UserID: acc.UserID, DeviceID: c.DeviceID}
 		remote, err := client.ExtDomains(ctx, s)

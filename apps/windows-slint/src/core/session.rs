@@ -8,9 +8,19 @@ pub struct Session {
     pub user_id: String,
     pub device_id: String,
     pub server_name: String,
+    #[serde(default = "default_source_kind")]
+    pub source_kind: String,
+}
+
+fn default_source_kind() -> String {
+    "emby".to_string()
 }
 
 impl Session {
+    pub fn is_uhd(&self) -> bool {
+        self.source_kind == "uhd"
+    }
+
     pub fn from_account_json(v: &Value) -> Option<Self> {
         let server = v.get("server").and_then(Value::as_str)?.trim().to_string();
         if server.is_empty() {
@@ -32,12 +42,19 @@ impl Session {
             .filter(|s| !s.is_empty())
             .unwrap_or(&server)
             .to_string();
+        let source_kind = v
+            .get("source_kind")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("emby")
+            .to_string();
         Some(Self {
             server,
             token,
             user_id,
             device_id: "linplayer-desktop".to_string(),
             server_name,
+            source_kind,
         })
     }
 
@@ -47,6 +64,7 @@ impl Session {
             "token": self.token,
             "user_id": self.user_id,
             "device_id": self.device_id,
+            "source_kind": self.source_kind,
         })
     }
 

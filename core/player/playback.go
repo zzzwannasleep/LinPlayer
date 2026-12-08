@@ -219,7 +219,7 @@ func play(ctx context.Context, s *emby.Session, itemID string, resumeSecs float6
 	     不清的话,上一次放网盘源留下的 Authorization / Cookie 会**发给 Emby 服务器**,
 	     而且画面照放,只有服务端日志里看得出来。 */
 	if useMpv {
-		if err := loadWith(playURL, resumeSecs, nil, ""); err != nil {
+		if err := loadWith(playURL, resumeSecs, target.Headers, ""); err != nil {
 			return nil, err
 		}
 	}
@@ -435,6 +435,12 @@ func Stop(ctx context.Context, s *emby.Session, pos float64) error {
 		}
 	}
 	// ★ 上报失败不该让「停止播放」这个动作看起来失败了
+	if p := emby.BackendForSession(s); p != nil {
+		if err := p.ReportStopped(ctx, s, t, pos, watched); err != nil {
+			bus.Logf("warn", "report_stopped 失败: %v", err)
+		}
+		return nil
+	}
 	if err := prefsClient.ReportStopped(ctx, s, t, pos); err != nil {
 		bus.Logf("warn", "report_stopped 失败: %v", err)
 	}

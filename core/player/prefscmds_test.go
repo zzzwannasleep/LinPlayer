@@ -169,6 +169,22 @@ func TestSetPlaybackPrefs收下真实路径(t *testing.T) {
 	if r := call(t, 402, "player.setPlaybackPrefs", map[string]any{"external_player": filepath.Dir(f)}); r.OK {
 		t.Fatal("目录不该被当成可执行文件")
 	}
+	// 默认播放方式应为内置（false），配置路径后可切为外部（true），清空路径后自动退回内置
+	if config.Current().PrefsOf().ExternalPlayerDefault {
+		t.Fatal("默认外部播放器开关初始应为 false")
+	}
+	if r := call(t, 403, "player.setPlaybackPrefs", map[string]any{"external_player_default": true}); !r.OK {
+		t.Fatalf("切换默认外部播放器失败: %s", r.Msg)
+	}
+	if !config.Current().PrefsOf().ExternalPlayerDefault {
+		t.Fatal("external_player_default 应已置为 true")
+	}
+	if r := call(t, 404, "player.setPlaybackPrefs", map[string]any{"external_player": ""}); !r.OK {
+		t.Fatalf("清空外部播放器路径失败: %s", r.Msg)
+	}
+	if config.Current().PrefsOf().ExternalPlayerDefault {
+		t.Fatal("清空外部播放器路径后 external_player_default 应自动归 false")
+	}
 }
 
 // 档位表:顺序就是 UI 顺序,且「锐化专精」那一族必须在。

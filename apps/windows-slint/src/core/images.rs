@@ -64,6 +64,50 @@ impl DecodedImage {
     pub fn to_slint(&self) -> Image {
         Image::from_rgba8(self.buf.clone())
     }
+
+    /// 检测详情页 Backdrop 右侧标题与操作按钮叠加区域的感知亮度（ITU-R BT.709），
+    /// 返回 true 表示背景偏深，前景文字与按钮图标应自动反转为浅色以保证清晰可读。
+    pub fn hero_region_is_dark(&self) -> bool {
+        let w = self.buf.width() as usize;
+        let h = self.buf.height() as usize;
+        if w == 0 || h == 0 {
+            return true;
+        }
+        // DetailPage Backdrop 采用顶对齐 cover 铺满，名义宽高比约 2.8:1；
+        // 右侧主标题 / 元信息 / 操作按钮大致落在可视画幅 x:[22%, 72%]、y:[45%, 88%]。
+        let img_aspect = (w as f64) / (h as f64);
+        let visible_h_frac = (img_aspect / 2.8).clamp(0.35, 1.0);
+        let x0 = ((w as f64) * 0.22) as usize;
+        let x1 = (((w as f64) * 0.72) as usize).max(x0 + 1).min(w);
+        let y0 = ((h as f64) * (0.45 * visible_h_frac)) as usize;
+        let y1 = (((h as f64) * (0.88 * visible_h_frac)) as usize)
+            .max(y0 + 1)
+            .min(h);
+
+        let step_x = ((x1 - x0) / 32).max(1);
+        let step_y = ((y1 - y0) / 24).max(1);
+        let pixels = self.buf.as_slice();
+
+        let mut lum_sum = 0.0_f64;
+        let mut count = 0u64;
+        let mut y = y0;
+        while y < y1 {
+            let row_off = y * w;
+            let mut x = x0;
+            while x < x1 {
+                let p = pixels[row_off + x];
+                let lum = (0.2126 * p.r as f64 + 0.7152 * p.g as f64 + 0.0722 * p.b as f64) / 255.0;
+                lum_sum += lum;
+                count += 1;
+                x += step_x;
+            }
+            y += step_y;
+        }
+        if count == 0 {
+            return true;
+        }
+        (lum_sum / (count as f64)) < 0.54
+    }
 }
 
 #[derive(Clone)]
@@ -1255,5 +1299,22 @@ mod tests {
         let pos0 = received.iter().position(|&x| x == 0).unwrap();
         let pos5 = received.iter().position(|&x| x == 5).unwrap();
         assert!(pos0 < pos5, "front item 0 must complete before tail item 5, got {received:?}");
+    }
+
+    #[test]
+    fn hero_region_luminance_detects_dark_and_bright_backdrops() {
+        let make_solid = |r: u8, g: u8, b: u8| -> DecodedImage {
+            let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(320, 180);
+            for p in buf.make_mut_slice() {
+                *p = Rgba8Pixel { r, g, b, a: 255 };
+            }
+            DecodedImage { buf }
+        };
+        // 深蓝/深灰背景 → 判定为暗背景（前景反转为白色）
+        assert!(make_solid(18, 34, 58).hero_region_is_dark());
+        assert!(make_solid(90, 95, 105).hero_region_is_dark());
+        // 明亮白色/浅暖色背景 → 判定为亮背景（前景使用深色）
+        assert!(!make_solid(245, 242, 236).hero_region_is_dark());
+        assert!(!make_solid(205, 190, 175).hero_region_is_dark());
     }
 }

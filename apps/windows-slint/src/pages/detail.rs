@@ -255,6 +255,7 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
             ui.set_detail_loading(true);
             ui.set_detail_has_poster(false);
             ui.set_detail_has_backdrop(false);
+            ui.set_detail_backdrop_dark(ui.get_dark_theme());
             ui.set_detail_has_logo(false);
             ui.set_detail_series_id("".into());
             ui.set_detail_series_name("".into());
@@ -505,6 +506,12 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
             .get("has_primary")
             .and_then(Value::as_bool)
             .unwrap_or(true);
+        let direct_poster_url = str_field(&d, "poster_url");
+        let direct_backdrop_url = str_field(&d, "backdrop_url");
+        let direct_logo_url = str_field(&d, "logo_url");
+        let uhd_resume_id = str_field(&d, "resume_item_id");
+        let uhd_next_id = str_field(&d, "next_up_item_id");
+        let uhd_next_label = str_field(&d, "next_up_label");
 
         // #68: 多 CD / 多分段电影(additional_parts len > 1)复用到分集卡片区展示
         let (mut movie_parts_dtos, movie_parts_urls) = if let Some(parts) = d
@@ -526,6 +533,8 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
 
         let play_cta = if let Some((_, ref cta)) = movie_part_target {
             cta.clone()
+        } else if !uhd_next_label.is_empty() {
+            uhd_next_label.clone()
         } else if resume > 10.0 {
             let mins = (resume as u64) / 60;
             let secs = (resume as u64) % 60;
@@ -537,7 +546,11 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
             .as_ref()
             .map(|(id, _)| id.clone())
             .unwrap_or_else(|| {
-                if item_type == "Movie" {
+                if !uhd_resume_id.is_empty() {
+                    uhd_resume_id.clone()
+                } else if !uhd_next_id.is_empty() {
+                    uhd_next_id.clone()
+                } else if item_type == "Movie" {
                     effective_item_id.clone()
                 } else {
                     String::new()
@@ -592,22 +605,66 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
         }
 
         // 1) 主海报（统一 2:3 精装海报）
-        if has_primary {
-            let p_url = images::emby_image_url(&sess.server, &effective_item_id, "Primary");
-            let ui_w = ctx.ui.clone();
-            let want = effective_item_id.clone();
+        if has_primary || !direct_poster_url.is_empty() {
+            let p_url = if !direct_poster_url.is_empty() {
+                direct_poster_url.clone()
+            } else if sess.is_uhd() {
+                String::new()
+            } else {
+                images::emby_image_url(&sess.server, &effective_item_id, "Primary")
+            };
+            if !p_url.is_empty() {
+                let ui_w = ctx.ui.clone();
+                let want = effective_item_id.clone();
+                images::load_with_priority(
+                    &ctx.core,
+                    Scope::Detail,
+                    Priority::Hero,
+                    p_url,
+                    520,
+                    move |decoded| {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = ui_w.upgrade() {
+                                if ui.get_detail_item_id().as_str() == want {
+                                    ui.set_detail_poster(decoded.to_slint());
+                                    ui.set_detail_has_poster(true);
+                                }
+                            }
+                        });
+                    },
+                );
+            }
+        }
+
+        // 2) 顶部通栏 Backdrop
+        let bg_url = if !direct_backdrop_url.is_empty() {
+            direct_backdrop_url.clone()
+        } else if !direct_poster_url.is_empty() {
+            direct_poster_url.clone()
+        } else if sess.is_uhd() {
+            String::new()
+        } else if has_backdrop {
+            images::emby_image_url(&sess.server, &effective_item_id, "Backdrop")
+        } else {
+            images::emby_image_url(&sess.server, &effective_item_id, "Primary")
+        };
+        if !bg_url.is_empty() {
+            let ui_w_bg = ctx.ui.clone();
+            let want_bg = effective_item_id.clone();
             images::load_with_priority(
                 &ctx.core,
                 Scope::Detail,
                 Priority::Hero,
-                p_url,
-                520,
+                bg_url,
+                1440,
                 move |decoded| {
+                    let is_dark = decoded.hero_region_is_dark();
                     let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = ui_w.upgrade() {
-                            if ui.get_detail_item_id().as_str() == want {
-                                ui.set_detail_poster(decoded.to_slint());
-                                ui.set_detail_has_poster(true);
+                        if let Some(ui) = ui_w_bg.upgrade() {
+                            if ui.get_detail_item_id().as_str() == want_bg {
+                                ui.set_detail_backdrop(decoded.to_slint());
+                                ui.set_detail_backdrop_dark(is_dark);
+                                ui.set_detail_has_backdrop(true);
                             }
                         }
                     });
@@ -615,54 +672,36 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
             );
         }
 
-        // 2) 顶部通栏 Backdrop
-        let bg_url = if has_backdrop {
-            images::emby_image_url(&sess.server, &effective_item_id, "Backdrop")
-        } else {
-            images::emby_image_url(&sess.server, &effective_item_id, "Primary")
-        };
-        let ui_w_bg = ctx.ui.clone();
-        let want_bg = effective_item_id.clone();
-        images::load_with_priority(
-            &ctx.core,
-            Scope::Detail,
-            Priority::Hero,
-            bg_url,
-            1440,
-            move |decoded| {
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = ui_w_bg.upgrade() {
-                        if ui.get_detail_item_id().as_str() == want_bg {
-                            ui.set_detail_backdrop(decoded.to_slint());
-                            ui.set_detail_has_backdrop(true);
-                        }
-                    }
-                });
-            },
-        );
-
         // 3) ClearLogo 艺术字（无 Logo 时负缓存静默）
         {
-            let logo_url = images::emby_image_url(&sess.server, &effective_item_id, "Logo");
-            let ui_w_logo = ctx.ui.clone();
-            let want_logo = effective_item_id.clone();
-            images::load_with_priority(
-                &ctx.core,
-                Scope::Detail,
-                Priority::Primary,
-                logo_url,
-                600,
-                move |decoded| {
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = ui_w_logo.upgrade() {
-                            if ui.get_detail_item_id().as_str() == want_logo {
-                                ui.set_detail_logo(decoded.to_slint());
-                                ui.set_detail_has_logo(true);
+            let logo_url = if !direct_logo_url.is_empty() {
+                direct_logo_url.clone()
+            } else if sess.is_uhd() {
+                String::new()
+            } else {
+                images::emby_image_url(&sess.server, &effective_item_id, "Logo")
+            };
+            if !logo_url.is_empty() {
+                let ui_w_logo = ctx.ui.clone();
+                let want_logo = effective_item_id.clone();
+                images::load_with_priority(
+                    &ctx.core,
+                    Scope::Detail,
+                    Priority::Primary,
+                    logo_url,
+                    600,
+                    move |decoded| {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = ui_w_logo.upgrade() {
+                                if ui.get_detail_item_id().as_str() == want_logo {
+                                    ui.set_detail_logo(decoded.to_slint());
+                                    ui.set_detail_has_logo(true);
+                                }
                             }
-                        }
-                    });
-                },
-            );
+                        });
+                    },
+                );
+            }
         }
 
         if !movie_parts_urls.is_empty() {
@@ -733,14 +772,21 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
                             .get("has_primary")
                             .and_then(Value::as_bool)
                             .unwrap_or(false);
-                        if s_has_primary && !sid.is_empty() {
-                            season_poster_urls
-                                .push((idx, images::emby_image_url(&sess.server, &sid, "Primary")));
-                        } else if !effective_item_id.is_empty() {
-                            season_poster_urls.push((
-                                idx,
-                                images::emby_image_url(&sess.server, &effective_item_id, "Primary"),
-                            ));
+                        let s_poster_direct = str_field(s, "poster_url");
+                        if !s_poster_direct.is_empty() {
+                            season_poster_urls.push((idx, s_poster_direct));
+                        } else if !direct_poster_url.is_empty() {
+                            season_poster_urls.push((idx, direct_poster_url.clone()));
+                        } else if !sess.is_uhd() {
+                            if s_has_primary && !sid.is_empty() {
+                                season_poster_urls
+                                    .push((idx, images::emby_image_url(&sess.server, &sid, "Primary")));
+                            } else if !effective_item_id.is_empty() {
+                                season_poster_urls.push((
+                                    idx,
+                                    images::emby_image_url(&sess.server, &effective_item_id, "Primary"),
+                                ));
+                            }
                         }
                         seasons_dtos.push(SeasonDto {
                             id: sid,
@@ -2124,7 +2170,10 @@ fn parse_episodes(
         } else {
             0.0
         };
-        if ep.get("has_primary").and_then(Value::as_bool).unwrap_or(true) {
+        let direct_ep_poster = str_field(ep, "poster_url");
+        if !direct_ep_poster.is_empty() {
+            urls.push((i, direct_ep_poster));
+        } else if ep.get("has_primary").and_then(Value::as_bool).unwrap_or(true) {
             urls.push((i, images::emby_image_url(server, &id, "Primary")));
         }
         let current = !current_id.is_empty() && id == current_id;
@@ -2245,7 +2294,10 @@ fn parse_people(val: Option<&Value>, server: &str) -> (Vec<PersonDto>, Vec<(usiz
             }
         };
         let initial = name.chars().next().map(|c| c.to_string()).unwrap_or_default();
-        if p.get("has_primary").and_then(Value::as_bool).unwrap_or(false) {
+        let direct_img = str_field(p, "image_url");
+        if !direct_img.is_empty() {
+            urls.push((out.len(), direct_img));
+        } else if p.get("has_primary").and_then(Value::as_bool).unwrap_or(false) {
             urls.push((out.len(), images::emby_image_url(server, &id, "Primary")));
         }
         out.push(PersonDto {

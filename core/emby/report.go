@@ -50,6 +50,9 @@ func (c *Client) postReport(ctx context.Context, s *Session, endpoint string, bo
 
 // ReportStart 起播上报。
 func (c *Client) ReportStart(ctx context.Context, s *Session, t *PlaybackTarget, positionSecs float64) error {
+	if p := BackendForSession(s); p != nil {
+		return p.ReportStart(ctx, s, t, positionSecs)
+	}
 	return c.postReport(ctx, s, "", map[string]any{
 		"ItemId":        t.ItemID,
 		"MediaSourceId": t.MediaSourceID,
@@ -63,6 +66,9 @@ func (c *Client) ReportStart(ctx context.Context, s *Session, t *PlaybackTarget,
 
 // ReportProgress 播放中上报。
 func (c *Client) ReportProgress(ctx context.Context, s *Session, t *PlaybackTarget, positionSecs float64, paused bool) error {
+	if p := BackendForSession(s); p != nil {
+		return p.ReportProgress(ctx, s, t, positionSecs, paused)
+	}
 	return c.postReport(ctx, s, "/Progress", map[string]any{
 		"ItemId":        t.ItemID,
 		"MediaSourceId": t.MediaSourceID,
@@ -79,6 +85,9 @@ func (c *Client) ReportProgress(ctx context.Context, s *Session, t *PlaybackTarg
 // ★ 这条**不带 PlayMethod** —— 照 Rust 版原样。别「统一一下」:
 // 上报体的字段集是服务器认的契约,多给一个字段不见得无害。
 func (c *Client) ReportStopped(ctx context.Context, s *Session, t *PlaybackTarget, positionSecs float64) error {
+	if p := BackendForSession(s); p != nil {
+		return p.ReportStopped(ctx, s, t, positionSecs, false)
+	}
 	return c.postReport(ctx, s, "/Stopped", map[string]any{
 		"ItemId":        t.ItemID,
 		"MediaSourceId": t.MediaSourceID,

@@ -98,9 +98,11 @@ fn refresh_accounts_inner(ctx: &AppCtx, allow_auto_nav: bool) {
             .unwrap_or_default();
 
         let mut active_name = String::new();
+        let mut active_kind = "emby".to_string();
         for a in &accounts {
             if a.active {
                 active_name = a.name.clone();
+                active_kind = a.source_kind.clone();
             }
         }
         let accounts_for_ui = accounts.clone();
@@ -113,6 +115,9 @@ fn refresh_accounts_inner(ctx: &AppCtx, allow_auto_nav: bool) {
         if let Some(ref mut s) = active_session {
             if !active_name.is_empty() {
                 s.server_name = active_name;
+            }
+            if !active_kind.is_empty() {
+                s.source_kind = active_kind;
             }
         }
 
@@ -209,6 +214,132 @@ pub fn probe_all_accounts(ctx: &AppCtx) {
                 }
             }
         });
+    });
+}
+
+pub fn add_uhd_server(ctx: &AppCtx, name: String, url: String, user: String, pass: String) {
+    let ctx = ctx.clone();
+    let ui_weak = ctx.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_servers_busy(true);
+            ui.set_servers_status("正在登录 UHD 并拉取播放线路...".into());
+        }
+    });
+
+    std::thread::spawn(move || {
+        let server = url.trim().trim_end_matches('/').to_string();
+        let res = ctx.core.uhd_login(json!({
+            "server": server,
+            "username": user.trim(),
+            "password": pass,
+            "name": name.trim(),
+        }));
+
+        let ui_weak = ctx.ui.clone();
+        match res {
+            Ok(data) => {
+                let lc = data.get("line_count").and_then(Value::as_i64).unwrap_or(0);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_servers_busy(false);
+                        ui.set_servers_status("".into());
+                    }
+                });
+                let tip = if lc > 0 {
+                    format!("UHD 登录成功，已自动同步 {lc} 条播放线路")
+                } else {
+                    "UHD 登录成功，正在载入媒体库".to_string()
+                };
+                ctx.toast(tip, false);
+                refresh_accounts(&ctx);
+                ctx.navigate("home");
+            }
+            Err(e) => {
+                let msg = e.advice();
+                let msg2 = msg.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_servers_busy(false);
+                        ui.set_servers_status(msg.into());
+                    }
+                });
+                ctx.toast(msg2, true);
+            }
+        }
+    });
+}
+
+pub fn add_uhd_code(ctx: &AppCtx, name: String, url: String, code: String) {
+    let ctx = ctx.clone();
+    let ui_weak = ctx.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_servers_busy(true);
+            ui.set_servers_status("正在使用 8 位登录码换取 UHD 会话...".into());
+        }
+    });
+
+    std::thread::spawn(move || {
+        let server = url.trim().trim_end_matches('/').to_string();
+        let res = ctx.core.uhd_login_code(json!({
+            "server": server,
+            "code": code.trim(),
+            "name": name.trim(),
+        }));
+
+        let ui_weak = ctx.ui.clone();
+        match res {
+            Ok(data) => {
+                let lc = data.get("line_count").and_then(Value::as_i64).unwrap_or(0);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_servers_busy(false);
+                        ui.set_servers_status("".into());
+                    }
+                });
+                let tip = if lc > 0 {
+                    format!("UHD 登录成功，已自动同步 {lc} 条播放线路")
+                } else {
+                    "UHD 登录成功，正在载入媒体库".to_string()
+                };
+                ctx.toast(tip, false);
+                refresh_accounts(&ctx);
+                ctx.navigate("home");
+            }
+            Err(e) => {
+                let msg = e.advice();
+                let msg2 = msg.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_servers_busy(false);
+                        ui.set_servers_status(msg.into());
+                    }
+                });
+                ctx.toast(msg2, true);
+            }
+        }
+    });
+}
+
+pub fn open_uhd_authorize(ctx: &AppCtx, url: String) {
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let server = url.trim().trim_end_matches('/').to_string();
+        match ctx.core.uhd_build_authorize_url(json!({
+            "server": server,
+            "callback": "uhdnow://linplayer/auth",
+            "client": "LinPlayer",
+        })) {
+            Ok(v) => {
+                let auth_url = str_field(&v, "url");
+                if !auth_url.is_empty() {
+                    win_chrome::open_external(&auth_url);
+                    ctx.toast("已打开浏览器授权页，完成后请将 8 位登录码粘贴到输入框", false);
+                }
+            }
+            Err(e) => ctx.toast(e.advice(), true),
+        }
     });
 }
 

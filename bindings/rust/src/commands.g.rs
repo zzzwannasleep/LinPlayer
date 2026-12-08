@@ -312,6 +312,42 @@ pub const ALL_COMMANDS: &[&str] = &[
     "plugin.ui.unmount",
     "plugin.ui.event",
     "plugin.ui.viewport",
+    "uhd.login",
+    "uhd.loginCode",
+    "uhd.buildAuthorizeUrl",
+    "uhd.logout",
+    "uhd.traffic",
+    "uhd.subscription",
+    "uhd.getLibraryPrefs",
+    "uhd.setLibraryPrefs",
+    "uhd.hot",
+    "uhd.calendarDays",
+    "uhd.calendarItems",
+    "uhd.speedTestNetworkInfo",
+    "uhd.speedTestRun",
+    "uhd.watchPartyCreate",
+    "uhd.watchPartyJoin",
+    "uhd.watchPartyStatus",
+    "uhd.watchPartyControl",
+    "uhd.watchPartyLeave",
+    "uhd.watchPartyKick",
+    "uhd.watchPartySetLocked",
+    "uhd.watchPartyTransferHost",
+    "uhd.watchPartyClose",
+    "uhd.teamSetApiKey",
+    "uhd.teamHasApiKey",
+    "uhd.teamOverview",
+    "uhd.teamUpdateSettings",
+    "uhd.teamCollections",
+    "uhd.teamUploadCollectionCover",
+    "uhd.teamDeleteCollectionCover",
+    "uhd.teamMembers",
+    "uhd.teamCreateMember",
+    "uhd.teamGetMember",
+    "uhd.teamUpdateMember",
+    "uhd.teamDeleteMember",
+    "uhd.teamSetMemberPassword",
+    "uhd.teamSetMemberTraffic",
 ];
 
 /// 核心层命令的类型化包装。**生成的,不要手写。**
@@ -1253,5 +1289,115 @@ pub trait LinPlayerCommands {
     }
     fn plugin_ui_viewport(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("plugin.ui.viewport", args)
+    }
+
+    // ---- UHD 原生流媒体 · uhd.* (36 条) ----
+    fn uhd_login(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.login", args)
+    }
+    fn uhd_login_code(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.loginCode", args)
+    }
+    fn uhd_build_authorize_url(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.buildAuthorizeUrl", args)
+    }
+    fn uhd_logout(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.logout", args)
+    }
+    fn uhd_traffic(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.traffic", args)
+    }
+    fn uhd_subscription(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.subscription", args)
+    }
+    fn uhd_get_library_prefs(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.getLibraryPrefs", args)
+    }
+    fn uhd_set_library_prefs(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.setLibraryPrefs", args)
+    }
+    fn uhd_hot(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.hot", args)
+    }
+    fn uhd_calendar_days(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.calendarDays", args)
+    }
+    fn uhd_calendar_items(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.calendarItems", args)
+    }
+    fn uhd_speed_test_network_info(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.speedTestNetworkInfo", args)
+    }
+    fn uhd_speed_test_run(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.speedTestRun", args)
+    }
+    fn uhd_watch_party_create(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.watchPartyCreate", args)
+    }
+    fn uhd_watch_party_join(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.watchPartyJoin", args)
+    }
+    fn uhd_watch_party_status(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.watchPartyStatus", args)
+    }
+    fn uhd_watch_party_control(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.watchPartyControl", args)
+    }
+    fn uhd_watch_party_leave(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.watchPartyLeave", args)
+    }
+    fn uhd_watch_party_kick(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.watchPartyKick", args)
+    }
+    fn uhd_watch_party_set_locked(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.watchPartySetLocked", args)
+    }
+    fn uhd_watch_party_transfer_host(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.watchPartyTransferHost", args)
+    }
+    fn uhd_watch_party_close(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.watchPartyClose", args)
+    }
+    fn uhd_team_set_api_key(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.teamSetApiKey", args)
+    }
+    fn uhd_team_has_api_key(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.teamHasApiKey", args)
+    }
+    fn uhd_team_overview(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.teamOverview", args)
+    }
+    fn uhd_team_update_settings(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.teamUpdateSettings", args)
+    }
+    fn uhd_team_collections(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.teamCollections", args)
+    }
+    fn uhd_team_upload_collection_cover(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.teamUploadCollectionCover", args)
+    }
+    fn uhd_team_delete_collection_cover(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.teamDeleteCollectionCover", args)
+    }
+    fn uhd_team_members(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.teamMembers", args)
+    }
+    fn uhd_team_create_member(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.teamCreateMember", args)
+    }
+    fn uhd_team_get_member(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.teamGetMember", args)
+    }
+    fn uhd_team_update_member(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.teamUpdateMember", args)
+    }
+    fn uhd_team_delete_member(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.teamDeleteMember", args)
+    }
+    fn uhd_team_set_member_password(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.teamSetMemberPassword", args)
+    }
+    fn uhd_team_set_member_traffic(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("uhd.teamSetMemberTraffic", args)
     }
 }

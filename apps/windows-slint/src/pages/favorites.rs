@@ -398,6 +398,30 @@ pub fn load_rankings(ctx: &AppCtx, force_refresh: bool) {
 
     std::thread::spawn(move || {
         let mut cats: Vec<(String, String, String, String)> = Vec::new();
+        let is_uhd = ctx
+            .current_session()
+            .map(|s| s.is_uhd())
+            .unwrap_or(false);
+        if is_uhd {
+            cats.push((
+                "uhd_hot_all".into(),
+                "UHD 30 日热播".into(),
+                "UHD".into(),
+                "uhd".into(),
+            ));
+            cats.push((
+                "uhd_hot_movie".into(),
+                "UHD 热门电影".into(),
+                "UHD".into(),
+                "uhd".into(),
+            ));
+            cats.push((
+                "uhd_hot_tv".into(),
+                "UHD 热门剧集".into(),
+                "UHD".into(),
+                "uhd".into(),
+            ));
+        }
         if let Ok(val) = ctx.core.emby_ranking_categories(json!({})) {
             if let Some(arr) = val.as_array() {
                 for c in arr {
@@ -426,6 +450,8 @@ pub fn load_rankings(ctx: &AppCtx, force_refresh: bool) {
 
         let target_cat = if !cur_cat.is_empty() && cats.iter().any(|(id, _, _, _)| id == &cur_cat) {
             cur_cat
+        } else if is_uhd {
+            "uhd_hot_all".to_string()
         } else {
             // 优先默认展示 TMDB 电影本周趋势，其次任意首榜
             cats.iter()
@@ -486,6 +512,55 @@ pub fn select_ranking_category(ctx: &AppCtx, category_id: String, force_refresh:
 }
 
 fn fetch_ranking_category(ctx: &AppCtx, category_id: String, force_refresh: bool) {
+    if category_id.starts_with("uhd_hot_") {
+        let media_type = match category_id.as_str() {
+            "uhd_hot_movie" => "movie",
+            "uhd_hot_tv" => "tv",
+            _ => "",
+        };
+        let mut args = json!({ "limit": 50 });
+        if !media_type.is_empty() {
+            args["type"] = json!(media_type);
+        }
+        match ctx.core.uhd_hot(args) {
+            Ok(v) => {
+                let server = ctx
+                    .current_session()
+                    .map(|s| s.server)
+                    .unwrap_or_default();
+                let (items, urls) = json_array_to_media_items(&v, &server, false);
+                let ui_weak = ctx.ui.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_rankings_items(to_slint_model(items));
+                        ui.set_favorites_loading(false);
+                    }
+                });
+                patch_model_poster_scoped(
+                    ctx.ui.clone(),
+                    Scope::Favorites,
+                    Priority::Primary,
+                    urls,
+                    &ctx.core,
+                    330,
+                    |ui| ui.get_rankings_items(),
+                );
+            }
+            Err(e) => {
+                let msg = e.advice();
+                let ui_weak = ctx.ui.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_rankings_items(to_slint_model(Vec::new()));
+                        ui.set_ranking_error(msg.into());
+                        ui.set_favorites_loading(false);
+                    }
+                });
+            }
+        }
+        return;
+    }
+
     match ctx.core.emby_ranking_fetch(json!({
         "category_id": category_id,
         "force_refresh": force_refresh,
@@ -761,6 +836,99 @@ pub fn load_calendar(ctx: &AppCtx) {
     });
 
     std::thread::spawn(move || {
+        // UHD 原生模式：直接拉取 UHD 7 日放送日历（/api/v1/stream/library/calendar/days & items）
+        if ctx.current_session().map(|s| s.is_uhd()).unwrap_or(false) {
+            let mut dtos: Vec<CalendarDto> = Vec::new();
+            let mut err_msg = String::new();
+            for wd in 1..=7 {
+                match ctx.core.uhd_calendar_items(json!({ "weekday": wd })) {
+                    Ok(v) => {
+                        if let Some(arr) = v.as_array() {
+                            for it in arr {
+                                let id = str_field(it, "id");
+                                let title = str_field(it, "title");
+                                if id.is_empty() || title.is_empty() {
+                                    continue;
+                                }
+                                let air_date = it
+                                    .get("schedule")
+                                    .and_then(|s| s.get("air_date"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                let estimated = it
+                                    .get("schedule")
+                                    .and_then(|s| s.get("estimated"))
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false);
+                                let rating_raw =
+                                    it.get("rating").and_then(Value::as_i64).unwrap_or(0);
+                                let rating_num = (rating_raw as f64) / 10.0;
+                                let rating = if rating_raw > 0 {
+                                    format!("{rating_num:.1}")
+                                } else {
+                                    String::new()
+                                };
+                                let subtitle = if estimated {
+                                    format!("{air_date} · 预计更新")
+                                } else if !air_date.is_empty() {
+                                    format!("{air_date} · 放送")
+                                } else {
+                                    "连载中".to_string()
+                                };
+                                let poster_url = str_field(it, "poster_url");
+                                dtos.push(CalendarDto {
+                                    key: format!("uhd:{wd}:{id}"),
+                                    title,
+                                    subtitle,
+                                    weekday: wd - 1, // 1=周一 -> 0=周一
+                                    air_time: String::new(),
+                                    sort_minutes: 9999,
+                                    air_date,
+                                    source: if estimated {
+                                        "UHD 预计".to_string()
+                                    } else {
+                                        "UHD 日历".to_string()
+                                    },
+                                    rating,
+                                    rating_num,
+                                    in_library: true,
+                                    library_item_id: id,
+                                    poster_url,
+                                });
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        if err_msg.is_empty() {
+                            err_msg = e.advice();
+                        }
+                    }
+                }
+            }
+            if let Ok(mut cache) = ctx.calendar_cache.write() {
+                *cache = dtos;
+            }
+            if let Ok(mut st) = CALENDAR_LOAD_STATE.lock() {
+                st.loaded_key = load_key;
+                st.loaded_at = Some(std::time::Instant::now());
+                st.matched_days.clear();
+                for d in 0..7 {
+                    st.matched_days.insert(d);
+                }
+            }
+            let ui_weak = ctx.ui.clone();
+            let err_ui = err_msg;
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_calendar_error(err_ui.into());
+                    ui.set_favorites_loading(false);
+                }
+            });
+            rebuild_calendar_view(&ctx, target_day, only_in_lib);
+            return;
+        }
+
         let mut entries: Vec<(CalendarDto, Option<i64>, Option<i64>, Option<i64>)> = Vec::new();
         let mut err_msgs = Vec::new();
 

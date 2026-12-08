@@ -213,6 +213,9 @@ func (q *ItemQuery) matches(it Item) bool {
 // ponytail: 复筛只作用于当前这一页 —— 要完整结果需服务端支持,或改成翻页累加。
 // **宁可少给,不能给错。**
 func (c *Client) Items(ctx context.Context, s *Session, parentID string, q *ItemQuery) (*Page, error) {
+	if p := BackendForSession(s); p != nil {
+		return p.Items(ctx, s, parentID, q)
+	}
 	if q == nil {
 		q = &ItemQuery{}
 	}
@@ -304,6 +307,9 @@ func pushList(b *strings.Builder, key string, vals []string, sep string) {
 // **屏蔽过滤得自己补一句**。漏了的表现就是
 // 「首页别的行都干净了,唯独『最新更新』里还挂着」。
 func (c *Client) Latest(ctx context.Context, s *Session, parentID string, limit int) ([]Item, error) {
+	if p := BackendForSession(s); p != nil {
+		return p.Latest(ctx, s, parentID, limit)
+	}
 	limit = clampLimit(limit, 20)
 	u := fmt.Sprintf("%s/Users/%s/Items/Latest?ParentId=%s&GroupItems=true&Limit=%d"+
 		"&Fields=PrimaryImageAspectRatio",
@@ -326,6 +332,9 @@ func (c *Client) Latest(ctx context.Context, s *Session, parentID string, limit 
 
 // Resume 继续观看(有播放进度的条目)。
 func (c *Client) Resume(ctx context.Context, s *Session, limit int) ([]Item, error) {
+	if p := BackendForSession(s); p != nil {
+		return p.Resume(ctx, s, limit)
+	}
 	limit = clampLimit(limit, 20)
 	u := fmt.Sprintf("%s/Users/%s/Items/Resume?Limit=%d&MediaTypes=Video&Recursive=true"+
 		"&Fields=PrimaryImageAspectRatio", s.Server, url.PathEscape(s.UserID), limit)
@@ -335,6 +344,9 @@ func (c *Client) Resume(ctx context.Context, s *Session, limit int) ([]Item, err
 // NextUp 接下来播放(/Shows/NextUp)。
 // 返回的是 Episode,**靠 SeriesName 才认得出是哪部剧**。
 func (c *Client) NextUp(ctx context.Context, s *Session, limit int) ([]Item, error) {
+	if p := BackendForSession(s); p != nil {
+		return p.NextUp(ctx, s, limit)
+	}
 	limit = clampLimit(limit, 20)
 	u := fmt.Sprintf("%s/Shows/NextUp?UserId=%s&Limit=%d"+
 		"&Fields=PrimaryImageAspectRatio,Genres,ProductionYear,CommunityRating",
@@ -344,6 +356,9 @@ func (c *Client) NextUp(ctx context.Context, s *Session, limit int) ([]Item, err
 
 // Collections 合集。
 func (c *Client) Collections(ctx context.Context, s *Session) ([]Item, error) {
+	if p := BackendForSession(s); p != nil {
+		return p.Collections(ctx, s)
+	}
 	u := fmt.Sprintf("%s/Users/%s/Items?IncludeItemTypes=BoxSet&Recursive=true"+
 		"&SortBy=SortName&SortOrder=Ascending"+
 		"&Fields=PrimaryImageAspectRatio,Genres,ProductionYear,CommunityRating&Limit=%d",
@@ -361,6 +376,9 @@ func (c *Client) Collections(ctx context.Context, s *Session) ([]Item, error) {
 // **完全相同**的顺序,恒为 DateCreated 降序);原版 Emby 是认的 ——
 // **别拿原版的结论替 fork 签字**。所以这里只负责把 Fields 要全,排序交给前端本地做。
 func (c *Client) Favorites(ctx context.Context, s *Session) ([]Item, error) {
+	if p := BackendForSession(s); p != nil {
+		return p.Favorites(ctx, s)
+	}
 	base := fmt.Sprintf("%s/Users/%s/Items?Filters=IsFavorite&Recursive=true"+
 		"&IncludeItemTypes=Movie,Series,Episode"+
 		"&Fields=PrimaryImageAspectRatio,CommunityRating,DateCreated,DateLastMediaAdded,SortName",
@@ -479,6 +497,9 @@ type Counts struct {
 // ★ 这个端点在某些 fork 上是 404(同文件里 /Items/Filters、/Years、/Tags 就都是)。
 // **调用方必须容忍它失败** —— 统计条是锦上添花,不该让首页整个报错。
 func (c *Client) CountsOf(ctx context.Context, s *Session) (*Counts, error) {
+	if p := BackendForSession(s); p != nil {
+		return p.CountsOf(ctx, s)
+	}
 	u := fmt.Sprintf("%s/Items/Counts?UserId=%s", s.Server, url.QueryEscape(s.UserID))
 	b, err := c.getBytes(ctx, s, u)
 	if err != nil {
@@ -574,6 +595,9 @@ type CollectionItems struct {
 // 有的 fork 对 BoxSet 的非递归查询回空,而「回空」和「这个合集是空的」
 // 长得一模一样,不退这一步就永远查不出是哪一种。
 func (c *Client) Collection(ctx context.Context, s *Session, boxsetID string) (*CollectionItems, error) {
+	if p := BackendForSession(s); p != nil {
+		return p.Collection(ctx, s, boxsetID)
+	}
 	const fields = "&Fields=PrimaryImageAspectRatio,Genres,ProductionYear,CommunityRating" +
 		"&SortBy=SortName&SortOrder=Ascending"
 	base := fmt.Sprintf("%s/Users/%s/Items?ParentId=%s",

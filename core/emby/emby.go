@@ -19,10 +19,11 @@ import (
 
 // Session 一次会话所需的全部身份信息。
 type Session struct {
-	Server   string `json:"server"`
-	Token    string `json:"token"`
-	UserID   string `json:"user_id"`
-	DeviceID string `json:"device_id"`
+	Server     string `json:"server"`
+	Token      string `json:"token"`
+	UserID     string `json:"user_id"`
+	DeviceID   string `json:"device_id"`
+	SourceKind string `json:"source_kind,omitempty"`
 }
 
 // Item 是列表 / 详情通用的条目。字段与 Rust 版 `emby::Item` **一一对应**,
@@ -74,6 +75,11 @@ type Item struct {
 	// Studios 出品方。**带 id**:按名字筛在真 Emby 上是假的(实测 `Studios=<名字>`
 	// 返回全库 1673 条),只有 `StudioIds=` 才精确命中。
 	Studios []Named `json:"studios"`
+
+	// 可选直连图片地址（UHD 等原生流媒体后端填充；Emby 留空，前端回落 /Items/{id}/Images/...）。
+	PosterURL   string `json:"poster_url,omitempty"`
+	BackdropURL string `json:"backdrop_url,omitempty"`
+	LogoURL     string `json:"logo_url,omitempty"`
 }
 
 // Named 一个有 id 的名字(工作室、类型条目……)。
@@ -376,6 +382,9 @@ func (c *Client) fetchPage(ctx context.Context, s *Session, u string) (*Page, er
 // 被屏蔽的卡片必须留在媒体库里,否则用户点错一次就再也找不到那部剧去解除屏蔽了。
 // 这条在 Rust 版是一个带长注释的断言(`emby.rs` 的 views 测试),别在移植时「顺手修好」。
 func (c *Client) Views(ctx context.Context, s *Session) ([]Item, error) {
+	if p := BackendForSession(s); p != nil {
+		return p.Views(ctx, s)
+	}
 	u := fmt.Sprintf("%s/Users/%s/Views", s.Server, url.PathEscape(s.UserID))
 	p, err := c.fetchPage(ctx, s, u)
 	if err != nil {

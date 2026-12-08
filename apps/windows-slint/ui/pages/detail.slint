@@ -7,61 +7,111 @@ import {
     SegmentedControl, CinemaPosterCard, ResponsivePosterGrid, ShelfHeader, SmoothScroll
 } from "../components.slint";
 
-// ── 统一矩形圆角主播放按钮（border-radius: 8px） ───────────────────────────────
+// ── 统一矩形圆角主播放分段按钮（左侧默认起播 + 右侧下拉切换内置/外部播放器） ──
 component RectPlayButton inherits Rectangle {
     in property <string> label: "立即播放";
+    in property <bool> on-dark: Theme.dark;
+    in property <bool> menu-open: false;
     callback clicked();
+    callback toggle-menu();
 
     height: 42px;
-    width: max(124px, body.preferred-width);
+    width: max(156px, body.preferred-width);
     background: transparent;
 
     body := Rectangle {
         x: 0;
-        y: ta.pressed ? 2px : (ta.has-hover ? 0px : 1px);
+        y: (ta.pressed || drop-ta.pressed) ? 2px : ((ta.has-hover || drop-ta.has-hover || root.menu-open) ? 0px : 1px);
         width: parent.width;
         height: 40px;
         border-radius: 8px;
-        background: ta.pressed ? Theme.primary-hover : (ta.has-hover ? Theme.primary-hover : Theme.primary-bg);
+        clip: true;
+        background: root.on-dark ? #FFFFFF : #1D1D1F;
         animate y { duration: 130ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-        animate background { duration: Theme.dur-fast; }
 
         HorizontalLayout {
-            padding-left: 18px;
-            padding-right: 20px;
-            spacing: 8px;
-            alignment: center;
-            VerticalLayout {
-                alignment: center;
-                Image {
-                    source: @image-url("../icons/play.svg");
-                    width: 14px;
-                    height: 14px;
-                    colorize: Theme.primary-text;
+            spacing: 0px;
+
+            // 左侧主播放区（使用设置中的默认播放器）
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 40px;
+                background: ta.pressed || ta.has-hover
+                    ? (root.on-dark ? #E5E5EA : #323236)
+                    : transparent;
+                animate background { duration: Theme.dur-fast; }
+
+                HorizontalLayout {
+                    padding-left: 17px;
+                    padding-right: 14px;
+                    spacing: 8px;
+                    alignment: center;
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            source: @image-url("../icons/play.svg");
+                            width: 14px;
+                            height: 14px;
+                            colorize: root.on-dark ? #000000 : #FFFFFF;
+                        }
+                    }
+                    Text {
+                        text: root.label;
+                        color: root.on-dark ? #000000 : #FFFFFF;
+                        font-size: 13.5px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+
+                ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.clicked(); }
                 }
             }
-            Text {
-                text: root.label;
-                color: Theme.primary-text;
-                font-size: 13.5px;
-                font-weight: 700;
-                vertical-alignment: center;
+
+            // 1px 分隔发丝线
+            Rectangle {
+                width: 1px;
+                height: 20px;
+                y: 10px;
+                background: root.on-dark ? #00000024 : #FFFFFF30;
+            }
+
+            // 右侧下拉切换区（展开切换内置 / 外部播放器）
+            Rectangle {
+                width: 34px;
+                height: 40px;
+                background: root.menu-open || drop-ta.pressed || drop-ta.has-hover
+                    ? (root.on-dark ? #E5E5EA : #323236)
+                    : transparent;
+                animate background { duration: Theme.dur-fast; }
+
+                Image {
+                    source: @image-url("../icons/chevron-down.svg");
+                    width: 13px;
+                    height: 13px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    colorize: root.on-dark ? #000000 : #FFFFFF;
+                }
+
+                drop-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.toggle-menu(); }
+                }
             }
         }
     }
-
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
 }
 
-// ── 统一矩形圆角图标按钮（已看 / 收藏 / 下载 / 更多，border-radius: 8px） ────────
+// ── 统一矩形圆角图标按钮（随背景明暗自动反转底色与图标，border-radius: 8px） ────
 component RectIconButton inherits Rectangle {
     in property <image> icon;
     in property <bool> active: false;
     in property <bool> success-active: false;
     in property <bool> danger-active: false;
+    in property <bool> on-dark: Theme.dark;
     in property <string> tooltip: "";
     callback clicked();
 
@@ -76,20 +126,24 @@ component RectIconButton inherits Rectangle {
         height: 40px;
         border-radius: 8px;
         background: root.danger-active
-            ? Theme.danger-soft
+            ? (root.on-dark ? #FF453A36 : #D7001522)
             : (root.success-active
-                ? Theme.success-soft
+                ? (root.on-dark ? #30D15836 : #248A3D22)
                 : (root.active
-                    ? Theme.primary-bg
-                    : (ta.pressed ? Theme.surface-hover : (ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill))));
+                    ? (root.on-dark ? #FFFFFF : #1D1D1F)
+                    : (root.on-dark
+                        ? (ta.pressed ? #FFFFFF36 : (ta.has-hover ? #1C202CE0 : #12151EC4))
+                        : (ta.pressed ? #E5E5EAF2 : (ta.has-hover ? #FFFFFFFA : #FFFFFFE4)))));
         border-width: 1px;
         border-color: root.danger-active
-            ? Theme.danger
+            ? (root.on-dark ? #FF453A : #D70015)
             : (root.success-active
-                ? Theme.success
+                ? (root.on-dark ? #30D158 : #248A3D)
                 : (root.active
-                    ? Theme.primary-bg
-                    : (ta.has-hover ? Theme.border-strong : Theme.border)));
+                    ? (root.on-dark ? #FFFFFF : #1D1D1F)
+                    : (root.on-dark
+                        ? (ta.has-hover ? #FFFFFF66 : #FFFFFF3D)
+                        : (ta.has-hover ? #0000003A : #00000024))));
         animate y { duration: 130ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
         animate background { duration: Theme.dur-fast; }
         animate border-color { duration: Theme.dur-fast; }
@@ -101,10 +155,12 @@ component RectIconButton inherits Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             colorize: root.danger-active
-                ? Theme.danger
+                ? (root.on-dark ? #FF6961 : #D70015)
                 : (root.success-active
-                    ? Theme.success
-                    : (root.active ? Theme.primary-text : Theme.text));
+                    ? (root.on-dark ? #32D74B : #248A3D)
+                    : (root.active
+                        ? (root.on-dark ? #000000 : #FFFFFF)
+                        : (root.on-dark ? #FFFFFF : #1D1D1F)));
         }
     }
 
@@ -133,12 +189,13 @@ component RectIconButton inherits Rectangle {
     }
 }
 
-// ── 统一矩形圆角次级按钮（预告片 / 刷新元数据 / 屏蔽，border-radius: 8px） ───────
+// ── 统一矩形圆角次级按钮（预告片 / 刷新元数据 / 屏蔽，支持随背景明暗反转） ───────
 component RectActionButton inherits Rectangle {
     in property <string> label;
     in property <image> icon;
     in property <bool> has-icon: false;
     in property <bool> danger: false;
+    in property <bool> on-dark: Theme.dark;
     in property <length> btn-height: 40px;
     callback clicked();
 
@@ -146,12 +203,16 @@ component RectActionButton inherits Rectangle {
     width: row.preferred-width;
     border-radius: 8px;
     background: root.danger
-        ? (ta.has-hover ? Theme.danger : Theme.danger-soft)
-        : (ta.pressed ? Theme.surface-hover : (ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill));
+        ? (ta.has-hover ? (root.on-dark ? #FF453A : #D70015) : (root.on-dark ? #FF453A36 : #D7001522))
+        : (root.on-dark
+            ? (ta.pressed ? #FFFFFF36 : (ta.has-hover ? #1C202CE0 : #12151EC4))
+            : (ta.pressed ? #E5E5EAF2 : (ta.has-hover ? #FFFFFFFA : #FFFFFFE4)));
     border-width: 1px;
     border-color: root.danger
-        ? Theme.danger
-        : (ta.has-hover ? Theme.border-strong : Theme.border);
+        ? (root.on-dark ? #FF453A : #D70015)
+        : (root.on-dark
+            ? (ta.has-hover ? #FFFFFF66 : #FFFFFF3D)
+            : (ta.has-hover ? #0000003A : #00000024));
     animate background { duration: Theme.dur-fast; }
     animate border-color { duration: Theme.dur-fast; }
 
@@ -167,15 +228,15 @@ component RectActionButton inherits Rectangle {
                 width: 13px;
                 height: 13px;
                 colorize: root.danger
-                    ? (ta.has-hover ? #FFFFFF : Theme.danger)
-                    : Theme.text-secondary;
+                    ? (ta.has-hover ? #FFFFFF : (root.on-dark ? #FF6961 : #D70015))
+                    : (root.on-dark ? #EBEBF0 : #3A3A3C);
             }
         }
         Text {
             text: root.label;
             color: root.danger
-                ? (ta.has-hover ? #FFFFFF : Theme.danger)
-                : Theme.text;
+                ? (ta.has-hover ? #FFFFFF : (root.on-dark ? #FF6961 : #D70015))
+                : (root.on-dark ? #FFFFFF : #1D1D1F);
             font-size: 12.5px;
             font-weight: 500;
             vertical-alignment: center;
@@ -791,6 +852,7 @@ export component DetailPage inherits Rectangle {
     in property <image> poster;
     in property <bool> has-backdrop: false;
     in property <image> backdrop;
+    in property <bool> backdrop-is-dark: true;
     in property <bool> has-logo: false;
     in property <image> logo;
     in property <bool> loading: false;
@@ -819,13 +881,20 @@ export component DetailPage inherits Rectangle {
     in-out property <bool> dl-modal-open: false;
     in property <[DownloadPickEpisodeData]> dl-episodes;
     in property <int> dl-selected-count: 0;
+    in property <bool> is-uhd: false;
+    in property <bool> external-player-default: false;
+    in property <string> external-player-path: "";
+    in property <string> external-player-name: "";
 
     private property <bool> overview-expanded: false;
     private property <bool> more-open: false;
+    private property <bool> play-menu-open: false;
     private property <string> open-selector: ""; // "" | "line" | "version" | "audio" | "sub"
     private property <bool> compact-episodes: false;
 
     property <length> backdrop-h: clamp(root.width * 0.34, 420px, 560px);
+    // 根据 Backdrop 标题区真实像素亮度自动反色（未加载出 Backdrop 时跟随当前深浅主题）
+    property <bool> hero-on-dark: root.has-backdrop ? root.backdrop-is-dark : Theme.dark;
     property <bool> has-selectors:
         root.lines.length > 1 || root.lines-error != ""
         || root.media-versions.length > 1
@@ -834,6 +903,8 @@ export component DetailPage inherits Rectangle {
 
     callback back();
     callback play-main();
+    callback play-main-with-mode(bool); // true = 外部播放器, false = 内置播放器
+    callback open-external-player-settings();
     callback play-episode(string);
     callback open-item(string);
     callback select-season(string);
@@ -851,6 +922,7 @@ export component DetailPage inherits Rectangle {
     callback dl-confirm-selected();
     callback dl-download-all();
     callback open-trailer(string);
+    callback start-watch-party();
     callback block-item();
     callback refresh-metadata();
     callback open-person(string, string);
@@ -881,7 +953,7 @@ export component DetailPage inherits Rectangle {
             width: root.width;
             height: root.backdrop-h;
             clip: true;
-            background: Theme.dark ? #111114 : #1E2026;
+            background: Theme.bg;
 
             Image {
                 source: root.backdrop;
@@ -1040,33 +1112,33 @@ export component DetailPage inherits Rectangle {
                     spacing: 12px;
                     alignment: start;
 
-                    // 1) 正经主标题（单一默认中文名）
+                    // 1) 正经主标题（随 Backdrop 实时检测明暗自动反转前景色）
                     Text {
                         text: root.title != "" ? root.title : (root.loading ? "正在加载详情..." : "");
-                        color: Theme.text;
+                        color: root.hero-on-dark ? #FFFFFF : #1D1D1F;
                         font-size: 32px;
                         font-weight: 800;
                         wrap: word-wrap;
                     }
 
-                    // 2) 单行元信息条（年份 · 时长 · 分级 · 完结状态 · 季数 · 评分）
+                    // 2) 单行元信息条（年份 · 时长 · 分级 · 完结状态 · 季数 · 评分，自动适配背景明暗）
                     HorizontalLayout {
                         spacing: 12px;
                         alignment: start;
 
                         if root.year != "": Text {
                             text: root.year;
-                            color: Theme.text-secondary;
+                            color: root.hero-on-dark ? #E5E5EA : #3A3A3C;
                             font-size: 14px;
-                            font-weight: 500;
+                            font-weight: 600;
                             vertical-alignment: center;
                         }
 
                         if root.duration != "": Text {
                             text: root.duration;
-                            color: Theme.text-secondary;
+                            color: root.hero-on-dark ? #E5E5EA : #3A3A3C;
                             font-size: 14px;
-                            font-weight: 500;
+                            font-weight: 600;
                             vertical-alignment: center;
                         }
 
@@ -1076,12 +1148,12 @@ export component DetailPage inherits Rectangle {
                                 height: 23px;
                                 width: or-lbl.preferred-width + 12px;
                                 border-radius: 6px;
-                                background: Theme.dark ? #12141AE0 : #FFFFFFEB;
+                                background: root.hero-on-dark ? #12151ED4 : #FFFFFFEB;
                                 border-width: 1px;
-                                border-color: Theme.dark ? #FFFFFF38 : #00000028;
+                                border-color: root.hero-on-dark ? #FFFFFF3D : #00000028;
                                 or-lbl := Text {
                                     text: root.official-rating;
-                                    color: Theme.text;
+                                    color: root.hero-on-dark ? #FFFFFF : #1D1D1F;
                                     font-size: 11px;
                                     font-weight: 700;
                                     horizontal-alignment: center;
@@ -1097,12 +1169,12 @@ export component DetailPage inherits Rectangle {
                                 width: st-row.preferred-width;
                                 border-radius: 6px;
                                 background: root.status == "连载中"
-                                    ? (Theme.dark ? #112A19E6 : #EBF9EFEF)
-                                    : (Theme.dark ? #12141AE0 : #FFFFFFEB);
+                                    ? (root.hero-on-dark ? #112A19E6 : #EBF9EFEF)
+                                    : (root.hero-on-dark ? #12151ED4 : #FFFFFFEB);
                                 border-width: 1px;
                                 border-color: root.status == "连载中"
-                                    ? Theme.success
-                                    : (Theme.dark ? #FFFFFF38 : #00000028);
+                                    ? (root.hero-on-dark ? #30D158 : #248A3D)
+                                    : (root.hero-on-dark ? #FFFFFF3D : #00000028);
                                 st-row := HorizontalLayout {
                                     padding-left: 8px;
                                     padding-right: 8px;
@@ -1114,12 +1186,14 @@ export component DetailPage inherits Rectangle {
                                             width: 6px;
                                             height: 6px;
                                             border-radius: 2px;
-                                            background: Theme.success;
+                                            background: root.hero-on-dark ? #30D158 : #248A3D;
                                         }
                                     }
                                     Text {
                                         text: root.status;
-                                        color: root.status == "连载中" ? Theme.success : Theme.text;
+                                        color: root.status == "连载中"
+                                            ? (root.hero-on-dark ? #32D74B : #248A3D)
+                                            : (root.hero-on-dark ? #FFFFFF : #1D1D1F);
                                         font-size: 11px;
                                         font-weight: 600;
                                         vertical-alignment: center;
@@ -1130,9 +1204,9 @@ export component DetailPage inherits Rectangle {
 
                         if root.item-type == "Series" && root.seasons.length > 0: Text {
                             text: "共 " + root.seasons.length + " 季";
-                            color: Theme.text-secondary;
+                            color: root.hero-on-dark ? #E5E5EA : #3A3A3C;
                             font-size: 14px;
-                            font-weight: 500;
+                            font-weight: 600;
                             vertical-alignment: center;
                         }
 
@@ -1141,14 +1215,14 @@ export component DetailPage inherits Rectangle {
                             alignment: start;
                             Text {
                                 text: "★";
-                                color: Theme.gold;
+                                color: root.hero-on-dark ? #F0C66E : #A67312;
                                 font-size: 14px;
                                 font-weight: 700;
                                 vertical-alignment: center;
                             }
                             Text {
                                 text: root.rating;
-                                color: Theme.text;
+                                color: root.hero-on-dark ? #FFFFFF : #1D1D1F;
                                 font-size: 14px;
                                 font-weight: 700;
                                 vertical-alignment: center;
@@ -1156,7 +1230,7 @@ export component DetailPage inherits Rectangle {
                         }
                     }
 
-                    // 3) 类型与标签（高对比磨砂遮罩底，彻底避免 Backdrop 透出导致模糊）
+                    // 3) 类型与标签（随背景明暗自适应高对比磨砂遮罩底）
                     if root.genre-tags.length > 0: Flickable {
                         height: 28px;
                         interactive: true;
@@ -1169,12 +1243,12 @@ export component DetailPage inherits Rectangle {
                                 height: 26px;
                                 width: tag-lbl.preferred-width + 16px;
                                 border-radius: 6px;
-                                background: Theme.dark ? #12141AE4 : #FFFFFFEE;
+                                background: root.hero-on-dark ? #12151ED8 : #FFFFFFEE;
                                 border-width: 1px;
-                                border-color: Theme.dark ? #FFFFFF36 : #00000026;
+                                border-color: root.hero-on-dark ? #FFFFFF3D : #00000026;
                                 tag-lbl := Text {
                                     text: tag;
-                                    color: Theme.dark ? #F5F5F7 : #1D1D1F;
+                                    color: root.hero-on-dark ? #F5F5F7 : #1D1D1F;
                                     font-size: 11.5px;
                                     font-weight: 600;
                                     horizontal-alignment: center;
@@ -1184,7 +1258,7 @@ export component DetailPage inherits Rectangle {
                         }
                     }
 
-                    // 4) 统一矩形圆角主操作栏
+                    // 4) 统一矩形圆角主操作栏（随 Backdrop 明暗自动反转按钮与图标对比度）
                     HorizontalLayout {
                         spacing: 9px;
                         alignment: start;
@@ -1192,12 +1266,21 @@ export component DetailPage inherits Rectangle {
 
                         if root.item-type != "BoxSet": RectPlayButton {
                             label: root.play-cta;
-                            clicked => { root.play-main(); }
+                            on-dark: root.hero-on-dark;
+                            menu-open: root.play-menu-open;
+                            clicked => {
+                                root.play-menu-open = false;
+                                root.play-main();
+                            }
+                            toggle-menu => {
+                                root.play-menu-open = !root.play-menu-open;
+                            }
                         }
 
                         if root.item-type != "BoxSet": RectIconButton {
                             icon: @image-url("../icons/check.svg");
                             success-active: root.is-played;
+                            on-dark: root.hero-on-dark;
                             tooltip: root.is-played ? "已观看（点击取消）" : "标记为已看";
                             clicked => { root.toggle-played(); }
                         }
@@ -1205,12 +1288,14 @@ export component DetailPage inherits Rectangle {
                         RectIconButton {
                             icon: root.is-favorite ? @image-url("../icons/heart-fill.svg") : @image-url("../icons/heart.svg");
                             danger-active: root.is-favorite;
+                            on-dark: root.hero-on-dark;
                             tooltip: root.is-favorite ? "取消收藏" : "收藏";
                             clicked => { root.toggle-favorite(); }
                         }
 
                         if root.item-type != "BoxSet": RectIconButton {
                             icon: @image-url("../icons/download.svg");
+                            on-dark: root.hero-on-dark;
                             tooltip: (root.item-type == "Series" || root.episodes.length > 0) ? "选择下载集数" : "离线下载";
                             clicked => {
                                 if root.item-type == "Series" || root.episodes.length > 0 {
@@ -1227,14 +1312,26 @@ export component DetailPage inherits Rectangle {
                                 label: "预告片";
                                 icon: @image-url("../icons/play.svg");
                                 has-icon: true;
+                                on-dark: root.hero-on-dark;
                                 btn-height: 40px;
                                 clicked => { root.open-trailer(root.trailer-url); }
+                            }
+                        }
+
+                        if root.is-uhd && root.item-type != "BoxSet": VerticalLayout {
+                            alignment: center;
+                            RectActionButton {
+                                label: "同看";
+                                on-dark: root.hero-on-dark;
+                                btn-height: 40px;
+                                clicked => { root.start-watch-party(); }
                             }
                         }
 
                         RectIconButton {
                             icon: @image-url("../icons/more-horiz.svg");
                             active: root.more-open;
+                            on-dark: root.hero-on-dark;
                             tooltip: "更多操作";
                             clicked => { root.more-open = !root.more-open; }
                         }
@@ -1247,6 +1344,7 @@ export component DetailPage inherits Rectangle {
                                     label: "刷新元数据";
                                     icon: @image-url("../icons/refresh.svg");
                                     has-icon: true;
+                                    on-dark: root.hero-on-dark;
                                     btn-height: 36px;
                                     clicked => {
                                         root.more-open = false;
@@ -1256,12 +1354,64 @@ export component DetailPage inherits Rectangle {
                                 RectActionButton {
                                     label: "屏蔽";
                                     danger: true;
+                                    on-dark: root.hero-on-dark;
                                     btn-height: 36px;
                                     clicked => {
                                         root.more-open = false;
                                         root.block-item();
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    // 4b) 播放键下拉展开项：一键以非默认方式播放（默认内置 -> 切外部；默认外部 -> 切内置）
+                    if root.play-menu-open && root.item-type != "BoxSet": HorizontalLayout {
+                        alignment: start;
+                        spacing: 8px;
+
+                        // 第一项始终是与当前默认不同的播放方式（一点即切换）
+                        if !root.external-player-default: RectActionButton {
+                            label: root.external-player-path != ""
+                                ? ("外部播放器" + (root.external-player-name != "" ? (" · " + root.external-player-name) : ""))
+                                : "配置外部播放器...";
+                            on-dark: root.hero-on-dark;
+                            btn-height: 34px;
+                            clicked => {
+                                root.play-menu-open = false;
+                                if root.external-player-path != "" {
+                                    root.play-main-with-mode(true);
+                                } else {
+                                    root.open-external-player-settings();
+                                }
+                            }
+                        }
+                        if !root.external-player-default: RectActionButton {
+                            label: "内置播放器（默认）";
+                            on-dark: root.hero-on-dark;
+                            btn-height: 34px;
+                            clicked => {
+                                root.play-menu-open = false;
+                                root.play-main-with-mode(false);
+                            }
+                        }
+
+                        if root.external-player-default: RectActionButton {
+                            label: "内置播放器播放";
+                            on-dark: root.hero-on-dark;
+                            btn-height: 34px;
+                            clicked => {
+                                root.play-menu-open = false;
+                                root.play-main-with-mode(false);
+                            }
+                        }
+                        if root.external-player-default: RectActionButton {
+                            label: "外部播放器（默认" + (root.external-player-name != "" ? (" · " + root.external-player-name) : "") + "）";
+                            on-dark: root.hero-on-dark;
+                            btn-height: 34px;
+                            clicked => {
+                                root.play-menu-open = false;
+                                root.play-main-with-mode(true);
                             }
                         }
                     }
