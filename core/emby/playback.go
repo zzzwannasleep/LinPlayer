@@ -48,9 +48,9 @@ type PlaybackTarget struct {
 	PlaySessionID string            `json:"play_session_id"`
 	PlayMethod    string            `json:"play_method"` // "DirectStream" | "Transcode"
 	IsDolbyVision bool              `json:"is_dolby_vision"`
-	SourceName    string            `json:"source_name,omitempty"` // 媒体源发布名/文件名，供 Emby 规范字幕导出命名
+	SourceName    string            `json:"-"` // 媒体源发布名/文件名，供 Go 侧 Emby 规范字幕导出命名
 	ExternalSubs  []ExternalSub     `json:"external_subs"`
-	EmbeddedSubs  []EmbeddedSub     `json:"embedded_subs,omitempty"`
+	EmbeddedSubs  []EmbeddedSub     `json:"-"` // 供 Go 侧内封字幕提取使用，不改变 resolveStream 对外 JSON 契约
 	Headers       map[string]string `json:"headers,omitempty"`
 	UHDItemType   string            `json:"uhd_item_type,omitempty"`
 	UHDAssetID    string            `json:"uhd_asset_id,omitempty"`
