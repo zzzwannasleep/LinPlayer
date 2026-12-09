@@ -6,6 +6,81 @@ import {
     CinemaToggle, CinemaSlider, CinemaInput, SegmentedControl, PillChip, SmoothScroll
 } from "../components.slint";
 
+// ── 统一矩形圆角选择片（8px 圆角，替代胶囊样式） ────────────────────────────────
+component SettingChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <length> chip-height: 32px;
+    callback clicked();
+
+    height: root.chip-height;
+    min-width: row.preferred-width;
+    border-radius: 8px;
+    background: root.active
+        ? Theme.primary-bg
+        : (ta.pressed ? Theme.surface-hover : (ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill));
+    border-width: 1px;
+    border-color: root.active ? Theme.primary-bg : (ta.has-hover ? Theme.border-strong : Theme.border);
+    animate background { duration: Theme.dur-fast; }
+    animate border-color { duration: Theme.dur-fast; }
+
+    row := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: root.active ? Theme.primary-text : Theme.text;
+            font-size: 12.5px;
+            font-weight: root.active ? 700 : 500;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 颜色色块按钮（矩形圆角，用于自定义字幕颜色快捷选择） ─────────────────────────
+component ColorSwatchBtn inherits Rectangle {
+    in property <color> swatch-color;
+    in property <bool> active: false;
+    callback clicked();
+
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    background: root.swatch-color;
+    border-width: root.active ? 2px : 1px;
+    border-color: root.active ? Theme.primary-bg : #FFFFFF55;
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 实时字幕描边预览文本（4 方向描边，1:1 还原 libass 观感） ──────────────────
+component PreviewOutlinedText inherits Rectangle {
+    in property <string> text;
+    in property <string> font-name: "";
+    in property <length> font-sz: 18px;
+    in property <color> fill-color: #FFFFFF;
+    in property <color> outline-color: #000000;
+
+    height: max(root.font-sz * 1.3, main-t.preferred-height + 4px);
+    horizontal-stretch: 1;
+    background: transparent;
+
+    Text { x: -1.4px; y: -1.4px; width: parent.width; height: parent.height; text: root.text; font-family: root.font-name != "" ? root.font-name : "Microsoft YaHei UI"; font-size: root.font-sz; font-weight: 700; color: root.outline-color; horizontal-alignment: center; vertical-alignment: center; }
+    Text { x: 1.4px; y: -1.4px; width: parent.width; height: parent.height; text: root.text; font-family: root.font-name != "" ? root.font-name : "Microsoft YaHei UI"; font-size: root.font-sz; font-weight: 700; color: root.outline-color; horizontal-alignment: center; vertical-alignment: center; }
+    Text { x: -1.4px; y: 1.4px; width: parent.width; height: parent.height; text: root.text; font-family: root.font-name != "" ? root.font-name : "Microsoft YaHei UI"; font-size: root.font-sz; font-weight: 700; color: root.outline-color; horizontal-alignment: center; vertical-alignment: center; }
+    Text { x: 1.4px; y: 1.4px; width: parent.width; height: parent.height; text: root.text; font-family: root.font-name != "" ? root.font-name : "Microsoft YaHei UI"; font-size: root.font-sz; font-weight: 700; color: root.outline-color; horizontal-alignment: center; vertical-alignment: center; }
+    main-t := Text { x: 0px; y: 0px; width: parent.width; height: parent.height; text: root.text; font-family: root.font-name != "" ? root.font-name : "Microsoft YaHei UI"; font-size: root.font-sz; font-weight: 700; color: root.fill-color; horizontal-alignment: center; vertical-alignment: center; }
+}
+
 // ── PC 桌面按钮（放大清晰字号 13.5px / 高 36px） ───────────────────────────────
 component SettingActionBtn inherits Rectangle {
     in property <string> label;
@@ -141,6 +216,7 @@ component SettingRow inherits Rectangle {
 
             VerticalLayout {
                 horizontal-stretch: 1;
+                min-width: 150px;
                 alignment: center;
                 spacing: 3px;
                 Text {
@@ -200,6 +276,7 @@ component SliderNumberRow inherits Rectangle {
 
             VerticalLayout {
                 horizontal-stretch: 1;
+                min-width: 150px;
                 alignment: center;
                 spacing: 3px;
                 Text {
@@ -619,6 +696,58 @@ export component SettingsPage inherits Rectangle {
     in property <string> screenshot-dir: "";
     in-out property <string> mpv-conf: "";
 
+    // 1.5: AI 字幕翻译（独立面板 active-tab == 8）
+    in-out property <string> ai-provider: "deepseek";
+    in-out property <string> ai-base-url: "https://api.deepseek.com";
+    in-out property <string> ai-api-key: "";
+    in-out property <string> ai-model: "deepseek-chat";
+    in-out property <string> ai-target-lang: "zh-CN";
+    in-out property <int> ai-style-preset: 1;
+    in-out property <string> ai-layout-order: "trans_top";
+    in-out property <bool> ai-force-style: false;
+    in-out property <string> ai-bilingual-mode: "bilingual";
+    in-out property <int> ai-concurrency: 3;
+    in-out property <string> ai-glossary: "";
+    in-out property <string> ai-custom-orig-font: "";
+    in-out property <string> ai-custom-trans-font: "";
+    in-out property <int> ai-custom-orig-size: 72;
+    in-out property <int> ai-custom-trans-size: 56;
+    in-out property <int> ai-custom-line-gap: 4;
+    in-out property <string> ai-custom-orig-color: "#FFD54F";
+    in-out property <string> ai-custom-orig-outline: "#000000";
+    in-out property <string> ai-custom-trans-color: "#FFFFFF";
+    in-out property <string> ai-custom-trans-outline: "#000000";
+    in-out property <color> ai-custom-orig-color-val: #FFD54F;
+    in-out property <color> ai-custom-orig-outline-val: #000000;
+    in-out property <color> ai-custom-trans-color-val: #FFFFFF;
+    in-out property <color> ai-custom-trans-outline-val: #000000;
+    in property <bool> ai-testing: false;
+    in property <string> ai-test-status: "";
+
+    // 8: 本地开源 AI 听译（ASR）
+    in-out property <bool> asr-enabled: true;
+    in-out property <string> asr-default-model: "whisper-turbo";
+    in-out property <string> asr-backend: "auto";
+    in-out property <string> asr-language: "auto";
+    in-out property <bool> asr-auto-translate: true;
+    in-out property <string> asr-mirror-base: "";
+    in property <bool> asr-model-sensevoice-dl: false;
+    in property <bool> asr-model-kotoba-dl: false;
+    in property <bool> asr-model-turbo-dl: false;
+    in property <bool> asr-cpu-ready: false;
+    in property <bool> asr-gpu-ready: false;
+    in property <bool> asr-ffmpeg-ready: false;
+    in property <bool> asr-has-vulkan: false;
+    in property <bool> asr-has-cuda: false;
+    in property <bool> asr-gpu-render-active: false;
+    in property <string> asr-hw-reason: "";
+    in property <string> asr-recommended-mode: "cpu";
+    in property <bool> asr-downloading: false;
+    in property <string> asr-download-status: "";
+    in property <int> asr-download-percent: 0;
+    in property <int> asr-legacy-count: 0;
+    in property <string> asr-legacy-size: "";
+
     // 2: 画质与补帧
     in property <string> shader-level: "off";
     in property <[ShaderLevelData]> shader-levels;
@@ -731,6 +860,17 @@ export component SettingsPage inherits Rectangle {
     callback set-external-player(string);
     callback set-external-player-default(bool);
     callback save-mpv-conf(string);
+    callback select-ai-provider(string);
+    callback save-ai-translate(string, string, string, string, string, int, string, bool, string, int, string);
+    callback save-ai-custom-style(string, string, int, int, int, string, string, string, string);
+    callback preview-ai-custom-colors(string, string, string, string);
+    callback test-ai-translate(string, string, string, string);
+    callback save-asr-prefs(bool, string, string, string, bool, string);
+    callback download-asr-engine(string);
+    callback download-asr-model(string, string);
+    callback delete-asr-model(string);
+    callback purge-legacy-asr-models();
+    callback refresh-asr();
     callback select-interp-level(string);
     callback install-interp(string);
     callback refresh-interp();
@@ -838,6 +978,12 @@ export component SettingsPage inherits Rectangle {
                             active: root.active-tab == 1;
                             clicked => { root.active-tab = 1; }
                         }
+                        if root.tab-matches(8, root.nav-search): NavItem {
+                            label: "AI 字幕与听译";
+                            icon: @image-url("../icons/sparkles.svg");
+                            active: root.active-tab == 8;
+                            clicked => { root.active-tab = 8; }
+                        }
                         if root.tab-matches(2, root.nav-search): NavItem {
                             label: "画质与补帧";
                             icon: @image-url("../icons/sparkles.svg");
@@ -907,11 +1053,12 @@ export component SettingsPage inherits Rectangle {
                         Text {
                             text: root.active-tab == 0 ? "外观与首页"
                                 : (root.active-tab == 1 ? "播放与字幕"
+                                : (root.active-tab == 8 ? "AI 字幕与听译"
                                 : (root.active-tab == 2 ? "画质与补帧"
                                 : (root.active-tab == 3 ? "弹幕"
                                 : (root.active-tab == 4 ? "网络与加速"
                                 : (root.active-tab == 5 ? "同步与记录"
-                                : (root.active-tab == 6 ? "快捷键与手势" : "存储 · 备份 · 关于"))))));
+                                : (root.active-tab == 6 ? "快捷键与手势" : "存储 · 备份 · 关于")))))));
                             color: Theme.text;
                             font-size: 22px;
                             font-weight: 800;
@@ -919,12 +1066,13 @@ export component SettingsPage inherits Rectangle {
                         Text {
                             text: root.active-tab == 0 ? "主题配色、详情背景模糊与首页栏目"
                                 : (root.active-tab == 1 ? "解码策略、跳片头片尾、音轨字幕与 mpv.conf"
+                                : (root.active-tab == 8 ? "AI 双语字幕翻译、预设/自定义实时预览样式与本地开源语音听译"
                                 : (root.active-tab == 2 ? "无分辨率限制 Anime4K 超分与 GPU 补帧"
                                 : (root.active-tab == 3 ? "自适应屏幕刷新率渲染、滑条精调与弹弹Play 屏蔽词"
                                 : (root.active-tab == 4 ? "全局代理、详情预热、分线路多线程预取与 CF 优选"
                                 : (root.active-tab == 5 ? "跨服续播回传、Trakt / Bangumi 与观看历史"
                                 : (root.active-tab == 6 ? "全局与播放快捷键绑定及鼠标手势"
-                                : "本地路径、配置备份与版本更新"))))));
+                                : "本地路径、配置备份与版本更新")))))));
                             color: Theme.text-muted;
                             font-size: 13px;
                         }
@@ -933,6 +1081,10 @@ export component SettingsPage inherits Rectangle {
                     HorizontalLayout {
                         alignment: end;
                         spacing: 8px;
+                        if root.active-tab == 8: VerticalLayout {
+                            alignment: center;
+                            SettingActionBtn { label: "刷新硬件与模型"; clicked => { root.refresh-asr(); } }
+                        }
                         if root.active-tab == 2: VerticalLayout {
                             alignment: center;
                             SettingActionBtn { label: "重新检测显卡"; clicked => { root.refresh-interp(); } }
@@ -974,9 +1126,9 @@ export component SettingsPage inherits Rectangle {
                     // ════════════════════════════════════════════════════════
                     // 0: 外观与首页
                     // ════════════════════════════════════════════════════════
-                    if root.active-tab == 0: HorizontalLayout {
+                    if root.active-tab == 0: VerticalLayout {
                         spacing: 16px;
-                        alignment: stretch;
+                        alignment: start;
 
                         VerticalLayout {
                             horizontal-stretch: 1;
@@ -1084,9 +1236,9 @@ export component SettingsPage inherits Rectangle {
                     // ════════════════════════════════════════════════════════
                     // 1: 播放与字幕
                     // ════════════════════════════════════════════════════════
-                    if root.active-tab == 1: HorizontalLayout {
+                    if root.active-tab == 1: VerticalLayout {
                         spacing: 16px;
-                        alignment: stretch;
+                        alignment: start;
 
                         VerticalLayout {
                             horizontal-stretch: 1;
@@ -1160,21 +1312,30 @@ export component SettingsPage inherits Rectangle {
                                 title: "章节与跳过片头片尾";
 
                                 SettingRow {
-                                    title: "识别并提示跳过片头";
+                                    title: "识别跳过片头";
+                                    subtitle: "支持片头起止双端点，自动保留片头前的开头剧情";
                                     VerticalLayout { alignment: center; CinemaToggle { checked: root.skip-intro; toggled(v) => { root.update-playback-bool("skip_intro", v); } } }
                                 }
                                 SettingRow {
-                                    title: "识别并提示跳过片尾";
+                                    title: "识别跳过片尾";
+                                    subtitle: "支持片尾起止双端点，自动保留片尾后的结尾预告";
                                     VerticalLayout { alignment: center; CinemaToggle { checked: root.skip-outro; toggled(v) => { root.update-playback-bool("skip_outro", v); } } }
                                 }
                                 SettingRow {
-                                    title: "自动静默跳过";
-                                    subtitle: "无需手动点击按钮";
-                                    VerticalLayout { alignment: center; CinemaToggle { checked: root.skip-auto; toggled(v) => { root.update-playback-bool("skip_auto", v); } } }
+                                    title: "跳过行为";
+                                    subtitle: root.skip-auto
+                                        ? "进入片头/片尾区间时自动跳过（单集仅触发一次，拖回重看不再强跳）"
+                                        : "进入区间时弹出提示条，点击按钮或按 Enter 键确认跳过";
+                                    SegmentedControl {
+                                        options: ["手动确认跳过", "自动跳过"];
+                                        active-index: root.skip-auto ? 1 : 0;
+                                        width: 244px;
+                                        selected(i) => { root.update-playback-bool("skip_auto", i == 1); }
+                                    }
                                 }
                                 SettingRow {
-                                    title: "在线片头片尾库";
-                                    subtitle: "服务端无章节时自动联网查询";
+                                    title: "在线片头片尾数据源";
+                                    subtitle: "服务端无章节时自动查询 IntroDB / TheIntroDB / AniSkip";
                                     VerticalLayout { alignment: center; CinemaToggle { checked: root.skip-use-online; toggled(v) => { root.update-playback-bool("skip_use_online", v); } } }
                                 }
                                 SettingRow {
@@ -1383,11 +1544,947 @@ export component SettingsPage inherits Rectangle {
                     }
 
                     // ════════════════════════════════════════════════════════
+                    // 8: AI 字幕与听译（整齐单栏卡片流 + 统一矩形圆角 + 自定义样式实时预览）
+                    // ════════════════════════════════════════════════════════
+                    if root.active-tab == 8: VerticalLayout {
+                        spacing: 16px;
+                        alignment: start;
+
+                        // 卡片 1：AI 字幕翻译接口配置
+                        SettingsPanel {
+                            title: "AI 字幕翻译接口";
+                            description: "OpenAI 兼容接口 · 按本地缓冲自动跟译 · 不额外消耗网盘流量";
+
+                            SettingRow {
+                                title: "服务商预设";
+                                subtitle: "切换后自动填入默认 Base URL 与推荐模型";
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    SettingChip { label: "DeepSeek"; active: root.ai-provider == "deepseek"; clicked => { root.select-ai-provider("deepseek"); } }
+                                    SettingChip { label: "OpenAI"; active: root.ai-provider == "openai"; clicked => { root.select-ai-provider("openai"); } }
+                                    SettingChip { label: "硅基流动"; active: root.ai-provider == "siliconflow"; clicked => { root.select-ai-provider("siliconflow"); } }
+                                    SettingChip { label: "Ollama"; active: root.ai-provider == "ollama"; clicked => { root.select-ai-provider("ollama"); } }
+                                    SettingChip { label: "自定义"; active: root.ai-provider == "custom"; clicked => { root.select-ai-provider("custom"); } }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 12px;
+                                VerticalLayout {
+                                    horizontal-stretch: 2;
+                                    spacing: 5px;
+                                    Text { text: "API Base URL"; color: Theme.text-secondary; font-size: 12.5px; }
+                                    CinemaInput { text <=> root.ai-base-url; placeholder: "https://api.deepseek.com"; input-height: 36px; }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 5px;
+                                    Text { text: "模型名称"; color: Theme.text-secondary; font-size: 12.5px; }
+                                    CinemaInput { text <=> root.ai-model; placeholder: "deepseek-chat"; input-height: 36px; }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 12px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 5px;
+                                    Text { text: root.ai-provider == "ollama" ? "API Key（本地 Ollama 可留空）" : "API Key（本地保存，界面掩码）"; color: Theme.text-secondary; font-size: 12.5px; }
+                                    CinemaInput { text <=> root.ai-api-key; password: true; placeholder: root.ai-provider == "ollama" ? "本地免 Key" : "sk-..."; input-height: 36px; }
+                                }
+                                VerticalLayout {
+                                    alignment: end;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        SettingActionBtn {
+                                            label: root.ai-testing ? "测试中…" : "测试连接";
+                                            enabled: !root.ai-testing;
+                                            clicked => { root.test-ai-translate(root.ai-provider, root.ai-base-url, root.ai-api-key, root.ai-model); }
+                                        }
+                                        SettingActionBtn {
+                                            label: "保存配置";
+                                            primary: true;
+                                            clicked => {
+                                                root.save-ai-translate(
+                                                    root.ai-provider, root.ai-base-url, root.ai-api-key, root.ai-model,
+                                                    root.ai-target-lang, root.ai-style-preset, root.ai-layout-order,
+                                                    root.ai-force-style, root.ai-bilingual-mode, root.ai-concurrency, root.ai-glossary
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if root.ai-test-status != "": Text {
+                                text: root.ai-test-status;
+                                color: Theme.text-secondary;
+                                font-size: 12.5px;
+                                wrap: word-wrap;
+                            }
+
+                            SettingRow {
+                                title: "输出模式与目标语言";
+                                subtitle: "双语对照或仅译文 · 选择译文目标语种";
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    SettingChip { label: "双语对照"; active: root.ai-bilingual-mode != "target_only"; clicked => { root.ai-bilingual-mode = "bilingual"; root.save-ai-translate(root.ai-provider, root.ai-base-url, root.ai-api-key, root.ai-model, root.ai-target-lang, root.ai-style-preset, root.ai-layout-order, root.ai-force-style, "bilingual", root.ai-concurrency, root.ai-glossary); } }
+                                    SettingChip { label: "仅译文"; active: root.ai-bilingual-mode == "target_only"; clicked => { root.ai-bilingual-mode = "target_only"; root.save-ai-translate(root.ai-provider, root.ai-base-url, root.ai-api-key, root.ai-model, root.ai-target-lang, root.ai-style-preset, root.ai-layout-order, root.ai-force-style, "target_only", root.ai-concurrency, root.ai-glossary); } }
+                                    Rectangle { width: 1px; height: 20px; background: Theme.border; }
+                                    SettingChip { label: "简中"; active: root.ai-target-lang == "zh-CN"; clicked => { root.ai-target-lang = "zh-CN"; root.save-ai-translate(root.ai-provider, root.ai-base-url, root.ai-api-key, root.ai-model, "zh-CN", root.ai-style-preset, root.ai-layout-order, root.ai-force-style, root.ai-bilingual-mode, root.ai-concurrency, root.ai-glossary); } }
+                                    SettingChip { label: "繁中"; active: root.ai-target-lang == "zh-TW"; clicked => { root.ai-target-lang = "zh-TW"; root.save-ai-translate(root.ai-provider, root.ai-base-url, root.ai-api-key, root.ai-model, "zh-TW", root.ai-style-preset, root.ai-layout-order, root.ai-force-style, root.ai-bilingual-mode, root.ai-concurrency, root.ai-glossary); } }
+                                    SettingChip { label: "EN"; active: root.ai-target-lang == "en"; clicked => { root.ai-target-lang = "en"; root.save-ai-translate(root.ai-provider, root.ai-base-url, root.ai-api-key, root.ai-model, "en", root.ai-style-preset, root.ai-layout-order, root.ai-force-style, root.ai-bilingual-mode, root.ai-concurrency, root.ai-glossary); } }
+                                }
+                            }
+
+                            SettingRow {
+                                title: "并发翻译批次数 (" + root.ai-concurrency + ")";
+                                subtitle: "推荐 2~4，过高易触发接口限流";
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    SettingChip { label: "1"; active: root.ai-concurrency == 1; clicked => { root.ai-concurrency = 1; root.save-ai-translate(root.ai-provider, root.ai-base-url, root.ai-api-key, root.ai-model, root.ai-target-lang, root.ai-style-preset, root.ai-layout-order, root.ai-force-style, root.ai-bilingual-mode, 1, root.ai-glossary); } }
+                                    SettingChip { label: "2"; active: root.ai-concurrency == 2; clicked => { root.ai-concurrency = 2; root.save-ai-translate(root.ai-provider, root.ai-base-url, root.ai-api-key, root.ai-model, root.ai-target-lang, root.ai-style-preset, root.ai-layout-order, root.ai-force-style, root.ai-bilingual-mode, 2, root.ai-glossary); } }
+                                    SettingChip { label: "3"; active: root.ai-concurrency == 3; clicked => { root.ai-concurrency = 3; root.save-ai-translate(root.ai-provider, root.ai-base-url, root.ai-api-key, root.ai-model, root.ai-target-lang, root.ai-style-preset, root.ai-layout-order, root.ai-force-style, root.ai-bilingual-mode, 3, root.ai-glossary); } }
+                                    SettingChip { label: "4"; active: root.ai-concurrency == 4; clicked => { root.ai-concurrency = 4; root.save-ai-translate(root.ai-provider, root.ai-base-url, root.ai-api-key, root.ai-model, root.ai-target-lang, root.ai-style-preset, root.ai-layout-order, root.ai-force-style, root.ai-bilingual-mode, 4, root.ai-glossary); } }
+                                    SettingChip { label: "6"; active: root.ai-concurrency == 6; clicked => { root.ai-concurrency = 6; root.save-ai-translate(root.ai-provider, root.ai-base-url, root.ai-api-key, root.ai-model, root.ai-target-lang, root.ai-style-preset, root.ai-layout-order, root.ai-force-style, root.ai-bilingual-mode, 6, root.ai-glossary); } }
+                                }
+                            }
+
+                            VerticalLayout {
+                                spacing: 6px;
+                                Text { text: "专有名词术语表（可选，每行「原文=译文」）"; color: Theme.text-secondary; font-size: 12.5px; }
+                                MultilineCodeBox {
+                                    text <=> root.ai-glossary;
+                                    placeholder: "# 例如：\nWinterfell=临冬城\nStark=史塔克";
+                                    box-height: 72px;
+                                }
+                                HorizontalLayout {
+                                    alignment: end;
+                                    SettingActionBtn {
+                                        label: "保存术语表";
+                                        clicked => {
+                                            root.save-ai-translate(
+                                                root.ai-provider, root.ai-base-url, root.ai-api-key, root.ai-model,
+                                                root.ai-target-lang, root.ai-style-preset, root.ai-layout-order,
+                                                root.ai-force-style, root.ai-bilingual-mode, root.ai-concurrency, root.ai-glossary
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 卡片 2：AI 字幕样式与即时预览（3 套预设 + 1 套自定义）
+                        SettingsPanel {
+                            title: "AI 字幕样式与即时预览";
+                            description: "保留 3 套经典托底预设 + 全自定义样式，所有调整实时预览";
+                            badge: root.ai-style-preset == 4 ? "自定义样式" : ("预设 " + root.ai-style-preset);
+
+                            // 实时预览画布（16:9 暗色影院画面模拟）
+                            sub-preview := Rectangle {
+                                property <color> eff-orig-fill: root.ai-style-preset == 1 ? #FFD54F
+                                    : (root.ai-style-preset == 4 ? root.ai-custom-orig-color-val : #FFFFFF);
+                                property <color> eff-orig-out: root.ai-style-preset == 3 ? #FF6B9D
+                                    : (root.ai-style-preset == 4 ? root.ai-custom-orig-outline-val : #000000);
+                                property <color> eff-trans-fill: root.ai-style-preset == 4 ? root.ai-custom-trans-color-val : #FFFFFF;
+                                property <color> eff-trans-out: root.ai-style-preset == 3 ? #FF6B9D
+                                    : (root.ai-style-preset == 4 ? root.ai-custom-trans-outline-val : #000000);
+                                property <length> eff-orig-sz: root.ai-style-preset == 4
+                                    ? (root.ai-custom-orig-size * 0.34px)
+                                    : (root.ai-layout-order == "trans_bottom" ? 19px : 24.5px);
+                                property <length> eff-trans-sz: root.ai-style-preset == 4
+                                    ? (root.ai-custom-trans-size * 0.34px)
+                                    : (root.ai-layout-order == "trans_bottom" ? 24.5px : 19px);
+                                property <length> eff-gap: root.ai-style-preset == 4
+                                    ? max(-4px, root.ai-custom-line-gap * 0.34px)
+                                    : 2px;
+                                property <string> eff-orig-font: root.ai-style-preset == 4 ? root.ai-custom-orig-font : "";
+                                property <string> eff-trans-font: root.ai-style-preset == 4 ? root.ai-custom-trans-font : "";
+
+                                height: 158px;
+                                border-radius: 10px;
+                                background: @linear-gradient(180deg, #161B26 0%, #0D1017 65%, #07090E 100%);
+                                border-width: 1px;
+                                border-color: Theme.border;
+                                clip: true;
+
+                                Text {
+                                    x: 12px;
+                                    y: 10px;
+                                    text: "1080p 画面底部即时预览";
+                                    color: #FFFFFF55;
+                                    font-size: 11.5px;
+                                    font-weight: 600;
+                                }
+
+                                // 底部贴底双语预览
+                                VerticalLayout {
+                                    x: 16px;
+                                    y: 0px;
+                                    width: parent.width - 32px;
+                                    height: parent.height;
+                                    padding-top: 26px;
+                                    padding-bottom: 10px;
+                                    spacing: max(0px, sub-preview.eff-gap);
+                                    alignment: end;
+
+                                    if root.ai-bilingual-mode != "target_only" && root.ai-layout-order != "trans_bottom": PreviewOutlinedText {
+                                        text: "真相就在那里，我们必须继续追查下去。";
+                                        font-name: sub-preview.eff-trans-font;
+                                        font-sz: sub-preview.eff-trans-sz;
+                                        fill-color: sub-preview.eff-trans-fill;
+                                        outline-color: sub-preview.eff-trans-out;
+                                    }
+                                    if root.ai-bilingual-mode != "target_only" && root.ai-layout-order != "trans_bottom": PreviewOutlinedText {
+                                        text: "The truth is out there, and we have to keep looking.";
+                                        font-name: sub-preview.eff-orig-font;
+                                        font-sz: sub-preview.eff-orig-sz;
+                                        fill-color: sub-preview.eff-orig-fill;
+                                        outline-color: sub-preview.eff-orig-out;
+                                    }
+
+                                    if root.ai-bilingual-mode != "target_only" && root.ai-layout-order == "trans_bottom": PreviewOutlinedText {
+                                        text: "The truth is out there, and we have to keep looking.";
+                                        font-name: sub-preview.eff-orig-font;
+                                        font-sz: sub-preview.eff-orig-sz;
+                                        fill-color: sub-preview.eff-orig-fill;
+                                        outline-color: sub-preview.eff-orig-out;
+                                    }
+                                    if root.ai-bilingual-mode != "target_only" && root.ai-layout-order == "trans_bottom": PreviewOutlinedText {
+                                        text: "真相就在那里，我们必须继续追查下去。";
+                                        font-name: sub-preview.eff-trans-font;
+                                        font-sz: sub-preview.eff-trans-sz;
+                                        fill-color: sub-preview.eff-trans-fill;
+                                        outline-color: sub-preview.eff-trans-out;
+                                    }
+
+                                    if root.ai-bilingual-mode == "target_only": PreviewOutlinedText {
+                                        text: "真相就在那里，我们必须继续追查下去。";
+                                        font-name: sub-preview.eff-trans-font;
+                                        font-sz: sub-preview.eff-trans-sz;
+                                        fill-color: sub-preview.eff-trans-fill;
+                                        outline-color: sub-preview.eff-trans-out;
+                                    }
+                                }
+                            }
+
+                            SettingRow {
+                                title: "字幕样式方案";
+                                subtitle: "内置 3 套固定托底样式，或选择第 4 套自定义样式";
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    SettingChip { label: "1 欧美黄白"; active: root.ai-style-preset == 1; clicked => { root.ai-style-preset = 1; root.save-ai-translate(root.ai-provider, root.ai-base-url, root.ai-api-key, root.ai-model, root.ai-target-lang, 1, root.ai-layout-order, root.ai-force-style, root.ai-bilingual-mode, root.ai-concurrency, root.ai-glossary); } }
+                                    SettingChip { label: "2 日韩白字"; active: root.ai-style-preset == 2; clicked => { root.ai-style-preset = 2; root.save-ai-translate(root.ai-provider, root.ai-base-url, root.ai-api-key, root.ai-model, root.ai-target-lang, 2, root.ai-layout-order, root.ai-force-style, root.ai-bilingual-mode, root.ai-concurrency, root.ai-glossary); } }
+                                    SettingChip { label: "3 樱花粉边"; active: root.ai-style-preset == 3; clicked => { root.ai-style-preset = 3; root.save-ai-translate(root.ai-provider, root.ai-base-url, root.ai-api-key, root.ai-model, root.ai-target-lang, 3, root.ai-layout-order, root.ai-force-style, root.ai-bilingual-mode, root.ai-concurrency, root.ai-glossary); } }
+                                    SettingChip { label: "4 自定义样式"; active: root.ai-style-preset == 4; clicked => { root.ai-style-preset = 4; root.save-ai-translate(root.ai-provider, root.ai-base-url, root.ai-api-key, root.ai-model, root.ai-target-lang, 4, root.ai-layout-order, root.ai-force-style, root.ai-bilingual-mode, root.ai-concurrency, root.ai-glossary); } }
+                                }
+                            }
+
+                            SettingRow {
+                                title: "双语上下排布";
+                                subtitle: root.ai-layout-order == "trans_bottom" ? "译文在下托底 · 原文在上对照" : "译文在上对照 · 原文在下托底（默认）";
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    SettingChip { label: "译文在上 · 原文在下"; active: root.ai-layout-order != "trans_bottom"; clicked => { root.ai-layout-order = "trans_top"; root.save-ai-translate(root.ai-provider, root.ai-base-url, root.ai-api-key, root.ai-model, root.ai-target-lang, root.ai-style-preset, "trans_top", root.ai-force-style, root.ai-bilingual-mode, root.ai-concurrency, root.ai-glossary); } }
+                                    SettingChip { label: "译文在下 · 原文在上"; active: root.ai-layout-order == "trans_bottom"; clicked => { root.ai-layout-order = "trans_bottom"; root.save-ai-translate(root.ai-provider, root.ai-base-url, root.ai-api-key, root.ai-model, root.ai-target-lang, root.ai-style-preset, "trans_bottom", root.ai-force-style, root.ai-bilingual-mode, root.ai-concurrency, root.ai-glossary); } }
+                                }
+                            }
+
+                            SettingRow {
+                                title: "强制使用预设样式";
+                                subtitle: "默认仅对非中文纯文本/无特效字幕套用；开启后强制统一复杂 ASS 样式";
+                                divider: true;
+                                VerticalLayout {
+                                    alignment: center;
+                                    CinemaToggle {
+                                        checked: root.ai-force-style;
+                                        toggled(v) => {
+                                            root.ai-force-style = v;
+                                            root.save-ai-translate(root.ai-provider, root.ai-base-url, root.ai-api-key, root.ai-model, root.ai-target-lang, root.ai-style-preset, root.ai-layout-order, v, root.ai-bilingual-mode, root.ai-concurrency, root.ai-glossary);
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 自定义样式调节区（始终可见；调节任意项自动切换为「4 自定义样式」并实时更新上方预览）
+                            Rectangle {
+                                border-radius: 10px;
+                                background: Theme.surface-pill;
+                                border-width: 1px;
+                                border-color: root.ai-style-preset == 4 ? Theme.primary-bg : Theme.border;
+                                VerticalLayout {
+                                    padding: 14px;
+                                    spacing: 12px;
+
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        spacing: 8px;
+                                        Text {
+                                            text: "自定义样式参数（字体 · 字号 · 间距 · 填充/描边色）";
+                                            color: Theme.text;
+                                            font-size: 13.5px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            text: root.ai-style-preset == 4 ? "当前已启用 · 实时预览中" : "修改任意项自动切到自定义并预览";
+                                            color: root.ai-style-preset == 4 ? Theme.primary-bg : Theme.text-muted;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    // 1) 原文/译文字体（留空则使用系统默认字体，支持快捷选择）
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 6px;
+                                            Text { text: "原文字体（留空默认系统字体）"; color: Theme.text-secondary; font-size: 12.5px; }
+                                            CinemaInput {
+                                                text <=> root.ai-custom-orig-font;
+                                                placeholder: "留空使用系统默认字体（如 Segoe UI / Arial）";
+                                                input-height: 34px;
+                                                edited(t) => { root.ai-style-preset = 4; }
+                                                accepted(t) => {
+                                                    root.ai-style-preset = 4;
+                                                    root.save-ai-custom-style(t, root.ai-custom-trans-font, root.ai-custom-orig-size, root.ai-custom-trans-size, root.ai-custom-line-gap, root.ai-custom-orig-color, root.ai-custom-orig-outline, root.ai-custom-trans-color, root.ai-custom-trans-outline);
+                                                }
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 5px;
+                                                SettingChip { label: "系统默认"; chip-height: 26px; active: root.ai-custom-orig-font == ""; clicked => { root.ai-style-preset = 4; root.ai-custom-orig-font = ""; root.save-ai-custom-style("", root.ai-custom-trans-font, root.ai-custom-orig-size, root.ai-custom-trans-size, root.ai-custom-line-gap, root.ai-custom-orig-color, root.ai-custom-orig-outline, root.ai-custom-trans-color, root.ai-custom-trans-outline); } }
+                                                SettingChip { label: "Segoe UI"; chip-height: 26px; active: root.ai-custom-orig-font == "Segoe UI"; clicked => { root.ai-style-preset = 4; root.ai-custom-orig-font = "Segoe UI"; root.save-ai-custom-style("Segoe UI", root.ai-custom-trans-font, root.ai-custom-orig-size, root.ai-custom-trans-size, root.ai-custom-line-gap, root.ai-custom-orig-color, root.ai-custom-orig-outline, root.ai-custom-trans-color, root.ai-custom-trans-outline); } }
+                                                SettingChip { label: "Arial"; chip-height: 26px; active: root.ai-custom-orig-font == "Arial"; clicked => { root.ai-style-preset = 4; root.ai-custom-orig-font = "Arial"; root.save-ai-custom-style("Arial", root.ai-custom-trans-font, root.ai-custom-orig-size, root.ai-custom-trans-size, root.ai-custom-line-gap, root.ai-custom-orig-color, root.ai-custom-orig-outline, root.ai-custom-trans-color, root.ai-custom-trans-outline); } }
+                                                SettingChip { label: "微软雅黑"; chip-height: 26px; active: root.ai-custom-orig-font == "Microsoft YaHei"; clicked => { root.ai-style-preset = 4; root.ai-custom-orig-font = "Microsoft YaHei"; root.save-ai-custom-style("Microsoft YaHei", root.ai-custom-trans-font, root.ai-custom-orig-size, root.ai-custom-trans-size, root.ai-custom-line-gap, root.ai-custom-orig-color, root.ai-custom-orig-outline, root.ai-custom-trans-color, root.ai-custom-trans-outline); } }
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 6px;
+                                            Text { text: "译文字体（留空默认系统字体）"; color: Theme.text-secondary; font-size: 12.5px; }
+                                            CinemaInput {
+                                                text <=> root.ai-custom-trans-font;
+                                                placeholder: "留空使用系统默认字体（如 Microsoft YaHei）";
+                                                input-height: 34px;
+                                                edited(t) => { root.ai-style-preset = 4; }
+                                                accepted(t) => {
+                                                    root.ai-style-preset = 4;
+                                                    root.save-ai-custom-style(root.ai-custom-orig-font, t, root.ai-custom-orig-size, root.ai-custom-trans-size, root.ai-custom-line-gap, root.ai-custom-orig-color, root.ai-custom-orig-outline, root.ai-custom-trans-color, root.ai-custom-trans-outline);
+                                                }
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 5px;
+                                                SettingChip { label: "系统默认"; chip-height: 26px; active: root.ai-custom-trans-font == ""; clicked => { root.ai-style-preset = 4; root.ai-custom-trans-font = ""; root.save-ai-custom-style(root.ai-custom-orig-font, "", root.ai-custom-orig-size, root.ai-custom-trans-size, root.ai-custom-line-gap, root.ai-custom-orig-color, root.ai-custom-orig-outline, root.ai-custom-trans-color, root.ai-custom-trans-outline); } }
+                                                SettingChip { label: "微软雅黑"; chip-height: 26px; active: root.ai-custom-trans-font == "Microsoft YaHei"; clicked => { root.ai-style-preset = 4; root.ai-custom-trans-font = "Microsoft YaHei"; root.save-ai-custom-style(root.ai-custom-orig-font, "Microsoft YaHei", root.ai-custom-orig-size, root.ai-custom-trans-size, root.ai-custom-line-gap, root.ai-custom-orig-color, root.ai-custom-orig-outline, root.ai-custom-trans-color, root.ai-custom-trans-outline); } }
+                                                SettingChip { label: "黑体"; chip-height: 26px; active: root.ai-custom-trans-font == "SimHei"; clicked => { root.ai-style-preset = 4; root.ai-custom-trans-font = "SimHei"; root.save-ai-custom-style(root.ai-custom-orig-font, "SimHei", root.ai-custom-orig-size, root.ai-custom-trans-size, root.ai-custom-line-gap, root.ai-custom-orig-color, root.ai-custom-orig-outline, root.ai-custom-trans-color, root.ai-custom-trans-outline); } }
+                                                SettingChip { label: "楷体"; chip-height: 26px; active: root.ai-custom-trans-font == "KaiTi"; clicked => { root.ai-style-preset = 4; root.ai-custom-trans-font = "KaiTi"; root.save-ai-custom-style(root.ai-custom-orig-font, "KaiTi", root.ai-custom-orig-size, root.ai-custom-trans-size, root.ai-custom-line-gap, root.ai-custom-orig-color, root.ai-custom-orig-outline, root.ai-custom-trans-color, root.ai-custom-trans-outline); } }
+                                            }
+                                        }
+                                    }
+
+                                    // 2) 字号与两文间距（顺滑滑条 + 实时预览）
+                                    HorizontalLayout {
+                                        spacing: 14px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 4px;
+                                            HorizontalLayout {
+                                                alignment: space-between;
+                                                Text { text: "原文字号"; color: Theme.text-secondary; font-size: 12.5px; }
+                                                Text { text: root.ai-custom-orig-size + " px"; color: Theme.text; font-size: 12.5px; font-weight: 600; }
+                                            }
+                                            CinemaSlider {
+                                                max-value: 92;
+                                                value: clamp(root.ai-custom-orig-size - 28, 0, 92);
+                                                changed(v) => {
+                                                    root.ai-style-preset = 4;
+                                                    root.ai-custom-orig-size = 28 + round(v);
+                                                }
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 4px;
+                                            HorizontalLayout {
+                                                alignment: space-between;
+                                                Text { text: "译文字号"; color: Theme.text-secondary; font-size: 12.5px; }
+                                                Text { text: root.ai-custom-trans-size + " px"; color: Theme.text; font-size: 12.5px; font-weight: 600; }
+                                            }
+                                            CinemaSlider {
+                                                max-value: 92;
+                                                value: clamp(root.ai-custom-trans-size - 28, 0, 92);
+                                                changed(v) => {
+                                                    root.ai-style-preset = 4;
+                                                    root.ai-custom-trans-size = 28 + round(v);
+                                                }
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 4px;
+                                            HorizontalLayout {
+                                                alignment: space-between;
+                                                Text { text: "两文间距"; color: Theme.text-secondary; font-size: 12.5px; }
+                                                Text { text: root.ai-custom-line-gap + " px"; color: Theme.text; font-size: 12.5px; font-weight: 600; }
+                                            }
+                                            CinemaSlider {
+                                                max-value: 80;
+                                                value: clamp(root.ai-custom-line-gap + 20, 0, 80);
+                                                changed(v) => {
+                                                    root.ai-style-preset = 4;
+                                                    root.ai-custom-line-gap = -20 + round(v);
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // 3) 原文颜色（填充 / 描边）
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 5px;
+                                            Text { text: "原文填充色"; color: Theme.text-secondary; font-size: 12.5px; }
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                alignment: start;
+                                                for sw in [
+                                                    { h: "#FFD54F", c: #FFD54F },
+                                                    { h: "#FFFFFF", c: #FFFFFF },
+                                                    { h: "#80DEEA", c: #80DEEA },
+                                                    { h: "#FFB3C6", c: #FFB3C6 },
+                                                    { h: "#A5D6A7", c: #A5D6A7 },
+                                                ]: ColorSwatchBtn {
+                                                    swatch-color: sw.c;
+                                                    active: root.ai-custom-orig-color == sw.h;
+                                                    clicked => {
+                                                        root.ai-style-preset = 4;
+                                                        root.ai-custom-orig-color = sw.h;
+                                                        root.ai-custom-orig-color-val = sw.c;
+                                                        root.save-ai-custom-style(root.ai-custom-orig-font, root.ai-custom-trans-font, root.ai-custom-orig-size, root.ai-custom-trans-size, root.ai-custom-line-gap, sw.h, root.ai-custom-orig-outline, root.ai-custom-trans-color, root.ai-custom-trans-outline);
+                                                    }
+                                                }
+                                                CinemaInput {
+                                                    text <=> root.ai-custom-orig-color;
+                                                    placeholder: "#FFD54F";
+                                                    width: 92px;
+                                                    input-height: 28px;
+                                                    edited(t) => {
+                                                        root.ai-style-preset = 4;
+                                                        root.preview-ai-custom-colors(t, root.ai-custom-orig-outline, root.ai-custom-trans-color, root.ai-custom-trans-outline);
+                                                    }
+                                                    accepted(t) => {
+                                                        root.ai-style-preset = 4;
+                                                        root.save-ai-custom-style(root.ai-custom-orig-font, root.ai-custom-trans-font, root.ai-custom-orig-size, root.ai-custom-trans-size, root.ai-custom-line-gap, t, root.ai-custom-orig-outline, root.ai-custom-trans-color, root.ai-custom-trans-outline);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 5px;
+                                            Text { text: "原文描边色"; color: Theme.text-secondary; font-size: 12.5px; }
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                alignment: start;
+                                                for sw in [
+                                                    { h: "#000000", c: #000000 },
+                                                    { h: "#FF6B9D", c: #FF6B9D },
+                                                    { h: "#2ECC71", c: #2ECC71 },
+                                                    { h: "#3B82F6", c: #3B82F6 },
+                                                    { h: "#FFFFFF", c: #FFFFFF },
+                                                ]: ColorSwatchBtn {
+                                                    swatch-color: sw.c;
+                                                    active: root.ai-custom-orig-outline == sw.h;
+                                                    clicked => {
+                                                        root.ai-style-preset = 4;
+                                                        root.ai-custom-orig-outline = sw.h;
+                                                        root.ai-custom-orig-outline-val = sw.c;
+                                                        root.save-ai-custom-style(root.ai-custom-orig-font, root.ai-custom-trans-font, root.ai-custom-orig-size, root.ai-custom-trans-size, root.ai-custom-line-gap, root.ai-custom-orig-color, sw.h, root.ai-custom-trans-color, root.ai-custom-trans-outline);
+                                                    }
+                                                }
+                                                CinemaInput {
+                                                    text <=> root.ai-custom-orig-outline;
+                                                    placeholder: "#000000";
+                                                    width: 92px;
+                                                    input-height: 28px;
+                                                    edited(t) => {
+                                                        root.ai-style-preset = 4;
+                                                        root.preview-ai-custom-colors(root.ai-custom-orig-color, t, root.ai-custom-trans-color, root.ai-custom-trans-outline);
+                                                    }
+                                                    accepted(t) => {
+                                                        root.ai-style-preset = 4;
+                                                        root.save-ai-custom-style(root.ai-custom-orig-font, root.ai-custom-trans-font, root.ai-custom-orig-size, root.ai-custom-trans-size, root.ai-custom-line-gap, root.ai-custom-orig-color, t, root.ai-custom-trans-color, root.ai-custom-trans-outline);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // 4) 译文颜色（填充 / 描边）
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 5px;
+                                            Text { text: "译文填充色"; color: Theme.text-secondary; font-size: 12.5px; }
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                alignment: start;
+                                                for sw in [
+                                                    { h: "#FFFFFF", c: #FFFFFF },
+                                                    { h: "#FFD54F", c: #FFD54F },
+                                                    { h: "#80DEEA", c: #80DEEA },
+                                                    { h: "#FFB3C6", c: #FFB3C6 },
+                                                    { h: "#A5D6A7", c: #A5D6A7 },
+                                                ]: ColorSwatchBtn {
+                                                    swatch-color: sw.c;
+                                                    active: root.ai-custom-trans-color == sw.h;
+                                                    clicked => {
+                                                        root.ai-style-preset = 4;
+                                                        root.ai-custom-trans-color = sw.h;
+                                                        root.ai-custom-trans-color-val = sw.c;
+                                                        root.save-ai-custom-style(root.ai-custom-orig-font, root.ai-custom-trans-font, root.ai-custom-orig-size, root.ai-custom-trans-size, root.ai-custom-line-gap, root.ai-custom-orig-color, root.ai-custom-orig-outline, sw.h, root.ai-custom-trans-outline);
+                                                    }
+                                                }
+                                                CinemaInput {
+                                                    text <=> root.ai-custom-trans-color;
+                                                    placeholder: "#FFFFFF";
+                                                    width: 92px;
+                                                    input-height: 28px;
+                                                    edited(t) => {
+                                                        root.ai-style-preset = 4;
+                                                        root.preview-ai-custom-colors(root.ai-custom-orig-color, root.ai-custom-orig-outline, t, root.ai-custom-trans-outline);
+                                                    }
+                                                    accepted(t) => {
+                                                        root.ai-style-preset = 4;
+                                                        root.save-ai-custom-style(root.ai-custom-orig-font, root.ai-custom-trans-font, root.ai-custom-orig-size, root.ai-custom-trans-size, root.ai-custom-line-gap, root.ai-custom-orig-color, root.ai-custom-orig-outline, t, root.ai-custom-trans-outline);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 5px;
+                                            Text { text: "译文描边色"; color: Theme.text-secondary; font-size: 12.5px; }
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                alignment: start;
+                                                for sw in [
+                                                    { h: "#000000", c: #000000 },
+                                                    { h: "#FF6B9D", c: #FF6B9D },
+                                                    { h: "#2ECC71", c: #2ECC71 },
+                                                    { h: "#3B82F6", c: #3B82F6 },
+                                                    { h: "#FFFFFF", c: #FFFFFF },
+                                                ]: ColorSwatchBtn {
+                                                    swatch-color: sw.c;
+                                                    active: root.ai-custom-trans-outline == sw.h;
+                                                    clicked => {
+                                                        root.ai-style-preset = 4;
+                                                        root.ai-custom-trans-outline = sw.h;
+                                                        root.ai-custom-trans-outline-val = sw.c;
+                                                        root.save-ai-custom-style(root.ai-custom-orig-font, root.ai-custom-trans-font, root.ai-custom-orig-size, root.ai-custom-trans-size, root.ai-custom-line-gap, root.ai-custom-orig-color, root.ai-custom-orig-outline, root.ai-custom-trans-color, sw.h);
+                                                    }
+                                                }
+                                                CinemaInput {
+                                                    text <=> root.ai-custom-trans-outline;
+                                                    placeholder: "#000000";
+                                                    width: 92px;
+                                                    input-height: 28px;
+                                                    edited(t) => {
+                                                        root.ai-style-preset = 4;
+                                                        root.preview-ai-custom-colors(root.ai-custom-orig-color, root.ai-custom-orig-outline, root.ai-custom-trans-color, t);
+                                                    }
+                                                    accepted(t) => {
+                                                        root.ai-style-preset = 4;
+                                                        root.save-ai-custom-style(root.ai-custom-orig-font, root.ai-custom-trans-font, root.ai-custom-orig-size, root.ai-custom-trans-size, root.ai-custom-line-gap, root.ai-custom-orig-color, root.ai-custom-orig-outline, root.ai-custom-trans-color, t);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        alignment: end;
+                                        spacing: 8px;
+                                        SettingActionBtn {
+                                            label: "恢复默认";
+                                            btn-height: 32px;
+                                            clicked => {
+                                                root.ai-style-preset = 4;
+                                                root.ai-custom-orig-font = "";
+                                                root.ai-custom-trans-font = "";
+                                                root.ai-custom-orig-size = 72;
+                                                root.ai-custom-trans-size = 56;
+                                                root.ai-custom-line-gap = 4;
+                                                root.ai-custom-orig-color = "#FFD54F";
+                                                root.ai-custom-orig-outline = "#000000";
+                                                root.ai-custom-trans-color = "#FFFFFF";
+                                                root.ai-custom-trans-outline = "#000000";
+                                                root.ai-custom-orig-color-val = #FFD54F;
+                                                root.ai-custom-orig-outline-val = #000000;
+                                                root.ai-custom-trans-color-val = #FFFFFF;
+                                                root.ai-custom-trans-outline-val = #000000;
+                                                root.save-ai-custom-style("", "", 72, 56, 4, "#FFD54F", "#000000", "#FFFFFF", "#000000");
+                                            }
+                                        }
+                                        SettingActionBtn {
+                                            label: "应用并保存自定义样式";
+                                            primary: true;
+                                            btn-height: 32px;
+                                            clicked => {
+                                                root.ai-style-preset = 4;
+                                                root.save-ai-custom-style(
+                                                    root.ai-custom-orig-font, root.ai-custom-trans-font,
+                                                    root.ai-custom-orig-size, root.ai-custom-trans-size, root.ai-custom-line-gap,
+                                                    root.ai-custom-orig-color, root.ai-custom-orig-outline,
+                                                    root.ai-custom-trans-color, root.ai-custom-trans-outline
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 卡片 3：本地开源 AI 听译（ASR）
+                        SettingsPanel {
+                            title: "本地开源 AI 听译（无字幕兜底）";
+                            description: "纯本地识别 · 禁用 VAD 固定 30s 绝对时间窗 · 权重与 CPU/GPU 引擎分离";
+                            badge: (root.asr-cpu-ready && root.asr-gpu-ready) ? "CPU+GPU 就绪"
+                                : (root.asr-gpu-ready ? "GPU 就绪"
+                                : (root.asr-cpu-ready ? "CPU 就绪" : "待下载引擎"));
+
+                                // 硬件探测与引擎下载选择（三选一）
+                                Rectangle {
+                                    border-radius: 9px;
+                                    background: Theme.surface-pill;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+                                    VerticalLayout {
+                                        padding: 12px;
+                                        spacing: 8px;
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            Text {
+                                                text: "推理引擎安装（下载时按需选择，不与补帧/超分抢显存）";
+                                                color: Theme.text;
+                                                font-size: 13.5px;
+                                                font-weight: 600;
+                                            }
+                                            Text {
+                                                text: (root.asr-has-cuda ? "CUDA " : "") + (root.asr-has-vulkan ? "Vulkan " : "") + (root.asr-ffmpeg-ready ? "FFmpeg✓" : "缺FFmpeg");
+                                                color: Theme.text-muted;
+                                                font-size: 12px;
+                                            }
+                                        }
+                                        if root.asr-hw-reason != "": Text {
+                                            text: root.asr-hw-reason;
+                                            color: Theme.text-secondary;
+                                            font-size: 12px;
+                                            wrap: word-wrap;
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            SettingActionBtn {
+                                                label: root.asr-cpu-ready ? "重下 CPU 引擎" : "仅下 CPU（推荐补帧/超分）";
+                                                primary: !root.asr-cpu-ready && root.asr-recommended-mode == "cpu";
+                                                enabled: !root.asr-downloading;
+                                                clicked => { root.download-asr-engine("cpu"); }
+                                            }
+                                            SettingActionBtn {
+                                                label: root.asr-gpu-ready ? "重下 GPU 引擎" : "仅下 GPU 引擎";
+                                                primary: !root.asr-gpu-ready && root.asr-recommended-mode == "gpu";
+                                                enabled: !root.asr-downloading && (root.asr-has-vulkan || root.asr-has-cuda);
+                                                clicked => { root.download-asr-engine("gpu"); }
+                                            }
+                                            SettingActionBtn {
+                                                label: "CPU + GPU 全下";
+                                                primary: (!root.asr-cpu-ready || !root.asr-gpu-ready) && root.asr-recommended-mode == "both";
+                                                enabled: !root.asr-downloading && (root.asr-has-vulkan || root.asr-has-cuda);
+                                                clicked => { root.download-asr-engine("both"); }
+                                            }
+                                        }
+                                        if root.asr-downloading || root.asr-download-status != "": VerticalLayout {
+                                            spacing: 4px;
+                                            Text {
+                                                text: root.asr-download-status;
+                                                color: Theme.text-secondary;
+                                                font-size: 12px;
+                                                wrap: word-wrap;
+                                            }
+                                            if root.asr-downloading: Rectangle {
+                                                height: 5px;
+                                                border-radius: 3px;
+                                                background: Theme.border;
+                                                clip: true;
+                                                Rectangle {
+                                                    x: 0px;
+                                                    y: 0px;
+                                                    height: parent.height;
+                                                    width: parent.width * clamp(root.asr-download-percent / 100.0, 0.04, 1.0);
+                                                    border-radius: 3px;
+                                                    background: Theme.primary-bg;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingRow {
+                                    title: "运行时推理后端";
+                                    subtitle: root.asr-gpu-render-active
+                                        ? "当前已开启超分/补帧，「自动」模式将优先走 CPU 避开显存竞争"
+                                        : "可随时在 CPU（零显存）与 GPU（高速）间切换";
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        SettingChip {
+                                            label: "自动";
+                                            active: root.asr-backend == "auto";
+                                            clicked => {
+                                                root.asr-backend = "auto";
+                                                root.save-asr-prefs(root.asr-enabled, root.asr-default-model, "auto", root.asr-language, root.asr-auto-translate, root.asr-mirror-base);
+                                            }
+                                        }
+                                        SettingChip {
+                                            label: "强制 CPU";
+                                            active: root.asr-backend == "cpu";
+                                            clicked => {
+                                                root.asr-backend = "cpu";
+                                                root.save-asr-prefs(root.asr-enabled, root.asr-default-model, "cpu", root.asr-language, root.asr-auto-translate, root.asr-mirror-base);
+                                            }
+                                        }
+                                        SettingChip {
+                                            label: root.asr-gpu-ready ? "强制 GPU" : "强制 GPU（未下）";
+                                            active: root.asr-backend == "gpu";
+                                            clicked => {
+                                                root.asr-backend = "gpu";
+                                                root.save-asr-prefs(root.asr-enabled, root.asr-default-model, "gpu", root.asr-language, root.asr-auto-translate, root.asr-mirror-base);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // 3 款现代主力模型（已淘汰 tiny/base/medium/large-v3）
+                                VerticalLayout {
+                                    spacing: 8px;
+                                    Text { text: "主力听写模型（权重 CPU/GPU 共用，3 选 1）"; color: Theme.text; font-size: 14px; font-weight: 600; }
+
+                                    // 模型 1: SenseVoice-Small
+                                    Rectangle {
+                                        border-radius: 9px;
+                                        background: root.asr-default-model == "sensevoice-small" ? Theme.surface-hover : Theme.surface-pill;
+                                        border-width: 1px;
+                                        border-color: root.asr-default-model == "sensevoice-small" ? Theme.primary-bg : Theme.border;
+                                        HorizontalLayout {
+                                            padding: 11px;
+                                            spacing: 10px;
+                                            alignment: space-between;
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                spacing: 3px;
+                                                Text { text: "SenseVoice-Small（日韩极速 · 约 230 MB）"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                                                Text { text: "日 / 韩 / 英 / 中 / 粤 · 纯 CPU 即可极速跑通，低占用首选"; color: Theme.text-muted; font-size: 12px; wrap: word-wrap; }
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                alignment: end;
+                                                SettingChip {
+                                                    label: root.asr-default-model == "sensevoice-small" ? "当前默认" : "设为默认";
+                                                    active: root.asr-default-model == "sensevoice-small";
+                                                    clicked => {
+                                                        root.asr-default-model = "sensevoice-small";
+                                                        root.save-asr-prefs(root.asr-enabled, "sensevoice-small", root.asr-backend, root.asr-language, root.asr-auto-translate, root.asr-mirror-base);
+                                                    }
+                                                }
+                                                if !root.asr-model-sensevoice-dl: SettingActionBtn {
+                                                    label: "下载";
+                                                    primary: true;
+                                                    btn-height: 32px;
+                                                    enabled: !root.asr-downloading;
+                                                    clicked => { root.download-asr-model("sensevoice-small", root.asr-mirror-base); }
+                                                }
+                                                if root.asr-model-sensevoice-dl: SettingActionBtn {
+                                                    label: "删除";
+                                                    danger: true;
+                                                    btn-height: 32px;
+                                                    enabled: !root.asr-downloading;
+                                                    clicked => { root.delete-asr-model("sensevoice-small"); }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // 模型 2: Kotoba-Whisper v2.2
+                                    Rectangle {
+                                        border-radius: 9px;
+                                        background: root.asr-default-model == "kotoba-whisper" ? Theme.surface-hover : Theme.surface-pill;
+                                        border-width: 1px;
+                                        border-color: root.asr-default-model == "kotoba-whisper" ? Theme.primary-bg : Theme.border;
+                                        HorizontalLayout {
+                                            padding: 11px;
+                                            spacing: 10px;
+                                            alignment: space-between;
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                spacing: 3px;
+                                                Text { text: "Kotoba-Whisper v2.2（日语专项 · 约 513 MB）"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                                                Text { text: "日剧 / 动画专项 · ReazonSpeech 蒸馏，显著降低日语复读幻觉"; color: Theme.text-muted; font-size: 12px; wrap: word-wrap; }
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                alignment: end;
+                                                SettingChip {
+                                                    label: root.asr-default-model == "kotoba-whisper" ? "当前默认" : "设为默认";
+                                                    active: root.asr-default-model == "kotoba-whisper";
+                                                    clicked => {
+                                                        root.asr-default-model = "kotoba-whisper";
+                                                        root.save-asr-prefs(root.asr-enabled, "kotoba-whisper", root.asr-backend, root.asr-language, root.asr-auto-translate, root.asr-mirror-base);
+                                                    }
+                                                }
+                                                if !root.asr-model-kotoba-dl: SettingActionBtn {
+                                                    label: "下载";
+                                                    primary: true;
+                                                    btn-height: 32px;
+                                                    enabled: !root.asr-downloading;
+                                                    clicked => { root.download-asr-model("kotoba-whisper", root.asr-mirror-base); }
+                                                }
+                                                if root.asr-model-kotoba-dl: SettingActionBtn {
+                                                    label: "删除";
+                                                    danger: true;
+                                                    btn-height: 32px;
+                                                    enabled: !root.asr-downloading;
+                                                    clicked => { root.delete-asr-model("kotoba-whisper"); }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // 模型 3: Whisper-large-v3-turbo
+                                    Rectangle {
+                                        border-radius: 9px;
+                                        background: root.asr-default-model == "whisper-turbo" ? Theme.surface-hover : Theme.surface-pill;
+                                        border-width: 1px;
+                                        border-color: root.asr-default-model == "whisper-turbo" ? Theme.primary-bg : Theme.border;
+                                        HorizontalLayout {
+                                            padding: 11px;
+                                            spacing: 10px;
+                                            alignment: space-between;
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                spacing: 3px;
+                                                Text { text: "Whisper-large-v3-turbo（通用多语种 · 约 574 MB）"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                                                Text { text: "英文 / 欧美剧 / 广泛 99 语种 · 高精度且速度大幅领先老版 large-v3"; color: Theme.text-muted; font-size: 12px; wrap: word-wrap; }
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                alignment: end;
+                                                SettingChip {
+                                                    label: root.asr-default-model == "whisper-turbo" ? "当前默认" : "设为默认";
+                                                    active: root.asr-default-model == "whisper-turbo";
+                                                    clicked => {
+                                                        root.asr-default-model = "whisper-turbo";
+                                                        root.save-asr-prefs(root.asr-enabled, "whisper-turbo", root.asr-backend, root.asr-language, root.asr-auto-translate, root.asr-mirror-base);
+                                                    }
+                                                }
+                                                if !root.asr-model-turbo-dl: SettingActionBtn {
+                                                    label: "下载";
+                                                    primary: true;
+                                                    btn-height: 32px;
+                                                    enabled: !root.asr-downloading;
+                                                    clicked => { root.download-asr-model("whisper-turbo", root.asr-mirror-base); }
+                                                }
+                                                if root.asr-model-turbo-dl: SettingActionBtn {
+                                                    label: "删除";
+                                                    danger: true;
+                                                    btn-height: 32px;
+                                                    enabled: !root.asr-downloading;
+                                                    clicked => { root.delete-asr-model("whisper-turbo"); }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingRow {
+                                    title: "默认听写源语种";
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        SettingChip { label: "自动"; active: root.asr-language == "auto"; clicked => { root.asr-language = "auto"; root.save-asr-prefs(root.asr-enabled, root.asr-default-model, root.asr-backend, "auto", root.asr-auto-translate, root.asr-mirror-base); } }
+                                        SettingChip { label: "日语"; active: root.asr-language == "ja"; clicked => { root.asr-language = "ja"; root.save-asr-prefs(root.asr-enabled, root.asr-default-model, root.asr-backend, "ja", root.asr-auto-translate, root.asr-mirror-base); } }
+                                        SettingChip { label: "韩语"; active: root.asr-language == "ko"; clicked => { root.asr-language = "ko"; root.save-asr-prefs(root.asr-enabled, root.asr-default-model, root.asr-backend, "ko", root.asr-auto-translate, root.asr-mirror-base); } }
+                                        SettingChip { label: "英语"; active: root.asr-language == "en"; clicked => { root.asr-language = "en"; root.save-asr-prefs(root.asr-enabled, root.asr-default-model, root.asr-backend, "en", root.asr-auto-translate, root.asr-mirror-base); } }
+                                        SettingChip { label: "中文"; active: root.asr-language == "zh"; clicked => { root.asr-language = "zh"; root.save-asr-prefs(root.asr-enabled, root.asr-default-model, root.asr-backend, "zh", root.asr-auto-translate, root.asr-mirror-base); } }
+                                    }
+                                }
+
+                                SettingRow {
+                                    title: "听写后自动送入 AI 翻译出双语";
+                                    subtitle: "开启后自动对接上方 AI 翻译并套用所选预设或自定义样式；关闭则仅显示听写原文";
+                                    VerticalLayout {
+                                        alignment: center;
+                                        CinemaToggle {
+                                            checked: root.asr-auto-translate;
+                                            toggled(v) => {
+                                                root.asr-auto-translate = v;
+                                                root.save-asr-prefs(root.asr-enabled, root.asr-default-model, root.asr-backend, root.asr-language, v, root.asr-mirror-base);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 5px;
+                                        Text { text: "模型下载镜像基址（可选，例如 https://hf-mirror.com）"; color: Theme.text-secondary; font-size: 12.5px; }
+                                        CinemaInput { text <=> root.asr-mirror-base; placeholder: "留空使用官方源"; input-height: 36px; }
+                                    }
+                                    VerticalLayout {
+                                        alignment: end;
+                                        SettingActionBtn {
+                                            label: "保存镜像";
+                                            clicked => { root.save-asr-prefs(root.asr-enabled, root.asr-default-model, root.asr-backend, root.asr-language, root.asr-auto-translate, root.asr-mirror-base); }
+                                        }
+                                    }
+                                }
+
+                                if root.asr-legacy-count > 0: Rectangle {
+                                    border-radius: 8px;
+                                    background: Theme.danger-soft;
+                                    border-width: 1px;
+                                    border-color: Theme.danger;
+                                    HorizontalLayout {
+                                        padding: 10px;
+                                        alignment: space-between;
+                                        spacing: 10px;
+                                        Text {
+                                            text: "检测到 " + root.asr-legacy-count + " 个已淘汰旧版 Whisper 权重（共 " + root.asr-legacy-size + "）";
+                                            color: Theme.text;
+                                            font-size: 12.5px;
+                                            vertical-alignment: center;
+                                            wrap: word-wrap;
+                                        }
+                                        SettingActionBtn {
+                                            label: "一键清理";
+                                            danger: true;
+                                            btn-height: 30px;
+                                            clicked => { root.purge-legacy-asr-models(); }
+                                        }
+                                    }
+                                }
+                            }
+                    }
+
+                    // ════════════════════════════════════════════════════════
                     // 2: 画质与补帧（无分辨率限制 Anime4K + 原生平滑/AI/TRT 补帧）
                     // ════════════════════════════════════════════════════════
-                    if root.active-tab == 2: HorizontalLayout {
+                    if root.active-tab == 2: VerticalLayout {
                         spacing: 16px;
-                        alignment: stretch;
+                        alignment: start;
 
                         VerticalLayout {
                             horizontal-stretch: 1;
@@ -1499,9 +2596,9 @@ export component SettingsPage inherits Rectangle {
                     // ════════════════════════════════════════════════════════
                     // 3: 弹幕（全量滑条 + 手动数字输入 + 弹弹Play 屏蔽词导入 + 自适应刷新率）
                     // ════════════════════════════════════════════════════════
-                    if root.active-tab == 3: HorizontalLayout {
+                    if root.active-tab == 3: VerticalLayout {
                         spacing: 16px;
-                        alignment: stretch;
+                        alignment: start;
 
                         VerticalLayout {
                             horizontal-stretch: 1;
@@ -2009,9 +3106,9 @@ export component SettingsPage inherits Rectangle {
                     // ════════════════════════════════════════════════════════
                     // 5: 同步与记录
                     // ════════════════════════════════════════════════════════
-                    if root.active-tab == 5: HorizontalLayout {
+                    if root.active-tab == 5: VerticalLayout {
                         spacing: 16px;
-                        alignment: stretch;
+                        alignment: start;
 
                         VerticalLayout {
                             horizontal-stretch: 1;

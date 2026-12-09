@@ -57,6 +57,7 @@ func BlocklistFile() string { return sub("blocklist.json") }
 func LogsDir() string       { return sub("logs") }
 func CacheDir() string      { return sub("cache") }
 func ImageCache() string    { return sub("cache", "img") }
+func MetaCache() string     { return sub("cache", "meta") }
 func PrefetchCache() string { return sub("cache", "prefetch") }
 func ShadersDir() string    { return sub("shaders") }
 
@@ -95,7 +96,7 @@ func TempDir() string { return sub("temp") }
 // EnsureDirs 建好数据根下的目录树。
 func EnsureDirs() error {
 	for _, d := range []string{
-		LogsDir(), ImageCache(), PrefetchCache(), ShadersDir(),
+		LogsDir(), ImageCache(), MetaCache(), PrefetchCache(), ShadersDir(),
 		ShaderCacheDir(), ShaderSourceDir(),
 	} {
 		if err := os.MkdirAll(d, 0o755); err != nil {

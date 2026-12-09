@@ -316,6 +316,9 @@ unsafe fn sync_zoomed_state(hwnd: HWND) {
         })
         .unwrap_or(false);
     if changed {
+        // 最大化时同步关闭 Win11 DWM 圆角与描边，避免 DWM 对 2K/4K 满屏 OpenGL 表面逐帧做圆角掩膜合成；
+        // 还原回普通窗口且非真全屏时自动恢复圆角与发丝边框。
+        apply_dwm_chrome_for_fullscreen(hwnd, zoomed || is_rect_fullscreen(hwnd));
         let cb = MAX_CALLBACKS
             .get()
             .and_then(|m| m.lock().ok())
@@ -324,6 +327,28 @@ unsafe fn sync_zoomed_state(hwnd: HWND) {
             cb(zoomed);
         }
     }
+}
+
+/// 根据显示器 `rcWork` 与 `rcMonitor` 计算无边框窗口最大化的位置与尺寸：
+/// - 正常有任务栏时严丝合缝贴齐 `rcWork`；
+/// - 当任务栏自动隐藏（`rcWork == rcMonitor`）时底部留出 1 物理像素：
+///   1. 防止 NVIDIA/Windows OpenGL WGL 将无边框最大化窗口误判为「独占/无边框全屏」导致 Optimus/DWM 呈现掉帧卡顿；
+///   2. 允许鼠标移到底边正常呼出自动隐藏的系统任务栏（对齐 Chromium/Electron/Qt 方案）。
+fn compute_maximized_bounds(work: RECT, mon: RECT) -> (POINT, POINT) {
+    let pos = POINT {
+        x: work.left - mon.left,
+        y: work.top - mon.top,
+    };
+    let w = (work.right - work.left).max(1);
+    let mut h = (work.bottom - work.top).max(1);
+    let covers_full_monitor = work.left <= mon.left
+        && work.top <= mon.top
+        && work.right >= mon.right
+        && work.bottom >= mon.bottom;
+    if covers_full_monitor && h > 1 {
+        h -= 1;
+    }
+    (pos, POINT { x: w, y: h })
 }
 
 /// 结束标题栏拖拽/点击还原后补发合成 `WM_LBUTTONUP` + `WM_MOUSEMOVE`：
@@ -542,17 +567,10 @@ unsafe extern "system" fn frameless_wndproc(
                 ..Default::default()
             };
             if unsafe { GetMonitorInfoW(monitor, &mut mi).as_bool() } {
-                let work = mi.rcWork;
-                let mon = mi.rcMonitor;
+                let (max_pos, max_size) = compute_maximized_bounds(mi.rcWork, mi.rcMonitor);
                 unsafe {
-                    (*mmi).ptMaxPosition = POINT {
-                        x: work.left - mon.left,
-                        y: work.top - mon.top,
-                    };
-                    (*mmi).ptMaxSize = POINT {
-                        x: work.right - work.left,
-                        y: work.bottom - work.top,
-                    };
+                    (*mmi).ptMaxPosition = max_pos;
+                    (*mmi).ptMaxSize = max_size;
                 }
             }
         }
@@ -1120,7 +1138,8 @@ pub fn set_window_theme(window: &slint::Window, dark: bool) {
             (&val as *const BOOL).cast(),
             std::mem::size_of::<BOOL>() as u32,
         );
-        let border: u32 = if dark { 0x0026_2626 } else { 0x00DC_DCDF };
+        let borderless_full = IsZoomed(hwnd).as_bool() || is_rect_fullscreen(hwnd);
+        let border = fullscreen_border_color(borderless_full, dark);
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_BORDER_COLOR,
@@ -1448,5 +1467,30 @@ mod tests {
         // 极值不溢出回绕
         assert_eq!(delta_of(scale_wheel_wparam(mk(i16::MAX, 0), 4)), i16::MAX);
         assert_eq!(delta_of(scale_wheel_wparam(mk(i16::MIN, 0), 4)), i16::MIN);
+    }
+
+    #[test]
+    fn maximized_bounds_avoids_exact_monitor_rect_when_taskbar_autohides() {
+        let mon = RECT {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1600,
+        };
+        // 任务栏自动隐藏时 rcWork == rcMonitor：高度减 1 物理像素，防止 WGL 误进独占全屏且可唤出任务栏
+        let (pos, sz) = compute_maximized_bounds(mon, mon);
+        assert_eq!((pos.x, pos.y), (0, 0));
+        assert_eq!((sz.x, sz.y), (2560, 1599));
+
+        // 任务栏常驻时保持 rcWork 原样
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1528,
+        };
+        let (pos2, sz2) = compute_maximized_bounds(work, mon);
+        assert_eq!((pos2.x, pos2.y), (0, 0));
+        assert_eq!((sz2.x, sz2.y), (2560, 1528));
     }
 }

@@ -45,16 +45,16 @@ DESKTOP = [
     ROOT / "apps/windows/LinPlayer.Desktop/Views/PluginUiComponents.cs",
 ]
 ANDROID = [
-    ROOT / "apps/android/app/src/main/kotlin/xyz/linplayer/app/ui/plugin/PluginRender.kt",
-    ROOT / "apps/android/app/src/main/kotlin/xyz/linplayer/app/ui/plugin/PluginComponents.kt",
-    ROOT / "apps/android/app/src/main/kotlin/xyz/linplayer/app/ui/plugin/PluginSurface.kt",
+    ROOT / "apps/android/shared/src/main/kotlin/xyz/linplayer/app/ui/plugin/PluginRender.kt",
+    ROOT / "apps/android/shared/src/main/kotlin/xyz/linplayer/app/ui/plugin/PluginComponents.kt",
+    ROOT / "apps/android/shared/src/main/kotlin/xyz/linplayer/app/ui/plugin/PluginSurface.kt",
 ]
 
 # token 表有**两份用处**,要分开查:一份是报给核心层的(plugin.setEnv),
 # 一份是渲染器解 `token:名字` 用的。合成一个文件集去搜的话,
 # 只要报的那一份里有这个名字,渲染器认不认得都看不出来 —— 实测注入过,门禁不红。
 DESKTOP_ENV = [ROOT / "apps/windows/LinPlayer.Desktop/Views/PluginShell.cs"]
-ANDROID_ENV = [ROOT / "apps/android/app/src/main/kotlin/xyz/linplayer/app/plugin/PluginEnv.kt"]
+ANDROID_ENV = [ROOT / "apps/android/shared/src/main/kotlin/xyz/linplayer/app/plugin/PluginEnv.kt"]
 RT_UI = ROOT / "core/plugin/rt/ui.go"
 
 # BaseProps / PressProps / FocusProps 这几个共用包里的属性名(plugin-sdk.d.ts 第 1209 行一带)
@@ -227,11 +227,11 @@ def anchor_commands_wired():
             if "/obj/" not in f.as_posix() and "/build/" not in f.as_posix()
             and not any(k in f.as_posix() for k in skip))
 
-    andr = ROOT / "apps/android/app/src/main/kotlin/xyz/linplayer/app"
+    andr = ROOT / "apps/android"
     # 共用组合式里发请求的那几条,壳里只看得到函数名。把「哪个函数算调了哪条命令」
     # **从源码里算出来**,不写死对照表 —— 对照表会退化成「新命令忘了登记就默认绿」。
     proxies = {}
-    for f in (andr / "ui/plugin").rglob("*.kt"):
+    for f in (andr / "shared/src/main/kotlin/xyz/linplayer/app/ui/plugin").rglob("*.kt"):
         text = strip_comments(f.read_text(encoding="utf-8", errors="replace"))
         names = set(re.findall(r'^(?:internal\s+|private\s+)?fun\s+([A-Za-z]\w*)', text, re.M))
         for c in cmds:

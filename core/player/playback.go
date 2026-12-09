@@ -40,6 +40,7 @@ func Current() *emby.PlaybackTarget {
 
 // onFileLoaded 由事件线程调用。
 func onFileLoaded() {
+	cancelActiveTranslation()
 	currentMu.Lock()
 	subs := pendingSubs
 	pendingSubs = nil
@@ -402,6 +403,7 @@ func watchedNow(pos float64) bool {
 
 // Stop 停播并上报。pos 是停在哪一秒。
 func Stop(ctx context.Context, s *emby.Session, pos float64) error {
+	cancelActiveTranslation()
 	t := Current()
 	currentMu.Lock()
 	current = nil

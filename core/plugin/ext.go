@@ -24,8 +24,8 @@ func extHooks() *rt.ExtHooks {
 	return &rt.ExtHooks{Status: extStatus, Ensure: extEnsure}
 }
 
-// defaultWhisperModel 没指定档位时用哪一档。Base 是「快速,日常够用」那一档。
-const defaultWhisperModel = transcribe.Base
+// defaultWhisperModel 没指定档位时用哪一款。WhisperTurbo 是通用多语种默认主力。
+const defaultWhisperModel = transcribe.WhisperTurbo
 
 // installedWhisperModel 已经下好的那一档,一个都没有时回 Base。
 func installedWhisperModel() transcribe.Model {

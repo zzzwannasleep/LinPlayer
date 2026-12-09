@@ -155,6 +155,15 @@ public static class LinPlayerCommandNames
         "player.takePending",
         "player.thumbnail",
         "player.tracks",
+        "player.translateSubtitle",
+        "player.cancelTranslate",
+        "player.translateStatus",
+        "player.restyleTranslatedSub",
+        "player.exportTranslatedSub",
+        "player.openTranslatedSubFolder",
+        "player.asrTranslate",
+        "player.cancelAsrTranslate",
+        "player.asrTranslateStatus",
         "player.validateTrackRegex",
         "player.windowClose",
         "player.windowOpen",
@@ -244,6 +253,16 @@ public static class LinPlayerCommandNames
         "prefs.setProxy",
         "prefs.setUpdateSettings",
         "prefs.setWritebackSettings",
+        "prefs.getAiTranslate",
+        "prefs.setAiTranslate",
+        "prefs.testAiTranslate",
+        "prefs.getAsr",
+        "prefs.setAsr",
+        "prefs.probeAsrHardware",
+        "prefs.downloadAsrEngine",
+        "prefs.downloadAsrModel",
+        "prefs.deleteAsrModel",
+        "prefs.purgeLegacyWhisperModels",
         "system.cacheSize",
         "system.cancelUpdate",
         "system.capabilities",
@@ -519,7 +538,7 @@ public static class LinPlayerCommandsExtensions
     public static Task<JsonElement> AccountUpdateAccount(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("account.updateAccount", args, ct);
 
-    // ---- 播放器 · player.* (53 条) ----
+    // ---- 播放器 · player.* (62 条) ----
     public static Task<JsonElement> PlayerAddSubtitle(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("player.addSubtitle", args, ct);
     public static Task<JsonElement> PlayerChapterInfo(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
@@ -620,6 +639,24 @@ public static class LinPlayerCommandsExtensions
         => c.CallAsync("player.thumbnail", args, ct);
     public static Task<JsonElement> PlayerTracks(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("player.tracks", args, ct);
+    public static Task<JsonElement> PlayerTranslateSubtitle(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("player.translateSubtitle", args, ct);
+    public static Task<JsonElement> PlayerCancelTranslate(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("player.cancelTranslate", args, ct);
+    public static Task<JsonElement> PlayerTranslateStatus(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("player.translateStatus", args, ct);
+    public static Task<JsonElement> PlayerRestyleTranslatedSub(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("player.restyleTranslatedSub", args, ct);
+    public static Task<JsonElement> PlayerExportTranslatedSub(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("player.exportTranslatedSub", args, ct);
+    public static Task<JsonElement> PlayerOpenTranslatedSubFolder(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("player.openTranslatedSubFolder", args, ct);
+    public static Task<JsonElement> PlayerAsrTranslate(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("player.asrTranslate", args, ct);
+    public static Task<JsonElement> PlayerCancelAsrTranslate(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("player.cancelAsrTranslate", args, ct);
+    public static Task<JsonElement> PlayerAsrTranslateStatus(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("player.asrTranslateStatus", args, ct);
     public static Task<JsonElement> PlayerValidateTrackRegex(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("player.validateTrackRegex", args, ct);
     public static Task<JsonElement> PlayerWindowClose(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
@@ -745,7 +782,7 @@ public static class LinPlayerCommandsExtensions
     public static Task<JsonElement> DownloadSetThreads(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("download.setThreads", args, ct);
 
-    // ---- 设置与偏好 · prefs.* (30 条) ----
+    // ---- 设置与偏好 · prefs.* (40 条) ----
     public static Task<JsonElement> PrefsApplyPrefs(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("prefs.applyPrefs", args, ct);
     public static Task<JsonElement> PrefsCfProxyDisable(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
@@ -806,6 +843,26 @@ public static class LinPlayerCommandsExtensions
         => c.CallAsync("prefs.setUpdateSettings", args, ct);
     public static Task<JsonElement> PrefsSetWritebackSettings(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("prefs.setWritebackSettings", args, ct);
+    public static Task<JsonElement> PrefsGetAiTranslate(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("prefs.getAiTranslate", args, ct);
+    public static Task<JsonElement> PrefsSetAiTranslate(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("prefs.setAiTranslate", args, ct);
+    public static Task<JsonElement> PrefsTestAiTranslate(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("prefs.testAiTranslate", args, ct);
+    public static Task<JsonElement> PrefsGetAsr(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("prefs.getAsr", args, ct);
+    public static Task<JsonElement> PrefsSetAsr(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("prefs.setAsr", args, ct);
+    public static Task<JsonElement> PrefsProbeAsrHardware(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("prefs.probeAsrHardware", args, ct);
+    public static Task<JsonElement> PrefsDownloadAsrEngine(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("prefs.downloadAsrEngine", args, ct);
+    public static Task<JsonElement> PrefsDownloadAsrModel(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("prefs.downloadAsrModel", args, ct);
+    public static Task<JsonElement> PrefsDeleteAsrModel(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("prefs.deleteAsrModel", args, ct);
+    public static Task<JsonElement> PrefsPurgeLegacyWhisperModels(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("prefs.purgeLegacyWhisperModels", args, ct);
 
     // ---- 系统 · system.* (20 条) ----
     public static Task<JsonElement> SystemCacheSize(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)

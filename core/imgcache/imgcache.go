@@ -219,9 +219,8 @@ func Put(key string, b []byte) {
 		return
 	}
 	_, werr := f.Write(b)
-	serr := f.Sync()
 	cerr := f.Close()
-	if werr != nil || serr != nil || cerr != nil || os.Rename(tmp, p) != nil {
+	if werr != nil || cerr != nil || os.Rename(tmp, p) != nil {
 		_ = os.Remove(tmp)
 		return
 	}

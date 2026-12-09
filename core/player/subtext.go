@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 
-	"linplayer/core/bus"
 	"linplayer/core/httpx"
 	"linplayer/core/paths"
 )
@@ -71,25 +70,19 @@ subtitleText 取一条字幕轨的全文。
   安安静静地产出一份空字幕并挂上,用户看到的是「翻译完了,但一句都没有」。
 */
 func subtitleText(ctx context.Context, trackID int) (any, error) {
-	if trackID < 0 {
-		n, err := strconv.Atoi(strings.TrimSpace(Prop("sid")))
-		if err != nil || n <= 0 {
-			return nil, bus.NewErr(bus.ENotFound, "当前没有选中的字幕轨")
-		}
-		trackID = n
-	}
-	src := trackSource(trackID)
-	if src == "" {
-		return nil, bus.NewErr(bus.ENotFound, "第 %d 轨没有可导出的字幕(内封轨要服务端导出,这一版还没接)", trackID)
-	}
-	text, err := readSubtitleSource(ctx, src)
+	ext, err := extractSubtitleByTrackID(ctx, trackID)
 	if err != nil {
-		return nil, bus.NewErr(bus.EUpstream, "取字幕全文失败: %v", err)
+		return nil, err
 	}
-	if strings.TrimSpace(text) == "" {
-		return nil, bus.NewErr(bus.ENotFound, "第 %d 轨取回来是空的", trackID)
-	}
-	return map[string]any{"format": formatOf(src, text), "text": text}, nil
+	return map[string]any{
+		"format":         ext.Format,
+		"text":           ext.Text,
+		"source":         ext.Source,
+		"track_lang":     ext.TrackLang,
+		"track_title":    ext.TrackTitle,
+		"partial":        ext.Partial,
+		"cached_end_sec": ext.CachedEndSec,
+	}, nil
 }
 
 // trackSource 这一轨的外挂来源(文件路径或地址)。内封轨返回空串。

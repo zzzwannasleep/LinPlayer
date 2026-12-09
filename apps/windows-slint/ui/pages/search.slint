@@ -1,7 +1,7 @@
 import { Theme, MediaItemData, AggregateSearchGroup } from "../tokens.slint";
 import {
     CinemaInput, AccentButton, GlassButton, CircleIconButton, PillChip,
-    CinemaToggle, ResponsivePosterGrid, SmoothScroll
+    CinemaToggle, CinemaPosterCard, ResponsivePosterGrid, PosterGridSkeleton, SmoothScroll
 } from "../components.slint";
 
 // 搜索页(全局 / 库内 / 包括集 / 跨服聚合 / 历史) + 独立人物详情页(UI_PC.md §7.4 & §7.16)
@@ -40,7 +40,7 @@ export component SearchPage inherits Rectangle {
 
     background: Theme.bg;
 
-    SmoothScroll {
+    search-scroll := SmoothScroll {
         width: 100%;
         height: 100%;
         content-width: root.width;
@@ -149,6 +149,10 @@ export component SearchPage inherits Rectangle {
 
                 if root.results.length > 0: ResponsivePosterGrid {
                     items: root.results;
+                    viewport-top: search-scroll.vis-top;
+                    viewport-bottom: search-scroll.vis-bottom;
+                    grid-offset-y: 360px;
+                    scrolling: search-scroll.is-scrolling;
                     open-item(id) => { root.open-item(id); }
                     play-item(id) => { root.play-item(id); }
                     context-requested(id, title, mx, my) => {
@@ -363,17 +367,54 @@ export component SearchPage inherits Rectangle {
                                 vertical-alignment: center;
                             }
                         }
-                        if grp.items.length > 0: ResponsivePosterGrid {
-                            items: grp.items;
-                            open-item(id) => { root.open-agg-item(grp.server-id, id); }
-                            play-item(id) => { root.open-agg-item(grp.server-id, id); }
+                        if grp.items.length > 0: TouchArea {
+                            height: 312px;
+                            width: 100%;
+                            scroll-event(ev) => {
+                                if agg-search-fl.content-width <= agg-search-fl.width || ev.delta-y == 0px {
+                                    return reject;
+                                }
+                                let min-x = -(agg-search-fl.content-width - agg-search-fl.width);
+                                let next-x = clamp(agg-search-fl.content-x + ev.delta-y, min-x, 0px);
+                                if next-x == agg-search-fl.content-x {
+                                    return reject;
+                                }
+                                agg-search-fl.content-x = next-x;
+                                accept
+                            }
+                            agg-search-fl := Flickable {
+                                height: 312px;
+                                width: 100%;
+                                interactive: true;
+                                content-height: 312px;
+                                content-width: agg-search-row.preferred-width;
+                                animate content-x { duration: Theme.dur-slow; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                                agg-search-row := HorizontalLayout {
+                                    spacing: 16px;
+                                    alignment: start;
+                                    for item in grp.items: CinemaPosterCard {
+                                        item: item;
+                                        card-width: 168px;
+                                        scrolling: search-scroll.is-scrolling;
+                                        clicked(id) => { root.open-agg-item(grp.server-id, id); }
+                                        play-clicked(id) => { root.open-agg-item(grp.server-id, id); }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
 
-                // 单服/库内搜索结果(支持右键菜单)
+                // 搜索中骨架屏占位
+                if root.loading && root.results.length == 0 && root.agg-groups.length == 0: PosterGridSkeleton {}
+
+                // 单服/库内搜索结果(支持右键菜单 + 视口虚拟化)
                 if root.agg-groups.length == 0 && root.results.length > 0: ResponsivePosterGrid {
                     items: root.results;
+                    viewport-top: search-scroll.vis-top;
+                    viewport-bottom: search-scroll.vis-bottom;
+                    grid-offset-y: 230px;
+                    scrolling: search-scroll.is-scrolling;
                     open-item(id) => { root.open-item(id); }
                     play-item(id) => { root.play-item(id); }
                     context-requested(id, title, mx, my) => {

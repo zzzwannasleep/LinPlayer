@@ -500,6 +500,7 @@ pub fn switch_library_mode(ctx: &AppCtx, mode: String) {
     std::thread::spawn(move || match ctx.core.uhd_set_library_prefs(json!({ "mode": mode })) {
         Ok(_) => {
             ctx.clear_caches();
+            ctx.invalidate_home_views_cache();
             ctx.toast(
                 if mode == "anime" {
                     "已切换至动画馆（UHDAnime）"
@@ -509,8 +510,8 @@ pub fn switch_library_mode(ctx: &AppCtx, mode: String) {
                 false,
             );
             load_library_prefs(&ctx);
-            home::load(&ctx);
-            library::load_views_only(&ctx);
+            home::load_force(&ctx);
+            library::load_views_only_force(&ctx);
         }
         Err(e) => ctx.toast(e.advice(), true),
     });
@@ -614,6 +615,7 @@ pub fn save_library_prefs(ctx: &AppCtx, reset_default: bool) {
         match ctx.core.uhd_set_library_prefs(payload) {
             Ok(_) => {
                 ctx.clear_caches();
+                ctx.invalidate_home_views_cache();
                 ctx.toast(
                     if reset_default {
                         "已恢复默认媒体库设置"
@@ -623,8 +625,8 @@ pub fn save_library_prefs(ctx: &AppCtx, reset_default: bool) {
                     false,
                 );
                 load_library_prefs(&ctx);
-                home::load(&ctx);
-                library::load_views_only(&ctx);
+                home::load_force(&ctx);
+                library::load_views_only_force(&ctx);
             }
             Err(e) => ctx.toast(e.advice(), true),
         }

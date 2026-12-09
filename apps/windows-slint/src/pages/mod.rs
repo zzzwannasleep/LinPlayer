@@ -13,22 +13,15 @@ pub mod uhd;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use linplayer_core::LinPlayerCommands;
 use serde_json::{Value, json};
 use slint::{Image, Model, ModelRc, SharedString, VecModel};
 
-use crate::core::images;
-use crate::core::{CoreClient, Session};
+use crate::core::{CoreClient, Session, images, metacache};
 use crate::shortcuts::ShortcutRegistry;
 use crate::{ContextMenuAction, MainWindow, MediaItemData};
-
-#[derive(Clone)]
-pub struct CachedJson {
-    pub value: Value,
-    pub stored_at: Instant,
-}
 
 #[derive(Clone, Default)]
 pub struct ContextTarget {
@@ -62,7 +55,6 @@ pub struct AppCtx {
     pub calendar_cache: Arc<RwLock<Vec<favorites::CalendarDto>>>,
     pub calendar_day_initialized: Arc<RwLock<bool>>,
     pub shortcuts: Arc<RwLock<ShortcutRegistry>>,
-    pub detail_cache: Arc<RwLock<HashMap<String, CachedJson>>>,
     pub library_sort_default: Arc<RwLock<String>>,
     pub library_sort_by_view: Arc<RwLock<HashMap<String, String>>>,
     pub is_admin: Arc<RwLock<bool>>,
@@ -83,11 +75,23 @@ impl AppCtx {
             .as_ref()
             .map(|x| x.server_name.clone())
             .unwrap_or_default();
+        let prev_scope = self
+            .session
+            .read()
+            .ok()
+            .and_then(|g| g.as_ref().map(Session::cache_scope));
+        let next_scope = s.as_ref().map(Session::cache_scope);
+        if let Some(ref sess) = s {
+            // 登记当前线路 → 账号主 origin 别名，切线时 100% 复用内存中已解码封面
+            images::set_origin_alias(&sess.server, sess.canonical_server());
+        }
         if let Ok(mut g) = self.session.write() {
             *g = s.clone();
         }
-        // 切服/重登必须清空详情内存缓存(UI_PC.md §10.3)
-        self.clear_caches();
+        // 仅在切换不同账号/退出登录时重置首页已加载标记；同账号切线继续复用持久化与内存缓存
+        if prev_scope != next_scope {
+            self.clear_caches();
+        }
         let ui_weak = self.ui.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui_weak.upgrade() {
@@ -116,18 +120,36 @@ impl AppCtx {
     }
 
     pub fn clear_caches(&self) {
-        if let Ok(mut g) = self.detail_cache.write() {
-            g.clear();
-        }
         if let Ok(mut g) = self.home_loaded_server.write() {
             g.clear();
         }
     }
 
-    pub fn invalidate_detail_cache(&self, server: &str, item_id: &str) {
-        let key = format!("detail:{server}#{item_id}");
-        if let Ok(mut g) = self.detail_cache.write() {
-            g.remove(&key);
+    /// 精准失效单个条目的详情/剧集缓存（以及关联的继续观看缓存），不波及整库其他缓存。
+    pub fn invalidate_detail_cache(&self, _server: &str, item_id: &str) {
+        if let Some(sess) = self.current_session() {
+            let scope = sess.cache_scope();
+            metacache::invalidate(&format!("{scope}|detail:{item_id}"));
+            metacache::invalidate(&format!("{scope}|seasons:{item_id}"));
+            metacache::invalidate(&format!("{scope}|eps:{item_id}"));
+            metacache::invalidate(&format!("{scope}|home:resume"));
+        }
+    }
+
+    /// 精准失效当前账号的首页视图与书架缓存（用于屏蔽库/改馆/改序等结构变更）。
+    pub fn invalidate_home_views_cache(&self) {
+        if let Some(sess) = self.current_session() {
+            let scope = sess.cache_scope();
+            metacache::invalidate(&format!("{scope}|home:views"));
+            metacache::invalidate(&format!("{scope}|home:counts"));
+            metacache::invalidate(&format!("{scope}|home:hero"));
+            metacache::invalidate_prefix(&format!("{scope}|home:shelf:"));
+        }
+    }
+
+    pub fn invalidate_favorites_cache(&self) {
+        if let Some(sess) = self.current_session() {
+            metacache::invalidate_prefix(&format!("{}|fav:", sess.cache_scope()));
         }
     }
 
@@ -197,31 +219,6 @@ impl AppCtx {
             }
             let _ = core.prefs_set_prefs(payload);
         });
-    }
-
-    pub fn get_cached(&self, key: &str, ttl: Duration) -> Option<Value> {
-        let g = self.detail_cache.read().ok()?;
-        let entry = g.get(key)?;
-        if entry.stored_at.elapsed() <= ttl {
-            Some(entry.value.clone())
-        } else {
-            None
-        }
-    }
-
-    pub fn put_cached(&self, key: String, value: Value) {
-        if let Ok(mut g) = self.detail_cache.write() {
-            if g.len() > 200 {
-                g.clear();
-            }
-            g.insert(
-                key,
-                CachedJson {
-                    value,
-                    stored_at: Instant::now(),
-                },
-            );
-        }
     }
 
     pub fn load_local_progress_from_disk(&self) {
@@ -449,9 +446,10 @@ impl AppCtx {
                     }));
                     match res {
                         Ok(_) => {
+                            c.invalidate_home_views_cache();
                             c.toast(if block { "已屏蔽该媒体库" } else { "已解除屏蔽" }, false);
-                            home::load(&c);
-                            library::load_views_only(&c);
+                            home::load_force(&c);
+                            library::load_views_only_force(&c);
                         }
                         Err(e) => c.toast(e.advice(), true),
                     }
@@ -489,7 +487,11 @@ impl AppCtx {
                         "item_id": target.id,
                         "fav": !cur,
                     }))) {
-                        Ok(_) => c.toast(if !cur { "已加入收藏" } else { "已取消收藏" }, false),
+                        Ok(_) => {
+                            c.invalidate_detail_cache(&sess.server, &target.id);
+                            c.invalidate_favorites_cache();
+                            c.toast(if !cur { "已加入收藏" } else { "已取消收藏" }, false);
+                        }
                         Err(e) => c.toast(e.advice(), true),
                     }
                 });
@@ -502,8 +504,9 @@ impl AppCtx {
                     "played": played,
                 }))) {
                     Ok(_) => {
-                        c.clear_caches();
+                        c.invalidate_detail_cache(&sess.server, &target.id);
                         c.toast(if played { "已标记为已看" } else { "已标记为未看" }, false);
+                        home::refresh_resume_only(&c);
                     }
                     Err(e) => c.toast(e.advice(), true),
                 });
@@ -515,8 +518,9 @@ impl AppCtx {
                     "hide": true,
                 }))) {
                     Ok(_) => {
+                        c.invalidate_detail_cache(&sess.server, &target.id);
                         c.toast("已从继续观看中移除", false);
-                        home::load(&c);
+                        home::refresh_resume_only(&c);
                     }
                     Err(e) => c.toast(e.advice(), true),
                 });
@@ -553,9 +557,10 @@ impl AppCtx {
                     "blocked": true,
                 })) {
                     Ok(_) => {
-                        c.clear_caches();
+                        c.invalidate_home_views_cache();
+                        c.invalidate_detail_cache(&sess.server, &target.id);
                         c.toast("已屏蔽该条目，可在「设置 → 已屏蔽的内容」解除", false);
-                        home::load(&c);
+                        home::load_force(&c);
                     }
                     Err(e) => c.toast(e.advice(), true),
                 });
@@ -763,6 +768,56 @@ pub fn to_slint_model(dtos: Vec<MediaCardDto>) -> ModelRc<MediaItemData> {
     ModelRc::from(Rc::new(VecModel::from(items)))
 }
 
+/// 在后台线程中按 URL 预查内存已解码缓存（支持精确/高档位直接复用，以及低档位零闪烁预览）：
+/// 返回 `(可直接首帧渲染的行数据, 仍需入队拉取/升级清晰度的 URL 列表)`。
+pub fn split_prefilled_posters(
+    items: Vec<MediaCardDto>,
+    urls: Vec<(usize, String)>,
+    max_height: u32,
+) -> (Vec<(MediaCardDto, Option<images::DecodedImage>)>, Vec<(usize, String)>) {
+    let url_map: HashMap<usize, String> = urls.into_iter().collect();
+    let mut rows = Vec::with_capacity(items.len());
+    let mut missing = Vec::new();
+    for (idx, dto) in items.into_iter().enumerate() {
+        let cached = if let Some(u) = url_map.get(&idx) {
+            match images::try_cached_best(u, max_height) {
+                Some(images::CachedMatch::Exact(dec)) => Some(dec),
+                Some(images::CachedMatch::Preview(dec)) => {
+                    // 先用已有小图零闪烁上屏，再后台升级目标分辨率
+                    missing.push((idx, u.clone()));
+                    Some(dec)
+                }
+                None => {
+                    missing.push((idx, u.clone()));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        rows.push((dto, cached));
+    }
+    (rows, missing)
+}
+
+/// 在 UI 主线程将预填数据直接装配为 `ModelRc<MediaItemData>`（命中缓存的卡片首帧即有图，零闪烁）。
+pub fn build_prefilled_model(
+    rows: Vec<(MediaCardDto, Option<images::DecodedImage>)>,
+) -> ModelRc<MediaItemData> {
+    let slint_rows: Vec<MediaItemData> = rows
+        .into_iter()
+        .map(|(dto, dec)| {
+            let mut row = dto.into_slint();
+            if let Some(d) = dec {
+                row.poster = d.to_slint();
+                row.has_poster = true;
+            }
+            row
+        })
+        .collect();
+    ModelRc::from(Rc::new(VecModel::from(slint_rows)))
+}
+
 pub fn patch_model_poster_scoped<F>(
     ui_weak: slint::Weak<MainWindow>,
     scope: images::Scope,
@@ -775,6 +830,10 @@ pub fn patch_model_poster_scoped<F>(
     F: Fn(&MainWindow) -> ModelRc<MediaItemData> + Send + Sync + 'static,
 {
     let getter = Arc::new(get_model);
+    // 同帧合批队列：快通道并发命中磁盘缓存时，把同帧到达的多张封面合并在一次 UI 事件循环回调里批量写入 VecModel，
+    // 避免滚屏翻页瞬间连续唤醒 48 次事件循环打断 180Hz 帧节奏；慢速单张回源仍保持 0ms 零延迟上屏。
+    let pending: Arc<std::sync::Mutex<(Vec<(usize, images::DecodedImage)>, bool)>> =
+        Arc::new(std::sync::Mutex::new((Vec::new(), false)));
     images::batch_load_for_indices_scoped(
         core,
         scope,
@@ -782,9 +841,35 @@ pub fn patch_model_poster_scoped<F>(
         urls,
         max_height,
         move |idx, decoded| {
+            let need_schedule = {
+                let Ok(mut guard) = pending.lock() else {
+                    return;
+                };
+                guard.0.push((idx, decoded));
+                if !guard.1 {
+                    guard.1 = true;
+                    true
+                } else {
+                    false
+                }
+            };
+            if !need_schedule {
+                return;
+            }
             let ui_weak = ui_weak.clone();
             let getter = Arc::clone(&getter);
+            let pending_flush = Arc::clone(&pending);
             let _ = slint::invoke_from_event_loop(move || {
+                let batch = {
+                    let Ok(mut guard) = pending_flush.lock() else {
+                        return;
+                    };
+                    guard.1 = false;
+                    std::mem::take(&mut guard.0)
+                };
+                if batch.is_empty() {
+                    return;
+                }
                 let Some(ui) = ui_weak.upgrade() else {
                     return;
                 };
@@ -793,10 +878,12 @@ pub fn patch_model_poster_scoped<F>(
                 else {
                     return;
                 };
-                if let Some(mut row) = vec_model.row_data(idx) {
-                    row.poster = decoded.to_slint();
-                    row.has_poster = true;
-                    vec_model.set_row_data(idx, row);
+                for (row_idx, dec) in batch {
+                    if let Some(mut row) = vec_model.row_data(row_idx) {
+                        row.poster = dec.to_slint();
+                        row.has_poster = true;
+                        vec_model.set_row_data(row_idx, row);
+                    }
                 }
             });
         },

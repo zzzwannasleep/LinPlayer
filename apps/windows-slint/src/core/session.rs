@@ -4,6 +4,8 @@ use serde_json::Value;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
     pub server: String,
+    #[serde(default)]
+    pub account_server: String,
     pub token: String,
     pub user_id: String,
     pub device_id: String,
@@ -21,11 +23,37 @@ impl Session {
         self.source_kind == "uhd"
     }
 
+    /// 返回稳定的账号主地址（切换线路时不变），用于跨线路复用封面与元数据缓存。
+    pub fn canonical_server(&self) -> &str {
+        if !self.account_server.is_empty() {
+            self.account_server.as_str()
+        } else {
+            self.server.as_str()
+        }
+    }
+
+    /// 返回元数据缓存的账号命名空间（切线不变、切服/切号严格隔离）。
+    pub fn cache_scope(&self) -> String {
+        format!(
+            "{}|{}|{}",
+            self.source_kind,
+            self.canonical_server().trim_end_matches('/'),
+            self.user_id
+        )
+    }
+
     pub fn from_account_json(v: &Value) -> Option<Self> {
         let server = v.get("server").and_then(Value::as_str)?.trim().to_string();
         if server.is_empty() {
             return None;
         }
+        let account_server = v
+            .get("account_server")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&server)
+            .to_string();
         let token = v
             .get("token")
             .and_then(Value::as_str)
@@ -50,6 +78,7 @@ impl Session {
             .to_string();
         Some(Self {
             server,
+            account_server,
             token,
             user_id,
             device_id: "linplayer-desktop".to_string(),

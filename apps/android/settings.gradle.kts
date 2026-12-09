@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "LinPlayer"
-include(":app")
+include(":shared", ":mobile", ":tv")

@@ -273,3 +273,30 @@ func TestChapterInfo手动填过的不看开关(t *testing.T) {
 		t.Fatalf("开关关着时手动填的片头也该生效: %+v", got)
 	}
 }
+
+// 双端点片尾(outro_len + outro_tail):跳过片尾曲但精准保留结尾预告/彩蛋,且按每集时长自动对齐。
+func TestSetSkipRange片尾双端点保留结尾预告(t *testing.T) {
+	paths.SetRoot(t.TempDir())
+	if _, err := config.Load(); err != nil {
+		t.Fatal(err)
+	}
+	emby := fakeEmby(t, nil)
+	setSkipPrefs(t, true, true, false, false)
+	// 片尾距结尾 150s 开始、距结尾 60s 结束(保留 60s 结尾预告)
+	r := call(t, 9012, "player.setSkipRange", map[string]any{
+		"server": emby.URL, "token": "tk", "user_id": "u1", "device_id": "d1",
+		"item_id": "e1", "intro_start": 45.0, "intro_end": 135.0,
+		"outro_len": 150.0, "outro_tail": 60.0,
+	})
+	if !r.OK {
+		t.Fatalf("设不上: %s %s", r.Code, r.Msg)
+	}
+	got := chapterInfoOf(t, 9013, emby.URL) // runtime = 1400s
+	if a, b, ok := introOf(got); !ok || a != 45 || b != 135 {
+		t.Fatalf("片头应保留 0~45 开头并跳 45~135, 实得 %+v", got["intro"])
+	}
+	v, ok := got["outro"].(map[string]any)
+	if !ok || v["start"] != 1250.0 || v["end"] != 1340.0 {
+		t.Fatalf("片尾应落到 1250~1340(保留最后 60s 结尾预告), 实得 %+v", got["outro"])
+	}
+}

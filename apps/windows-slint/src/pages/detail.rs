@@ -1,16 +1,26 @@
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use linplayer_core::LinPlayerCommands;
 use serde_json::{Value, json};
 use slint::{Image, Model, ModelRc, SharedString, VecModel};
 
-use crate::core::images::{self, Priority, Scope};
+use crate::core::images::{self, CachedMatch, Priority, Scope};
+use crate::core::metacache;
 use crate::{
     DownloadPickEpisodeData, EpisodeItemData, MediaInfoBlock, MediaInfoKv, MediaSpecBadge,
     PersonItemData, SeasonItemData, StreamChoiceData,
 };
 
-#[derive(Clone, Default)]
+const DETAIL_ITEM_FRESH: Duration = Duration::from_secs(90);
+const DETAIL_SEASONS_FRESH: Duration = Duration::from_secs(300);
+const DETAIL_EPS_FRESH: Duration = Duration::from_secs(120);
+const DETAIL_MEDIA_FRESH: Duration = Duration::from_secs(300);
+const DETAIL_SIMILAR_FRESH: Duration = Duration::from_secs(900);
+const DETAIL_COL_FRESH: Duration = Duration::from_secs(600);
+
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct DetailEpisodeMeta {
     pub id: String,
     pub index_label: String,
@@ -20,7 +30,8 @@ pub struct DetailEpisodeMeta {
 }
 
 use super::{
-    AppCtx, json_array_to_media_items, patch_model_poster_scoped, str_field, to_slint_model,
+    AppCtx, build_prefilled_model, json_array_to_media_items, patch_model_poster_scoped,
+    split_prefilled_posters, str_field, to_slint_model,
 };
 
 #[derive(Clone)]
@@ -195,21 +206,232 @@ fn current_playable_target_id(ctx: &AppCtx) -> String {
     }
 }
 
+fn prefill_episodes(
+    dtos: Vec<EpisodeDto>,
+    urls: Vec<(usize, String)>,
+) -> (Vec<(EpisodeDto, Option<images::DecodedImage>)>, Vec<(usize, String)>) {
+    let url_map: HashMap<usize, String> = urls.into_iter().collect();
+    let mut rows = Vec::with_capacity(dtos.len());
+    let mut missing = Vec::new();
+    for (idx, dto) in dtos.into_iter().enumerate() {
+        let cached = if let Some(u) = url_map.get(&idx) {
+            match images::try_cached_best(u, 220) {
+                Some(CachedMatch::Exact(d)) => Some(d),
+                Some(CachedMatch::Preview(d)) => {
+                    missing.push((idx, u.clone()));
+                    Some(d)
+                }
+                None => {
+                    missing.push((idx, u.clone()));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        rows.push((dto, cached));
+    }
+    (rows, missing)
+}
+
+fn build_prefilled_episodes(
+    rows: Vec<(EpisodeDto, Option<images::DecodedImage>)>,
+) -> ModelRc<EpisodeItemData> {
+    let list: Vec<EpisodeItemData> = rows
+        .into_iter()
+        .map(|(dto, dec)| {
+            let mut row = dto.into_slint();
+            if let Some(d) = dec {
+                row.thumb = d.to_slint();
+                row.has_thumb = true;
+            }
+            row
+        })
+        .collect();
+    ModelRc::from(Rc::new(VecModel::from(list)))
+}
+
+fn prefill_people(
+    dtos: Vec<PersonDto>,
+    urls: Vec<(usize, String)>,
+) -> (Vec<(PersonDto, Option<images::DecodedImage>)>, Vec<(usize, String)>) {
+    let url_map: HashMap<usize, String> = urls.into_iter().collect();
+    let mut rows = Vec::with_capacity(dtos.len());
+    let mut missing = Vec::new();
+    for (idx, dto) in dtos.into_iter().enumerate() {
+        let cached = if let Some(u) = url_map.get(&idx) {
+            match images::try_cached_best(u, 200) {
+                Some(CachedMatch::Exact(d)) => Some(d),
+                Some(CachedMatch::Preview(d)) => {
+                    missing.push((idx, u.clone()));
+                    Some(d)
+                }
+                None => {
+                    missing.push((idx, u.clone()));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        rows.push((dto, cached));
+    }
+    (rows, missing)
+}
+
+fn build_prefilled_people(
+    rows: Vec<(PersonDto, Option<images::DecodedImage>)>,
+) -> ModelRc<PersonItemData> {
+    let list: Vec<PersonItemData> = rows
+        .into_iter()
+        .map(|(dto, dec)| {
+            let mut row = dto.into_slint();
+            if let Some(d) = dec {
+                row.photo = d.to_slint();
+                row.has_photo = true;
+            }
+            row
+        })
+        .collect();
+    ModelRc::from(Rc::new(VecModel::from(list)))
+}
+
+fn prefill_seasons(
+    dtos: Vec<SeasonDto>,
+    urls: Vec<(usize, String)>,
+) -> (Vec<(SeasonDto, Option<images::DecodedImage>)>, Vec<(usize, String)>) {
+    let url_map: HashMap<usize, String> = urls.into_iter().collect();
+    let mut rows = Vec::with_capacity(dtos.len());
+    let mut missing = Vec::new();
+    for (idx, dto) in dtos.into_iter().enumerate() {
+        let cached = if let Some(u) = url_map.get(&idx) {
+            match images::try_cached_best(u, 330) {
+                Some(CachedMatch::Exact(d)) => Some(d),
+                Some(CachedMatch::Preview(d)) => {
+                    missing.push((idx, u.clone()));
+                    Some(d)
+                }
+                None => {
+                    missing.push((idx, u.clone()));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        rows.push((dto, cached));
+    }
+    (rows, missing)
+}
+
+fn build_prefilled_seasons(
+    rows: Vec<(SeasonDto, Option<images::DecodedImage>)>,
+) -> ModelRc<SeasonItemData> {
+    let list: Vec<SeasonItemData> = rows
+        .into_iter()
+        .map(|(dto, dec)| {
+            let mut row = dto.into_slint();
+            if let Some(d) = dec {
+                row.poster = d.to_slint();
+                row.has_poster = true;
+            }
+            row
+        })
+        .collect();
+    ModelRc::from(Rc::new(VecModel::from(list)))
+}
+
+/// 持久化 + 后台慢拉更新获取条目详情：命中缓存 0ms 返回；过期则后台慢拉同步最新进度/收藏态。
 fn fetch_detail_cached(ctx: &AppCtx, sess: &crate::core::Session, item_id: &str) -> Result<Value, String> {
-    let cache_key = format!("detail:{}#{}", sess.server, item_id);
-    if let Some(cached) = ctx.get_cached(&cache_key, std::time::Duration::from_secs(300)) {
-        return Ok(cached);
+    let scope = sess.cache_scope();
+    let meta_key = format!("{scope}|detail:{item_id}");
+    if let Some(hit) = metacache::get(&meta_key, DETAIL_ITEM_FRESH) {
+        if !hit.is_fresh {
+            let c_bg = ctx.clone();
+            let s_bg = sess.clone();
+            let id_bg = item_id.to_string();
+            let mk = meta_key.clone();
+            let old_v = hit.value.clone();
+            metacache::schedule_bg_refresh(mk.clone(), Duration::from_millis(450), move || {
+                if let Ok(fresh) = c_bg.core.emby_item_detail(s_bg.to_args_with(json!({
+                    "item_id": id_bg,
+                    "with_children": false,
+                }))) {
+                    metacache::put(&mk, fresh.clone());
+                    if fresh != old_v {
+                        let is_fav = fresh.get("is_favorite").and_then(Value::as_bool).unwrap_or(false);
+                        let is_played = fresh.get("played").and_then(Value::as_bool).unwrap_or(false);
+                        let runtime = fresh.get("runtime_secs").and_then(Value::as_f64).unwrap_or(0.0);
+                        let resume = fresh.get("resume_secs").and_then(Value::as_f64).unwrap_or(0.0);
+                        let progress = if runtime > 0.0 && resume > 0.0 {
+                            (resume / runtime).clamp(0.0, 1.0) as f32
+                        } else {
+                            0.0
+                        };
+                        let ui_w = c_bg.ui.clone();
+                        let want_id = id_bg;
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = ui_w.upgrade() {
+                                if ui.get_detail_item_id().as_str() == want_id {
+                                    ui.set_detail_is_favorite(is_fav);
+                                    ui.set_detail_is_played(is_played);
+                                    ui.set_detail_progress(progress);
+                                }
+                            }
+                        });
+                    }
+                }
+            });
+        }
+        return Ok(hit.value);
     }
     match ctx.core.emby_item_detail(sess.to_args_with(json!({
         "item_id": item_id,
         "with_children": false,
     }))) {
         Ok(v) => {
-            ctx.put_cached(cache_key, v.clone());
+            metacache::put(&meta_key, v.clone());
             Ok(v)
         }
         Err(e) => Err(e.advice().to_string()),
     }
+}
+
+fn fetch_season_episodes_cached(
+    ctx: &AppCtx,
+    sess: &crate::core::Session,
+    parent_id: &str,
+    on_bg_updated: Option<Box<dyn FnOnce(Value) + Send>>,
+) -> Value {
+    let eps_key = format!("{}|eps:{parent_id}", sess.cache_scope());
+    if let Some(hit) = metacache::get(&eps_key, DETAIL_EPS_FRESH) {
+        if !hit.is_fresh {
+            let c_bg = ctx.clone();
+            let s_bg = sess.clone();
+            let pid_bg = parent_id.to_string();
+            let ek = eps_key.clone();
+            let old_v = hit.value.clone();
+            metacache::schedule_bg_refresh(ek.clone(), Duration::from_millis(650), move || {
+                let fresh_vec = super::fetch_all_season_episodes(&c_bg, &s_bg, &pid_bg);
+                if !fresh_vec.is_empty() {
+                    let fresh = Value::Array(fresh_vec);
+                    metacache::put(&ek, fresh.clone());
+                    if fresh != old_v {
+                        if let Some(cb) = on_bg_updated {
+                            cb(fresh);
+                        }
+                    }
+                }
+            });
+        }
+        return hit.value;
+    }
+    let all = super::fetch_all_season_episodes(ctx, sess, parent_id);
+    let val = Value::Array(all);
+    if val.as_array().is_some_and(|a| !a.is_empty()) {
+        metacache::put(&eps_key, val.clone());
+    }
+    val
 }
 
 pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
@@ -328,7 +550,7 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
     }
 
     // 并发加载当前服务器线路表(UI_PC.md §7.3: 线路清单失败不能静默)
-    load_detail_lines(&ctx, &sess.server);
+    load_detail_lines(&ctx, sess.canonical_server());
 
     std::thread::spawn(move || {
         let initial = match fetch_detail_cached(&ctx, &sess, &item_id) {
@@ -557,6 +779,64 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
                 }
             });
 
+        // 预查海报/背景/Logo/演职员/多段视频内存缓存（含低档位零闪烁预览），首帧同步上屏
+        let p_url = if has_primary || !direct_poster_url.is_empty() {
+            if !direct_poster_url.is_empty() {
+                direct_poster_url.clone()
+            } else if sess.is_uhd() {
+                String::new()
+            } else {
+                images::emby_image_url(&sess.server, &effective_item_id, "Primary")
+            }
+        } else {
+            String::new()
+        };
+        let pre_poster = if !p_url.is_empty() {
+            images::try_cached_best(&p_url, 520)
+        } else {
+            None
+        };
+        let poster_exact = pre_poster.as_ref().is_some_and(CachedMatch::is_exact);
+        let pre_poster_img = pre_poster.map(CachedMatch::into_image);
+
+        let bg_url = if !direct_backdrop_url.is_empty() {
+            direct_backdrop_url.clone()
+        } else if !direct_poster_url.is_empty() {
+            direct_poster_url.clone()
+        } else if sess.is_uhd() {
+            String::new()
+        } else if has_backdrop {
+            images::emby_image_url(&sess.server, &effective_item_id, "Backdrop")
+        } else {
+            images::emby_image_url(&sess.server, &effective_item_id, "Primary")
+        };
+        let pre_bg = if !bg_url.is_empty() {
+            images::try_cached_best(&bg_url, 1440)
+        } else {
+            None
+        };
+        let bg_exact = pre_bg.as_ref().is_some_and(CachedMatch::is_exact);
+        let pre_bg_img = pre_bg.map(CachedMatch::into_image);
+        let pre_bg_dark = pre_bg_img.as_ref().map(|d| d.hero_region_is_dark());
+
+        let logo_url = if !direct_logo_url.is_empty() {
+            direct_logo_url.clone()
+        } else if sess.is_uhd() {
+            String::new()
+        } else {
+            images::emby_image_url(&sess.server, &effective_item_id, "Logo")
+        };
+        let pre_logo = if !logo_url.is_empty() {
+            images::try_cached_best(&logo_url, 600)
+        } else {
+            None
+        };
+        let logo_exact = pre_logo.as_ref().is_some_and(CachedMatch::is_exact);
+        let pre_logo_img = pre_logo.map(CachedMatch::into_image);
+
+        let (prefilled_parts, missing_parts_urls) = prefill_episodes(movie_parts_dtos, movie_parts_urls);
+        let (prefilled_people, missing_people_urls) = prefill_people(people_dtos, people_urls);
+
         let ui_weak = ctx.ui.clone();
         let eff_id_ui = effective_item_id.clone();
         let it_ui = item_type.clone();
@@ -586,16 +866,25 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
                 ui.set_detail_is_favorite(is_fav);
                 ui.set_detail_is_played(is_played);
                 ui.set_detail_play_cta(play_cta.into());
-                if !movie_parts_dtos.is_empty() {
-                    let eps: Vec<EpisodeItemData> = movie_parts_dtos
-                        .into_iter()
-                        .map(EpisodeDto::into_slint)
-                        .collect();
-                    ui.set_detail_episodes(ModelRc::from(Rc::new(VecModel::from(eps))));
+                if let Some(dec) = pre_poster_img {
+                    ui.set_detail_poster(dec.to_slint());
+                    ui.set_detail_has_poster(true);
                 }
-                let ppl: Vec<PersonItemData> =
-                    people_dtos.into_iter().map(PersonDto::into_slint).collect();
-                ui.set_detail_cast(ModelRc::from(Rc::new(VecModel::from(ppl))));
+                if let Some(dec) = pre_bg_img {
+                    ui.set_detail_backdrop(dec.to_slint());
+                    if let Some(is_dark) = pre_bg_dark {
+                        ui.set_detail_backdrop_dark(is_dark);
+                    }
+                    ui.set_detail_has_backdrop(true);
+                }
+                if let Some(dec) = pre_logo_img {
+                    ui.set_detail_logo(dec.to_slint());
+                    ui.set_detail_has_logo(true);
+                }
+                if !prefilled_parts.is_empty() {
+                    ui.set_detail_episodes(build_prefilled_episodes(prefilled_parts));
+                }
+                ui.set_detail_cast(build_prefilled_people(prefilled_people));
                 ui.set_detail_loading(false);
             }
         });
@@ -604,51 +893,31 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
             return;
         }
 
-        // 1) 主海报（统一 2:3 精装海报）
-        if has_primary || !direct_poster_url.is_empty() {
-            let p_url = if !direct_poster_url.is_empty() {
-                direct_poster_url.clone()
-            } else if sess.is_uhd() {
-                String::new()
-            } else {
-                images::emby_image_url(&sess.server, &effective_item_id, "Primary")
-            };
-            if !p_url.is_empty() {
-                let ui_w = ctx.ui.clone();
-                let want = effective_item_id.clone();
-                images::load_with_priority(
-                    &ctx.core,
-                    Scope::Detail,
-                    Priority::Hero,
-                    p_url,
-                    520,
-                    move |decoded| {
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(ui) = ui_w.upgrade() {
-                                if ui.get_detail_item_id().as_str() == want {
-                                    ui.set_detail_poster(decoded.to_slint());
-                                    ui.set_detail_has_poster(true);
-                                }
+        // 1) 主海报（未精确命中高清档位时再后台拉取/升级清晰度）
+        if !p_url.is_empty() && !poster_exact {
+            let ui_w = ctx.ui.clone();
+            let want = effective_item_id.clone();
+            images::load_with_priority(
+                &ctx.core,
+                Scope::Detail,
+                Priority::Hero,
+                p_url,
+                520,
+                move |decoded| {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_w.upgrade() {
+                            if ui.get_detail_item_id().as_str() == want {
+                                ui.set_detail_poster(decoded.to_slint());
+                                ui.set_detail_has_poster(true);
                             }
-                        });
-                    },
-                );
-            }
+                        }
+                    });
+                },
+            );
         }
 
-        // 2) 顶部通栏 Backdrop
-        let bg_url = if !direct_backdrop_url.is_empty() {
-            direct_backdrop_url.clone()
-        } else if !direct_poster_url.is_empty() {
-            direct_poster_url.clone()
-        } else if sess.is_uhd() {
-            String::new()
-        } else if has_backdrop {
-            images::emby_image_url(&sess.server, &effective_item_id, "Backdrop")
-        } else {
-            images::emby_image_url(&sess.server, &effective_item_id, "Primary")
-        };
-        if !bg_url.is_empty() {
+        // 2) 顶部通栏 Backdrop（未精确命中高清档位时再后台拉取/升级）
+        if !bg_url.is_empty() && !bg_exact {
             let ui_w_bg = ctx.ui.clone();
             let want_bg = effective_item_id.clone();
             images::load_with_priority(
@@ -673,48 +942,64 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
         }
 
         // 3) ClearLogo 艺术字（无 Logo 时负缓存静默）
-        {
-            let logo_url = if !direct_logo_url.is_empty() {
-                direct_logo_url.clone()
-            } else if sess.is_uhd() {
-                String::new()
-            } else {
-                images::emby_image_url(&sess.server, &effective_item_id, "Logo")
-            };
-            if !logo_url.is_empty() {
-                let ui_w_logo = ctx.ui.clone();
-                let want_logo = effective_item_id.clone();
-                images::load_with_priority(
-                    &ctx.core,
-                    Scope::Detail,
-                    Priority::Primary,
-                    logo_url,
-                    600,
-                    move |decoded| {
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(ui) = ui_w_logo.upgrade() {
-                                if ui.get_detail_item_id().as_str() == want_logo {
-                                    ui.set_detail_logo(decoded.to_slint());
-                                    ui.set_detail_has_logo(true);
-                                }
+        if !logo_url.is_empty() && !logo_exact {
+            let ui_w_logo = ctx.ui.clone();
+            let want_logo = effective_item_id.clone();
+            images::load_with_priority(
+                &ctx.core,
+                Scope::Detail,
+                Priority::Primary,
+                logo_url,
+                600,
+                move |decoded| {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_w_logo.upgrade() {
+                            if ui.get_detail_item_id().as_str() == want_logo {
+                                ui.set_detail_logo(decoded.to_slint());
+                                ui.set_detail_has_logo(true);
                             }
-                        });
-                    },
-                );
-            }
+                        }
+                    });
+                },
+            );
         }
 
-        if !movie_parts_urls.is_empty() {
-            patch_episode_thumbs(&ctx, movie_parts_urls);
+        if !missing_parts_urls.is_empty() {
+            patch_episode_thumbs(&ctx, missing_parts_urls);
         }
-        patch_people_avatars(&ctx, people_urls);
+        if !missing_people_urls.is_empty() {
+            patch_people_avatars(&ctx, missing_people_urls);
+        }
 
         // 按内容类型加载专属数据：
         if item_type == "BoxSet" {
-            if let Ok(col_val) = ctx
+            let col_key = format!("{}|col:{effective_item_id}", sess.cache_scope());
+            let col_val = if let Some(hit) = metacache::get(&col_key, DETAIL_COL_FRESH) {
+                if !hit.is_fresh {
+                    let c_bg = ctx.clone();
+                    let s_bg = sess.clone();
+                    let cid_bg = effective_item_id.clone();
+                    let ck = col_key.clone();
+                    metacache::schedule_bg_refresh(ck.clone(), Duration::from_millis(800), move || {
+                        if let Ok(fresh) = c_bg
+                            .core
+                            .emby_collection_items(s_bg.to_args_with(json!({ "item_id": cid_bg })))
+                        {
+                            metacache::put(&ck, fresh);
+                        }
+                    });
+                }
+                Some(hit.value)
+            } else if let Ok(v) = ctx
                 .core
                 .emby_collection_items(sess.to_args_with(json!({ "item_id": effective_item_id })))
             {
+                metacache::put(&col_key, v.clone());
+                Some(v)
+            } else {
+                None
+            };
+            if let Some(col_val) = col_val {
                 let (movies, m_urls) = json_array_to_media_items(
                     &col_val.get("movies").cloned().unwrap_or(Value::Null),
                     &sess.server,
@@ -725,40 +1010,70 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
                     &sess.server,
                     false,
                 );
+                let (pre_m, miss_m) = split_prefilled_posters(movies, m_urls, 330);
+                let (pre_s, miss_s) = split_prefilled_posters(series, s_urls, 330);
                 let ui_weak = ctx.ui.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_weak.upgrade() {
-                        ui.set_detail_collection_movies(to_slint_model(movies));
-                        ui.set_detail_collection_series(to_slint_model(series));
+                        ui.set_detail_collection_movies(build_prefilled_model(pre_m));
+                        ui.set_detail_collection_series(build_prefilled_model(pre_s));
                     }
                 });
-                patch_model_poster_scoped(
-                    ctx.ui.clone(),
-                    Scope::Detail,
-                    Priority::Normal,
-                    m_urls,
-                    &ctx.core,
-                    330,
-                    |ui| ui.get_detail_collection_movies(),
-                );
-                patch_model_poster_scoped(
-                    ctx.ui.clone(),
-                    Scope::Detail,
-                    Priority::Low,
-                    s_urls,
-                    &ctx.core,
-                    330,
-                    |ui| ui.get_detail_collection_series(),
-                );
+                if !miss_m.is_empty() {
+                    patch_model_poster_scoped(
+                        ctx.ui.clone(),
+                        Scope::Detail,
+                        Priority::Normal,
+                        miss_m,
+                        &ctx.core,
+                        330,
+                        |ui| ui.get_detail_collection_movies(),
+                    );
+                }
+                if !miss_s.is_empty() {
+                    patch_model_poster_scoped(
+                        ctx.ui.clone(),
+                        Scope::Detail,
+                        Priority::Low,
+                        miss_s,
+                        &ctx.core,
+                        330,
+                        |ui| ui.get_detail_collection_series(),
+                    );
+                }
             }
         } else if item_type == "Series" {
             let mut seasons_dtos: Vec<SeasonDto> = Vec::new();
             let mut season_poster_urls: Vec<(usize, String)> = Vec::new();
 
-            if let Ok(seasons_val) = ctx
+            let seasons_key = format!("{}|seasons:{effective_item_id}", sess.cache_scope());
+            let seasons_val_opt = if let Some(hit) = metacache::get(&seasons_key, DETAIL_SEASONS_FRESH) {
+                if !hit.is_fresh {
+                    let c_bg = ctx.clone();
+                    let s_bg = sess.clone();
+                    let sid_bg = effective_item_id.clone();
+                    let sk = seasons_key.clone();
+                    metacache::schedule_bg_refresh(sk.clone(), Duration::from_millis(600), move || {
+                        if let Ok(fresh) = c_bg
+                            .core
+                            .emby_series_seasons(s_bg.to_args_with(json!({ "series_id": sid_bg })))
+                        {
+                            metacache::put(&sk, fresh);
+                        }
+                    });
+                }
+                Some(hit.value)
+            } else if let Ok(v) = ctx
                 .core
                 .emby_series_seasons(sess.to_args_with(json!({ "series_id": effective_item_id })))
             {
+                metacache::put(&seasons_key, v.clone());
+                Some(v)
+            } else {
+                None
+            };
+
+            if let Some(seasons_val) = seasons_val_opt {
                 if let Some(arr) = seasons_val.as_array() {
                     for (idx, s) in arr.iter().enumerate() {
                         let sid = str_field(s, "id");
@@ -822,46 +1137,89 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
                 .map(|s| s.name.clone())
                 .unwrap_or_default();
 
+            let (prefilled_seasons, missing_season_posters) =
+                prefill_seasons(seasons_dtos, season_poster_urls);
+
             let ui_weak = ctx.ui.clone();
             let active_ui = active_season_id.clone();
             let active_name_ui = active_season_name.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
-                    let slint_seasons: Vec<SeasonItemData> =
-                        seasons_dtos.into_iter().map(SeasonDto::into_slint).collect();
-                    ui.set_detail_seasons(ModelRc::from(Rc::new(VecModel::from(slint_seasons))));
+                    ui.set_detail_seasons(build_prefilled_seasons(prefilled_seasons));
                     ui.set_detail_active_season(active_ui.into());
                     ui.set_detail_active_season_name(active_name_ui.into());
                 }
             });
-            if !season_poster_urls.is_empty() {
-                patch_season_posters(&ctx, season_poster_urls);
+            if !missing_season_posters.is_empty() {
+                patch_season_posters(&ctx, missing_season_posters);
             }
 
-            // 拉取默认季（或无季单季剧）的全部分集并自动选中目标集，同时将目标集的版本/音轨/字幕加载到顶部栏
+            // 拉取默认季（或无季单季剧）的全部分集（缓存秒开 + 过期后台慢拉更新）
             let parent_for_eps = if !active_season_id.is_empty() {
                 active_season_id
             } else {
                 effective_item_id.clone()
             };
-            let all_eps = super::fetch_all_season_episodes(&ctx, &sess, &parent_for_eps);
+            let ctx_bg_ep = ctx.clone();
+            let sess_bg_ep = sess.clone();
+            let want_series_bg = effective_item_id.clone();
+            let parent_bg = parent_for_eps.clone();
+            let eps_val = fetch_season_episodes_cached(
+                &ctx,
+                &sess,
+                &parent_for_eps,
+                Some(Box::new(move |fresh_eps| {
+                    if images::current_generation(Scope::Detail) != detail_gen {
+                        return;
+                    }
+                    let (mut ep_dtos, ep_urls) =
+                        parse_episodes(Some(&fresh_eps), &sess_bg_ep.server, "");
+                    store_episode_meta(&ctx_bg_ep, &ep_dtos);
+                    let cur_target = ctx_bg_ep
+                        .ui
+                        .upgrade()
+                        .map(|u| u.get_detail_play_target_id().to_string())
+                        .unwrap_or_default();
+                    let _ = pick_and_mark_episode(
+                        &mut ep_dtos,
+                        if cur_target.is_empty() {
+                            None
+                        } else {
+                            Some(cur_target.as_str())
+                        },
+                    );
+                    let (prefilled, missing) = prefill_episodes(ep_dtos, ep_urls);
+                    let ui_w = ctx_bg_ep.ui.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_w.upgrade() {
+                            if ui.get_detail_item_id().as_str() == want_series_bg
+                                && (ui.get_detail_active_season().as_str() == parent_bg
+                                    || ui.get_detail_active_season().is_empty())
+                            {
+                                ui.set_detail_episodes(build_prefilled_episodes(prefilled));
+                            }
+                        }
+                    });
+                    if !missing.is_empty() {
+                        patch_episode_thumbs(&ctx_bg_ep, missing);
+                    }
+                })),
+            );
             if images::current_generation(Scope::Detail) != detail_gen {
                 return;
             }
-            let eps_val = Value::Array(all_eps);
             let (mut ep_dtos, ep_urls) = parse_episodes(Some(&eps_val), &sess.server, "");
             store_episode_meta(&ctx, &ep_dtos);
             let play_target = pick_and_mark_episode(&mut ep_dtos, focus_episode_id.as_deref());
             let selected_ep_id = play_target.as_ref().map(|(id, _)| id.clone());
+            let (prefilled_eps, missing_ep_urls) = prefill_episodes(ep_dtos, ep_urls);
 
             let ui_weak = ctx.ui.clone();
             let want_series = effective_item_id.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
                     if ui.get_detail_item_id().as_str() == want_series {
-                        let eps: Vec<EpisodeItemData> =
-                            ep_dtos.into_iter().map(EpisodeDto::into_slint).collect();
-                        ui.set_detail_episodes(ModelRc::from(Rc::new(VecModel::from(eps))));
+                        ui.set_detail_episodes(build_prefilled_episodes(prefilled_eps));
                         if let Some((tid, cta)) = play_target {
                             ui.set_detail_play_target_id(tid.into());
                             ui.set_detail_play_cta(cta.into());
@@ -869,7 +1227,9 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
                     }
                 }
             });
-            patch_episode_thumbs(&ctx, ep_urls);
+            if !missing_ep_urls.is_empty() {
+                patch_episode_thumbs(&ctx, missing_ep_urls);
+            }
 
             if let Some(target_ep_id) = selected_ep_id {
                 bind_tracks_to_item(&ctx, &target_ep_id);
@@ -896,33 +1256,59 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
             let _ = ctx.core.prefs_preload_item(json!({ "item_id": target_id }));
         }
 
-        // 更多类似内容
-        if let Ok(sim_val) = ctx
+        // 更多类似内容（缓存秒开 + 预填已缓存海报 + 过期后台慢拉更新）
+        let sim_key = format!("{}|similar:{effective_item_id}", sess.cache_scope());
+        let sim_val_opt = if let Some(hit) = metacache::get(&sim_key, DETAIL_SIMILAR_FRESH) {
+            if !hit.is_fresh {
+                let c_bg = ctx.clone();
+                let s_bg = sess.clone();
+                let id_bg = effective_item_id.clone();
+                let sk = sim_key.clone();
+                metacache::schedule_bg_refresh(sk.clone(), Duration::from_millis(1000), move || {
+                    if let Ok(fresh) = c_bg
+                        .core
+                        .emby_similar_items(s_bg.to_args_with(json!({ "item_id": id_bg, "limit": 12 })))
+                    {
+                        metacache::put(&sk, fresh);
+                    }
+                });
+            }
+            Some(hit.value)
+        } else if let Ok(v) = ctx
             .core
             .emby_similar_items(sess.to_args_with(json!({ "item_id": effective_item_id, "limit": 12 })))
         {
+            metacache::put(&sim_key, v.clone());
+            Some(v)
+        } else {
+            None
+        };
+        if let Some(sim_val) = sim_val_opt {
             if images::current_generation(Scope::Detail) != detail_gen {
                 return;
             }
             let (sim_items, sim_urls) = json_array_to_media_items(&sim_val, &sess.server, false);
+            let (pre_sim, miss_sim) = split_prefilled_posters(sim_items, sim_urls, 330);
             let ui_weak = ctx.ui.clone();
             let want_sim = effective_item_id.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
                     if ui.get_detail_item_id().as_str() == want_sim {
-                        ui.set_detail_similar(to_slint_model(sim_items));
+                        ui.set_detail_similar(build_prefilled_model(pre_sim));
                     }
                 }
             });
-            patch_model_poster_scoped(
-                ctx.ui.clone(),
-                Scope::Detail,
-                Priority::Low,
-                sim_urls,
-                &ctx.core,
-                330,
-                |ui| ui.get_detail_similar(),
-            );
+            if !miss_sim.is_empty() {
+                patch_model_poster_scoped(
+                    ctx.ui.clone(),
+                    Scope::Detail,
+                    Priority::Low,
+                    miss_sim,
+                    &ctx.core,
+                    330,
+                    |ui| ui.get_detail_similar(),
+                );
+            }
         }
     });
 }
@@ -1028,21 +1414,19 @@ pub fn load_season_episodes(ctx: &AppCtx, season_id: String) {
     });
 
     std::thread::spawn(move || {
-        let all_eps = super::fetch_all_season_episodes(&ctx, &sess, &season_id);
-        let eps_val = Value::Array(all_eps);
+        let eps_val = fetch_season_episodes_cached(&ctx, &sess, &season_id, None);
         let (mut ep_dtos, ep_urls) = parse_episodes(Some(&eps_val), &sess.server, "");
         store_episode_meta(&ctx, &ep_dtos);
         let play_target = pick_and_mark_episode(&mut ep_dtos, None);
         let selected_ep_id = play_target.as_ref().map(|(id, _)| id.clone());
+        let (prefilled_eps, missing_ep_urls) = prefill_episodes(ep_dtos, ep_urls);
         let ui_weak = ctx.ui.clone();
         let sid_check = season_id.clone();
         let ctx_picker = ctx.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui_weak.upgrade() {
                 if ui.get_detail_active_season().as_str() == sid_check {
-                    let eps: Vec<EpisodeItemData> =
-                        ep_dtos.into_iter().map(EpisodeDto::into_slint).collect();
-                    ui.set_detail_episodes(ModelRc::from(Rc::new(VecModel::from(eps))));
+                    ui.set_detail_episodes(build_prefilled_episodes(prefilled_eps));
                     if let Some((tid, cta)) = play_target {
                         ui.set_detail_play_target_id(tid.into());
                         ui.set_detail_play_cta(cta.into());
@@ -1053,7 +1437,9 @@ pub fn load_season_episodes(ctx: &AppCtx, season_id: String) {
                 }
             }
         });
-        patch_episode_thumbs(&ctx, ep_urls);
+        if !missing_ep_urls.is_empty() {
+            patch_episode_thumbs(&ctx, missing_ep_urls);
+        }
 
         if let Some(target_ep_id) = selected_ep_id {
             bind_tracks_to_item(&ctx, &target_ep_id);
@@ -1148,13 +1534,14 @@ pub fn select_line(ctx: &AppCtx, index_str: String) {
     };
     let ctx = ctx.clone();
     std::thread::spawn(move || match ctx.core.account_set_active_line(json!({
-        "server_id": sess.server,
+        "server_id": sess.canonical_server(),
         "index": idx,
     })) {
         Ok(_) => {
-            ctx.clear_caches();
+            // 切线无需清空封面与元数据缓存，仅同步最新会话线路地址
+            super::servers::refresh_accounts_silent(&ctx);
             ctx.toast("已切换服务器线路", false);
-            load_detail_lines(&ctx, &sess.server);
+            load_detail_lines(&ctx, sess.canonical_server());
         }
         Err(e) => ctx.toast(e.advice(), true),
     });
@@ -1294,6 +1681,8 @@ pub fn toggle_favorite(ctx: &AppCtx) {
         "fav": next,
     }))) {
         Ok(_) => {
+            ctx.invalidate_detail_cache(&sess.server, &item_id);
+            ctx.invalidate_favorites_cache();
             let ui_weak = ctx.ui.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
@@ -1321,12 +1710,14 @@ pub fn toggle_played(ctx: &AppCtx) {
         "played": next,
     }))) {
         Ok(_) => {
+            ctx.invalidate_detail_cache(&sess.server, &item_id);
             let ui_weak = ctx.ui.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
                     ui.set_detail_is_played(next);
                 }
             });
+            super::home::refresh_resume_only(&ctx);
             ctx.toast(if next { "已标为已看" } else { "已标为未看" }, false);
         }
         Err(e) => ctx.toast(e.advice(), true),
@@ -1651,9 +2042,10 @@ pub fn block_current(ctx: &AppCtx) {
         "blocked": true,
     })) {
         Ok(_) => {
-            ctx.clear_caches();
+            ctx.invalidate_home_views_cache();
+            ctx.invalidate_detail_cache("", &item_id);
             ctx.toast("已屏蔽此条目，可在「设置 → 已屏蔽的内容」解除", false);
-            super::home::load(&ctx);
+            super::home::load_force(&ctx);
             go_back(&ctx);
         }
         Err(e) => ctx.toast(e.advice(), true),
@@ -1677,7 +2069,7 @@ pub fn refresh_metadata(ctx: &AppCtx) {
         "full": true,
     }))) {
         Ok(_) => {
-            ctx.clear_caches();
+            ctx.invalidate_detail_cache(&sess.server, &item_id);
             ctx.toast("已通知服务器刷新该条目元数据", false);
         }
         Err(e) => ctx.toast(e.advice(), true),
@@ -1699,11 +2091,32 @@ pub fn go_back(ctx: &AppCtx) {
 }
 
 fn load_media_specs_and_streams(ctx: &AppCtx, sess: &crate::core::Session, target_item_id: &str) {
-    let Ok(v) = ctx
-        .core
-        .emby_item_media(sess.to_args_with(json!({ "item_id": target_item_id })))
-    else {
-        return;
+    let media_key = format!("{}|media:{target_item_id}", sess.cache_scope());
+    let v = if let Some(hit) = metacache::get(&media_key, DETAIL_MEDIA_FRESH) {
+        if !hit.is_fresh {
+            let c_bg = ctx.clone();
+            let s_bg = sess.clone();
+            let tid_bg = target_item_id.to_string();
+            let mk = media_key.clone();
+            metacache::schedule_bg_refresh(mk.clone(), Duration::from_millis(750), move || {
+                if let Ok(fresh) = c_bg
+                    .core
+                    .emby_item_media(s_bg.to_args_with(json!({ "item_id": tid_bg })))
+                {
+                    metacache::put(&mk, fresh);
+                }
+            });
+        }
+        hit.value
+    } else {
+        let Ok(fresh) = ctx
+            .core
+            .emby_item_media(sess.to_args_with(json!({ "item_id": target_item_id })))
+        else {
+            return;
+        };
+        metacache::put(&media_key, fresh.clone());
+        fresh
     };
     let arr = v
         .as_array()

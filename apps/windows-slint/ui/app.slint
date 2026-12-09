@@ -28,7 +28,7 @@ import { DownloadsPage } from "pages/downloads.slint";
 import { PluginsPage } from "pages/plugins.slint";
 import { SettingsPage } from "pages/settings.slint";
 import { UhdPage } from "pages/uhd.slint";
-export { PlayerOverlayWindow } from "pages/player_overlay.slint";
+export { PlayerOverlayWindow, PlayerHostWindow } from "pages/player_overlay.slint";
 export {
     Theme, MediaItemData, HeroSlideData, HomeShelfData, LibraryViewData, LocalFileEntry,
     ServerItemData, ServerLineItem, BatchPreviewItem, IconPresetItem,
@@ -327,6 +327,56 @@ export component MainWindow inherits Window {
     in-out property <bool> pref-sub-background: false;
     in-out property <string> pref-screenshot-dir: "";
     in-out property <string> pref-mpv-conf: "";
+
+    in-out property <string> pref-ai-provider: "deepseek";
+    in-out property <string> pref-ai-base-url: "https://api.deepseek.com";
+    in-out property <string> pref-ai-api-key: "";
+    in-out property <string> pref-ai-model: "deepseek-chat";
+    in-out property <string> pref-ai-target-lang: "zh-CN";
+    in-out property <int> pref-ai-style-preset: 1;
+    in-out property <string> pref-ai-layout-order: "trans_top";
+    in-out property <bool> pref-ai-force-style: false;
+    in-out property <string> pref-ai-bilingual-mode: "bilingual";
+    in-out property <int> pref-ai-concurrency: 3;
+    in-out property <string> pref-ai-glossary: "";
+    in-out property <string> pref-ai-custom-orig-font: "";
+    in-out property <string> pref-ai-custom-trans-font: "";
+    in-out property <int> pref-ai-custom-orig-size: 72;
+    in-out property <int> pref-ai-custom-trans-size: 56;
+    in-out property <int> pref-ai-custom-line-gap: 4;
+    in-out property <string> pref-ai-custom-orig-color: "#FFD54F";
+    in-out property <string> pref-ai-custom-orig-outline: "#000000";
+    in-out property <string> pref-ai-custom-trans-color: "#FFFFFF";
+    in-out property <string> pref-ai-custom-trans-outline: "#000000";
+    in-out property <color> pref-ai-custom-orig-color-val: #FFD54F;
+    in-out property <color> pref-ai-custom-orig-outline-val: #000000;
+    in-out property <color> pref-ai-custom-trans-color-val: #FFFFFF;
+    in-out property <color> pref-ai-custom-trans-outline-val: #000000;
+    in-out property <bool> pref-ai-testing: false;
+    in-out property <string> pref-ai-test-status: "";
+
+    in-out property <bool> pref-asr-enabled: true;
+    in-out property <string> pref-asr-default-model: "whisper-turbo";
+    in-out property <string> pref-asr-backend: "auto";
+    in-out property <string> pref-asr-language: "auto";
+    in-out property <bool> pref-asr-auto-translate: true;
+    in-out property <string> pref-asr-mirror-base: "";
+    in-out property <bool> pref-asr-model-sensevoice-dl: false;
+    in-out property <bool> pref-asr-model-kotoba-dl: false;
+    in-out property <bool> pref-asr-model-turbo-dl: false;
+    in-out property <bool> pref-asr-cpu-ready: false;
+    in-out property <bool> pref-asr-gpu-ready: false;
+    in-out property <bool> pref-asr-ffmpeg-ready: false;
+    in-out property <bool> pref-asr-has-vulkan: false;
+    in-out property <bool> pref-asr-has-cuda: false;
+    in-out property <bool> pref-asr-gpu-render-active: false;
+    in-out property <string> pref-asr-hw-reason: "";
+    in-out property <string> pref-asr-recommended-mode: "cpu";
+    in-out property <bool> pref-asr-downloading: false;
+    in-out property <string> pref-asr-download-status: "";
+    in-out property <int> pref-asr-download-percent: 0;
+    in-out property <int> pref-asr-legacy-count: 0;
+    in-out property <string> pref-asr-legacy-size: "";
 
     in-out property <bool> pref-interp-supported: true;
     in-out property <bool> pref-interp-installed: false;
@@ -627,6 +677,17 @@ export component MainWindow inherits Window {
     callback update-playback-bool(string, bool);
     callback save-lang-prefs(bool, string, string);
     callback update-sub-style(float, float, float, bool, bool, bool);
+    callback select-ai-provider(string);
+    callback save-ai-translate(string, string, string, string, string, int, string, bool, string, int, string);
+    callback save-ai-custom-style(string, string, int, int, int, string, string, string, string);
+    callback preview-ai-custom-colors(string, string, string, string);
+    callback test-ai-translate(string, string, string, string);
+    callback save-asr-prefs(bool, string, string, string, bool, string);
+    callback download-asr-engine(string);
+    callback download-asr-model(string, string);
+    callback delete-asr-model(string);
+    callback purge-legacy-asr-models();
+    callback refresh-asr();
     callback save-track-regexes(string, string, string);
     callback pick-screenshot-dir();
     callback pick-external-player();
@@ -1218,6 +1279,54 @@ export component MainWindow inherits Window {
                 sub-background: root.pref-sub-background;
                 screenshot-dir: root.pref-screenshot-dir;
                 mpv-conf <=> root.pref-mpv-conf;
+                ai-provider <=> root.pref-ai-provider;
+                ai-base-url <=> root.pref-ai-base-url;
+                ai-api-key <=> root.pref-ai-api-key;
+                ai-model <=> root.pref-ai-model;
+                ai-target-lang <=> root.pref-ai-target-lang;
+                ai-style-preset <=> root.pref-ai-style-preset;
+                ai-layout-order <=> root.pref-ai-layout-order;
+                ai-force-style <=> root.pref-ai-force-style;
+                ai-bilingual-mode <=> root.pref-ai-bilingual-mode;
+                ai-concurrency <=> root.pref-ai-concurrency;
+                ai-glossary <=> root.pref-ai-glossary;
+                ai-custom-orig-font <=> root.pref-ai-custom-orig-font;
+                ai-custom-trans-font <=> root.pref-ai-custom-trans-font;
+                ai-custom-orig-size <=> root.pref-ai-custom-orig-size;
+                ai-custom-trans-size <=> root.pref-ai-custom-trans-size;
+                ai-custom-line-gap <=> root.pref-ai-custom-line-gap;
+                ai-custom-orig-color <=> root.pref-ai-custom-orig-color;
+                ai-custom-orig-outline <=> root.pref-ai-custom-orig-outline;
+                ai-custom-trans-color <=> root.pref-ai-custom-trans-color;
+                ai-custom-trans-outline <=> root.pref-ai-custom-trans-outline;
+                ai-custom-orig-color-val <=> root.pref-ai-custom-orig-color-val;
+                ai-custom-orig-outline-val <=> root.pref-ai-custom-orig-outline-val;
+                ai-custom-trans-color-val <=> root.pref-ai-custom-trans-color-val;
+                ai-custom-trans-outline-val <=> root.pref-ai-custom-trans-outline-val;
+                ai-testing: root.pref-ai-testing;
+                ai-test-status: root.pref-ai-test-status;
+                asr-enabled <=> root.pref-asr-enabled;
+                asr-default-model <=> root.pref-asr-default-model;
+                asr-backend <=> root.pref-asr-backend;
+                asr-language <=> root.pref-asr-language;
+                asr-auto-translate <=> root.pref-asr-auto-translate;
+                asr-mirror-base <=> root.pref-asr-mirror-base;
+                asr-model-sensevoice-dl: root.pref-asr-model-sensevoice-dl;
+                asr-model-kotoba-dl: root.pref-asr-model-kotoba-dl;
+                asr-model-turbo-dl: root.pref-asr-model-turbo-dl;
+                asr-cpu-ready: root.pref-asr-cpu-ready;
+                asr-gpu-ready: root.pref-asr-gpu-ready;
+                asr-ffmpeg-ready: root.pref-asr-ffmpeg-ready;
+                asr-has-vulkan: root.pref-asr-has-vulkan;
+                asr-has-cuda: root.pref-asr-has-cuda;
+                asr-gpu-render-active: root.pref-asr-gpu-render-active;
+                asr-hw-reason: root.pref-asr-hw-reason;
+                asr-recommended-mode: root.pref-asr-recommended-mode;
+                asr-downloading: root.pref-asr-downloading;
+                asr-download-status: root.pref-asr-download-status;
+                asr-download-percent: root.pref-asr-download-percent;
+                asr-legacy-count: root.pref-asr-legacy-count;
+                asr-legacy-size: root.pref-asr-legacy-size;
                 interp-supported: root.pref-interp-supported;
                 interp-installed: root.pref-interp-installed;
                 interp-installing: root.pref-interp-installing;
@@ -1303,6 +1412,17 @@ export component MainWindow inherits Window {
                 set-external-player(p) => { root.set-external-player(p); }
                 set-external-player-default(v) => { root.set-external-player-default(v); }
                 save-mpv-conf(t) => { root.save-mpv-conf(t); }
+                select-ai-provider(p) => { root.select-ai-provider(p); }
+                save-ai-translate(p, u, k, m, tl, sp, lo, fs, bm, c, g) => { root.save-ai-translate(p, u, k, m, tl, sp, lo, fs, bm, c, g); }
+                save-ai-custom-style(of, tf, os, ts, gap, oc, oo, tc, to) => { root.save-ai-custom-style(of, tf, os, ts, gap, oc, oo, tc, to); }
+                preview-ai-custom-colors(oc, oo, tc, to) => { root.preview-ai-custom-colors(oc, oo, tc, to); }
+                test-ai-translate(p, u, k, m) => { root.test-ai-translate(p, u, k, m); }
+                save-asr-prefs(en, m, b, l, at, mb) => { root.save-asr-prefs(en, m, b, l, at, mb); }
+                download-asr-engine(mode) => { root.download-asr-engine(mode); }
+                download-asr-model(m, mb) => { root.download-asr-model(m, mb); }
+                delete-asr-model(m) => { root.delete-asr-model(m); }
+                purge-legacy-asr-models => { root.purge-legacy-asr-models(); }
+                refresh-asr => { root.refresh-asr(); }
                 select-interp-level(id) => { root.select-interp-level(id); }
                 install-interp(pack) => { root.install-interp(pack); }
                 refresh-interp => { root.refresh-interp(); }

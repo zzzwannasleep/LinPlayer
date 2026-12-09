@@ -396,8 +396,226 @@ type Prefs struct {
 	// 归 Prefs 是因为它是**观感偏好**不是主题 —— 换主题不该把它重置。
 	DetailBlur int `json:"detail_blur"`
 
+	// AITranslate AI 字幕翻译设置（服务商、模型、5 套预设样式、2 种排布、强制样式覆盖、术语表）。
+	AITranslate *AITranslatePrefs `json:"ai_translate,omitempty"`
+
+	// ASR 本地开源 AI 听译设置（模型、CPU/GPU 后端策略、语种、听后自动翻译、镜像基址）。
+	ASR *ASRPrefs `json:"asr,omitempty"`
+
 	// rest 这份偏好里我们还没接的键,原样透传。
 	rest map[string]json.RawMessage
+}
+
+// AITranslatePrefs AI 字幕翻译持久化偏好。
+type AITranslatePrefs struct {
+	Provider           string `json:"provider"`                       // deepseek | openai | siliconflow | ollama | custom
+	BaseURL            string `json:"base_url"`                       // OpenAI-Compatible API 基址
+	APIKey             string `json:"api_key"`                        // 密钥（本地加密/配置文件保存，绝不输出日志）
+	Model              string `json:"model"`                          // 模型名
+	TargetLang         string `json:"target_lang"`                    // zh-CN | zh-TW | en | ja | ko
+	StylePreset        int    `json:"style_preset"`                   // 1..3 预设 | 4 自定义
+	LayoutOrder        string `json:"layout_order"`                   // trans_bottom | trans_top
+	ForceStyle         bool   `json:"force_style"`                    // 强制覆盖原 ASS 样式
+	BilingualMode      string `json:"bilingual_mode"`                 // bilingual | target_only
+	Concurrency        int    `json:"concurrency"`                    // 1..6，默认 3
+	Glossary           string `json:"glossary"`                       // 专有名词术语表
+	CustomOrigFont     string `json:"custom_orig_font,omitempty"`     // 自定义原文字体（空=系统默认）
+	CustomTransFont    string `json:"custom_trans_font,omitempty"`    // 自定义译文字体（空=系统默认）
+	CustomOrigSize     int    `json:"custom_orig_size,omitempty"`     // 自定义原文字号 28..120
+	CustomTransSize    int    `json:"custom_trans_size,omitempty"`    // 自定义译文字号 28..120
+	CustomLineGap      int    `json:"custom_line_gap,omitempty"`      // 自定义双语间距 -20..60
+	CustomOrigColor    string `json:"custom_orig_color,omitempty"`    // 自定义原文填充色 #RRGGBB
+	CustomOrigOutline  string `json:"custom_orig_outline,omitempty"`  // 自定义原文描边色 #RRGGBB
+	CustomTransColor   string `json:"custom_trans_color,omitempty"`   // 自定义译文填充色 #RRGGBB
+	CustomTransOutline string `json:"custom_trans_outline,omitempty"` // 自定义译文描边色 #RRGGBB
+}
+
+// DefaultAITranslatePrefs 返回 AI 字幕翻译默认配置。
+func DefaultAITranslatePrefs() AITranslatePrefs {
+	return AITranslatePrefs{
+		Provider:           "deepseek",
+		BaseURL:            "https://api.deepseek.com",
+		Model:              "deepseek-chat",
+		TargetLang:         "zh-CN",
+		StylePreset:        1,
+		LayoutOrder:        "trans_top",
+		ForceStyle:         false,
+		BilingualMode:      "bilingual",
+		Concurrency:        3,
+		CustomOrigSize:     72,
+		CustomTransSize:    56,
+		CustomLineGap:      4,
+		CustomOrigColor:    "#FFD54F",
+		CustomOrigOutline:  "#000000",
+		CustomTransColor:   "#FFFFFF",
+		CustomTransOutline: "#000000",
+	}
+}
+
+// AITranslateOf 读取规范化后的 AI 字幕翻译配置。
+func (p Prefs) AITranslateOf() AITranslatePrefs {
+	if p.AITranslate == nil {
+		return DefaultAITranslatePrefs()
+	}
+	return p.AITranslate.Clamped()
+}
+
+// Clamped 将 AI 字幕翻译配置钳制在合法区间内。
+func (a AITranslatePrefs) Clamped() AITranslatePrefs {
+	out := a
+	switch strings.ToLower(strings.TrimSpace(out.Provider)) {
+	case "deepseek", "openai", "siliconflow", "ollama", "custom":
+		out.Provider = strings.ToLower(strings.TrimSpace(out.Provider))
+	default:
+		out.Provider = "deepseek"
+	}
+	out.BaseURL = strings.TrimRight(strings.TrimSpace(out.BaseURL), "/")
+	if out.BaseURL == "" {
+		switch out.Provider {
+		case "deepseek":
+			out.BaseURL = "https://api.deepseek.com"
+		case "openai":
+			out.BaseURL = "https://api.openai.com/v1"
+		case "siliconflow":
+			out.BaseURL = "https://api.siliconflow.cn/v1"
+		case "ollama":
+			out.BaseURL = "http://127.0.0.1:11434/v1"
+		}
+	}
+	out.APIKey = strings.TrimSpace(out.APIKey)
+	out.Model = strings.TrimSpace(out.Model)
+	if out.Model == "" {
+		switch out.Provider {
+		case "deepseek":
+			out.Model = "deepseek-chat"
+		case "openai":
+			out.Model = "gpt-4o-mini"
+		case "siliconflow":
+			out.Model = "Qwen/Qwen2.5-7B-Instruct"
+		case "ollama":
+			out.Model = "qwen2.5:7b"
+		}
+	}
+	if strings.TrimSpace(out.TargetLang) == "" {
+		out.TargetLang = "zh-CN"
+	}
+	if out.StylePreset < 1 || out.StylePreset > 4 {
+		out.StylePreset = 1
+	}
+	if out.LayoutOrder != "trans_bottom" {
+		out.LayoutOrder = "trans_top"
+	}
+	if out.BilingualMode != "target_only" {
+		out.BilingualMode = "bilingual"
+	}
+	if out.Concurrency < 1 {
+		out.Concurrency = 3
+	}
+	if out.Concurrency > 6 {
+		out.Concurrency = 6
+	}
+	out.Glossary = strings.TrimSpace(out.Glossary)
+	out.CustomOrigFont = strings.TrimSpace(out.CustomOrigFont)
+	out.CustomTransFont = strings.TrimSpace(out.CustomTransFont)
+	if out.CustomOrigSize == 0 {
+		out.CustomOrigSize = 72
+	} else if out.CustomOrigSize < 28 {
+		out.CustomOrigSize = 28
+	} else if out.CustomOrigSize > 120 {
+		out.CustomOrigSize = 120
+	}
+	if out.CustomTransSize == 0 {
+		out.CustomTransSize = 56
+	} else if out.CustomTransSize < 28 {
+		out.CustomTransSize = 28
+	} else if out.CustomTransSize > 120 {
+		out.CustomTransSize = 120
+	}
+	if out.CustomLineGap < -20 {
+		out.CustomLineGap = -20
+	} else if out.CustomLineGap > 60 {
+		out.CustomLineGap = 60
+	}
+	out.CustomOrigColor = normalizeHexRGB(out.CustomOrigColor, "#FFD54F")
+	out.CustomOrigOutline = normalizeHexRGB(out.CustomOrigOutline, "#000000")
+	out.CustomTransColor = normalizeHexRGB(out.CustomTransColor, "#FFFFFF")
+	out.CustomTransOutline = normalizeHexRGB(out.CustomTransOutline, "#000000")
+	return out
+}
+
+func normalizeHexRGB(raw, fallback string) string {
+	s := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "#"))
+	if len(s) != 6 {
+		return fallback
+	}
+	for _, r := range s {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+			return fallback
+		}
+	}
+	return "#" + strings.ToUpper(s)
+}
+
+// ASRPrefs 本地开源 AI 听译持久化偏好（绝不存任何敏感 Key）。
+type ASRPrefs struct {
+	Enabled       bool   `json:"enabled"`        // 是否允许无字幕时使用 AI 听译
+	DefaultModel  string `json:"default_model"`  // sensevoice-small | kotoba-whisper | whisper-turbo
+	Backend       string `json:"backend"`        // auto | cpu | gpu
+	Language      string `json:"language"`       // auto | ja | ko | en | zh
+	AutoTranslate bool   `json:"auto_translate"` // 听出原文后自动送入 AI 翻译出双语
+	MirrorBase    string `json:"mirror_base"`    // 可选 Hugging Face / GitHub 镜像基址
+}
+
+// DefaultASRPrefs 返回本地 AI 听译默认配置。
+func DefaultASRPrefs() ASRPrefs {
+	return ASRPrefs{
+		Enabled:       true,
+		DefaultModel:  "whisper-turbo",
+		Backend:       "auto",
+		Language:      "auto",
+		AutoTranslate: true,
+		MirrorBase:    "",
+	}
+}
+
+// ASROf 读取规范化后的 AI 听译配置。
+func (p Prefs) ASROf() ASRPrefs {
+	if p.ASR == nil {
+		return DefaultASRPrefs()
+	}
+	return p.ASR.Clamped()
+}
+
+// GPURenderActive 返回当前是否开启了超分或 GPU 补帧（用于 auto 模式下避开显存竞争）。
+func (p Prefs) GPURenderActive() bool {
+	s := strings.ToLower(strings.TrimSpace(p.ShaderLevel))
+	i := strings.ToLower(strings.TrimSpace(p.InterpLevel))
+	return (s != "" && s != "off") || (i != "" && i != "off")
+}
+
+// Clamped 将 AI 听译配置钳制在合法区间内（兼容旧模型键回落到 whisper-turbo）。
+func (a ASRPrefs) Clamped() ASRPrefs {
+	out := a
+	switch strings.ToLower(strings.TrimSpace(out.DefaultModel)) {
+	case "sensevoice-small", "kotoba-whisper", "whisper-turbo":
+		out.DefaultModel = strings.ToLower(strings.TrimSpace(out.DefaultModel))
+	default:
+		out.DefaultModel = "whisper-turbo"
+	}
+	switch strings.ToLower(strings.TrimSpace(out.Backend)) {
+	case "auto", "cpu", "gpu":
+		out.Backend = strings.ToLower(strings.TrimSpace(out.Backend))
+	default:
+		out.Backend = "auto"
+	}
+	switch strings.ToLower(strings.TrimSpace(out.Language)) {
+	case "auto", "ja", "ko", "en", "zh":
+		out.Language = strings.ToLower(strings.TrimSpace(out.Language))
+	default:
+		out.Language = "auto"
+	}
+	out.MirrorBase = strings.TrimRight(strings.TrimSpace(out.MirrorBase), "/")
+	return out
 }
 
 // DefaultPrefs 全新安装的默认偏好。
@@ -409,9 +627,12 @@ type SkipRange struct {
 	IntroEnd   float64 `json:"intro_end"`
 	OutroStart float64 `json:"outro_start"`
 	OutroEnd   float64 `json:"outro_end"`
-	// OutroLen 片尾按「每集最后几秒」算。每集长短不一,存绝对时间的话
+	// OutroLen 片尾开始距离每集结尾的秒数(即 duration - outro_start)。每集长短不一,存绝对时间的话
 	// 换一集片尾就落进正片里。非 0 时压过 OutroStart/OutroEnd。
 	OutroLen float64 `json:"outro_len,omitempty"`
+	// OutroTail 片尾结束距离每集结尾的秒数(即保留的结尾预告/彩蛋时长,duration - outro_end)。
+	// 0 表示片尾一直持续到本集结束;>0 且 < OutroLen 时跳过片尾后精准落到结尾预告起点。
+	OutroTail float64 `json:"outro_tail,omitempty"`
 }
 
 func DefaultPrefs() Prefs {
@@ -628,6 +849,10 @@ func (p Prefs) Clamped() Prefs {
 	}
 	if p.DanmakuBlockUsers == nil {
 		p.DanmakuBlockUsers = []string{}
+	}
+	if p.AITranslate != nil {
+		clamped := p.AITranslate.Clamped()
+		p.AITranslate = &clamped
 	}
 	return p
 }

@@ -1,6 +1,6 @@
 package transcribe
 
-// 一条龙:音视频地址 → ffmpeg 抽 16kHz 单声道 WAV → whisper-cli 转写 → SRT 文本。
+// 整轨转写入口（兼容 plugin ext.transcribe，统一支持 whisper.cpp 与 sherpa-onnx，禁用 VAD）。
 
 import (
 	"bufio"
@@ -17,22 +17,26 @@ import (
 
 // Options 一次转写的全部输入。
 type Options struct {
-	// URL 带鉴权 token 的流地址。**只有宿主拿得到**,所以本包收地址不收条目 id。
+	// URL 带鉴权 token 的流地址。
 	URL string
-	// Headers 取流要带的请求头(Emby 的 token 头就走这里)。
+	// Headers 取流要带的请求头（Emby 的 token 头就走这里）。
 	Headers map[string]string
-	// Lang 源语言,空 = 让 whisper 自己判。
+	// Lang 源语言，空或 auto = 自动检测。
 	Lang string
-	// Model 用哪一档权重。必须是 ModelOf 认得的值。
+	// Model 用哪一款模型（必须是 ModelOf 认得的值）。
 	Model Model
-	// Whisper / FFmpeg 可执行文件路径,空 = 交给 ResolveDeps 找。
+	// Backend 推理后端策略（auto / cpu / gpu）。
+	Backend Backend
+	// GPURenderActive 当前播放器是否开启超分/补帧（auto 模式下避免抢占显存）。
+	GPURenderActive bool
+	// Whisper / FFmpeg 可执行文件路径，空 = 交给 ResolveDepsFor 找。
 	Whisper string
 	FFmpeg  string
 }
 
-// Transcribe 转写整条流,返回 SRT 文本(不落盘,由调用方决定怎么用)。
+// Transcribe 转写整条流，返回 SRT 文本（不落盘，由调用方决定怎么用）。
 //
-// onProgress 收 0..1;可以为 nil。
+// onProgress 收 0..1；可以为 nil。
 func Transcribe(ctx context.Context, opt Options, onProgress func(float64)) (string, error) {
 	if strings.TrimSpace(opt.URL) == "" {
 		return "", fmt.Errorf("缺少媒体地址")
@@ -42,16 +46,13 @@ func Transcribe(ctx context.Context, opt Options, onProgress func(float64)) (str
 		return "", err
 	}
 	if !Downloaded(m) {
-		return "", fmt.Errorf("模型 %s 还没下载(%s)", m, m.SizeLabel())
+		return "", fmt.Errorf("模型 %s 还没下载（%s）", m.DisplayName(), m.SizeLabel())
 	}
-	deps := ResolveDeps(opt.Whisper, opt.FFmpeg)
-	if err := depsError(deps); err != nil {
+	deps := ResolveDepsFor(m.Engine(), opt.Backend, opt.GPURenderActive, opt.Whisper, opt.FFmpeg)
+	if err := depsErrorFor(m.Engine(), opt.Backend, deps); err != nil {
 		return "", err
 	}
 
-	/* ☠ 每次一个**独立目录**,不能按地址哈希命名:同一条流被转写两次
-	   (用户点了两下、或者实时与整轨同时跑)时,两边写同一个 wav、
-	   先跑完的那个 defer 把另一边的文件删掉 —— 表现是「转写到一半说没产出字幕」。 */
 	root := filepath.Join(paths.TempDir(), "transcribe")
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return "", fmt.Errorf("建临时目录失败: %w", err)
@@ -69,8 +70,16 @@ func Transcribe(ctx context.Context, opt Options, onProgress func(float64)) (str
 	if err := extractAudio(ctx, deps.FFmpeg, opt, wav); err != nil {
 		return "", err
 	}
-	// 抽音频阶段没有进度:总时长要先 ffprobe 才知道,为一个进度条多起一个进程不划算。
 	report(onProgress, extractShare)
+
+	if m.Engine() == EngineSherpaOnnx {
+		cues, err := runSenseVoice(ctx, deps.Sherpa, ModelFile(m), ModelTokensFile(m), opt.Lang, wav)
+		if err != nil {
+			return "", err
+		}
+		report(onProgress, 1)
+		return FormatCuesSRT(cues), nil
+	}
 
 	if err := runWhisper(ctx, deps.Whisper, ModelFile(m), opt.Lang, wav, stem, onProgress); err != nil {
 		return "", err
@@ -83,7 +92,6 @@ func Transcribe(ctx context.Context, opt Options, onProgress func(float64)) (str
 	return string(out), nil
 }
 
-// extractShare 抽音频占进度条的比例。whisper 才是大头,抽音频给一成。
 const extractShare = 0.1
 
 func report(f func(float64), v float64) {
@@ -92,10 +100,6 @@ func report(f func(float64), v float64) {
 	}
 }
 
-// headerBlock 把请求头拼成 ffmpeg -headers 要的一坨。
-//
-// ☠ 值里含 CR/LF 就直接拒:拼进去等于让调用方往请求里注入任意头,
-// 而 token 就在相邻那一行 —— 这是能把凭据送去别处的口子。
 func headerBlock(h map[string]string) (string, error) {
 	var b strings.Builder
 	for k, v := range h {
@@ -107,9 +111,6 @@ func headerBlock(h map[string]string) (string, error) {
 	return b.String(), nil
 }
 
-// extractAudio 抽成 16kHz 单声道 WAV —— whisper.cpp 只吃这个格式。
-//
-// 直接从 HTTP 流抽,不必先把整片下下来。
 func extractAudio(ctx context.Context, ffmpeg string, opt Options, out string) error {
 	args := []string{"-y", "-loglevel", "error"}
 	if len(opt.Headers) > 0 && strings.HasPrefix(strings.ToLower(opt.URL), "http") {
@@ -128,21 +129,26 @@ func extractAudio(ctx context.Context, ffmpeg string, opt Options, out string) e
 		return fmt.Errorf("ffmpeg 抽音频失败: %v: %s", err, tail(string(stderr)))
 	}
 	if st, err := os.Stat(out); err != nil || st.Size() < 1024 {
-		return fmt.Errorf("ffmpeg 没抽出音频(这一路可能没有音轨)")
+		return fmt.Errorf("ffmpeg 没抽出音频（这一路可能没有音轨）")
 	}
 	return nil
 }
 
-// runWhisper 跑 whisper-cli 出 SRT。
-//
-// `-pp` 的百分比是 whisper-cli 唯一往外吐的进度,只在 stderr 上 —— 想要进度就得读它。
+// runWhisper 跑 whisper-cli 出 SRT（禁用 VAD，不使用 --vad 参数）。
 func runWhisper(ctx context.Context, bin, model, lang, wav, stem string, onProgress func(float64)) error {
 	l := strings.TrimSpace(lang)
 	if l == "" {
 		l = "auto"
 	}
+	maxLen := "52"
+	switch strings.ToLower(l) {
+	case "ja", "ko", "zh", "yue":
+		// whisper.cpp -ml 按 UTF-8 字节数计数：60 字节 ≈ 20 个 CJK 字符
+		maxLen = "60"
+	}
 	cmd := exec.CommandContext(ctx, bin,
-		"-m", model, "-f", wav, "-l", l, "-osrt", "-of", stem, "-pp")
+		"-m", model, "-f", wav, "-l", l, "-ml", maxLen, "-sow", "-osrt", "-of", stem, "-pp")
+	cmd.Dir = filepath.Dir(bin)
 	hideWindow(cmd)
 	pipe, err := cmd.StderrPipe()
 	if err != nil {
@@ -171,7 +177,6 @@ func runWhisper(ctx context.Context, bin, model, lang, wav, stem string, onProgr
 	return nil
 }
 
-// parseProgress 从 `whisper_print_progress_callback: progress =  42%` 里抠出 0..1。
 func parseProgress(line string) (float64, bool) {
 	i := strings.Index(line, "progress =")
 	if i < 0 {
@@ -185,7 +190,6 @@ func parseProgress(line string) (float64, bool) {
 	return float64(n) / 100, true
 }
 
-// tail 只留末尾几行喂给错误消息 —— 用户会原样看到它,整篇 ffmpeg 日志没人读。
 func tail(s string) string {
 	s = strings.TrimSpace(s)
 	if len(s) <= 400 {

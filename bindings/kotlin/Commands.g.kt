@@ -145,6 +145,15 @@ object LinPlayerCommandNames {
         "player.takePending",
         "player.thumbnail",
         "player.tracks",
+        "player.translateSubtitle",
+        "player.cancelTranslate",
+        "player.translateStatus",
+        "player.restyleTranslatedSub",
+        "player.exportTranslatedSub",
+        "player.openTranslatedSubFolder",
+        "player.asrTranslate",
+        "player.cancelAsrTranslate",
+        "player.asrTranslateStatus",
         "player.validateTrackRegex",
         "player.windowClose",
         "player.windowOpen",
@@ -234,6 +243,16 @@ object LinPlayerCommandNames {
         "prefs.setProxy",
         "prefs.setUpdateSettings",
         "prefs.setWritebackSettings",
+        "prefs.getAiTranslate",
+        "prefs.setAiTranslate",
+        "prefs.testAiTranslate",
+        "prefs.getAsr",
+        "prefs.setAsr",
+        "prefs.probeAsrHardware",
+        "prefs.downloadAsrEngine",
+        "prefs.downloadAsrModel",
+        "prefs.deleteAsrModel",
+        "prefs.purgeLegacyWhisperModels",
         "system.cacheSize",
         "system.cancelUpdate",
         "system.capabilities",
@@ -507,7 +526,7 @@ suspend fun LinPlayerCommands.accountTestConnection(args: Map<String, Any?>? = n
 suspend fun LinPlayerCommands.accountUpdateAccount(args: Map<String, Any?>? = null): JsonElement =
     call("account.updateAccount", args)
 
-// ---- 播放器 · player.* (53 条) ----
+// ---- 播放器 · player.* (62 条) ----
 suspend fun LinPlayerCommands.playerAddSubtitle(args: Map<String, Any?>? = null): JsonElement =
     call("player.addSubtitle", args)
 suspend fun LinPlayerCommands.playerChapterInfo(args: Map<String, Any?>? = null): JsonElement =
@@ -608,6 +627,24 @@ suspend fun LinPlayerCommands.playerThumbnail(args: Map<String, Any?>? = null): 
     call("player.thumbnail", args)
 suspend fun LinPlayerCommands.playerTracks(args: Map<String, Any?>? = null): JsonElement =
     call("player.tracks", args)
+suspend fun LinPlayerCommands.playerTranslateSubtitle(args: Map<String, Any?>? = null): JsonElement =
+    call("player.translateSubtitle", args)
+suspend fun LinPlayerCommands.playerCancelTranslate(args: Map<String, Any?>? = null): JsonElement =
+    call("player.cancelTranslate", args)
+suspend fun LinPlayerCommands.playerTranslateStatus(args: Map<String, Any?>? = null): JsonElement =
+    call("player.translateStatus", args)
+suspend fun LinPlayerCommands.playerRestyleTranslatedSub(args: Map<String, Any?>? = null): JsonElement =
+    call("player.restyleTranslatedSub", args)
+suspend fun LinPlayerCommands.playerExportTranslatedSub(args: Map<String, Any?>? = null): JsonElement =
+    call("player.exportTranslatedSub", args)
+suspend fun LinPlayerCommands.playerOpenTranslatedSubFolder(args: Map<String, Any?>? = null): JsonElement =
+    call("player.openTranslatedSubFolder", args)
+suspend fun LinPlayerCommands.playerAsrTranslate(args: Map<String, Any?>? = null): JsonElement =
+    call("player.asrTranslate", args)
+suspend fun LinPlayerCommands.playerCancelAsrTranslate(args: Map<String, Any?>? = null): JsonElement =
+    call("player.cancelAsrTranslate", args)
+suspend fun LinPlayerCommands.playerAsrTranslateStatus(args: Map<String, Any?>? = null): JsonElement =
+    call("player.asrTranslateStatus", args)
 suspend fun LinPlayerCommands.playerValidateTrackRegex(args: Map<String, Any?>? = null): JsonElement =
     call("player.validateTrackRegex", args)
 suspend fun LinPlayerCommands.playerWindowClose(args: Map<String, Any?>? = null): JsonElement =
@@ -733,7 +770,7 @@ suspend fun LinPlayerCommands.downloadResume(args: Map<String, Any?>? = null): J
 suspend fun LinPlayerCommands.downloadSetThreads(args: Map<String, Any?>? = null): JsonElement =
     call("download.setThreads", args)
 
-// ---- 设置与偏好 · prefs.* (30 条) ----
+// ---- 设置与偏好 · prefs.* (40 条) ----
 suspend fun LinPlayerCommands.prefsApplyPrefs(args: Map<String, Any?>? = null): JsonElement =
     call("prefs.applyPrefs", args)
 suspend fun LinPlayerCommands.prefsCfProxyDisable(args: Map<String, Any?>? = null): JsonElement =
@@ -794,6 +831,26 @@ suspend fun LinPlayerCommands.prefsSetUpdateSettings(args: Map<String, Any?>? = 
     call("prefs.setUpdateSettings", args)
 suspend fun LinPlayerCommands.prefsSetWritebackSettings(args: Map<String, Any?>? = null): JsonElement =
     call("prefs.setWritebackSettings", args)
+suspend fun LinPlayerCommands.prefsGetAiTranslate(args: Map<String, Any?>? = null): JsonElement =
+    call("prefs.getAiTranslate", args)
+suspend fun LinPlayerCommands.prefsSetAiTranslate(args: Map<String, Any?>? = null): JsonElement =
+    call("prefs.setAiTranslate", args)
+suspend fun LinPlayerCommands.prefsTestAiTranslate(args: Map<String, Any?>? = null): JsonElement =
+    call("prefs.testAiTranslate", args)
+suspend fun LinPlayerCommands.prefsGetAsr(args: Map<String, Any?>? = null): JsonElement =
+    call("prefs.getAsr", args)
+suspend fun LinPlayerCommands.prefsSetAsr(args: Map<String, Any?>? = null): JsonElement =
+    call("prefs.setAsr", args)
+suspend fun LinPlayerCommands.prefsProbeAsrHardware(args: Map<String, Any?>? = null): JsonElement =
+    call("prefs.probeAsrHardware", args)
+suspend fun LinPlayerCommands.prefsDownloadAsrEngine(args: Map<String, Any?>? = null): JsonElement =
+    call("prefs.downloadAsrEngine", args)
+suspend fun LinPlayerCommands.prefsDownloadAsrModel(args: Map<String, Any?>? = null): JsonElement =
+    call("prefs.downloadAsrModel", args)
+suspend fun LinPlayerCommands.prefsDeleteAsrModel(args: Map<String, Any?>? = null): JsonElement =
+    call("prefs.deleteAsrModel", args)
+suspend fun LinPlayerCommands.prefsPurgeLegacyWhisperModels(args: Map<String, Any?>? = null): JsonElement =
+    call("prefs.purgeLegacyWhisperModels", args)
 
 // ---- 系统 · system.* (20 条) ----
 suspend fun LinPlayerCommands.systemCacheSize(args: Map<String, Any?>? = null): JsonElement =

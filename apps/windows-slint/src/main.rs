@@ -60,12 +60,221 @@ fn resolve_data_dir() -> Result<PathBuf> {
     Ok(exe_dir.join("userdata"))
 }
 
+fn parse_player_window_arg() -> Option<PathBuf> {
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--player-window" {
+            return args.next().map(PathBuf::from);
+        }
+    }
+    None
+}
+
+fn run_player_window_mode(core: CoreClient, data_dir: PathBuf, spec_path: PathBuf) -> Result<()> {
+    let raw = std::fs::read(&spec_path)
+        .with_context(|| format!("读取播放启动参数失败: {}", spec_path.display()))?;
+    let _ = std::fs::remove_file(&spec_path);
+    let spec: pages::player::PlayerLaunchSpec =
+        serde_json::from_slice(&raw).context("解析播放启动参数失败")?;
+
+    let host_ui = PlayerHostWindow::new()?;
+    let overlay_ui = PlayerOverlayWindow::new()?;
+
+    let ctx = AppCtx {
+        core: core.clone(),
+        session: Arc::new(RwLock::new(spec.session.clone())),
+        ui: slint::Weak::default(),
+        nav_stack: Arc::new(RwLock::new(Vec::new())),
+        selected_media_source_id: Arc::new(RwLock::new(spec.selected_media_source_id.clone())),
+        selected_tracks_for_item: Arc::new(RwLock::new(spec.selected_tracks_for_item.clone())),
+        selected_audio_index: Arc::new(RwLock::new(spec.selected_audio_index.clone())),
+        selected_sub_index: Arc::new(RwLock::new(spec.selected_sub_index.clone())),
+        local_progress: Arc::new(RwLock::new(HashMap::new())),
+        data_dir: data_dir.clone(),
+        detail_item_type: Arc::new(RwLock::new(String::new())),
+        detail_media_sources: Arc::new(RwLock::new(Vec::new())),
+        detail_file_name: Arc::new(RwLock::new(String::new())),
+        detail_season_episodes: Arc::new(RwLock::new(spec.detail_season_episodes.clone())),
+        hero_slides: Arc::new(RwLock::new(Vec::new())),
+        hero_index: Arc::new(RwLock::new(0)),
+        home_loaded_server: Arc::new(RwLock::new(String::new())),
+        calendar_cache: Arc::new(RwLock::new(Vec::new())),
+        calendar_day_initialized: Arc::new(RwLock::new(false)),
+        shortcuts: Arc::new(RwLock::new(ShortcutRegistry::default())),
+        library_sort_default: Arc::new(RwLock::new("DateCreated".into())),
+        library_sort_by_view: Arc::new(RwLock::new(HashMap::new())),
+        is_admin: Arc::new(RwLock::new(false)),
+        can_download: Arc::new(RwLock::new(true)),
+        context_target: Arc::new(RwLock::new(ContextTarget::default())),
+        app_version: LP_VERSION.to_string(),
+    };
+    ctx.load_local_progress_from_disk();
+    if let Ok(pb) = core.player_get_playback_prefs(json!({})) {
+        if let Some(sc_map) = pb.get("shortcuts").and_then(Value::as_object) {
+            if let Ok(mut reg) = ctx.shortcuts.write() {
+                reg.load_overrides(sc_map);
+            }
+        }
+    }
+
+    let player_ctrl = PlayerController::new_standalone(&ctx, &host_ui, &overlay_ui);
+    {
+        let c = ctx.clone();
+        let ctrl_ev = player_ctrl.clone();
+        core.subscribe(move |ev| match ev.name.as_str() {
+            "uhd.watchPartyState" => {
+                uhd::apply_watch_party_snapshot(&c, Some(&ctrl_ev), &ev.data);
+            }
+            "player.interpInstall" => {
+                let stage = ev.data.get("stage").and_then(Value::as_str).unwrap_or("");
+                if stage == "done" {
+                    ctrl_ev.refresh_interp_levels(&c);
+                }
+            }
+            _ => {}
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        let pc = Arc::clone(&player_ctrl);
+        host_ui.window().on_close_requested(move || {
+            pc.shutdown_app(&c);
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
+    {
+        let c = ctx.clone();
+        let pc = Arc::clone(&player_ctrl);
+        overlay_ui.window().on_close_requested(move || {
+            pc.shutdown_app(&c);
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
+
+    host_ui.show()?;
+
+    let launch_spec = spec.clone();
+    let launch_playback = {
+        let c = ctx.clone();
+        let pc = Arc::clone(&player_ctrl);
+        let launched = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        move || {
+            if launched.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            match launch_spec.mode.as_str() {
+                "item" => pc.play_item_internal_at(
+                    &c,
+                    launch_spec.item_id.clone(),
+                    launch_spec.resume_override,
+                ),
+                "downloaded" => pc.play_downloaded(&c, launch_spec.download_id.clone()),
+                "local_file" => pc.play_local_file(&c, launch_spec.local_path.clone()),
+                _ => {}
+            }
+        }
+    };
+
+    let install_on_host = |hw: &PlayerHostWindow,
+                           ov_weak: slint::Weak<PlayerOverlayWindow>,
+                           c_drop: AppCtx,
+                           pc_drop: Arc<PlayerController>| {
+        win_chrome::install_frameless_chrome(
+            hw.window(),
+            move |zoomed| {
+                let ov_w = ov_weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ov) = ov_w.upgrade() {
+                        ov.set_is_maximized(zoomed);
+                    }
+                });
+            },
+            move |dropped| {
+                let c2 = c_drop.clone();
+                let pc2 = Arc::clone(&pc_drop);
+                let _ = slint::invoke_from_event_loop(move || {
+                    pc2.handle_dropped_file(&c2, dropped);
+                });
+            },
+        )
+    };
+
+    if install_on_host(
+        &host_ui,
+        overlay_ui.as_weak(),
+        ctx.clone(),
+        Arc::clone(&player_ctrl),
+    ) {
+        launch_playback();
+    } else {
+        let hw_weak = host_ui.as_weak();
+        let ov_weak = overlay_ui.as_weak();
+        let c_drop = ctx.clone();
+        let pc_drop = Arc::clone(&player_ctrl);
+        std::thread::spawn(move || {
+            for _ in 0..40 {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let hw_w = hw_weak.clone();
+                let ov_w = ov_weak.clone();
+                let cd = c_drop.clone();
+                let pd = Arc::clone(&pc_drop);
+                let lp = launch_playback.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    let done = if let Some(hw) = hw_w.upgrade() {
+                        let ok = win_chrome::install_frameless_chrome(
+                            hw.window(),
+                            move |zoomed| {
+                                let ov_w2 = ov_w.clone();
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(ov) = ov_w2.upgrade() {
+                                        ov.set_is_maximized(zoomed);
+                                    }
+                                });
+                            },
+                            move |dropped| {
+                                let c2 = cd.clone();
+                                let pc2 = Arc::clone(&pd);
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    pc2.handle_dropped_file(&c2, dropped);
+                                });
+                            },
+                        );
+                        if ok {
+                            lp();
+                        }
+                        ok
+                    } else {
+                        true
+                    };
+                    let _ = tx.send(done);
+                });
+                if rx.recv().unwrap_or(true) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        });
+    }
+
+    slint::run_event_loop()?;
+    win_chrome::set_keep_awake_on_current_thread(false);
+    player_ctrl.stop_for_exit(&ctx);
+    core.shutdown();
+    Ok(())
+}
+
 fn main() -> Result<()> {
     // 将 Windows 系统定时器精度提至 1ms，让 Slint 180Hz/144Hz/120Hz 高刷帧调度不被默认 15.6ms 节流卡成 ~30fps
     let _high_res_timer = win_chrome::enable_high_res_timer();
     let core_dll = find_core_dll()?;
     let data_dir = resolve_data_dir()?;
+    crate::core::metacache::init(&data_dir);
     let core = CoreClient::start(&core_dll, &data_dir, LP_VERSION)?;
+
+    if let Some(spec_path) = parse_player_window_arg() {
+        return run_player_window_mode(core, data_dir, spec_path);
+    }
 
     let main_ui = MainWindow::new()?;
     let overlay_ui = PlayerOverlayWindow::new()?;
@@ -91,7 +300,6 @@ fn main() -> Result<()> {
         calendar_cache: Arc::new(RwLock::new(Vec::new())),
         calendar_day_initialized: Arc::new(RwLock::new(false)),
         shortcuts: Arc::new(RwLock::new(ShortcutRegistry::default())),
-        detail_cache: Arc::new(RwLock::new(HashMap::new())),
         library_sort_default: Arc::new(RwLock::new("DateCreated".into())),
         library_sort_by_view: Arc::new(RwLock::new(HashMap::new())),
         is_admin: Arc::new(RwLock::new(false)),
@@ -114,12 +322,14 @@ fn main() -> Result<()> {
                 match scope {
                     "accounts" => servers::refresh_accounts_silent(&c),
                     "library" => {
-                        library::load_views_only(&c);
-                        home::load(&c);
+                        c.invalidate_home_views_cache();
+                        library::load_views_only_force(&c);
+                        home::load_force(&c);
                     }
                     "all" => {
+                        c.invalidate_home_views_cache();
                         servers::refresh_accounts_silent(&c);
-                        home::load(&c);
+                        home::load_force(&c);
                     }
                     _ => {}
                 }
@@ -137,6 +347,9 @@ fn main() -> Result<()> {
             }
             "uhd.speedTestProgress" => {
                 uhd::handle_speed_progress_event(&c, &ev.data);
+            }
+            "prefs.asrDownloadProgress" => {
+                settings::handle_asr_download_progress(&c, &ev.data);
             }
             "uhd.watchPartyState" => {
                 uhd::apply_watch_party_snapshot(&c, Some(&ctrl_ev), &ev.data);
@@ -288,7 +501,7 @@ fn main() -> Result<()> {
                 .map(|u| u.get_current_route().to_string())
                 .unwrap_or_else(|| "home".into());
             match route.as_str() {
-                "home" => home::load(c),
+                "home" => home::load_force(c),
                 "library" => library::open_overview(c),
                 "discover" => favorites::load_rankings(c, true),
                 "favorites" => favorites::load_favorites(c),
@@ -491,7 +704,7 @@ fn main() -> Result<()> {
     }
     {
         let c = ctx.clone();
-        main_ui.on_refresh_home(move || home::load(&c));
+        main_ui.on_refresh_home(move || home::load_force(&c));
     }
     {
         let c = ctx.clone();
@@ -1267,6 +1480,96 @@ fn main() -> Result<()> {
         let c = ctx.clone();
         main_ui.on_update_sub_style(move |sc, pos, bdr, bld, sbw, bg| {
             settings::update_sub_style(&c, sc, pos, bdr, bld, sbw, bg);
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_select_ai_provider(move |p| {
+            settings::select_ai_provider(&c, p.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_save_ai_translate(move |p, u, k, m, tl, sp, lo, fs, bm, conc, g| {
+            settings::save_ai_translate(
+                &c,
+                p.into(),
+                u.into(),
+                k.into(),
+                m.into(),
+                tl.into(),
+                sp,
+                lo.into(),
+                fs,
+                bm.into(),
+                conc,
+                g.into(),
+            );
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_save_ai_custom_style(move |of, tf, os, ts, gap, oc, oo, tc, to| {
+            settings::save_ai_custom_style(
+                &c,
+                of.into(),
+                tf.into(),
+                os,
+                ts,
+                gap,
+                oc.into(),
+                oo.into(),
+                tc.into(),
+                to.into(),
+            );
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_preview_ai_custom_colors(move |oc, oo, tc, to| {
+            settings::preview_ai_custom_colors(&c, oc.into(), oo.into(), tc.into(), to.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_test_ai_translate(move |p, u, k, m| {
+            settings::test_ai_translate(&c, p.into(), u.into(), k.into(), m.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_save_asr_prefs(move |en, m, b, l, at, mb| {
+            settings::save_asr_prefs(&c, en, m.into(), b.into(), l.into(), at, mb.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_download_asr_engine(move |mode| {
+            settings::download_asr_engine(&c, mode.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_download_asr_model(move |m, mb| {
+            settings::download_asr_model(&c, m.into(), mb.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_delete_asr_model(move |m| {
+            settings::delete_asr_model(&c, m.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_purge_legacy_asr_models(move || {
+            settings::purge_legacy_asr_models(&c);
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_refresh_asr(move || {
+            settings::refresh_asr(&c);
         });
     }
     {

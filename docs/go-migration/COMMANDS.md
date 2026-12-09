@@ -43,16 +43,16 @@
 |---|---|--:|--:|
 | Emby 浏览与详情 | `emby.*` | 44 | 40 |
 | 账号与线路 | `account.*` | 21 | 21 |
-| 播放器 | `player.*` | 52 | 40 |
+| 播放器 | `player.*` | 58 | 40 |
 | 媒体源与数据源 | `source.*` | 30 | 30 |
 | 弹幕 | `danmaku.*` | 17 | 17 |
 | 下载 | `download.*` | 9 | 8 |
-| 设置与偏好 | `prefs.*` | 30 | 21 |
+| 设置与偏好 | `prefs.*` | 33 | 21 |
 | 系统 | `system.*` | 20 | 10 |
 | 手机扫码遥控(电视端) | `companion.*` | 4 | 0 |
 | 同步账号与追剧日历 | `sync.*` | 14 | 14 |
 | 插件 | `plugin.*` | 32 | 32 |
-| **合计** | | **273** | **233** |
+| **合计** | | **282** | **233** |
 
 ### Emby 浏览与详情 · `emby.*` — 44 条
 
@@ -184,6 +184,15 @@
 | [x] | `player.takePending` | `player_take_pending` | `—` | `Option<serde_json::Value>` | ❌ |
 | [x] | `player.thumbnail` | **新增** | `position: f64` | `Result<Thumbnail, String>` | — | <!-- 进度条某一点的缩略图。从**本地已缓存的字节**解,走只读缓存端点 + 第二个 mpv 实例 -->
 | [x] | `player.tracks` | `tracks` | `—` | `Result<Vec<Track>, String>` | ✅ |
+| [x] | `player.translateSubtitle` | **新增** | `track_id: Option<i64>, style_preset: Option<i64>, layout_order: Option<String>, bilingual_mode: Option<String>, force_style: Option<bool>, target_lang: Option<String>, media_title: Option<String>` | `TranslateStatus` | — | <!-- 启动 AI 字幕翻译（支持外挂/Emby内封/本地FFmpeg/本地缓存片段） -->
+| [x] | `player.cancelTranslate` | **新增** | `—` | `TranslateStatus` | — | <!-- 取消进行中的 AI 字幕翻译 -->
+| [x] | `player.translateStatus` | **新增** | `—` | `TranslateStatus` | — | <!-- 读取当前 AI 字幕翻译进度快照 -->
+| [x] | `player.restyleTranslatedSub` | **新增** | `style_preset: Option<i64>, layout_order: Option<String>, bilingual_mode: Option<String>, force_style: Option<bool>` | `TranslateStatus` | — | <!-- 零重译热切换 AI 字幕的 5 套样式与 2 种排布 -->
+| [x] | `player.exportTranslatedSub` | **新增** | `path: Option<String>, format: Option<String>` | `{ path, filename, format, size }` | — | <!-- 按 Emby 规范命名导出 AI 翻译后的 .ass/.srt 字幕 -->
+| [x] | `player.openTranslatedSubFolder` | **新增** | `path: Option<String>` | `{ opened: String }` | — | <!-- 在系统文件管理器中定位 AI 翻译字幕所在文件夹 -->
+| [x] | `player.asrTranslate` | **新增** | `model?: String, backend?: String, language?: String, auto_translate?: bool, style_preset?: i64, layout_order?: String, bilingual_mode?: String, media_title?: String` | `ASRStatus` | — | <!-- 无文本字幕时启动本地开源 AI 听译（禁用 VAD，固定 30s 缓存窗口） -->
+| [x] | `player.cancelAsrTranslate` | **新增** | `—` | `ASRStatus` | — | <!-- 取消进行中的本地 AI 听译 -->
+| [x] | `player.asrTranslateStatus` | **新增** | `—` | `ASRStatus` | — | <!-- 查询当前本地 AI 听译进度快照 -->
 | [x] | `player.validateTrackRegex` | `validate_track_regex` | `pattern: String` | `Result<(), String>` | ✅ |
 | [x] | `player.windowClose` | `player_window_close` | `—` | `Result<(), String>` | ❌ |
 | [x] | `player.windowOpen` | `player_window_open` | `payload: serde_json::Value` | `Result<(), String>` | ❌ |
@@ -293,6 +302,16 @@
 | [x] | `prefs.setProxy` | `set_proxy` | `config: linplayer_core::ProxyConfig` | `Result<(), String>` | ✅ |
 | [x] | `prefs.setUpdateSettings` | `set_update_settings` | `channel: String, auto_check: bool, proxy: String` | `Result<(), String>` | ✅ |
 | [x] | `prefs.setWritebackSettings` | `set_writeback_settings` | `settings: WritebackSettings` | `Result<(), String>` | ✅ |
+| [x] | `prefs.getAiTranslate` | **新增** | `—` | `AiTranslateSettings` | — | <!-- 读取 AI 字幕翻译设置与内置服务商/样式预设 -->
+| [x] | `prefs.setAiTranslate` | **新增** | `provider?, base_url?, api_key?, model?, target_lang?, style_preset?, layout_order?, force_style?, bilingual_mode?, concurrency?, glossary?` | `AiTranslateSettings` | — | <!-- 保存 AI 字幕翻译设置 -->
+| [x] | `prefs.testAiTranslate` | **新增** | `provider?, base_url?, api_key?, model?` | `TestResult` | — | <!-- 测试 AI 字幕翻译接口连通性 -->
+| [x] | `prefs.getAsr` | **新增** | `—` | `AsrSettings` | — | <!-- 读取本地 AI 听译设置与 3 款主力模型/CPU/GPU 引擎状态 -->
+| [x] | `prefs.setAsr` | **新增** | `enabled?, default_model?, backend?, language?, auto_translate?, mirror_base?` | `AsrSettings` | — | <!-- 保存本地 AI 听译设置 -->
+| [x] | `prefs.probeAsrHardware` | **新增** | `—` | `{ hardware, engine }` | — | <!-- 探测本机 Vulkan/CUDA 能力与推荐引擎下载方案 -->
+| [x] | `prefs.downloadAsrEngine` | **新增** | `mode: String` | `AsrSettings` | — | <!-- 按 cpu/gpu/both 下载本地听译推理引擎 -->
+| [x] | `prefs.downloadAsrModel` | **新增** | `model: String, mirror_base?: String` | `AsrSettings` | — | <!-- 下载 3 款主力 ASR 模型之一 -->
+| [x] | `prefs.deleteAsrModel` | **新增** | `model: String` | `AsrSettings` | — | <!-- 删除已下载的 ASR 模型权重 -->
+| [x] | `prefs.purgeLegacyWhisperModels` | **新增** | `—` | `{ removed, freed_bytes, settings }` | — | <!-- 一键清理旧版 tiny/base/medium/large-v3 权重 -->
 
 ### 系统 · `system.*` — 20 条
 

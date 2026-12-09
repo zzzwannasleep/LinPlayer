@@ -388,13 +388,11 @@ component EmbySeasonCard inherits Rectangle {
             }
         }
 
-        Image {
+        if root.season.has-poster: Image {
             source: root.season.poster;
             width: 100%;
             height: 100%;
             image-fit: cover;
-            opacity: root.season.has-poster ? 1.0 : 0.0;
-            animate opacity { duration: Theme.dur-med; }
         }
 
         if root.season.unplayed-count > 0: Rectangle {
@@ -516,13 +514,11 @@ component EmbyEpisodeCard inherits Rectangle {
                     vertical-alignment: center;
                 }
 
-                Image {
+                if root.ep.has-thumb: Image {
                     source: root.ep.thumb;
                     width: 100%;
                     height: 100%;
                     image-fit: cover;
-                    opacity: root.ep.has-thumb ? 1.0 : 0.0;
-                    animate opacity { duration: Theme.dur-med; }
                 }
 
                 if root.ep.duration != "": Rectangle {
@@ -578,38 +574,37 @@ component EmbyEpisodeCard inherits Rectangle {
                 }
             }
 
-            // 悬停播放按钮（圆角外置避免失效 FBO 缓存，统一矩形圆角）
+            // 悬停遮罩（叶子色值过渡）+ 独立播放键（无父级 Opacity 图层，零悬停 FBO）
             Rectangle {
                 width: 100%;
                 height: 100%;
                 border-radius: 6px;
-                background: #0000004C;
-                opacity: card-ta.has-hover || play-ta.has-hover ? 1.0 : 0.0;
-                visible: self.opacity > 0.01;
-                animate opacity { duration: 130ms; }
+                background: card-ta.has-hover || play-ta.has-hover ? #0000004C : #00000000;
+                animate background { duration: 120ms; }
+            }
 
-                Rectangle {
-                    width: 38px;
-                    height: 38px;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    border-radius: 8px;
-                    background: play-ta.has-hover ? #FFFFFF : #FFFFFFEC;
+            Rectangle {
+                width: 38px;
+                height: 38px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: 8px;
+                background: play-ta.has-hover ? #FFFFFF : #FFFFFFEC;
+                visible: card-ta.has-hover || play-ta.has-hover;
 
-                    Image {
-                        source: @image-url("../icons/play.svg");
-                        width: 15px;
-                        height: 15px;
-                        x: 12.5px;
-                        y: 11.5px;
-                        colorize: #000000;
-                    }
+                Image {
+                    source: @image-url("../icons/play.svg");
+                    width: 15px;
+                    height: 15px;
+                    x: 12.5px;
+                    y: 11.5px;
+                    colorize: #000000;
+                }
 
-                    play-ta := TouchArea {
-                        enabled: card-ta.has-hover || self.has-hover;
-                        mouse-cursor: pointer;
-                        clicked => { root.play-clicked(root.ep.id); }
-                    }
+                play-ta := TouchArea {
+                    enabled: card-ta.has-hover || self.has-hover;
+                    mouse-cursor: pointer;
+                    clicked => { root.play-clicked(root.ep.id); }
                 }
             }
         }
@@ -784,13 +779,11 @@ component EmbyCastCard inherits Rectangle {
             vertical-alignment: center;
         }
 
-        Image {
+        if root.person.has-photo: Image {
             source: root.person.photo;
             width: 100%;
             height: 100%;
             image-fit: cover;
-            opacity: root.person.has-photo ? 1.0 : 0.0;
-            animate opacity { duration: Theme.dur-med; }
         }
     }
 

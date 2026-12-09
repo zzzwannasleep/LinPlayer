@@ -1,5 +1,5 @@
 import { Theme, MediaItemData, RankingCategoryData } from "../tokens.slint";
-import { CircleIconButton, GlassButton, ResponsivePosterGrid, SmoothScroll } from "../components.slint";
+import { CircleIconButton, GlassButton, ResponsivePosterGrid, PosterGridSkeleton, SmoothScroll } from "../components.slint";
 
 // 独立「探索榜单」页：单行统一画廊标签栏（TMDB 电影/剧集 + Bangumi 番剧），无重复按钮与突兀样式
 export component DiscoverPage inherits Rectangle {
@@ -16,7 +16,7 @@ export component DiscoverPage inherits Rectangle {
 
     background: Theme.bg;
 
-    SmoothScroll {
+    disc-scroll := SmoothScroll {
         width: 100%;
         height: 100%;
         content-y <=> root.scroll-y;
@@ -151,24 +151,15 @@ export component DiscoverPage inherits Rectangle {
                 }
             }
 
-            if root.loading && root.rankings.length == 0: Rectangle {
-                height: 160px;
-                border-radius: Theme.radius-md;
-                background: Theme.surface-card;
-                border-width: 1px;
-                border-color: Theme.border;
-                Text {
-                    text: "正在拉取榜单数据...";
-                    color: Theme.text-muted;
-                    font-size: 14px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
+            if root.loading && root.rankings.length == 0: PosterGridSkeleton {}
 
             if root.rankings.length > 0: ResponsivePosterGrid {
                 items: root.rankings;
                 show-ranks: true;
+                viewport-top: disc-scroll.vis-top;
+                viewport-bottom: disc-scroll.vis-bottom;
+                grid-offset-y: 196px;
+                scrolling: disc-scroll.is-scrolling;
                 open-item(id) => { root.open-item(id); }
                 play-item(id) => { root.open-item(id); }
             }

@@ -11,16 +11,37 @@ use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use super::CoreClient;
 
 const RUNGS: &[u32] = &[120, 180, 240, 330, 450, 600, 800, 1080, 1440, 1920];
-const CACHE_MAX: usize = 600;
+const CACHE_MAX: usize = 720;
 const NEG_CACHE_TTL: Duration = Duration::from_secs(300);
 
-/// 固定并发工作线程数：替代原先每图一线程的爆发模式，既保证前面先加载完再加载后面，又避免触发服务端风控。
-const WORKER_COUNT: usize = 3;
-/// 单次未命中缓存回源后的最小起始间隔（命中缓存 0 延迟）。
-const DEFAULT_MIN_MISS_INTERVAL: Duration = Duration::from_millis(110);
-/// 每批未命中缓存的回源张数，批末额外停顿一下，避免单位时间请求密度过高吃风控。
-const DEFAULT_BATCH_SIZE: usize = 8;
-const DEFAULT_BATCH_PAUSE: Duration = Duration::from_millis(320);
+/// 固定并发工作线程数：既保证前面先加载完再加载后面、快速铺满首屏封面，又避免无上限爆发触发服务端风控。
+const WORKER_COUNT: usize = 8;
+/// 本地 L1/L2 缓存快通道并发数：只读本地 127.0.0.1 缓存（cache_only=1），零节流并行解码秒出图，不与回源队列互相阻塞。
+const CACHE_PROBE_WORKERS: usize = 6;
+/// 单次未命中缓存回源的最小起始错峰间隔（命中缓存 0 延迟），防止 8 个 worker 同毫秒齐射。
+const DEFAULT_MIN_MISS_INTERVAL: Duration = Duration::from_millis(20);
+/// 连续大批量未命中回源时，每批轻微停顿一下避免吃风控（遇 429 另有自动冷却窗口兜底）。
+const DEFAULT_BATCH_SIZE: usize = 24;
+const DEFAULT_BATCH_PAUSE: Duration = Duration::from_millis(80);
+
+/// 内存解码缓存查询结果：区分「可直接复用无需请求」与「先用小图零闪烁预览，后台静默升级高清」。
+#[derive(Clone)]
+pub enum CachedMatch {
+    Exact(DecodedImage),
+    Preview(DecodedImage),
+}
+
+impl CachedMatch {
+    pub fn into_image(self) -> DecodedImage {
+        match self {
+            Self::Exact(img) | Self::Preview(img) => img,
+        }
+    }
+
+    pub fn is_exact(&self) -> bool {
+        matches!(self, Self::Exact(_))
+    }
+}
 
 /// 图片加载优先级：数值越小越先加载；同优先级严格按入队序号先进先出（从前到后）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -113,6 +134,7 @@ impl DecodedImage {
 #[derive(Clone)]
 struct SchedulerConfig {
     worker_count: usize,
+    cache_probe_workers: usize,
     min_miss_interval: Duration,
     batch_size: usize,
     batch_pause: Duration,
@@ -122,6 +144,7 @@ impl Default for SchedulerConfig {
     fn default() -> Self {
         Self {
             worker_count: WORKER_COUNT,
+            cache_probe_workers: CACHE_PROBE_WORKERS,
             min_miss_interval: DEFAULT_MIN_MISS_INTERVAL,
             batch_size: DEFAULT_BATCH_SIZE,
             batch_pause: DEFAULT_BATCH_PAUSE,
@@ -144,6 +167,7 @@ struct QueueItem {
     base_url: String,
     token: String,
     upstream_url: String,
+    canon_url: String,
     rung: u32,
     cache_key: String,
     retries: u8,
@@ -178,8 +202,14 @@ impl Ord for QueueItem {
 struct SchedulerState {
     entries: HashMap<String, (DecodedImage, u64)>,
     neg_cache: HashMap<String, Instant>,
+    /// 多线路归一名映射：线路 origin → 账号主 origin（切线后内存已解码封面 100% 复用）
+    origin_aliases: HashMap<String, String>,
     inflight: HashMap<String, Vec<Listener>>,
     in_progress: HashSet<String>,
+    /// 快通道：先探测本地磁盘/内存缓存（cache_only=1），零节流秒出图
+    cache_queue: BinaryHeap<QueueItem>,
+    cache_paused: Vec<QueueItem>,
+    /// 慢通道：仅处理真正未命中缓存的回源下载，受单源间隔与批停顿保护
     queue: BinaryHeap<QueueItem>,
     paused: Vec<QueueItem>,
     active_scope: Option<Scope>,
@@ -190,6 +220,40 @@ struct SchedulerState {
     next_miss_at: Instant,
     cooldown_until: Option<Instant>,
     shutdown: bool,
+}
+
+fn split_origin(url: &str) -> Option<(String, &str)> {
+    let scheme_end = url.find("://")?;
+    let after_scheme = &url[scheme_end + 3..];
+    let host_end = after_scheme.find(['/', '?', '#']).unwrap_or(after_scheme.len());
+    if host_end == 0 {
+        return None;
+    }
+    let origin = url[..scheme_end + 3 + host_end].to_ascii_lowercase();
+    let rest = &after_scheme[host_end..];
+    Some((origin, rest))
+}
+
+fn canonicalize_url(aliases: &HashMap<String, String>, url: &str) -> String {
+    if aliases.is_empty() {
+        return url.to_string();
+    }
+    if let Some((origin, rest)) = split_origin(url) {
+        if let Some(canon) = aliases.get(&origin) {
+            return format!("{canon}{rest}");
+        }
+    }
+    url.to_string()
+}
+
+fn max_reusable_rung(want: u32) -> u32 {
+    if want <= 450 {
+        800
+    } else if want <= 800 {
+        1440
+    } else {
+        1920
+    }
 }
 
 struct ImageScheduler {
@@ -205,8 +269,11 @@ impl ImageScheduler {
             state: Mutex::new(SchedulerState {
                 entries: HashMap::new(),
                 neg_cache: HashMap::new(),
+                origin_aliases: HashMap::new(),
                 inflight: HashMap::new(),
                 in_progress: HashSet::new(),
+                cache_queue: BinaryHeap::new(),
+                cache_paused: Vec::new(),
                 queue: BinaryHeap::new(),
                 paused: Vec::new(),
                 active_scope: Some(Scope::Home),
@@ -222,6 +289,12 @@ impl ImageScheduler {
             cfg,
         });
 
+        for i in 0..sched.cfg.cache_probe_workers {
+            let s = Arc::clone(&sched);
+            let _ = std::thread::Builder::new()
+                .name(format!("lp-img-cache-{i}"))
+                .spawn(move || s.cache_worker_loop());
+        }
         for i in 0..sched.cfg.worker_count.max(1) {
             let s = Arc::clone(&sched);
             let _ = std::thread::Builder::new()
@@ -229,6 +302,102 @@ impl ImageScheduler {
                 .spawn(move || s.worker_loop());
         }
         sched
+    }
+
+    fn set_origin_alias(&self, active_url: &str, canonical_url: &str) {
+        let Some((from, _)) = split_origin(active_url) else {
+            return;
+        };
+        let Some((to, _)) = split_origin(canonical_url) else {
+            return;
+        };
+        if from == to {
+            return;
+        }
+        if let Ok(mut st) = self.state.lock() {
+            st.origin_aliases.insert(from, to);
+        }
+    }
+
+    fn clear_memory_cache(&self) {
+        if let Ok(mut st) = self.state.lock() {
+            st.entries.clear();
+            st.neg_cache.clear();
+        }
+    }
+
+    fn insert_entry_locked(st: &mut SchedulerState, key: String, img: DecodedImage) {
+        if st.entries.len() >= CACHE_MAX && !st.entries.contains_key(&key) {
+            if let Some(oldest_key) = st
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, t))| *t)
+                .map(|(k, _)| k.clone())
+            {
+                st.entries.remove(&oldest_key);
+            }
+        }
+        st.tick += 1;
+        let tick = st.tick;
+        st.entries.insert(key, (img, tick));
+    }
+
+    fn lookup_best_locked(
+        st: &mut SchedulerState,
+        upstream_url: &str,
+        rung: u32,
+    ) -> Option<CachedMatch> {
+        let canon = canonicalize_url(&st.origin_aliases, upstream_url);
+        let raw_key = format!("{canon}#raw");
+        if st.entries.contains_key(&raw_key) {
+            st.tick += 1;
+            let tick = st.tick;
+            if let Some(e) = st.entries.get_mut(&raw_key) {
+                e.1 = tick;
+                return Some(CachedMatch::Exact(e.0.clone()));
+            }
+        }
+        let exact_key = format!("{canon}#h={rung}");
+        if st.entries.contains_key(&exact_key) {
+            st.tick += 1;
+            let tick = st.tick;
+            if let Some(e) = st.entries.get_mut(&exact_key) {
+                e.1 = tick;
+                return Some(CachedMatch::Exact(e.0.clone()));
+            }
+        }
+        // 向下复用更高清晰度档位（例如详情页加载过 600px，回到首页/媒体库 330px 零开销直接复用）
+        let cap = max_reusable_rung(rung);
+        for &r in RUNGS {
+            if r <= rung || r > cap {
+                continue;
+            }
+            let hi_key = format!("{canon}#h={r}");
+            if st.entries.contains_key(&hi_key) {
+                st.tick += 1;
+                let tick = st.tick;
+                if let Some(e) = st.entries.get_mut(&hi_key) {
+                    e.1 = tick;
+                    return Some(CachedMatch::Exact(e.0.clone()));
+                }
+            }
+        }
+        // 找最接近目标清晰度的已有低档位图，供详情页/大图场景先零闪烁展示预览，后台静默升级高清
+        for &r in RUNGS.iter().rev() {
+            if r >= rung {
+                continue;
+            }
+            let lo_key = format!("{canon}#h={r}");
+            if st.entries.contains_key(&lo_key) {
+                st.tick += 1;
+                let tick = st.tick;
+                if let Some(e) = st.entries.get_mut(&lo_key) {
+                    e.1 = tick;
+                    return Some(CachedMatch::Preview(e.0.clone()));
+                }
+            }
+        }
+        None
     }
 
     #[cfg(test)]
@@ -256,7 +425,18 @@ impl ImageScheduler {
             return;
         }
         st.active_scope = scope;
-        // 把先前暂停的队列项重新检视：属于当前活跃页面的放回优先队列，保持原始 (priority, seq) 顺序
+        // 把先前暂停的快慢两路队列项重新检视：属于当前活跃页面的放回优先队列，保持原始 (priority, seq) 顺序
+        let old_cache_paused = std::mem::take(&mut st.cache_paused);
+        for item in old_cache_paused {
+            if !Self::is_gen_valid_locked(&st, item.scope, item.generation) {
+                continue;
+            }
+            if Self::is_scope_runnable_locked(&st, item.scope) {
+                st.cache_queue.push(item);
+            } else {
+                st.cache_paused.push(item);
+            }
+        }
         let old_paused = std::mem::take(&mut st.paused);
         for item in old_paused {
             if !Self::is_gen_valid_locked(&st, item.scope, item.generation) {
@@ -280,6 +460,15 @@ impl ImageScheduler {
         st.scope_gens.insert(scope, next);
 
         // 清理该作用域上一代的排队项与监听者，避免切库/重刷后还在浪费旧请求
+        let kept_cache: Vec<QueueItem> = st
+            .cache_queue
+            .drain()
+            .filter(|it| it.scope != scope || it.generation == next)
+            .collect();
+        st.cache_queue = BinaryHeap::from(kept_cache);
+        st.cache_paused
+            .retain(|it| it.scope != scope || it.generation == next);
+
         let kept: Vec<QueueItem> = st
             .queue
             .drain()
@@ -300,16 +489,20 @@ impl ImageScheduler {
         Self::current_gen_locked(&st, scope)
     }
 
-    fn try_cached(&self, upstream_url: &str, max_height: u32) -> Option<DecodedImage> {
-        let key = format!("{upstream_url}#h={}", ladder(max_height));
-        let mut st = self.state.lock().unwrap();
-        st.tick += 1;
-        let tick = st.tick;
-        if let Some(entry) = st.entries.get_mut(&key) {
-            entry.1 = tick;
-            return Some(entry.0.clone());
+    fn try_cached_best(&self, upstream_url: &str, max_height: u32) -> Option<CachedMatch> {
+        if upstream_url.is_empty() {
+            return None;
         }
-        None
+        let rung = ladder(max_height);
+        let mut st = self.state.lock().unwrap();
+        Self::lookup_best_locked(&mut st, upstream_url, rung)
+    }
+
+    fn try_cached(&self, upstream_url: &str, max_height: u32) -> Option<DecodedImage> {
+        match self.try_cached_best(upstream_url, max_height) {
+            Some(CachedMatch::Exact(img)) => Some(img),
+            _ => None,
+        }
     }
 
     fn enqueue<F>(
@@ -329,20 +522,18 @@ impl ImageScheduler {
             return;
         }
         let rung = ladder(max_height);
-        let cache_key = format!("{upstream_url}#h={rung}");
 
         let mut st = self.state.lock().unwrap();
 
-        // 1. 内存缓存命中：零延迟直接回调
-        st.tick += 1;
-        let tick = st.tick;
-        if let Some(entry) = st.entries.get_mut(&cache_key) {
-            entry.1 = tick;
-            let hit = entry.0.clone();
+        // 1. 内存缓存命中（含同 URL 原始图复用、切线复用、更高清晰度向下复用）：零延迟直接回调
+        if let Some(CachedMatch::Exact(hit)) = Self::lookup_best_locked(&mut st, &upstream_url, rung) {
             drop(st);
             on_result(Some(hit));
             return;
         }
+
+        let canon_url = canonicalize_url(&st.origin_aliases, &upstream_url);
+        let cache_key = format!("{canon_url}#h={rung}");
 
         // 2. 404 负缓存命中：不重复骚扰服务端
         if let Some(&exp) = st.neg_cache.get(&cache_key) {
@@ -382,16 +573,116 @@ impl ImageScheduler {
                 base_url,
                 token,
                 upstream_url,
+                canon_url,
                 rung,
                 cache_key,
                 retries: 0,
             };
+            let use_cache_lane = self.cfg.cache_probe_workers > 0;
             if Self::is_scope_runnable_locked(&st, scope) {
-                st.queue.push(item);
-                self.cv.notify_one();
+                if use_cache_lane {
+                    st.cache_queue.push(item);
+                } else {
+                    st.queue.push(item);
+                }
+                self.cv.notify_all();
+            } else if use_cache_lane {
+                st.cache_paused.push(item);
             } else {
                 st.paused.push(item);
             }
+        }
+    }
+
+    fn cache_worker_loop(&self) {
+        loop {
+            let item = match self.pop_next_cache_probe() {
+                Some(it) => it,
+                None => return,
+            };
+
+            let outcome = fetch_once(
+                &item.base_url,
+                &item.token,
+                &item.upstream_url,
+                item.rung,
+                true,
+            );
+
+            match outcome {
+                FetchOutcome::Ok { img, is_raw, .. } => {
+                    let listeners = {
+                        let mut st = self.state.lock().unwrap();
+                        st.in_progress.remove(&item.cache_key);
+                        Self::insert_entry_locked(&mut st, item.cache_key.clone(), img.clone());
+                        if is_raw {
+                            Self::insert_entry_locked(
+                                &mut st,
+                                format!("{}#raw", item.canon_url),
+                                img.clone(),
+                            );
+                        }
+                        st.inflight.remove(&item.cache_key).unwrap_or_default()
+                    };
+                    for l in listeners {
+                        (l.callback)(Some(img.clone()));
+                    }
+                }
+                FetchOutcome::NotFound => {
+                    let listeners = {
+                        let mut st = self.state.lock().unwrap();
+                        st.in_progress.remove(&item.cache_key);
+                        st.neg_cache
+                            .insert(item.cache_key.clone(), Instant::now() + NEG_CACHE_TTL);
+                        st.inflight.remove(&item.cache_key).unwrap_or_default()
+                    };
+                    for l in listeners {
+                        (l.callback)(None);
+                    }
+                }
+                FetchOutcome::CacheMiss | FetchOutcome::Failed | FetchOutcome::RateLimited(_) => {
+                    // 本地磁盘未命中：转交慢速回源通道按节奏在后台平稳拉取
+                    let mut st = self.state.lock().unwrap();
+                    st.in_progress.remove(&item.cache_key);
+                    let valid = Self::is_gen_valid_locked(&st, item.scope, item.generation)
+                        && st.inflight.get(&item.cache_key).is_some_and(|ls| !ls.is_empty());
+                    if valid {
+                        if Self::is_scope_runnable_locked(&st, item.scope) {
+                            st.queue.push(item);
+                        } else {
+                            st.paused.push(item);
+                        }
+                        self.cv.notify_all();
+                    }
+                }
+            }
+        }
+    }
+
+    fn pop_next_cache_probe(&self) -> Option<QueueItem> {
+        let mut st = self.state.lock().unwrap();
+        loop {
+            if st.shutdown {
+                return None;
+            }
+            while let Some(it) = st.cache_queue.pop() {
+                if !Self::is_gen_valid_locked(&st, it.scope, it.generation) {
+                    continue;
+                }
+                if !Self::is_scope_runnable_locked(&st, it.scope) {
+                    st.cache_paused.push(it);
+                    continue;
+                }
+                if st.in_progress.contains(&it.cache_key)
+                    || st.entries.contains_key(&it.cache_key)
+                    || !st.inflight.contains_key(&it.cache_key)
+                {
+                    continue;
+                }
+                st.in_progress.insert(it.cache_key.clone());
+                return Some(it);
+            }
+            st = self.cv.wait(st).unwrap();
         }
     }
 
@@ -405,26 +696,21 @@ impl ImageScheduler {
             let outcome = fetch_with_retry(&item.base_url, &item.token, &item.upstream_url, item.rung);
 
             match outcome {
-                FetchOutcome::Ok { img, cache_hit } => {
+                FetchOutcome::Ok { img, cache_hit, is_raw } => {
                     let listeners = {
                         let mut st = self.state.lock().unwrap();
                         st.in_progress.remove(&item.cache_key);
                         if !cache_hit {
                             self.record_network_miss_locked(&mut st);
                         }
-                        if st.entries.len() >= CACHE_MAX {
-                            if let Some(oldest_key) = st
-                                .entries
-                                .iter()
-                                .min_by_key(|(_, (_, t))| *t)
-                                .map(|(k, _)| k.clone())
-                            {
-                                st.entries.remove(&oldest_key);
-                            }
+                        Self::insert_entry_locked(&mut st, item.cache_key.clone(), img.clone());
+                        if is_raw {
+                            Self::insert_entry_locked(
+                                &mut st,
+                                format!("{}#raw", item.canon_url),
+                                img.clone(),
+                            );
                         }
-                        st.tick += 1;
-                        let tick = st.tick;
-                        st.entries.insert(item.cache_key.clone(), (img.clone(), tick));
                         st.inflight.remove(&item.cache_key).unwrap_or_default()
                     };
                     for l in listeners {
@@ -471,7 +757,7 @@ impl ImageScheduler {
                         }
                     }
                 }
-                FetchOutcome::Failed => {
+                FetchOutcome::CacheMiss | FetchOutcome::Failed => {
                     let listeners = {
                         let mut st = self.state.lock().unwrap();
                         st.in_progress.remove(&item.cache_key);
@@ -487,16 +773,18 @@ impl ImageScheduler {
     }
 
     fn record_network_miss_locked(&self, st: &mut SchedulerState) {
-        let now = Instant::now();
-        st.miss_in_batch += 1;
-        let mut delay = self.cfg.min_miss_interval;
-        if self.cfg.batch_size > 0 && st.miss_in_batch >= self.cfg.batch_size {
-            st.miss_in_batch = 0;
-            delay = delay.saturating_add(self.cfg.batch_pause);
+        // 单张起始错峰间隔已在 pop_next_runnable 出发时预占，这里不再重复叠加 min_miss_interval，
+        // 仅在连续未命中达到整批上限时追加一次轻量 batch_pause，既保持高并发吞吐又防瞬时打爆上游。
+        if self.cfg.batch_size == 0 || self.cfg.batch_pause.is_zero() {
+            return;
         }
-        let next = now + delay;
-        if next > st.next_miss_at {
-            st.next_miss_at = next;
+        st.miss_in_batch += 1;
+        if st.miss_in_batch >= self.cfg.batch_size {
+            st.miss_in_batch = 0;
+            let next = Instant::now() + self.cfg.batch_pause;
+            if next > st.next_miss_at {
+                st.next_miss_at = next;
+            }
         }
     }
 
@@ -612,6 +900,21 @@ pub fn current_generation(scope: Scope) -> u64 {
     scheduler().current_generation(scope)
 }
 
+/// 登记当前会话的线路 origin → 账号主 origin 别名，切线时 100% 复用内存中已解码封面。
+pub fn set_origin_alias(active_server: &str, canonical_server: &str) {
+    scheduler().set_origin_alias(active_server, canonical_server);
+}
+
+/// 清空前端进程内解码图片与负缓存（在设置页点击「清除缓存」时与核心层磁盘缓存同步清空）。
+pub fn clear_memory_cache() {
+    scheduler().clear_memory_cache();
+}
+
+/// 查内存缓存（支持精确/高档位复用，以及低档位零闪烁预览）。
+pub fn try_cached_best(upstream_url: &str, max_height: u32) -> Option<CachedMatch> {
+    scheduler().try_cached_best(upstream_url, max_height)
+}
+
 #[allow(dead_code)]
 pub fn try_cached(upstream_url: &str, max_height: u32) -> Option<DecodedImage> {
     scheduler().try_cached(upstream_url, max_height)
@@ -714,12 +1017,12 @@ pub fn batch_load_for_indices_scoped<F>(
         if url.is_empty() {
             continue;
         }
-        // 首屏前 12 张保持基准优先级，中段降一级，长列表尾部再降一级，且同级严格按 pos 先后出队
+        // 首屏前 16 张保持基准优先级，中段降一级，长列表尾部再降一级，且同级严格按 pos 先后出队
         let prio = match (base_priority, pos) {
-            (Priority::Primary, 0..=11) => Priority::Primary,
-            (Priority::Primary, 12..=35) => Priority::Normal,
+            (Priority::Primary, 0..=15) => Priority::Primary,
+            (Priority::Primary, 16..=47) => Priority::Normal,
             (Priority::Primary, _) => Priority::Low,
-            (Priority::Normal, 0..=15) => Priority::Normal,
+            (Priority::Normal, 0..=23) => Priority::Normal,
             (Priority::Normal, _) => Priority::Low,
             (p, _) => p,
         };
@@ -754,7 +1057,12 @@ pub fn batch_load_for_indices<F>(
 }
 
 enum FetchOutcome {
-    Ok { img: DecodedImage, cache_hit: bool },
+    Ok {
+        img: DecodedImage,
+        cache_hit: bool,
+        is_raw: bool,
+    },
+    CacheMiss,
     NotFound,
     RateLimited(Duration),
     Failed,
@@ -765,10 +1073,11 @@ fn fetch_with_retry(base: &str, token: &str, upstream_url: &str, rung: u32) -> F
         return FetchOutcome::Failed;
     }
     for attempt in 0..2 {
-        match fetch_once(base, token, upstream_url, rung) {
-            FetchOutcome::Ok { img, cache_hit } => {
-                return FetchOutcome::Ok { img, cache_hit };
+        match fetch_once(base, token, upstream_url, rung, false) {
+            FetchOutcome::Ok { img, cache_hit, is_raw } => {
+                return FetchOutcome::Ok { img, cache_hit, is_raw };
             }
+            FetchOutcome::CacheMiss => return FetchOutcome::CacheMiss,
             FetchOutcome::NotFound => return FetchOutcome::NotFound,
             FetchOutcome::RateLimited(wait) => return FetchOutcome::RateLimited(wait),
             FetchOutcome::Failed if attempt == 0 => {
@@ -780,7 +1089,13 @@ fn fetch_with_retry(base: &str, token: &str, upstream_url: &str, rung: u32) -> F
     FetchOutcome::Failed
 }
 
-fn fetch_once(base_url: &str, token: &str, upstream_url: &str, rung: u32) -> FetchOutcome {
+fn fetch_once(
+    base_url: &str,
+    token: &str,
+    upstream_url: &str,
+    rung: u32,
+    cache_only: bool,
+) -> FetchOutcome {
     let host_port = base_url
         .strip_prefix("http://")
         .unwrap_or(base_url)
@@ -791,11 +1106,19 @@ fn fetch_once(base_url: &str, token: &str, upstream_url: &str, rung: u32) -> Fet
         return FetchOutcome::Failed;
     }
 
-    let path = format!("/img?src={}&h={rung}", pct_encode(upstream_url));
+    let path = if cache_only {
+        format!("/img?src={}&h={rung}&cache_only=1", pct_encode(upstream_url))
+    } else {
+        format!("/img?src={}&h={rung}", pct_encode(upstream_url))
+    };
     let Ok(mut stream) = TcpStream::connect(host_port) else {
         return FetchOutcome::Failed;
     };
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
+    let _ = stream.set_read_timeout(Some(if cache_only {
+        Duration::from_secs(3)
+    } else {
+        Duration::from_secs(20)
+    }));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
     let req = format!(
@@ -825,6 +1148,7 @@ fn fetch_once(base_url: &str, token: &str, upstream_url: &str, rung: u32) -> Fet
 
     let mut is_chunked = false;
     let mut cache_hit = false;
+    let mut is_raw = false;
     let mut retry_after_secs: Option<u64> = None;
     for l in lines {
         let lower = l.to_ascii_lowercase();
@@ -832,6 +1156,8 @@ fn fetch_once(base_url: &str, token: &str, upstream_url: &str, rung: u32) -> Fet
             is_chunked = true;
         } else if lower.starts_with("x-lp-cache:") && lower.contains("hit") {
             cache_hit = true;
+        } else if lower.starts_with("x-lp-raw:") && lower.contains('1') {
+            is_raw = true;
         } else if lower.starts_with("retry-after:") {
             if let Some((_, val)) = l.split_once(':') {
                 if let Ok(secs) = val.trim().parse::<u64>() {
@@ -841,6 +1167,9 @@ fn fetch_once(base_url: &str, token: &str, upstream_url: &str, rung: u32) -> Fet
         }
     }
 
+    if status == 204 {
+        return FetchOutcome::CacheMiss;
+    }
     if status == 404 || status == 400 || status == 410 {
         return FetchOutcome::NotFound;
     }
@@ -871,6 +1200,7 @@ fn fetch_once(base_url: &str, token: &str, upstream_url: &str, rung: u32) -> Fet
     FetchOutcome::Ok {
         img: DecodedImage { buf },
         cache_hit,
+        is_raw,
     }
 }
 
@@ -1002,6 +1332,7 @@ mod tests {
 
         let sched = ImageScheduler::new(SchedulerConfig {
             worker_count: 1, // 单 worker 严测严格先后顺序
+            cache_probe_workers: 0,
             min_miss_interval: Duration::from_millis(5),
             batch_size: 4,
             batch_pause: Duration::from_millis(10),
@@ -1104,6 +1435,7 @@ mod tests {
 
         let sched = ImageScheduler::new(SchedulerConfig {
             worker_count: 2,
+            cache_probe_workers: 0,
             min_miss_interval: Duration::from_millis(0),
             batch_size: 8,
             batch_pause: Duration::from_millis(0),
@@ -1149,6 +1481,7 @@ mod tests {
 
         let sched = ImageScheduler::new(SchedulerConfig {
             worker_count: 2,
+            cache_probe_workers: 0,
             min_miss_interval: Duration::from_millis(0),
             batch_size: 8,
             batch_pause: Duration::from_millis(0),
@@ -1201,6 +1534,7 @@ mod tests {
 
         let sched = ImageScheduler::new(SchedulerConfig {
             worker_count: 1,
+            cache_probe_workers: 0,
             min_miss_interval: Duration::from_millis(10),
             batch_size: 8,
             batch_pause: Duration::from_millis(0),
@@ -1254,6 +1588,7 @@ mod tests {
 
         let sched = ImageScheduler::new(SchedulerConfig {
             worker_count: 2,
+            cache_probe_workers: 0,
             min_miss_interval: Duration::from_millis(20),
             batch_size: 4,
             batch_pause: Duration::from_millis(80),
@@ -1316,5 +1651,130 @@ mod tests {
         // 明亮白色/浅暖色背景 → 判定为亮背景（前景使用深色）
         assert!(!make_solid(245, 242, 236).hero_region_is_dark());
         assert!(!make_solid(205, 190, 175).hero_region_is_dark());
+    }
+
+    #[test]
+    fn fast_cache_lane_bypasses_slow_upstream_pacing() {
+        let png = tiny_png();
+        let (base_url, _) = spawn_mock_img_server(move |path| {
+            if path.contains("cached-") && path.contains("cache_only=1") {
+                return (200, "X-LP-Cache: hit\r\n", png.clone());
+            }
+            if path.contains("cache_only=1") {
+                return (204, "", Vec::new());
+            }
+            // 未缓存回源刻意延迟 160ms
+            std::thread::sleep(Duration::from_millis(160));
+            (200, "X-LP-Cache: miss\r\n", png.clone())
+        });
+
+        let sched = ImageScheduler::new(SchedulerConfig {
+            worker_count: 1,
+            cache_probe_workers: 2,
+            min_miss_interval: Duration::from_millis(120),
+            batch_size: 4,
+            batch_pause: Duration::from_millis(120),
+        });
+        sched.set_active_scope(Some(Scope::Home));
+
+        let (tx, rx) = mpsc::channel();
+        // 先入队 1 张慢回源图，再入队 3 张命中本地磁盘缓存的图
+        {
+            let tx_c = tx.clone();
+            sched.enqueue(
+                base_url.clone(),
+                "tok".into(),
+                Scope::Home,
+                Priority::Primary,
+                "http://img.test/slow-miss".into(),
+                330,
+                move |res| {
+                    let _ = tx_c.send(("slow-miss", res.is_some()));
+                },
+            );
+        }
+        for name in ["cached-0", "cached-1", "cached-2"] {
+            let tx_c = tx.clone();
+            sched.enqueue(
+                base_url.clone(),
+                "tok".into(),
+                Scope::Home,
+                Priority::Normal,
+                format!("http://img.test/{name}"),
+                330,
+                move |res| {
+                    let _ = tx_c.send((name, res.is_some()));
+                },
+            );
+        }
+
+        let mut order = Vec::new();
+        for _ in 0..4 {
+            let (name, ok) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(ok);
+            order.push(name);
+        }
+        sched.shutdown();
+
+        let slow_pos = order.iter().position(|&n| n == "slow-miss").unwrap();
+        assert!(
+            slow_pos > 0,
+            "cached covers must finish via fast lane before slow upstream miss, got {order:?}"
+        );
+    }
+
+    #[test]
+    fn reuses_memory_cache_across_lines_and_rungs() {
+        let png = tiny_png();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_c = Arc::clone(&hits);
+        let (base_url, _) = spawn_mock_img_server(move |path| {
+            if path.contains("cache_only=1") {
+                return (204, "", Vec::new());
+            }
+            hits_c.fetch_add(1, AtomicOrdering::SeqCst);
+            (200, "X-LP-Cache: miss\r\n", png.clone())
+        });
+
+        let sched = ImageScheduler::new(SchedulerConfig {
+            worker_count: 1,
+            cache_probe_workers: 0,
+            min_miss_interval: Duration::from_millis(0),
+            batch_size: 8,
+            batch_pause: Duration::from_millis(0),
+        });
+        sched.set_active_scope(Some(Scope::Home));
+        sched.set_origin_alias("https://line2.example.com", "https://main.example.com");
+
+        // 1. 先加载主线 600px 海报
+        let (tx, rx) = mpsc::channel();
+        sched.enqueue(
+            base_url.clone(),
+            "tok".into(),
+            Scope::Home,
+            Priority::Primary,
+            "https://main.example.com/Items/10/Images/Primary?quality=90".into(),
+            600,
+            move |res| {
+                let _ = tx.send(res.is_some());
+            },
+        );
+        assert!(rx.recv_timeout(Duration::from_secs(3)).unwrap());
+        assert_eq!(hits.load(AtomicOrdering::SeqCst), 1);
+
+        // 2. 切到备用线路请求 330px：直接精确命中高档位内存缓存，0 请求
+        let m = sched.try_cached_best(
+            "https://line2.example.com/Items/10/Images/Primary?quality=90",
+            330,
+        );
+        assert!(m.is_some_and(|x| x.is_exact()));
+
+        // 3. 请求 1080px：先拿到 600px Preview，供详情页零闪烁先展示
+        let m_hi = sched.try_cached_best(
+            "https://line2.example.com/Items/10/Images/Primary?quality=90",
+            1080,
+        );
+        assert!(matches!(m_hi, Some(CachedMatch::Preview(_))));
+        sched.shutdown();
     }
 }

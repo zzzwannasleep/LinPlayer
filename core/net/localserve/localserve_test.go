@@ -425,3 +425,68 @@ func TestImgPerOriginPacingLimitsBurstRate(t *testing.T) {
 		t.Fatalf("4 张未缓存图并发回源未触发单源节流,仅耗时 %v", elapsed)
 	}
 }
+
+func TestImgReusesCacheAcrossAccountLines(t *testing.T) {
+	var hits atomic.Int32
+	s, up1 := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write(pngBytes)
+	})
+	up2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write(pngBytes)
+	}))
+	t.Cleanup(up2.Close)
+
+	s.ReplaceAllowlist(func(add func(string, http.Header)) {
+		add(up1.URL, nil)
+		add(up2.URL, nil)
+	})
+	s.SetOriginAliases(map[string]string{up2.URL: up1.URL})
+
+	r1 := get(t, s, "/img?src="+up1.URL+"/Items/42/Images/Primary&h=330", true)
+	if r1.StatusCode != 200 || r1.Header.Get("X-LP-Cache") != "miss" {
+		t.Fatalf("主线首次取图应 200 miss, 实得 %d %q", r1.StatusCode, r1.Header.Get("X-LP-Cache"))
+	}
+	// 切到备用线路访问同一条目封面，必须直接命中主线落盘缓存，不再打备用线路上游
+	r2 := get(t, s, "/img?src="+up2.URL+"/Items/42/Images/Primary&h=330", true)
+	if r2.StatusCode != 200 || r2.Header.Get("X-LP-Cache") != "hit" {
+		t.Fatalf("切线后应命中规范键缓存, 实得 %d %q", r2.StatusCode, r2.Header.Get("X-LP-Cache"))
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("切线复用后上游应仅被打 1 次, 实得 %d", hits.Load())
+	}
+}
+
+func TestImgReusesHigherRungDownwardAndCacheOnlyProbe(t *testing.T) {
+	var hits atomic.Int32
+	s, up := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write(pngBytes)
+	})
+	s.ReplaceAllowlist(func(add func(string, http.Header)) { add(up.URL, nil) })
+
+	// cache_only=1 未命中时立刻 204，不回源
+	rProbeMiss := get(t, s, "/img?src="+up.URL+"/Items/99/Images/Primary&h=330&cache_only=1", true)
+	if rProbeMiss.StatusCode != http.StatusNoContent {
+		t.Fatalf("cache_only 未命中应回 204, 实得 %d", rProbeMiss.StatusCode)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("cache_only 未命中不应回源, 实得 %d", hits.Load())
+	}
+
+	// 先拉取 600px 高清详情海报
+	r600 := get(t, s, "/img?src="+up.URL+"/Items/99/Images/Primary&h=600", true)
+	if r600.StatusCode != 200 || hits.Load() != 1 {
+		t.Fatalf("600px 首拉应 200 且 hits=1, 实得 %d hits=%d", r600.StatusCode, hits.Load())
+	}
+
+	// 再请求 330px 列表卡片（含 cache_only=1 探针）：直接向下复用 600px 缓存，不回源
+	r330 := get(t, s, "/img?src="+up.URL+"/Items/99/Images/Primary&h=330&cache_only=1", true)
+	if r330.StatusCode != 200 || r330.Header.Get("X-LP-Cache") != "hit" {
+		t.Fatalf("330px 应直接复用 600px 缓存, 实得 %d %q", r330.StatusCode, r330.Header.Get("X-LP-Cache"))
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("向下复用高档位缓存后上游仍应为 1 次, 实得 %d", hits.Load())
+	}
+}

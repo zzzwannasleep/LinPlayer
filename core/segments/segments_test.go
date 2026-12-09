@@ -44,17 +44,25 @@ func TestIntroDB读秒字段(t *testing.T) {
 	}
 }
 
-// 电影和缺季集号时**根本不该发请求** —— IntroDB 只有电视剧,发了也是白发一趟。
-func TestIntroDB电影不发请求(t *testing.T) {
+// IntroDB 现已支持电影查询(携带 is_movie=true,不传 season/episode)。
+func TestIntroDB电影支持is_movie参数(t *testing.T) {
 	reset()
-	hit := false
-	s := fake(t, func(w http.ResponseWriter, r *http.Request) { hit = true })
+	var gotQuery string
+	s := fake(t, func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.RawQuery
+		_, _ = w.Write([]byte(`{"imdb_id":"tt0371746","is_movie":true,
+			"intro":null,"outro":{"start_sec":7000,"end_sec":7500}}`))
+	})
 	introDBBase = s.URL
-	if _, err := introDB(context.Background(), Meta{IMDb: "tt1", IsMovie: true}); err != nil {
+	res, err := introDB(context.Background(), Meta{IMDb: "tt0371746", IsMovie: true, RuntimeSecs: 7600})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if hit {
-		t.Fatal("电影也去问 IntroDB 了")
+	if !contains(gotQuery, "is_movie=true") {
+		t.Fatalf("电影请求应携带 is_movie=true, 实际 %s", gotQuery)
+	}
+	if res == nil || res.Outro == nil || res.Outro.Start != 7000 || res.Outro.End != 7500 {
+		t.Fatalf("电影片尾没解出来: %+v", res)
 	}
 }
 

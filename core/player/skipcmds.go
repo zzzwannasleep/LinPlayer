@@ -57,13 +57,13 @@ func skipKeyOf(ctx context.Context, s *emby.Session, itemID string, runtime floa
 	return s.Server + "|" + owner, m
 }
 
-// fillSkip 按三层优先级把 info 的 Intro / Outro 填满,返回数据出处(给界面说明用)。
+// fillSkip 按三层优先级把 info 的 Intro / Outro 填满,返回数据出处与是否命中手动设定。
 //
 // ★ 开关归它一个人管,调用方不必再判:关着的那一段恒为 nil ——
 // **手动填过的除外**。用户为这部剧专门填了时长,下一集却因为设置页的开关没开
 // 而不出跳过键,那等于填了没用(用户 2026-09-18 把入口改成了「填时长」)。
 func fillSkip(ctx context.Context, s *emby.Session, itemID string,
-	runtime float64, info *emby.ChapterInfo, pf config.Prefs) string {
+	runtime float64, info *emby.ChapterInfo, pf config.Prefs) (string, bool) {
 	if !pf.SkipIntro {
 		info.Intro = nil
 	}
@@ -72,21 +72,27 @@ func fillSkip(ctx context.Context, s *emby.Session, itemID string,
 	}
 	// 两个开关都关、也没有任何手动设定:一层都不查 —— 尤其是第三层,那是一次外网请求
 	if !pf.SkipIntro && !pf.SkipOutro && len(pf.SkipOverrides) == 0 {
-		return ""
+		return "", false
 	}
 	from := ""
+	hasManual := false
 	if info.Intro != nil || info.Outro != nil {
 		from = "服务端章节"
 	}
 
 	key, meta := skipKeyOf(ctx, s, itemID, runtime)
 	if ov, ok := pf.SkipOverrides[key]; ok && key != "" {
+		hasManual = true
 		if ov.IntroEnd > ov.IntroStart {
 			info.Intro = &emby.Range{Start: ov.IntroStart, End: ov.IntroEnd}
 			from = "手动设定"
 		}
 		if ov.OutroLen > 0 && runtime > ov.OutroLen {
-			info.Outro = &emby.Range{Start: runtime - ov.OutroLen, End: runtime}
+			end := runtime
+			if ov.OutroTail > 0 && ov.OutroTail < ov.OutroLen {
+				end = runtime - ov.OutroTail
+			}
+			info.Outro = &emby.Range{Start: runtime - ov.OutroLen, End: end}
 			from = "手动设定"
 		} else if ov.OutroEnd > ov.OutroStart {
 			info.Outro = &emby.Range{Start: ov.OutroStart, End: ov.OutroEnd}
@@ -96,11 +102,11 @@ func fillSkip(ctx context.Context, s *emby.Session, itemID string,
 
 	need := (pf.SkipIntro && info.Intro == nil) || (pf.SkipOutro && info.Outro == nil)
 	if !pf.SkipUseOnline || !need {
-		return from
+		return from, hasManual
 	}
 	r := segments.Lookup(ctx, meta)
 	if r == nil {
-		return from
+		return from, hasManual
 	}
 	got := false
 	if pf.SkipIntro && info.Intro == nil && r.Intro != nil {
@@ -112,12 +118,12 @@ func fillSkip(ctx context.Context, s *emby.Session, itemID string,
 		got = true
 	}
 	if !got {
-		return from
+		return from, hasManual
 	}
 	if from == "" {
-		return r.From
+		return r.From, hasManual
 	}
-	return from + " + " + r.From
+	return from + " + " + r.From, hasManual
 }
 
 func registerSkip() {
@@ -138,10 +144,10 @@ func registerSkip() {
 		r := config.SkipRange{
 			IntroStart: num("intro_start"), IntroEnd: num("intro_end"),
 			OutroStart: num("outro_start"), OutroEnd: num("outro_end"),
-			OutroLen: num("outro_len"),
+			OutroLen: num("outro_len"), OutroTail: num("outro_tail"),
 		}
 		// ★ 拒而不是夹:悄悄夹紧的话用户看到「已保存」,实际存的是另一个值
-		if r.IntroEnd < r.IntroStart || r.OutroEnd < r.OutroStart || r.OutroLen < 0 {
+		if r.IntroEnd < r.IntroStart || r.OutroEnd < r.OutroStart || r.OutroLen < 0 || r.OutroTail < 0 || (r.OutroLen > 0 && r.OutroTail >= r.OutroLen) {
 			return nil, bus.NewErr(bus.EInvalid, "结束时间不能早于开始时间")
 		}
 		key, _ := skipKeyOf(ctx, sess, id, 0)

@@ -1,5 +1,5 @@
 import { Theme, MediaItemData } from "../tokens.slint";
-import { CircleIconButton, PillChip, ResponsivePosterGrid, SmoothScroll } from "../components.slint";
+import { CircleIconButton, PillChip, ResponsivePosterGrid, PosterGridSkeleton, SmoothScroll } from "../components.slint";
 
 // 独立「我的收藏」页：满宽桌面画廊，服务端排序 + 右键菜单（与探索/日历/聚合完全分离）
 export component FavoritesPage inherits Rectangle {
@@ -17,7 +17,7 @@ export component FavoritesPage inherits Rectangle {
 
     background: Theme.bg;
 
-    SmoothScroll {
+    fav-scroll := SmoothScroll {
         width: 100%;
         height: 100%;
         content-y <=> root.scroll-y;
@@ -109,8 +109,14 @@ export component FavoritesPage inherits Rectangle {
                 }
             }
 
+            if root.favorites.length == 0 && root.loading: PosterGridSkeleton {}
+
             if root.favorites.length > 0: ResponsivePosterGrid {
                 items: root.favorites;
+                viewport-top: fav-scroll.vis-top;
+                viewport-bottom: fav-scroll.vis-bottom;
+                grid-offset-y: 140px;
+                scrolling: fav-scroll.is-scrolling;
                 open-item(id) => { root.open-item(id); }
                 play-item(id) => { root.play-item(id); }
                 context-requested(id, title, mx, my) => {

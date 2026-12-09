@@ -6,6 +6,7 @@ import {
 
 component LibraryPosterShelf inherits VerticalLayout {
     in property <HomeShelfData> shelf;
+    in property <bool> scrolling: false;
     callback open-library(string);
     callback open-item(string);
     callback play-item(string);
@@ -41,6 +42,7 @@ component LibraryPosterShelf inherits VerticalLayout {
             for item in root.shelf.items: CinemaPosterCard {
                 item: item;
                 card-width: 168px;
+                scrolling: root.scrolling;
                 clicked(id) => { root.open-item(id); }
                 play-clicked(id) => { root.play-item(id); }
                 context-requested(id, title, mx, my) => { root.context-item(id, title, mx, my); }
@@ -173,7 +175,7 @@ export component HomePage inherits Rectangle {
     }
 
     // ── 主影院内容流(有界左主右轮换 Hero + 满宽紧凑边缘内容流) ──────────────
-    if root.has-server: SmoothScroll {
+    if root.has-server: home-scroll := SmoothScroll {
         width: 100%;
         height: 100%;
         content-y <=> root.scroll-y;
@@ -221,6 +223,8 @@ export component HomePage inherits Rectangle {
 
                 height: stage-h;
                 background: transparent;
+                // 滚过 Hero 后纯矩形零 FBO 直接裁剪跳过整块舞台
+                clip: true;
 
                 // 左侧 16:9 主推荐卡
                 Rectangle {
@@ -243,13 +247,11 @@ export component HomePage inherits Rectangle {
                         opacity: 1.0 - root.hero-e-scale * 0.58;
                     }
 
-                    if !root.hero-animating: Image {
+                    if !root.hero-animating && root.hero.has-backdrop: Image {
                         source: root.hero.backdrop;
                         width: 100%;
                         height: 100%;
                         image-fit: cover;
-                        opacity: root.hero.has-backdrop ? 1.0 : 0.0;
-                        animate opacity { duration: Theme.dur-med; }
                     }
 
                     // 左下定向暗幕：保证文字高可读，同时右上方原画通透呈现
@@ -405,13 +407,11 @@ export component HomePage inherits Rectangle {
                         border-color: qta.has-hover ? #FFFFFF99 : Theme.border-strong;
                         animate border-color { duration: Theme.dur-fast; }
 
-                        Image {
+                        if slide.has-backdrop: Image {
                             source: slide.backdrop;
                             width: 100%;
                             height: 100%;
                             image-fit: cover;
-                            opacity: slide.has-backdrop ? 1.0 : 0.0;
-                            animate opacity { duration: Theme.dur-med; }
                         }
 
                         // 底部暗幕：凸显左下角片名、年份、标签与评分
@@ -656,6 +656,7 @@ export component HomePage inherits Rectangle {
                         alignment: start;
                         for item in root.resume-items: CinemaContinueCard {
                             item: item;
+                            scrolling: home-scroll.is-scrolling;
                             clicked(id) => { root.open-item(id); }
                             play-clicked(id) => { root.play-item(id); }
                             context-requested(id, title, mx, my) => {
@@ -694,6 +695,7 @@ export component HomePage inherits Rectangle {
                             view: view;
                             card-width: 310px;
                             card-height: 174px;
+                            scrolling: home-scroll.is-scrolling;
                             clicked(id) => { root.open-library(id); }
                             context-requested(id, name, mx, my) => {
                                 root.context-requested("library", id, name, mx, my, view.blocked);
@@ -706,6 +708,7 @@ export component HomePage inherits Rectangle {
             // 3) 按各媒体库分组的最新入库独立书架
             for shelf in root.library-shelves: LibraryPosterShelf {
                 shelf: shelf;
+                scrolling: home-scroll.is-scrolling;
                 open-library(id) => { root.open-library(id); }
                 open-item(id) => { root.open-item(id); }
                 play-item(id) => { root.play-item(id); }
@@ -740,6 +743,7 @@ export component HomePage inherits Rectangle {
                         alignment: start;
                         for item in root.latest-items: CinemaPosterCard {
                             item: item;
+                            scrolling: home-scroll.is-scrolling;
                             clicked(id) => { root.open-item(id); }
                             play-clicked(id) => { root.play-item(id); }
                             context-requested(id, title, mx, my) => {
@@ -776,6 +780,7 @@ export component HomePage inherits Rectangle {
                         alignment: start;
                         for item in root.collection-items: CinemaPosterCard {
                             item: item;
+                            scrolling: home-scroll.is-scrolling;
                             clicked(id) => { root.open-item(id); }
                             play-clicked(id) => { root.play-item(id); }
                             context-requested(id, title, mx, my) => {

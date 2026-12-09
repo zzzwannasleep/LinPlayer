@@ -26,6 +26,17 @@ type ExternalSub struct {
 	IsDefault bool    `json:"is_default"`
 }
 
+// EmbeddedSub 容器内封字幕轨元信息，供 AI 字幕翻译与导出时按容器流序号对号入座。
+type EmbeddedSub struct {
+	Index       int64   `json:"index"`
+	Codec       string  `json:"codec"`
+	Title       string  `json:"title"`
+	Lang        *string `json:"lang"`
+	DeliveryURL string  `json:"delivery_url"` // Emby 服务端导出地址（已含 api_key）
+	IsText      bool    `json:"is_text"`
+	IsBitmap    bool    `json:"is_bitmap"`
+}
+
 // PlaybackTarget 一次播放会话的目标 + 上报三件套共享的 id。
 //
 // ★ PlaySessionID **必须贯穿 start/progress/stopped 三次上报** ——
@@ -37,7 +48,9 @@ type PlaybackTarget struct {
 	PlaySessionID string            `json:"play_session_id"`
 	PlayMethod    string            `json:"play_method"` // "DirectStream" | "Transcode"
 	IsDolbyVision bool              `json:"is_dolby_vision"`
+	SourceName    string            `json:"source_name,omitempty"` // 媒体源发布名/文件名，供 Emby 规范字幕导出命名
 	ExternalSubs  []ExternalSub     `json:"external_subs"`
+	EmbeddedSubs  []EmbeddedSub     `json:"embedded_subs,omitempty"`
 	Headers       map[string]string `json:"headers,omitempty"`
 	UHDItemType   string            `json:"uhd_item_type,omitempty"`
 	UHDAssetID    string            `json:"uhd_asset_id,omitempty"`
@@ -145,7 +158,9 @@ func (c *Client) ResolveStream(ctx context.Context, s *Session, itemID, mediaSou
 		// ★ 在这里算而不是丢给调用方:PlaybackInfo 的 MediaStreams 只有这条路上拿得到,
 		//   调用方手里的版本列表是**另一次请求**,两边可能选的不是同一个版本。
 		IsDolbyVision: hasDolbyVision(ms),
+		SourceName:    deref(ms.Name),
 		ExternalSubs:  externalSubs(s, ms, itemID, msID),
+		EmbeddedSubs:  embeddedSubs(s, ms, itemID, msID),
 	}
 
 	/* ★★ **永远不走转码流**。用户 2026-09-03 定的口径:
@@ -260,6 +275,70 @@ func externalSubs(s *Session, ms rawMediaSource, itemID, msID string) []External
 		})
 	}
 	return out
+}
+
+// embeddedSubs 提取容器内封字幕轨信息（!IsExternal && Type=="Subtitle"）。
+// 文本轨按 Emby REST 规范构造导出地址（优先 DeliveryUrl，否则 /Videos/{id}/{msId}/Subtitles/{index}/0/Stream.{ext}）；
+// 图形轨（PGS/DVDSub/VobSub）标记 IsBitmap=true，供上层明确拦截提示。
+func embeddedSubs(s *Session, ms rawMediaSource, itemID, msID string) []EmbeddedSub {
+	out := []EmbeddedSub{}
+	for _, st := range ms.MediaStreams {
+		if deref(st.Type) != "Subtitle" || derefB(st.IsExternal) || st.Index == nil {
+			continue
+		}
+		index := *st.Index
+		codec := strings.ToLower(strings.TrimSpace(deref(st.Codec)))
+		isBitmap := isBitmapSubCodec(codec)
+		isText := !isBitmap
+
+		ext := "srt"
+		switch codec {
+		case "ass", "ssa":
+			ext = "ass"
+		case "webvtt", "vtt":
+			ext = "vtt"
+		case "subrip", "srt", "mov_text", "tx3g", "text", "utf8", "":
+			ext = "srt"
+		}
+
+		u := ""
+		if isText {
+			if d := nonEmpty(st.DeliveryURL); d != nil {
+				u = absURL(s, *d)
+			} else {
+				u = s.Server + subtitlePath(itemID, msID, index, ext, s.Token)
+			}
+		}
+		title := ""
+		if v := nonEmpty(st.Title); v != nil {
+			title = *v
+		} else if v := nonEmpty(st.DisplayTitle); v != nil {
+			title = *v
+		} else if v := nonEmpty(st.Language); v != nil {
+			title = *v
+		} else {
+			title = fmt.Sprintf("内封字幕 %d", index)
+		}
+		out = append(out, EmbeddedSub{
+			Index:       index,
+			Codec:       codec,
+			Title:       title,
+			Lang:        nonEmpty(st.Language),
+			DeliveryURL: u,
+			IsText:      isText,
+			IsBitmap:    isBitmap,
+		})
+	}
+	return out
+}
+
+func isBitmapSubCodec(codec string) bool {
+	c := strings.ToLower(strings.TrimSpace(codec))
+	switch c {
+	case "pgs", "pgssub", "hdmv_pgs_subtitle", "dvdsub", "dvd_subtitle", "dvbsub", "dvb_subtitle", "vobsub", "xsub":
+		return true
+	}
+	return strings.Contains(c, "pgs") || strings.Contains(c, "dvdsub") || strings.Contains(c, "vobsub")
 }
 
 // subtitlePath 服务器不给 DeliveryUrl 时自己拼的取字幕路径(相对路径,不含 host)。

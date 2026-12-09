@@ -54,6 +54,8 @@ func RegisterCommands(version string) {
 	registerTransferCommands()
 	registerSpeedTest()
 	registerProxyCommands()
+	registerAITranslateCommands()
+	registerASRCommands()
 
 	// ---- 选轨偏好 ----
 	bus.Register("prefs.getPrefs", func(ctx context.Context, seq int64, a map[string]any) (any, error) {

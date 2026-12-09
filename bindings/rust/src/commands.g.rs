@@ -125,6 +125,15 @@ pub const ALL_COMMANDS: &[&str] = &[
     "player.takePending",
     "player.thumbnail",
     "player.tracks",
+    "player.translateSubtitle",
+    "player.cancelTranslate",
+    "player.translateStatus",
+    "player.restyleTranslatedSub",
+    "player.exportTranslatedSub",
+    "player.openTranslatedSubFolder",
+    "player.asrTranslate",
+    "player.cancelAsrTranslate",
+    "player.asrTranslateStatus",
     "player.validateTrackRegex",
     "player.windowClose",
     "player.windowOpen",
@@ -214,6 +223,16 @@ pub const ALL_COMMANDS: &[&str] = &[
     "prefs.setProxy",
     "prefs.setUpdateSettings",
     "prefs.setWritebackSettings",
+    "prefs.getAiTranslate",
+    "prefs.setAiTranslate",
+    "prefs.testAiTranslate",
+    "prefs.getAsr",
+    "prefs.setAsr",
+    "prefs.probeAsrHardware",
+    "prefs.downloadAsrEngine",
+    "prefs.downloadAsrModel",
+    "prefs.deleteAsrModel",
+    "prefs.purgeLegacyWhisperModels",
     "system.cacheSize",
     "system.cancelUpdate",
     "system.capabilities",
@@ -562,7 +581,7 @@ pub trait LinPlayerCommands {
         self.call("account.updateAccount", args)
     }
 
-    // ---- 播放器 · player.* (53 条) ----
+    // ---- 播放器 · player.* (62 条) ----
     fn player_add_subtitle(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("player.addSubtitle", args)
     }
@@ -712,6 +731,33 @@ pub trait LinPlayerCommands {
     }
     fn player_tracks(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("player.tracks", args)
+    }
+    fn player_translate_subtitle(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("player.translateSubtitle", args)
+    }
+    fn player_cancel_translate(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("player.cancelTranslate", args)
+    }
+    fn player_translate_status(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("player.translateStatus", args)
+    }
+    fn player_restyle_translated_sub(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("player.restyleTranslatedSub", args)
+    }
+    fn player_export_translated_sub(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("player.exportTranslatedSub", args)
+    }
+    fn player_open_translated_sub_folder(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("player.openTranslatedSubFolder", args)
+    }
+    fn player_asr_translate(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("player.asrTranslate", args)
+    }
+    fn player_cancel_asr_translate(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("player.cancelAsrTranslate", args)
+    }
+    fn player_asr_translate_status(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("player.asrTranslateStatus", args)
     }
     fn player_validate_track_regex(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("player.validateTrackRegex", args)
@@ -897,7 +943,7 @@ pub trait LinPlayerCommands {
         self.call("download.setThreads", args)
     }
 
-    // ---- 设置与偏好 · prefs.* (30 条) ----
+    // ---- 设置与偏好 · prefs.* (40 条) ----
     fn prefs_apply_prefs(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("prefs.applyPrefs", args)
     }
@@ -987,6 +1033,36 @@ pub trait LinPlayerCommands {
     }
     fn prefs_set_writeback_settings(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("prefs.setWritebackSettings", args)
+    }
+    fn prefs_get_ai_translate(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("prefs.getAiTranslate", args)
+    }
+    fn prefs_set_ai_translate(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("prefs.setAiTranslate", args)
+    }
+    fn prefs_test_ai_translate(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("prefs.testAiTranslate", args)
+    }
+    fn prefs_get_asr(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("prefs.getAsr", args)
+    }
+    fn prefs_set_asr(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("prefs.setAsr", args)
+    }
+    fn prefs_probe_asr_hardware(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("prefs.probeAsrHardware", args)
+    }
+    fn prefs_download_asr_engine(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("prefs.downloadAsrEngine", args)
+    }
+    fn prefs_download_asr_model(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("prefs.downloadAsrModel", args)
+    }
+    fn prefs_delete_asr_model(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("prefs.deleteAsrModel", args)
+    }
+    fn prefs_purge_legacy_whisper_models(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("prefs.purgeLegacyWhisperModels", args)
     }
 
     // ---- 系统 · system.* (20 条) ----

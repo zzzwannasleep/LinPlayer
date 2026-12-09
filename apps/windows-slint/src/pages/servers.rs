@@ -650,7 +650,6 @@ pub fn set_active_line(ctx: &AppCtx, server_id: String, index: i32) {
         "index": index,
     })) {
         Ok(_) => {
-            ctx.clear_caches();
             ctx.toast("已切换生效线路", false);
             open_lines_modal(&ctx, server_id);
             refresh_accounts_silent(&ctx);

@@ -138,6 +138,8 @@ func syncImageAllowlist(c *config.AppConfig) {
 		extra[o] = h
 	}
 	extraMu.Unlock()
+	aliases := map[string]string{}
+	var rawOrigins []string
 	s.ReplaceAllowlist(func(add func(string, http.Header)) {
 		for o, h := range extra {
 			add(o, h)
@@ -154,11 +156,22 @@ func syncImageAllowlist(c *config.AppConfig) {
 			// 服务器本体 + 每一条线路都要放行:换条线路看封面是很常见的操作,
 			// 只放行 server 的话切线之后图全空。
 			add(a.Server, h)
+			if a.IsUHD() {
+				rawOrigins = append(rawOrigins, a.Server)
+			}
 			for _, l := range a.Lines {
 				add(l.URL, h)
+				aliases[l.URL] = a.Server
+				if a.IsUHD() {
+					rawOrigins = append(rawOrigins, l.URL)
+				}
 			}
 		}
 	})
+	s.SetOriginAliases(aliases)
+	if len(rawOrigins) > 0 {
+		s.MarkRawOrigins(rawOrigins)
+	}
 }
 
 var (

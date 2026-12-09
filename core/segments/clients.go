@@ -21,7 +21,7 @@ import (
    而「测不了」的代码就是**永远没跑过**的代码。 */
 var (
 	introDBBase    = "https://api.introdb.app"
-	theIntroDBBase = "https://api.theintrodb.org/v3"
+	theIntroDBBase = "https://api.theintrodb.org/v4"
 	aniSkipBase    = "https://api.aniskip.com/v2"
 )
 
@@ -52,15 +52,22 @@ func get(ctx context.Context, u string) ([]byte, error) {
 
 // ---------------------------------------------------------------- IntroDB
 
-// introDB 用 IMDb id + 季集号查。只有电视剧,电影它没有。
+// introDB 用 IMDb id 查：剧集带 season/episode，电影带 is_movie=true。
 func introDB(ctx context.Context, m Meta) (*Result, error) {
-	if m.IMDb == "" || m.IsMovie || m.Season <= 0 || m.Episode <= 0 {
+	if m.IMDb == "" {
 		return nil, nil
 	}
 	q := url.Values{
 		"imdb_id": {m.IMDb},
-		"season":  {strconv.Itoa(m.Season)},
-		"episode": {strconv.Itoa(m.Episode)},
+	}
+	if m.IsMovie {
+		q.Set("is_movie", "true")
+	} else {
+		if m.Season <= 0 || m.Episode <= 0 {
+			return nil, nil
+		}
+		q.Set("season", strconv.Itoa(m.Season))
+		q.Set("episode", strconv.Itoa(m.Episode))
 	}
 	b, err := get(ctx, introDBBase+"/segments?"+q.Encode())
 	if b == nil || err != nil {
@@ -91,19 +98,18 @@ func introDB(ctx context.Context, m Meta) (*Result, error) {
 
 // ---------------------------------------------------------------- TheIntroDB
 
-// theIntroDB 电影和剧都有。
+// theIntroDB 电影和剧都有（v4 端点）。
 //
-// ★ id 优先级 tmdb > tvdb > imdb 是**它自己文档定的**:用后两个时服务端要现查一次映射,
-// 更慢而且它明说「可能不准」。
+// ★ v4 id 优先级 tvdb > tmdb > imdb（兼容全部三种外部 id）。
 // ★ 片尾在这儿叫 credits,不叫 outro。
 // ★ 每种段是**数组**(同一集可能有多段),而且没有数据时该字段整个不出现。
 func theIntroDB(ctx context.Context, m Meta) (*Result, error) {
 	q := url.Values{}
 	switch {
-	case m.TMDb != "":
-		q.Set("tmdb_id", m.TMDb)
 	case m.TVDb != "":
 		q.Set("tvdb_id", m.TVDb)
+	case m.TMDb != "":
+		q.Set("tmdb_id", m.TMDb)
 	case m.IMDb != "":
 		q.Set("imdb_id", m.IMDb)
 	default:

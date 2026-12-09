@@ -59,9 +59,11 @@ type Server struct {
 	mu sync.RWMutex
 	// allow 是 src 白名单:origin(scheme://host[:port])→ 取图时要带的头。
 	allow map[string]http.Header
-	// raw 不是 Emby 的图床(数据源、排行榜):不拼 maxWidth/maxHeight,改 query 会弄坏签名地址。
-	// 整表重建白名单时不动它 —— 它只决定「怎么回源」,放不放行仍由 allow 管。
+	// raw 不是 Emby 的图床(数据源、排行榜、UHD 静态图):不拼 maxWidth/maxHeight,改 query 会弄坏签名地址或造成重复缓存。
+	// 整表重建白名单时不动已登记的第三方 raw,账号表同步会补充 UHD 源。
 	raw map[string]bool
+	// alias 线路归一名映射:同一账号的多条线路 origin → 账号主 origin,切线后 100% 复用既有封面缓存。
+	alias map[string]string
 
 	// Client 出网口。测试可以换掉。
 	Client *http.Client
@@ -104,13 +106,13 @@ func (e *upstreamStatusError) Error() string {
 // 封面和 itemDetail / views / listLatest 这些 JSON 走的是**同一台服务器**。
 // 首页一屏大量封面同时回源时,反代每 IP 并发上限或 WAF 限速会直接排队或回 429。
 //
-// ★ 4 是折中:配合单 origin 节流间隔与前端分批队列,首屏按顺序平滑铺开,不和 API 抢连接,也不吃风控。
+// ★ 10 是折中:配合连接池长连接复用、单 origin 轻错峰与 429 自动冷却，首屏迅速铺满，也不至于无上限打爆服务器。
 // **缓存命中的那条路不占名额**(先查缓存,查到就直接返回)。
-const fetchSlots = 4
+const fetchSlots = 10
 
-// defaultMinFetchInterval 同一 origin 未命中缓存时的默认最小回源起始间隔。
-// 仅在缓存未命中时生效,持续回源上限约 12.5 req/s;命中 L1/L2 缓存的图 0 延迟直出。
-const defaultMinFetchInterval = 80 * time.Millisecond
+// defaultMinFetchInterval 同一 origin 未命中缓存时的默认最小回源起始错峰间隔。
+// 仅在缓存未命中时生效，避免瞬时同毫秒齐射；命中 L1/L2 缓存的图 0 延迟直出。
+const defaultMinFetchInterval = 15 * time.Millisecond
 
 // fetchTimeout 单张图回源的墙钟上限。
 //
@@ -136,10 +138,21 @@ func Start() (*Server, error) {
 		Addr:  ln.Addr().String(),
 		Token: hex.EncodeToString(tok),
 		ln:    ln,
-		allow: map[string]http.Header{},
+		allow:            map[string]http.Header{},
+		raw:              map[string]bool{},
+		alias:            map[string]string{},
 		// ★ 走 tlspolicy:自签名服务器上不走的话**一张封面都没有,而命令全都正常** ——
 		//   和「白名单没同步」长得一模一样,极难分辨。
-		Client:           &http.Client{Timeout: fetchTimeout, Transport: tlspolicy.Transport()},
+		//   同时把单 host 连接池从 Go 默认的 2 调大到 16，避免并发拉封面时频繁拆建 TLS 连接。
+		Client: &http.Client{
+			Timeout: fetchTimeout,
+			Transport: tlspolicy.TransportWith(func(t *http.Transport) {
+				t.MaxIdleConns = 64
+				t.MaxIdleConnsPerHost = 16
+				t.MaxConnsPerHost = 16
+				t.ForceAttemptHTTP2 = true
+			}),
+		},
 		MinFetchInterval: defaultMinFetchInterval,
 		gate:             make(chan struct{}, fetchSlots),
 		nextAllowed:      map[string]time.Time{},
@@ -219,6 +232,120 @@ func (s *Server) isRaw(origin string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.raw[origin]
+}
+
+// MarkRawOrigins 将一批 origin 标记为原始静态图床（不拼 maxWidth/maxHeight，不同高度档位复用同一份缓存）。
+func (s *Server) MarkRawOrigins(origins []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.raw == nil {
+		s.raw = map[string]bool{}
+	}
+	for _, raw := range origins {
+		if o, ok := originOf(raw); ok {
+			s.raw[o] = true
+		}
+	}
+}
+
+// SetOriginAliases 重建多线路 origin → 账号主 origin 的缓存归一名映射。
+// 同一账号在不同线路间切换时，图片缓存键仍落到同一个规范键上，避免整库封面重下。
+func (s *Server) SetOriginAliases(aliases map[string]string) {
+	next := make(map[string]string, len(aliases))
+	for from, to := range aliases {
+		fo, ok1 := originOf(from)
+		toNorm, ok2 := originOf(to)
+		if ok1 && ok2 && fo != toNorm {
+			next[fo] = toNorm
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.alias = next
+}
+
+func (s *Server) canonicalOrigin(origin string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if c, ok := s.alias[origin]; ok && c != "" {
+		return c
+	}
+	return origin
+}
+
+func (s *Server) canonicalKey(origin, upstream string) string {
+	canon := s.canonicalOrigin(origin)
+	if canon == "" || canon == origin {
+		return upstream
+	}
+	u, err := url.Parse(upstream)
+	if err != nil {
+		return upstream
+	}
+	cu, err := url.Parse(canon)
+	if err != nil {
+		return upstream
+	}
+	u.Scheme = cu.Scheme
+	u.Host = cu.Host
+	return u.String()
+}
+
+var imgHeightRungs = []int{120, 180, 240, 330, 450, 600, 800, 1080, 1440, 1920}
+
+func maxReusableHeight(wantH int) int {
+	switch {
+	case wantH <= 450:
+		return 800
+	case wantH <= 800:
+		return 1440
+	default:
+		return 1920
+	}
+}
+
+// lookupCached 查找两层缓存：
+// 1) 先查规范键（支持切线复用）；
+// 2) 若规范键与当前线路 URL 不同，兼容回查旧线路键（平滑承接升级前已有缓存）；
+// 3) 若请求指定高度档位且未命中，向下兼容复用已缓存的更高清晰度档位（绝不用小图顶大图）。
+func (s *Server) lookupCached(origin, src, upstream, key, wq, hq string, raw bool) []byte {
+	if b := imgcache.Get2L(key); b != nil {
+		return b
+	}
+	if key != upstream {
+		if b := imgcache.Get2L(upstream); b != nil {
+			imgcache.MemPut(key, b)
+			return b
+		}
+	}
+	if raw || wq != "" || !allDigits(hq) {
+		return nil
+	}
+	wantH, err := strconv.Atoi(hq)
+	if err != nil || wantH <= 0 {
+		return nil
+	}
+	capH := maxReusableHeight(wantH)
+	for _, r := range imgHeightRungs {
+		if r <= wantH || r > capH {
+			continue
+		}
+		altUp, err := withSize(src, "", strconv.Itoa(r))
+		if err != nil {
+			continue
+		}
+		altKey := s.canonicalKey(origin, altUp)
+		if b := imgcache.Get2L(altKey); b != nil {
+			return b
+		}
+		if altKey != altUp {
+			if b := imgcache.Get2L(altUp); b != nil {
+				imgcache.MemPut(altKey, b)
+				return b
+			}
+		}
+	}
+	return nil
 }
 
 // originOf 取 scheme://host[:port]。
@@ -301,7 +428,8 @@ func (s *Server) handleImg(w http.ResponseWriter, r *http.Request) {
 
 	origin, _ := originOf(src)
 	wq, hq := q.Get("w"), q.Get("h")
-	if s.isRaw(origin) {
+	raw := s.isRaw(origin)
+	if raw {
 		wq, hq = "", ""
 	}
 	upstream, err := withSize(src, wq, hq)
@@ -310,11 +438,16 @@ func (s *Server) handleImg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	/* 缓存键用**带尺寸的上游 URL**。约定 src 里**不带凭据**(凭据在白名单登记的
-	   headers 里)—— 否则重登一次 token 变了,整盘缓存就全废。 */
-	key := upstream
-	if b := imgcache.Get2L(key); b != nil {
-		writeImage(w, b, true)
+	/* 缓存键用**规范化后的上游 URL**（同账号多线路归并到同一主 origin）。
+	   约定 src 里**不带凭据**(凭据在白名单登记的 headers 里)—— 否则重登一次 token 变了,整盘缓存就全废。 */
+	key := s.canonicalKey(origin, upstream)
+	if b := s.lookupCached(origin, src, upstream, key, wq, hq, raw); b != nil {
+		writeImage(w, b, true, raw)
+		return
+	}
+	// ★ cache_only=1 仅供前端快通道探针使用：命中 L1/L2 直接 200 返回，未命中立刻 204，不占回源名额也不触发限流。
+	if q.Get("cache_only") == "1" {
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 
@@ -356,7 +489,7 @@ func (s *Server) handleImg(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	writeImage(w, b, false)
+	writeImage(w, b, false, raw)
 }
 
 func (s *Server) fetchSingleflight(
@@ -613,7 +746,7 @@ func allDigits(s string) bool {
 	return true
 }
 
-func writeImage(w http.ResponseWriter, b []byte, cached bool) {
+func writeImage(w http.ResponseWriter, b []byte, cached, raw bool) {
 	// ★ 按魔数嗅 MIME,**不信上游的 Content-Type**:反代经常把它抹成
 	//   application/octet-stream,那样图片解码器不认,图就是不显示且不报错。
 	w.Header().Set("Content-Type", imgcache.Sniff(b))
@@ -626,6 +759,9 @@ func writeImage(w http.ResponseWriter, b []byte, cached bool) {
 		w.Header().Set("X-LP-Cache", "hit")
 	} else {
 		w.Header().Set("X-LP-Cache", "miss")
+	}
+	if raw {
+		w.Header().Set("X-LP-Raw", "1")
 	}
 	_, _ = w.Write(b)
 }

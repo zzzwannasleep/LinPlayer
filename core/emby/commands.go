@@ -368,11 +368,12 @@ func RegisterCommands(version string) {
 			// ★ 调用方拿这个 server 直接拼封面 / 背景图地址,所以必须是**当前生效线路**,
 			//   不能是账号主键 —— 否则用户切到备用线路后 API 走新线、封面还打老线,
 			//   表现为「封面全白但不报错」。
-			"server":      a.ActiveLineURL(),
-			"token":       a.Token,
-			"user_id":     a.UserID,
-			"user_name":   a.UserName,
-			"source_kind": a.SourceKind(),
+			"server":         a.ActiveLineURL(),
+			"account_server": a.Server,
+			"token":          a.Token,
+			"user_id":        a.UserID,
+			"user_name":      a.UserName,
+			"source_kind":    a.SourceKind(),
 			// 头像 tag 只在登录那一刻有意义(用来建服务器图标,已存进 icon_url);
 			// 恢复会话时没有也不需要重新取。
 			"primary_image_tag": nil,

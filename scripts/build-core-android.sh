@@ -98,7 +98,7 @@ for abi in "${ABIS[@]}"; do
   [ -f "$MPVDIR/libmpv.so" ] || {
     echo "!! 缺 $MPVDIR/libmpv.so —— 先跑 bash scripts/fetch-libmpv-android.sh $abi"; exit 1; }
 
-  OUT="$ROOT/apps/android/app/src/main/jniLibs/$abi"
+  OUT="$ROOT/apps/android/shared/src/main/jniLibs/$abi"
   mkdir -p "$OUT"
 
   echo "== 编 $abi($GOARCH)=="

@@ -1,10 +1,12 @@
 use std::rc::Rc;
+use std::time::Duration;
 
 use linplayer_core::LinPlayerCommands;
 use serde_json::{Value, json};
 use slint::{Image, Model, ModelRc, SharedString, VecModel};
 
 use crate::core::images::{self, Priority, Scope};
+use crate::core::metacache;
 use crate::win_chrome;
 use crate::{
     AggregateOverviewCard, CalendarDayTabData, CalendarEntryData, CalendarTimelineGroup,
@@ -12,9 +14,11 @@ use crate::{
 };
 
 use super::{
-    AppCtx, json_array_to_media_items, patch_model_poster_scoped, servers, str_field,
-    to_slint_model,
+    AppCtx, build_prefilled_model, json_array_to_media_items, patch_model_poster_scoped, servers,
+    split_prefilled_posters, str_field, to_slint_model,
 };
+
+const FAV_LIST_FRESH: Duration = Duration::from_secs(120);
 
 #[derive(Clone)]
 pub struct CalendarDto {
@@ -327,41 +331,100 @@ pub fn load_favorites(ctx: &AppCtx) {
         .unwrap_or_else(|| "默认".into());
 
     let fav_gen = images::begin_scope(Scope::Favorites);
+    let fav_key = format!("{}|fav:{sort}", sess.cache_scope());
+    let has_cached = metacache::get(&fav_key, FAV_LIST_FRESH).is_some();
     let ctx = ctx.clone();
     let ui_weak = ctx.ui.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = ui_weak.upgrade() {
-            ui.set_favorites_loading(true);
+            if !has_cached {
+                ui.set_favorites_loading(true);
+            }
             ui.set_favorites_error("".into());
         }
     });
 
     std::thread::spawn(move || {
+        let render_fav = |c: &AppCtx, s: &crate::core::Session, v: &Value| {
+            let (items, urls) = json_array_to_media_items(v, &s.server, false);
+            let (prefilled, missing) = split_prefilled_posters(items, urls, 330);
+            let ui_weak = c.ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_favorites_items(build_prefilled_model(prefilled));
+                    ui.set_favorites_loading(false);
+                }
+            });
+            if !missing.is_empty() {
+                patch_model_poster_scoped(
+                    c.ui.clone(),
+                    Scope::Favorites,
+                    Priority::Primary,
+                    missing,
+                    &c.core,
+                    330,
+                    |ui| ui.get_favorites_items(),
+                );
+            }
+        };
+
+        if let Some(hit) = metacache::get(&fav_key, FAV_LIST_FRESH) {
+            if images::current_generation(Scope::Favorites) != fav_gen {
+                return;
+            }
+            render_fav(&ctx, &sess, &hit.value);
+            if !hit.is_fresh {
+                let c_bg = ctx.clone();
+                let s_bg = sess.clone();
+                let fk = fav_key.clone();
+                let sort_bg = sort.clone();
+                let old_v = hit.value;
+                metacache::schedule_bg_refresh(fk.clone(), Duration::from_millis(500), move || {
+                    if let Ok(fresh) = c_bg
+                        .core
+                        .emby_list_favorites(s_bg.to_args_with(json!({ "sort": sort_bg })))
+                    {
+                        metacache::put(&fk, fresh.clone());
+                        if fresh != old_v
+                            && images::current_generation(Scope::Favorites) == fav_gen
+                        {
+                            let (items, urls) =
+                                json_array_to_media_items(&fresh, &s_bg.server, false);
+                            let (prefilled, missing) = split_prefilled_posters(items, urls, 330);
+                            let ui_weak = c_bg.ui.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = ui_weak.upgrade() {
+                                    ui.set_favorites_items(build_prefilled_model(prefilled));
+                                }
+                            });
+                            if !missing.is_empty() {
+                                patch_model_poster_scoped(
+                                    c_bg.ui.clone(),
+                                    Scope::Favorites,
+                                    Priority::Primary,
+                                    missing,
+                                    &c_bg.core,
+                                    330,
+                                    |ui| ui.get_favorites_items(),
+                                );
+                            }
+                        }
+                    }
+                });
+            }
+            return;
+        }
+
         match ctx
             .core
             .emby_list_favorites(sess.to_args_with(json!({ "sort": sort })))
         {
             Ok(v) => {
+                metacache::put(&fav_key, v.clone());
                 if images::current_generation(Scope::Favorites) != fav_gen {
                     return;
                 }
-                let (items, urls) = json_array_to_media_items(&v, &sess.server, false);
-                let ui_weak = ctx.ui.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = ui_weak.upgrade() {
-                        ui.set_favorites_items(to_slint_model(items));
-                        ui.set_favorites_loading(false);
-                    }
-                });
-                patch_model_poster_scoped(
-                    ctx.ui.clone(),
-                    Scope::Favorites,
-                    Priority::Primary,
-                    urls,
-                    &ctx.core,
-                    330,
-                    |ui| ui.get_favorites_items(),
-                );
+                render_fav(&ctx, &sess, &v);
             }
             Err(e) => {
                 let msg = e.advice();
@@ -529,22 +592,25 @@ fn fetch_ranking_category(ctx: &AppCtx, category_id: String, force_refresh: bool
                     .map(|s| s.server)
                     .unwrap_or_default();
                 let (items, urls) = json_array_to_media_items(&v, &server, false);
+                let (prefilled, missing) = split_prefilled_posters(items, urls, 330);
                 let ui_weak = ctx.ui.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_weak.upgrade() {
-                        ui.set_rankings_items(to_slint_model(items));
+                        ui.set_rankings_items(build_prefilled_model(prefilled));
                         ui.set_favorites_loading(false);
                     }
                 });
-                patch_model_poster_scoped(
-                    ctx.ui.clone(),
-                    Scope::Favorites,
-                    Priority::Primary,
-                    urls,
-                    &ctx.core,
-                    330,
-                    |ui| ui.get_rankings_items(),
-                );
+                if !missing.is_empty() {
+                    patch_model_poster_scoped(
+                        ctx.ui.clone(),
+                        Scope::Favorites,
+                        Priority::Primary,
+                        missing,
+                        &ctx.core,
+                        330,
+                        |ui| ui.get_rankings_items(),
+                    );
+                }
             }
             Err(e) => {
                 let msg = e.advice();
@@ -617,22 +683,25 @@ fn fetch_ranking_category(ctx: &AppCtx, category_id: String, force_refresh: bool
                     });
                 }
             }
+            let (prefilled, missing) = split_prefilled_posters(items, urls, 330);
             let ui_weak = ctx.ui.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
-                    ui.set_rankings_items(to_slint_model(items));
+                    ui.set_rankings_items(build_prefilled_model(prefilled));
                     ui.set_favorites_loading(false);
                 }
             });
-            patch_model_poster_scoped(
-                ctx.ui.clone(),
-                Scope::Favorites,
-                Priority::Primary,
-                urls,
-                &ctx.core,
-                330,
-                |ui| ui.get_rankings_items(),
-            );
+            if !missing.is_empty() {
+                patch_model_poster_scoped(
+                    ctx.ui.clone(),
+                    Scope::Favorites,
+                    Priority::Primary,
+                    missing,
+                    &ctx.core,
+                    330,
+                    |ui| ui.get_rankings_items(),
+                );
+            }
         }
         Err(e) => {
             let msg = e.advice();
@@ -1160,25 +1229,20 @@ pub fn load_aggregate(ctx: &AppCtx) {
                         .unwrap_or("")
                         .to_string();
                     let counts = ov.get("counts");
-                    let movies = counts
-                        .and_then(|c| c.get("movie"))
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    let series = counts
-                        .and_then(|c| c.get("series"))
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    let eps = counts
-                        .and_then(|c| c.get("episode"))
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    let counts_text = format!("{movies} 部电影 · {series} 部剧集 · {eps} 集");
+                    let counts_text = resolve_aggregate_counts_text(
+                        &server_id,
+                        counts,
+                        !error_text.is_empty(),
+                    );
                     let resume_val = ov.get("resume").cloned().unwrap_or(Value::Null);
                     let (resume_items, urls) =
                         json_array_to_media_items(&resume_val, &server_id, true);
+                    let (prefilled, missing) = split_prefilled_posters(resume_items, urls, 320);
                     let c_idx = cards.len();
-                    all_urls.push((c_idx, urls));
-                    cards.push((server_id, server_name, active, counts_text, error_text, resume_items));
+                    if !missing.is_empty() {
+                        all_urls.push((c_idx, missing));
+                    }
+                    cards.push((server_id, server_name, active, counts_text, error_text, prefilled));
                 }
             }
         }
@@ -1188,13 +1252,13 @@ pub fn load_aggregate(ctx: &AppCtx) {
             if let Some(ui) = ui_weak.upgrade() {
                 let rows: Vec<AggregateOverviewCard> = cards
                     .into_iter()
-                    .map(|(sid, sname, active, counts, err, items)| AggregateOverviewCard {
+                    .map(|(sid, sname, active, counts, err, prefilled)| AggregateOverviewCard {
                         server_id: SharedString::from(sid),
                         server_name: SharedString::from(sname),
                         active,
                         counts_text: SharedString::from(counts),
                         error_text: SharedString::from(err),
-                        resume_items: to_slint_model(items),
+                        resume_items: build_prefilled_model(prefilled),
                     })
                     .collect();
                 ui.set_aggregate_cards(ModelRc::from(Rc::new(VecModel::from(rows))));
@@ -1259,6 +1323,35 @@ pub fn open_aggregate_resume_item(ctx: &AppCtx, server_id: String, item_id: Stri
     });
 }
 
+fn resolve_aggregate_counts_text(
+    server_id: &str,
+    counts: Option<&Value>,
+    has_error: bool,
+) -> String {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, String>>,
+    > = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if !has_error {
+        if let Some(c) = counts {
+            let movies = c.get("movie").and_then(Value::as_u64).unwrap_or(0);
+            let series = c.get("series").and_then(Value::as_u64).unwrap_or(0);
+            let eps = c.get("episode").and_then(Value::as_u64).unwrap_or(0);
+            let text = format!("{movies} 部电影 · {series} 部剧集 · {eps} 集");
+            if let Ok(mut guard) = cache.lock() {
+                guard.insert(server_id.to_string(), text.clone());
+            }
+            return text;
+        }
+    }
+    if let Ok(guard) = cache.lock() {
+        if let Some(prev) = guard.get(server_id) {
+            return format!("{prev}（更新失败）");
+        }
+    }
+    "统计暂不可用（更新失败）".to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1300,5 +1393,25 @@ mod tests {
         assert_eq!(dto.air_time, "22:00");
         assert_eq!(dto.poster_url, "https://example.com/pic/cover/l/demo.jpg");
         assert_eq!(dto.rating, "9.1");
+    }
+
+    #[test]
+    fn aggregate_counts_preserves_last_success_on_error_and_never_zeros() {
+        let sid = "test-srv-429";
+        let ok_counts = json!({ "movie": 120, "series": 35, "episode": 420 });
+        assert_eq!(
+            resolve_aggregate_counts_text(sid, Some(&ok_counts), false),
+            "120 部电影 · 35 部剧集 · 420 集"
+        );
+        // 发生 429 或其他错误时，保留上次成功值并标注更新失败，绝不写 0
+        assert_eq!(
+            resolve_aggregate_counts_text(sid, None, true),
+            "120 部电影 · 35 部剧集 · 420 集（更新失败）"
+        );
+        // 首次即失败（无缓存）时也不显示 0 部电影 · 0 部剧集 · 0 集
+        assert_eq!(
+            resolve_aggregate_counts_text("test-srv-empty", None, true),
+            "统计暂不可用（更新失败）"
+        );
     }
 }

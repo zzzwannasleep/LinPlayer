@@ -93,6 +93,7 @@ type MediaSummary struct {
 	Genres         []Genre   `json:"genres"`
 	UserState      UserState `json:"user_state"`
 	TMDBID         *int64    `json:"tmdb_id,omitempty"`
+	IMDBID         string    `json:"imdb_id,omitempty"`
 }
 
 type MediaCursorResponse struct {

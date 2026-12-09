@@ -407,7 +407,7 @@ func registerPrefsCommands(version string) {
 		/* ★★ 用户关了开关时这里就该恒为 null(手动填过的除外)——
 		   **调用方不必再判一次开关**,判两次早晚判岔。开关的规矩全在 fillSkip 里。 */
 		pf := config.Current().PrefsOf()
-		from := fillSkip(ctx, sess, id, runtime, info, pf)
+		from, hasManual := fillSkip(ctx, sess, id, runtime, info, pf)
 		if info.Intro == nil && info.Outro == nil {
 			from = ""
 		}
@@ -415,7 +415,8 @@ func registerPrefsCommands(version string) {
 			"chapters": info.Chapters, "intro": info.Intro, "outro": info.Outro,
 			// 数据出处。界面上要说得出「这一段是谁给的」——
 			// 跳错了的时候用户第一个想知道的就是它
-			"skip_source": from,
+			"skip_source":     from,
+			"has_manual_skip": hasManual,
 			// 自动跳还是弹按钮由核心层说了算,调用方不必再判一次开关
 			"skip_auto": pf.SkipAuto,
 			// 缩略图开关(关着时调用方别去加载章节图,白费流量)

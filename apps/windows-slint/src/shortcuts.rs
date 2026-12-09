@@ -43,6 +43,7 @@ pub const SHORTCUT_DEFS: &[ShortcutDef] = &[
     ShortcutDef { id: "player.fullscreen", scope: "player", scope_label: "播放", label: "全屏切换", default_combo: "f", editable: true },
     ShortcutDef { id: "player.prev_ep", scope: "player", scope_label: "播放", label: "上一集", default_combo: "p", editable: true },
     ShortcutDef { id: "player.next_ep", scope: "player", scope_label: "播放", label: "下一集", default_combo: "n", editable: true },
+    ShortcutDef { id: "player.skip_segment", scope: "player", scope_label: "播放", label: "跳过片头 / 片尾", default_combo: "enter", editable: true },
     ShortcutDef { id: "player.speed_down", scope: "player", scope_label: "播放", label: "倍速 -0.25x", default_combo: "[", editable: true },
     ShortcutDef { id: "player.speed_up", scope: "player", scope_label: "播放", label: "倍速 +0.25x", default_combo: "]", editable: true },
     ShortcutDef { id: "player.speed_reset", scope: "player", scope_label: "播放", label: "倍速归 1.0x", default_combo: "backspace", editable: true },

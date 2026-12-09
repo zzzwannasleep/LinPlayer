@@ -120,3 +120,22 @@ func TestRange无章节(t *testing.T) {
 		t.Fatal("没章节就不该跳片尾")
 	}
 }
+
+// Emby 4.8+ 原生 MarkerType(IntroStart/IntroEnd/CreditsStart)不依赖章节名即可识别。
+func TestRange识别EmbyMarkerType(t *testing.T) {
+	list := []Chapter{
+		{Index: 0, StartSecs: 0, Name: "Chapter 1", MarkerType: "Chapter"},
+		{Index: 1, StartSecs: 45, Name: "", MarkerType: "IntroStart"},
+		{Index: 2, StartSecs: 135, Name: "", MarkerType: "IntroEnd"},
+		{Index: 3, StartSecs: 1260, Name: "", MarkerType: "CreditsStart"},
+		{Index: 4, StartSecs: 1350, Name: "Preview", MarkerType: "Chapter"},
+	}
+	a, b, ok := IntroRange(list, 1440)
+	if !ok || a != 45 || b != 135 {
+		t.Fatalf("IntroStart/IntroEnd 未正确识别: %v %v %v", a, b, ok)
+	}
+	oa, ob, ok := OutroRange(list, 1440)
+	if !ok || oa != 1260 || ob != 1350 {
+		t.Fatalf("CreditsStart 未正确识别(应保留预告): %v %v %v", oa, ob, ok)
+	}
+}

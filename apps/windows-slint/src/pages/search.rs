@@ -9,8 +9,8 @@ use crate::core::images::{self, Priority, Scope};
 use crate::{AggregateSearchGroup, MediaItemData};
 
 use super::{
-    AppCtx, json_array_to_media_items, patch_model_poster_scoped, servers, str_field,
-    to_slint_model,
+    AppCtx, build_prefilled_model, json_array_to_media_items, patch_model_poster_scoped, servers,
+    split_prefilled_posters, str_field, to_slint_model,
 };
 
 static QUICK_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -151,21 +151,24 @@ pub fn quick_search(ctx: &AppCtx, query: String) {
         if QUICK_SEQ.load(Ordering::SeqCst) != ticket {
             return;
         }
+        let (prefilled, missing) = split_prefilled_posters(items, urls, 160);
         let ui_weak = ctx.ui.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui_weak.upgrade() {
-                ui.set_quick_search_results(to_slint_model(items));
+                ui.set_quick_search_results(build_prefilled_model(prefilled));
             }
         });
-        patch_model_poster_scoped(
-            ctx.ui.clone(),
-            Scope::Global,
-            Priority::Hero,
-            urls,
-            &ctx.core,
-            160,
-            |ui| ui.get_quick_search_results(),
-        );
+        if !missing.is_empty() {
+            patch_model_poster_scoped(
+                ctx.ui.clone(),
+                Scope::Global,
+                Priority::Hero,
+                missing,
+                &ctx.core,
+                160,
+                |ui| ui.get_quick_search_results(),
+            );
+        }
     });
 }
 
@@ -228,9 +231,12 @@ pub fn run(ctx: &AppCtx, query: String, filter_type: String) {
                             let (items, urls) =
                                 json_array_to_media_items(&raw_items, &server_id, false);
                             if !items.is_empty() || !err_text.is_empty() {
+                                let (prefilled, missing) = split_prefilled_posters(items, urls, 320);
                                 let idx_out = groups.len();
-                                all_urls.push((idx_out, urls));
-                                groups.push((server_id, server_name, err_text, items));
+                                if !missing.is_empty() {
+                                    all_urls.push((idx_out, missing));
+                                }
+                                groups.push((server_id, server_name, err_text, prefilled));
                             }
                             let _ = g_idx;
                         }
@@ -240,11 +246,11 @@ pub fn run(ctx: &AppCtx, query: String, filter_type: String) {
                         if let Some(ui) = ui_weak.upgrade() {
                             let slint_groups: Vec<AggregateSearchGroup> = groups
                                 .into_iter()
-                                .map(|(sid, sname, err, items)| AggregateSearchGroup {
+                                .map(|(sid, sname, err, prefilled)| AggregateSearchGroup {
                                     server_id: SharedString::from(sid),
                                     server_name: SharedString::from(sname),
                                     error_text: SharedString::from(err),
-                                    items: to_slint_model(items),
+                                    items: build_prefilled_model(prefilled),
                                 })
                                 .collect();
                             ui.set_search_agg_groups(ModelRc::from(Rc::new(VecModel::from(
@@ -332,25 +338,28 @@ pub fn run(ctx: &AppCtx, query: String, filter_type: String) {
                     return;
                 }
                 let (items, urls) = json_array_to_media_items(&v, &sess.server, false);
+                let (prefilled, missing) = split_prefilled_posters(items, urls, 330);
                 let ui_weak = ctx.ui.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_weak.upgrade() {
                         ui.set_search_agg_groups(ModelRc::from(Rc::new(
                             VecModel::<AggregateSearchGroup>::default(),
                         )));
-                        ui.set_search_results(to_slint_model(items));
+                        ui.set_search_results(build_prefilled_model(prefilled));
                         ui.set_search_loading(false);
                     }
                 });
-                patch_model_poster_scoped(
-                    ctx.ui.clone(),
-                    Scope::Search,
-                    Priority::Primary,
-                    urls,
-                    &ctx.core,
-                    330,
-                    |ui| ui.get_search_results(),
-                );
+                if !missing.is_empty() {
+                    patch_model_poster_scoped(
+                        ctx.ui.clone(),
+                        Scope::Search,
+                        Priority::Primary,
+                        missing,
+                        &ctx.core,
+                        330,
+                        |ui| ui.get_search_results(),
+                    );
+                }
             }
             Err(e) => {
                 let msg = e.advice();
@@ -511,23 +520,26 @@ pub fn open_person_works(ctx: &AppCtx, person_id: String, person_name: String) {
             .map(|v| json_array_to_media_items(&v, &sess.server, false))
             .unwrap_or_default();
 
+        let (prefilled, missing) = split_prefilled_posters(items, urls, 330);
         let ui_weak = ctx.ui.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui_weak.upgrade() {
-                ui.set_search_results(to_slint_model(items));
+                ui.set_search_results(build_prefilled_model(prefilled));
                 ui.set_search_loading(false);
             }
         });
 
-        patch_model_poster_scoped(
-            ctx.ui.clone(),
-            Scope::Search,
-            Priority::Primary,
-            urls,
-            &ctx.core,
-            330,
-            |ui| ui.get_search_results(),
-        );
+        if !missing.is_empty() {
+            patch_model_poster_scoped(
+                ctx.ui.clone(),
+                Scope::Search,
+                Priority::Primary,
+                missing,
+                &ctx.core,
+                330,
+                |ui| ui.get_search_results(),
+            );
+        }
     });
 }
 

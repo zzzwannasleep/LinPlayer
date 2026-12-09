@@ -117,6 +117,7 @@ func (c *Client) do(req *http.Request, server string) (*http.Response, error) {
 		_ = resp.Body.Close()
 		return nil, rateLimitErr(server, retryAfter)
 	}
+	httpx.ResetCooldownStreak(server)
 	return resp, nil
 }
 

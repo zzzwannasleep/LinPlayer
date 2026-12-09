@@ -23,7 +23,10 @@ source scripts/sentry-dsn.sh
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-${LOCALAPPDATA:-}/Android/Sdk}}"
 OUT="$ROOT/build/android"
 ABIS=()
-for a in "$@"; do [ "$a" = tv ] && ABIS+=(armeabi-v7a) || ABIS+=("$a"); done
+IS_TV=0
+for a in "$@"; do
+  if [ "$a" = tv ]; then ABIS+=(armeabi-v7a); IS_TV=1; else ABIS+=("$a"); fi
+done
 # ★ 默认只编 arm64-v8a【用户定 2026-09-06】。x86_64 只有模拟器用得上,
 #   32 位是 TV。要别的 ABI 就当参数传进来,映射表都还在。
 [ ${#ABIS[@]} -eq 0 ] && ABIS=(arm64-v8a)
@@ -38,17 +41,19 @@ bash scripts/fetch-libmpv-android.sh "${ABIS[@]}" >/dev/null || { bad "libmpv �
 bash scripts/build-core-android.sh "${ABIS[@]}" >/dev/null || { bad "核心层编不出来"; exit 1; }
 ok "liblpcore.so + libmpv.so × ${#ABIS[@]}"
 
-echo "== 2. assembleRelease =="
+MOD="mobile"
+[ "$IS_TV" = 1 ] && MOD="tv"
+echo "== 2. :$MOD:assembleRelease =="
 abis_csv="$(IFS=,; echo "${ABIS[*]}")"
-( cd apps/android && ANDROID_HOME="$SDK" ./gradlew --no-daemon assembleRelease -Plp.abis="$abis_csv" -q ) \
-  || { bad "assembleRelease 失败"; exit 1; }
+( cd apps/android && ANDROID_HOME="$SDK" ./gradlew --no-daemon ":$MOD:assembleRelease" -Plp.abis="$abis_csv" -q ) \
+  || { bad ":$MOD:assembleRelease 失败"; exit 1; }
 
 mkdir -p "$OUT"
 found=0
 # ★ 只认这次要出的 ABI:release 目录里可能还躺着上一次别的 ABI 的包,
 #   按通配全拷就会把旧包当新包发出去;也不清空 $OUT —— 手机包和 TV 包是分两次出的
 for abi in "${ABIS[@]}"; do
-  apk="apps/android/app/build/outputs/apk/release/app-$abi-release.apk"
+  apk="apps/android/$MOD/build/outputs/apk/release/$MOD-$abi-release.apk"
   [ -f "$apk" ] || { bad "没出 $abi 的包:$apk"; continue; }
   found=1
   base="$(apk_name "$abi")"

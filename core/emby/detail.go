@@ -100,6 +100,7 @@ type ItemDetail struct {
 	NextUpItemID   string `json:"next_up_item_id,omitempty"`
 	NextUpLabel    string `json:"next_up_label,omitempty"`
 	TMDBID         *int64 `json:"tmdb_id,omitempty"`
+	IMDBID         string `json:"imdb_id,omitempty"`
 }
 
 // bgmFromProviders 从 Emby 的 ProviderIds 里抠 Bangumi 条目号。

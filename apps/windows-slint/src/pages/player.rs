@@ -21,8 +21,8 @@ use crate::core::images;
 use crate::player::{DanmakuLayout, VideoSurfaceHost};
 use crate::{
     ChapterMarkData, DanmakuEpisodeHit, DanmakuLineData, DanmakuSearchHit, EpisodeItemData,
-    InterpLevelData, PlayerOverlayWindow, ServerLineItem, StreamChoiceData, TrackItemData,
-    win_chrome,
+    InterpLevelData, PlayerHostWindow, PlayerOverlayWindow, ServerLineItem, StreamChoiceData,
+    TrackItemData, win_chrome,
 };
 
 use super::{AppCtx, str_field};
@@ -39,9 +39,24 @@ struct PlaybackClock {
     updated_at: Instant,
     viewport_w: f64,
     viewport_h: f64,
-    last_pointer_move: Instant,
+    scale_factor: f64,
+    parent_hwnd: isize,
+    in_top_zone: bool,
+    in_bottom_zone: bool,
+    last_top_hover: Option<Instant>,
+    last_bottom_hover: Option<Instant>,
+    bottom_peek_until: Option<Instant>,
+    seek_dragging: bool,
+    drawer_open: bool,
     intro_range: Option<(f64, f64)>,
     outro_range: Option<(f64, f64)>,
+    skip_auto: bool,
+    skip_source: String,
+    skip_has_manual: bool,
+    intro_auto_skipped: bool,
+    outro_auto_skipped: bool,
+    chapters_loaded_dur: f64,
+    skip_editing_open: bool,
     resume_prompt_until: Option<Instant>,
     eof_handled: bool,
 }
@@ -100,8 +115,80 @@ pub enum PlayTarget {
     External,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct PlayerLaunchSpec {
+    pub mode: String, // "item" | "downloaded" | "local_file"
+    pub item_id: String,
+    pub resume_override: f64,
+    pub download_id: String,
+    pub local_path: String,
+    pub session: Option<crate::core::Session>,
+    pub selected_media_source_id: String,
+    pub selected_tracks_for_item: String,
+    pub selected_audio_index: Option<String>,
+    pub selected_sub_index: Option<String>,
+    pub detail_season_episodes: Vec<super::detail::DetailEpisodeMeta>,
+}
+
+impl PlayerLaunchSpec {
+    fn from_ctx(ctx: &AppCtx, mode: &str) -> Self {
+        Self {
+            mode: mode.to_string(),
+            item_id: String::new(),
+            resume_override: 0.0,
+            download_id: String::new(),
+            local_path: String::new(),
+            session: ctx.current_session(),
+            selected_media_source_id: ctx
+                .selected_media_source_id
+                .read()
+                .map(|s| s.clone())
+                .unwrap_or_default(),
+            selected_tracks_for_item: ctx
+                .selected_tracks_for_item
+                .read()
+                .map(|s| s.clone())
+                .unwrap_or_default(),
+            selected_audio_index: ctx
+                .selected_audio_index
+                .read()
+                .ok()
+                .and_then(|g| g.clone()),
+            selected_sub_index: ctx
+                .selected_sub_index
+                .read()
+                .ok()
+                .and_then(|g| g.clone()),
+            detail_season_episodes: ctx
+                .detail_season_episodes
+                .read()
+                .map(|v| v.clone())
+                .unwrap_or_default(),
+        }
+    }
+}
+
+fn spawn_player_window(ctx: &AppCtx, spec: &PlayerLaunchSpec) -> anyhow::Result<()> {
+    let exe = std::env::current_exe()?;
+    let cache_dir = ctx.data_dir.join("cache");
+    std::fs::create_dir_all(&cache_dir)?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let spec_path = cache_dir.join(format!("launch_{}_{}.json", std::process::id(), nanos));
+    let raw = serde_json::to_vec(spec)?;
+    std::fs::write(&spec_path, raw)?;
+    std::process::Command::new(exe)
+        .arg("--player-window")
+        .arg(&spec_path)
+        .spawn()?;
+    Ok(())
+}
+
 pub struct PlayerController {
     host: Mutex<VideoSurfaceHost>,
+    host_ui: Option<slint::Weak<PlayerHostWindow>>,
     overlay: slint::Weak<PlayerOverlayWindow>,
     danmaku: Arc<RwLock<DanmakuLayout>>,
     playing: Arc<Mutex<bool>>,
@@ -117,8 +204,41 @@ pub struct PlayerController {
 
 impl PlayerController {
     pub fn new(ctx: &AppCtx, overlay: &PlayerOverlayWindow) -> Arc<Self> {
+        Self::new_inner(ctx, None, overlay)
+    }
+
+    pub fn new_standalone(
+        ctx: &AppCtx,
+        host_ui: &PlayerHostWindow,
+        overlay: &PlayerOverlayWindow,
+    ) -> Arc<Self> {
+        Self::new_inner(ctx, Some(host_ui.as_weak()), overlay)
+    }
+
+    fn is_standalone(&self) -> bool {
+        self.host_ui.is_some()
+    }
+
+    fn with_host_window<R>(
+        &self,
+        ctx: &AppCtx,
+        f: impl FnOnce(&slint::Window) -> R,
+    ) -> Option<R> {
+        if let Some(ref hw) = self.host_ui {
+            hw.upgrade().map(|w| f(w.window()))
+        } else {
+            ctx.ui.upgrade().map(|u| f(u.window()))
+        }
+    }
+
+    fn new_inner(
+        ctx: &AppCtx,
+        host_ui: Option<slint::Weak<PlayerHostWindow>>,
+        overlay: &PlayerOverlayWindow,
+    ) -> Arc<Self> {
         let ctrl = Arc::new(Self {
             host: Mutex::new(VideoSurfaceHost::new()),
+            host_ui,
             overlay: overlay.as_weak(),
             danmaku: Arc::new(RwLock::new(DanmakuLayout::default())),
             playing: Arc::new(Mutex::new(false)),
@@ -135,9 +255,24 @@ impl PlayerController {
                 updated_at: Instant::now(),
                 viewport_w: 1280.0,
                 viewport_h: 720.0,
-                last_pointer_move: Instant::now(),
+                scale_factor: 1.0,
+                parent_hwnd: 0,
+                in_top_zone: false,
+                in_bottom_zone: false,
+                last_top_hover: None,
+                last_bottom_hover: None,
+                bottom_peek_until: None,
+                seek_dragging: false,
+                drawer_open: false,
                 intro_range: None,
                 outro_range: None,
+                skip_auto: false,
+                skip_source: String::new(),
+                skip_has_manual: false,
+                intro_auto_skipped: false,
+                outro_auto_skipped: false,
+                chapters_loaded_dur: 0.0,
+                skip_editing_open: false,
                 resume_prompt_until: None,
                 eof_handled: false,
             })),
@@ -161,9 +296,6 @@ impl PlayerController {
                 };
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     ov.set_paused(next_paused);
-                    if next_paused {
-                        ov.set_osd_visible(true);
-                    }
                 }
                 win_chrome::set_keep_awake(win_chrome::should_keep_awake(true, next_paused));
                 super::uhd::on_host_control(&ctx, cur_pos, next_paused, cur_speed);
@@ -213,8 +345,13 @@ impl PlayerController {
                     let next = (now_pos + delta as f64).clamp(0.0, ck.duration);
                     ck.base_pos = next;
                     ck.updated_at = Instant::now();
+                    ck.bottom_peek_until = Some(Instant::now() + Duration::from_millis(1200));
                     (next, ck.paused, ck.speed)
                 };
+                if let Some(ov) = ctrl_c.overlay.upgrade() {
+                    ov.set_position_secs(target as f32);
+                    ov.set_bottom_bar_visible(true);
+                }
                 super::uhd::on_host_control(&ctx, target, cur_paused, cur_speed);
                 let c = ctx.clone();
                 std::thread::spawn(move || {
@@ -224,19 +361,56 @@ impl PlayerController {
         }
 
         // 音量 & 静音
+        let vol_osd_seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let trigger_vol_osd = {
+            let ctrl_c = Arc::clone(&ctrl);
+            let seq_c = Arc::clone(&vol_osd_seq);
+            move || {
+                if let Some(ov) = ctrl_c.overlay.upgrade() {
+                    ov.set_volume_osd_visible(true);
+                }
+                let seq = seq_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                let ov_weak = ctrl_c.overlay.clone();
+                let seq_bg = Arc::clone(&seq_c);
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1100));
+                    if seq_bg.load(std::sync::atomic::Ordering::SeqCst) == seq {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ov) = ov_weak.upgrade() {
+                                ov.set_volume_osd_visible(false);
+                            }
+                        });
+                    }
+                });
+            }
+        };
         {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
+            let trigger = trigger_vol_osd.clone();
             overlay.on_set_volume(move |vol| {
                 let clamped = vol.clamp(0.0, 130.0);
+                let unmute = {
+                    let mut ck = ctrl_c.clock.lock().unwrap();
+                    if clamped > 0.0 && ck.muted {
+                        ck.muted = false;
+                        true
+                    } else {
+                        false
+                    }
+                };
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     ov.set_volume(clamped);
-                    if clamped > 0.0 {
+                    if unmute {
                         ov.set_muted(false);
                     }
                 }
+                trigger();
                 let c = ctx.clone();
                 std::thread::spawn(move || {
+                    if unmute {
+                        let _ = c.core.player_set_mute(json!({ "mute": false }));
+                    }
                     let _ = c.core.player_set_volume(json!({ "volume": clamped }));
                 });
             });
@@ -244,6 +418,7 @@ impl PlayerController {
         {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
+            let trigger = trigger_vol_osd.clone();
             overlay.on_toggle_mute(move || {
                 let next_muted = {
                     let mut ck = ctrl_c.clock.lock().unwrap();
@@ -253,9 +428,10 @@ impl PlayerController {
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     ov.set_muted(next_muted);
                 }
+                trigger();
                 let c = ctx.clone();
                 std::thread::spawn(move || {
-                    let _ = c.core.player_set_mute(json!({ "muted": next_muted }));
+                    let _ = c.core.player_set_mute(json!({ "mute": next_muted }));
                 });
             });
         }
@@ -425,6 +601,166 @@ impl PlayerController {
         {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
+            overlay.on_start_ai_translate(move || {
+                let media_title = ctrl_c
+                    .overlay
+                    .upgrade()
+                    .map(|ov| ov.get_media_title().to_string())
+                    .unwrap_or_default();
+                let c = ctx.clone();
+                let ctrl_bg = Arc::clone(&ctrl_c);
+                std::thread::spawn(move || {
+                    match c.core.player_translate_subtitle(json!({
+                        "media_title": media_title,
+                    })) {
+                        Ok(st) => {
+                            ctrl_bg.apply_ai_translate_status(&st);
+                        }
+                        Err(e) => {
+                            let msg = e.advice();
+                            ctrl_bg.apply_ai_translate_status(&json!({
+                                "state": "error",
+                                "message": msg,
+                            }));
+                            c.toast(msg, true);
+                        }
+                    }
+                });
+            });
+        }
+        {
+            let ctx = ctx.clone();
+            let ctrl_c = Arc::clone(&ctrl);
+            overlay.on_cancel_ai_translate(move || {
+                let c = ctx.clone();
+                let ctrl_bg = Arc::clone(&ctrl_c);
+                std::thread::spawn(move || {
+                    if let Ok(st) = c.core.player_cancel_translate(json!({})) {
+                        ctrl_bg.apply_ai_translate_status(&st);
+                    }
+                });
+            });
+        }
+        {
+            let ctx = ctx.clone();
+            let ctrl_c = Arc::clone(&ctrl);
+            overlay.on_start_asr_translate(move |model, backend, lang| {
+                let media_title = ctrl_c
+                    .overlay
+                    .upgrade()
+                    .map(|ov| ov.get_media_title().to_string())
+                    .unwrap_or_default();
+                let c = ctx.clone();
+                let ctrl_bg = Arc::clone(&ctrl_c);
+                let m = model.to_string();
+                let b = backend.to_string();
+                let l = lang.to_string();
+                std::thread::spawn(move || {
+                    match c.core.player_asr_translate(json!({
+                        "model": m,
+                        "backend": b,
+                        "language": l,
+                        "media_title": media_title,
+                    })) {
+                        Ok(st) => ctrl_bg.apply_asr_status(&st),
+                        Err(e) => {
+                            let msg = e.advice();
+                            ctrl_bg.apply_asr_status(&json!({
+                                "state": "error",
+                                "message": msg,
+                            }));
+                            c.toast(msg, true);
+                        }
+                    }
+                });
+            });
+        }
+        {
+            let ctx = ctx.clone();
+            let ctrl_c = Arc::clone(&ctrl);
+            overlay.on_cancel_asr_translate(move || {
+                let c = ctx.clone();
+                let ctrl_bg = Arc::clone(&ctrl_c);
+                std::thread::spawn(move || {
+                    if let Ok(st) = c.core.player_cancel_asr_translate(json!({})) {
+                        ctrl_bg.apply_asr_status(&st);
+                    }
+                });
+            });
+        }
+        {
+            let ctx = ctx.clone();
+            let ctrl_c = Arc::clone(&ctrl);
+            overlay.on_restyle_ai_sub(move |style_preset, layout_order, force_style| {
+                let c = ctx.clone();
+                let ctrl_bg = Arc::clone(&ctrl_c);
+                let lo = layout_order.to_string();
+                std::thread::spawn(move || {
+                    match c.core.player_restyle_translated_sub(json!({
+                        "style_preset": style_preset,
+                        "layout_order": lo,
+                        "force_style": force_style,
+                    })) {
+                        Ok(st) => {
+                            ctrl_bg.apply_ai_translate_status(&st);
+                        }
+                        Err(e) => c.toast(e.advice(), true),
+                    }
+                });
+            });
+        }
+        {
+            let ctx = ctx.clone();
+            overlay.on_export_ai_sub(move |fmt| {
+                let c = ctx.clone();
+                let format = fmt.to_string();
+                std::thread::spawn(move || {
+                    let st = c.core.player_translate_status(json!({})).unwrap_or(Value::Null);
+                    let mut def_name = str_field(&st, "suggested_name");
+                    if def_name.is_empty() {
+                        def_name = "subtitle.chs.ass".to_string();
+                    }
+                    if format == "srt" && def_name.to_lowercase().ends_with(".ass") {
+                        def_name.truncate(def_name.len() - 4);
+                        def_name.push_str(".srt");
+                    }
+                    let (filter_name, filter_spec) = if format == "srt" {
+                        ("SRT 字幕文件", "*.srt")
+                    } else {
+                        ("ASS 字幕文件", "*.ass")
+                    };
+                    let Some(path) =
+                        win_chrome::save_file("导出 AI 翻译字幕", &def_name, filter_name, filter_spec)
+                    else {
+                        return;
+                    };
+                    match c.core.player_export_translated_sub(json!({
+                        "path": path,
+                        "format": format,
+                    })) {
+                        Ok(v) => {
+                            let fname = str_field(&v, "filename");
+                            c.toast(format!("已导出字幕：{}", fname), false);
+                        }
+                        Err(e) => c.toast(e.advice(), true),
+                    }
+                });
+            });
+        }
+        {
+            let ctx = ctx.clone();
+            overlay.on_open_ai_sub_folder(move || {
+                let c = ctx.clone();
+                std::thread::spawn(move || {
+                    if let Err(e) = c.core.player_open_translated_sub_folder(json!({})) {
+                        c.toast(e.advice(), true);
+                    }
+                });
+            });
+        }
+        {
+            let ctx = ctx.clone();
+            let ctrl_c = Arc::clone(&ctrl);
             overlay.on_adjust_audio_delay(move |delta| {
                 let next = {
                     let mut ck = ctrl_c.clock.lock().unwrap();
@@ -544,13 +880,34 @@ impl PlayerController {
                 let item_id = ctrl_bg.active_item.read().unwrap().item_id.clone();
                 let cur_pos = ctrl_bg.clock.lock().unwrap().base_pos;
                 std::thread::spawn(move || {
+                    let canon = sess.canonical_server().to_string();
                     if c.core
                         .account_set_active_line(json!({
-                            "server_id": sess.server,
+                            "server_id": canon,
                             "index": idx,
                         }))
                         .is_ok()
                     {
+                        if let Ok(list) = c.core.account_list_accounts(json!({})) {
+                            if let Some(arr) = list.as_array() {
+                                let canon_norm = canon.trim_end_matches('/');
+                                if let Some(acc) = arr.iter().find(|a| {
+                                    str_field(a, "server").trim_end_matches('/') == canon_norm
+                                        || a.get("active").and_then(Value::as_bool).unwrap_or(false)
+                                }) {
+                                    if let Some(lines) = acc.get("lines").and_then(Value::as_array) {
+                                        if let Some(l) = lines.get(idx as usize) {
+                                            let u = str_field(l, "url");
+                                            if !u.is_empty() {
+                                                let mut next_sess = sess.clone();
+                                                next_sess.server = u;
+                                                c.set_session(Some(next_sess));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         c.toast("已切换播放线路并续播", false);
                         if !item_id.is_empty() {
                             let c2 = c.clone();
@@ -575,7 +932,8 @@ impl PlayerController {
                 }
                 let c = ctx.clone();
                 std::thread::spawn(move || {
-                    let _ = c.core.player_set_aspect_ratio(json!({ "ratio": r }));
+                    let _ = std::fs::write(c.data_dir.join("aspect_ratio.txt"), &r);
+                    apply_aspect_ratio(&c, &r);
                 });
             });
         }
@@ -688,74 +1046,155 @@ impl PlayerController {
         {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
+            overlay.on_set_skip_auto_mode(move |auto_on| {
+                {
+                    let mut ck = ctrl_c.clock.lock().unwrap();
+                    ck.skip_auto = auto_on;
+                }
+                if let Some(ov) = ctrl_c.overlay.upgrade() {
+                    ov.set_skip_auto_mode(auto_on);
+                }
+                super::settings::update_playback_bool(&ctx, "skip_auto".into(), auto_on);
+                ctx.toast(
+                    if auto_on {
+                        "跳过行为已切换为：自动跳过"
+                    } else {
+                        "跳过行为已切换为：手动确认跳过（按 Enter 确认）"
+                    },
+                    false,
+                );
+            });
+        }
+        {
+            let ctrl_c = Arc::clone(&ctrl);
+            overlay.on_preview_skip_range(move |kind, start_s, end_s| {
+                let dur = ctrl_c.clock.lock().unwrap().duration;
+                let s = (start_s as f64).max(0.0);
+                let e = (end_s as f64).max(s);
+                if let Some(ov) = ctrl_c.overlay.upgrade() {
+                    if kind.as_str() == "intro" {
+                        ov.set_intro_start_text(fmt_time(s).into());
+                        ov.set_intro_end_text(fmt_time(e).into());
+                        ov.set_intro_range_text(format_intro_range_label(s, e).into());
+                    } else {
+                        ov.set_outro_start_text(fmt_time(s).into());
+                        ov.set_outro_end_text(fmt_time(e).into());
+                        ov.set_outro_range_text(format_outro_range_label(s, e, dur).into());
+                    }
+                }
+            });
+        }
+        {
+            let ctx = ctx.clone();
+            let ctrl_c = Arc::clone(&ctrl);
+            overlay.on_commit_skip_range(move |kind, start_s, end_s| {
+                let s = (start_s as f64).max(0.0);
+                let e = (end_s as f64).max(s);
+                let range_opt = if e > s + 0.5 { Some((s, e)) } else { None };
+                ctrl_c.save_manual_skip_update(&ctx, kind.as_str(), range_opt);
+            });
+        }
+        {
+            let ctx = ctx.clone();
+            let ctrl_c = Arc::clone(&ctrl);
             overlay.on_mark_skip_point(move |kind| {
-                let item_id = ctrl_c.active_item.read().unwrap().item_id.clone();
-                let (pos, dur) = {
-                    let ck = ctrl_c.clock.lock().unwrap();
-                    (ck.base_pos, ck.duration)
-                };
-                if item_id.is_empty() {
+                let k = kind.to_string();
+                if k == "clear" {
+                    let item_id = ctrl_c.active_item.read().unwrap().item_id.clone();
+                    let dur = ctrl_c.clock.lock().unwrap().duration;
+                    if item_id.is_empty() {
+                        return;
+                    }
+                    let c = ctx.clone();
+                    let ctrl_bg = Arc::clone(&ctrl_c);
+                    std::thread::spawn(move || {
+                        let payload = json!({
+                            "item_id": item_id,
+                            "intro_start": 0.0, "intro_end": 0.0,
+                            "outro_start": 0.0, "outro_end": 0.0,
+                            "outro_len": 0.0, "outro_tail": 0.0,
+                        });
+                        if c.core.player_set_skip_range(payload).is_ok() {
+                            c.toast("已清除本剧手动片头片尾，恢复自动识别", false);
+                            ctrl_bg.load_chapters(&c, &item_id, dur);
+                        }
+                    });
                     return;
                 }
-                let k = kind.to_string();
-                let c = ctx.clone();
-                let ctrl_bg = Arc::clone(&ctrl_c);
-                std::thread::spawn(move || {
-                    let payload = match k.as_str() {
-                        "intro" => json!({ "item_id": item_id, "intro_start": 0.0, "intro_end": pos, "outro_start": 0.0, "outro_end": 0.0, "outro_len": 0.0 }),
-                        "outro" => json!({ "item_id": item_id, "intro_start": 0.0, "intro_end": 0.0, "outro_start": pos, "outro_end": dur, "outro_len": (dur - pos).max(0.0) }),
-                        _ => json!({ "item_id": item_id, "intro_start": 0.0, "intro_end": 0.0, "outro_start": 0.0, "outro_end": 0.0, "outro_len": 0.0 }),
-                    };
-                    if c.core.player_set_skip_range(payload).is_ok() {
-                        let msg = match k.as_str() {
-                            "intro" => format!("已设片头结束于 {}", fmt_time(pos)),
-                            "outro" => format!("已设片尾开始于 {}", fmt_time(pos)),
-                            _ => "已清除手动片头片尾".into(),
+                let (pos, dur, cur_intro, cur_outro) = {
+                    let ck = ctrl_c.clock.lock().unwrap();
+                    (ck.base_pos, ck.duration, ck.intro_range, ck.outro_range)
+                };
+                match k.as_str() {
+                    "intro_start" => {
+                        let s = pos.floor();
+                        let prev_e = cur_intro.map(|(_, e)| e).unwrap_or(0.0);
+                        let e = if prev_e > s + 2.0 {
+                            prev_e
+                        } else if dur > s + 5.0 {
+                            (s + 90.0).min(dur)
+                        } else {
+                            s + 90.0
                         };
-                        c.toast(msg, false);
-                        ctrl_bg.load_chapters(&c, &item_id, dur);
+                        ctrl_c.save_manual_skip_update(&ctx, "intro", Some((s, e)));
                     }
-                });
+                    "intro_end" | "intro" => {
+                        let e = pos.floor();
+                        let prev_s = cur_intro.map(|(s, _)| s).unwrap_or(0.0);
+                        let s = if prev_s < e - 1.0 { prev_s } else { 0.0 };
+                        if e > s + 0.5 {
+                            ctrl_c.save_manual_skip_update(&ctx, "intro", Some((s, e)));
+                        } else {
+                            ctx.toast("请先播放到片头结束位置后再点击", true);
+                        }
+                    }
+                    "intro_clear" => {
+                        ctrl_c.save_manual_skip_update(&ctx, "intro", None);
+                    }
+                    "outro_start" | "outro" => {
+                        let s = pos.floor();
+                        let prev_e = cur_outro.map(|(_, e)| e).unwrap_or(dur);
+                        let e = if prev_e > s + 2.0 && (dur <= 0.0 || prev_e <= dur) {
+                            prev_e
+                        } else {
+                            dur
+                        };
+                        if e > s + 0.5 {
+                            ctrl_c.save_manual_skip_update(&ctx, "outro", Some((s, e)));
+                        } else {
+                            ctx.toast("当前已接近本集结尾，无法设置片尾起点", true);
+                        }
+                    }
+                    "outro_end" => {
+                        let e = pos.floor();
+                        let prev_s = cur_outro.map(|(s, _)| s).unwrap_or(0.0);
+                        let s = if prev_s > 0.0 && prev_s < e - 1.0 {
+                            prev_s
+                        } else {
+                            (e - 90.0).max(0.0)
+                        };
+                        if e > s + 0.5 {
+                            ctrl_c.save_manual_skip_update(&ctx, "outro", Some((s, e)));
+                        } else {
+                            ctx.toast("请先播放到片尾结束位置后再点击", true);
+                        }
+                    }
+                    "outro_clear" => {
+                        ctrl_c.save_manual_skip_update(&ctx, "outro", None);
+                    }
+                    _ => {}
+                }
             });
         }
         {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_trigger_skip_prompt(move || {
-                let target = {
-                    let ck = ctrl_c.clock.lock().unwrap();
-                    if let Some((s, e)) = ck.intro_range {
-                        if ck.base_pos >= s && ck.base_pos < e {
-                            Some(e)
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                };
-                if let Some(pos) = target {
-                    let c = ctx.clone();
-                    std::thread::spawn(move || {
-                        let _ = c.core.player_seek(json!({ "pos": pos }));
-                    });
-                } else {
-                    // 片尾则跳下一集
-                    let next_id = {
-                        let act = ctrl_c.active_item.read().unwrap();
-                        act.sibling_ids
-                            .iter()
-                            .position(|id| id == &act.item_id)
-                            .and_then(|p| act.sibling_ids.get(p + 1).cloned())
-                    };
-                    if let Some(nid) = next_id {
-                        ctrl_c.play_item(&ctx, nid);
-                    }
-                }
+                ctrl_c.execute_skip_now(&ctx);
             });
         }
 
-        // 弹幕开关 / 搜索 / 选集加载 / 本地弹幕
+        // 弹幕开关 / 排版显示同步 / 搜索 / 选集加载 / 本地弹幕
         {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
@@ -768,9 +1207,111 @@ impl PlayerController {
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     ov.set_danmaku_enabled(next);
                 }
+                if let Some(ui) = ctx.ui.upgrade() {
+                    ui.set_pref_danmaku_enabled(next);
+                }
                 let c = ctx.clone();
                 std::thread::spawn(move || {
                     let _ = c.core.player_set_danmaku_enabled(json!({ "enabled": next }));
+                });
+            });
+        }
+        {
+            let ctx = ctx.clone();
+            let ctrl_c = Arc::clone(&ctrl);
+            overlay.on_set_danmaku_float(move |key, val| {
+                let k = key.to_string();
+                let clamped = match k.as_str() {
+                    "opacity" | "area" => val.clamp(0.1, 1.0),
+                    "scale" | "speed" => val.clamp(0.2, 4.0),
+                    _ => val,
+                };
+                if let Some(ov) = ctrl_c.overlay.upgrade() {
+                    match k.as_str() {
+                        "opacity" => ov.set_danmaku_opacity(clamped),
+                        "area" => ov.set_danmaku_area(clamped),
+                        "scale" => ov.set_danmaku_scale(clamped),
+                        "speed" => ov.set_danmaku_speed(clamped),
+                        _ => {}
+                    }
+                }
+                if let Some(ui) = ctx.ui.upgrade() {
+                    match k.as_str() {
+                        "opacity" => ui.set_pref_danmaku_opacity((clamped * 100.0).round()),
+                        "area" => ui.set_pref_danmaku_area(clamped),
+                        "scale" => ui.set_pref_danmaku_scale(clamped),
+                        "speed" => ui.set_pref_danmaku_speed(clamped),
+                        _ => {}
+                    }
+                }
+                let c = ctx.clone();
+                let ctrl_bg = Arc::clone(&ctrl_c);
+                std::thread::spawn(move || {
+                    let mut obj = serde_json::Map::new();
+                    obj.insert(k, json!(clamped));
+                    let _ = c.core.player_set_danmaku_style(Value::Object(obj));
+                    ctrl_bg.relayout_danmaku(&c);
+                });
+            });
+        }
+        {
+            let ctx = ctx.clone();
+            let ctrl_c = Arc::clone(&ctrl);
+            overlay.on_set_danmaku_int(move |key, val| {
+                let k = key.to_string();
+                let clamped = val.clamp(0, 999);
+                if let Some(ov) = ctrl_c.overlay.upgrade() {
+                    match k.as_str() {
+                        "top_lines" => ov.set_danmaku_top_lines(clamped),
+                        "bottom_lines" => ov.set_danmaku_bottom_lines(clamped),
+                        _ => {}
+                    }
+                }
+                if let Some(ui) = ctx.ui.upgrade() {
+                    match k.as_str() {
+                        "top_lines" => ui.set_pref_danmaku_top_lines(clamped),
+                        "bottom_lines" => ui.set_pref_danmaku_bottom_lines(clamped),
+                        _ => {}
+                    }
+                }
+                let c = ctx.clone();
+                let ctrl_bg = Arc::clone(&ctrl_c);
+                std::thread::spawn(move || {
+                    let mut obj = serde_json::Map::new();
+                    obj.insert(k, json!(clamped));
+                    let _ = c.core.player_set_danmaku_style(Value::Object(obj));
+                    ctrl_bg.relayout_danmaku(&c);
+                });
+            });
+        }
+        {
+            let ctx = ctx.clone();
+            let ctrl_c = Arc::clone(&ctrl);
+            overlay.on_set_danmaku_bool(move |key, val| {
+                let k = key.to_string();
+                if let Some(ov) = ctrl_c.overlay.upgrade() {
+                    match k.as_str() {
+                        "merge" => ov.set_danmaku_merge(val),
+                        "bold" => ov.set_danmaku_bold(val),
+                        "heatmap" => ov.set_danmaku_heatmap(val),
+                        _ => {}
+                    }
+                }
+                if let Some(ui) = ctx.ui.upgrade() {
+                    match k.as_str() {
+                        "merge" => ui.set_pref_danmaku_merge(val),
+                        "bold" => ui.set_pref_danmaku_bold(val),
+                        "heatmap" => ui.set_pref_danmaku_heatmap(val),
+                        _ => {}
+                    }
+                }
+                let c = ctx.clone();
+                let ctrl_bg = Arc::clone(&ctrl_c);
+                std::thread::spawn(move || {
+                    let mut obj = serde_json::Map::new();
+                    obj.insert(k, json!(val));
+                    let _ = c.core.player_set_danmaku_style(Value::Object(obj));
+                    ctrl_bg.relayout_danmaku(&c);
                 });
             });
         }
@@ -895,11 +1436,20 @@ impl PlayerController {
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_open_drawer(move |tab| {
                 let t = tab.to_string();
+                let (want_top, want_bottom) = {
+                    let mut ck = ctrl_c.clock.lock().unwrap();
+                    ck.drawer_open = !t.is_empty();
+                    ck.skip_editing_open = t == "more";
+                    compute_osd_visibility(&ck, Instant::now())
+                };
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     ov.set_drawer_tab(tab);
-                    if !t.is_empty() {
-                        ov.set_osd_visible(true);
-                    } else {
+                    if t == "more" {
+                        ctrl_c.sync_skip_ui_to_overlay(&ov);
+                    }
+                    ov.set_top_bar_visible(want_top);
+                    ov.set_bottom_bar_visible(want_bottom);
+                    if t.is_empty() {
                         ov.invoke_focus_player();
                     }
                 }
@@ -911,71 +1461,82 @@ impl PlayerController {
                 } else if t == "audio" || t == "subtitle" {
                     let c = ctx.clone();
                     let ctrl_bg = Arc::clone(&ctrl_c);
-                    std::thread::spawn(move || ctrl_bg.refresh_tracks(&c));
+                    let is_sub = t == "subtitle";
+                    std::thread::spawn(move || {
+                        ctrl_bg.refresh_tracks(&c);
+                        if is_sub {
+                            ctrl_bg.refresh_ai_translate_status(&c);
+                        }
+                    });
                 }
             });
         }
 
         // 全屏(走统一单出口契约 win_chrome::set_fullscreen_safe, UI_PC.md §3.3)
         {
-            let ui_weak = ctx.ui.clone();
-            let ov_weak = ctrl.overlay.clone();
+            let ctx = ctx.clone();
+            let ctrl_c = Arc::clone(&ctrl);
             overlay.on_toggle_fullscreen(move || {
-                if let Some(ui) = ui_weak.upgrade() {
-                    let want = !ui.window().is_fullscreen();
-                    let fs = win_chrome::set_fullscreen_safe(ui.window(), want);
-                    if let Some(ov) = ov_weak.upgrade() {
+                ctrl_c.with_host_window(&ctx, |win| {
+                    let want = !win.is_fullscreen();
+                    let fs = win_chrome::set_fullscreen_safe(win, want);
+                    if let Some(ov) = ctrl_c.overlay.upgrade() {
                         ov.set_is_fullscreen(fs);
-                        ov.set_is_maximized(win_chrome::is_maximized(ui.window()));
+                        ov.set_is_maximized(win_chrome::is_maximized(win));
                         win_chrome::focus_window(ov.window());
                         ov.invoke_focus_player();
                     }
-                }
+                });
             });
         }
 
-        // 播放页窗口拖拽与最小化 / 最大化 / 关闭（代理到主窗口，覆盖窗通过 WM_WINDOWPOSCHANGED 锁步跟随）
+        // 播放页窗口拖拽与最小化 / 最大化 / 关闭（代理到宿主窗口，覆盖窗通过 WM_WINDOWPOSCHANGED 锁步跟随）
         {
-            let ui_weak = ctx.ui.clone();
-            let ov_weak = ctrl.overlay.clone();
+            let ctx = ctx.clone();
+            let ctrl_c = Arc::clone(&ctrl);
             overlay.on_window_drag(move || {
-                if let (Some(ui), Some(ov)) = (ui_weak.upgrade(), ov_weak.upgrade()) {
-                    if !ui.window().is_fullscreen() {
-                        win_chrome::begin_drag_from_overlay(ui.window(), ov.window());
-                    }
+                if let Some(ov) = ctrl_c.overlay.upgrade() {
+                    ctrl_c.with_host_window(&ctx, |win| {
+                        if !win.is_fullscreen() {
+                            win_chrome::begin_drag_from_overlay(win, ov.window());
+                        }
+                    });
                 }
             });
         }
         {
-            let ui_weak = ctx.ui.clone();
+            let ctx = ctx.clone();
+            let ctrl_c = Arc::clone(&ctrl);
             overlay.on_window_minimize(move || {
-                if let Some(ui) = ui_weak.upgrade() {
-                    win_chrome::minimize(ui.window());
-                }
+                ctrl_c.with_host_window(&ctx, |win| {
+                    win_chrome::minimize(win);
+                });
             });
         }
         {
-            let ui_weak = ctx.ui.clone();
-            let ov_weak = ctrl.overlay.clone();
+            let ctx = ctx.clone();
+            let ctrl_c = Arc::clone(&ctrl);
             overlay.on_window_toggle_maximize(move || {
-                if let Some(ui) = ui_weak.upgrade() {
-                    if ui.window().is_fullscreen() {
-                        let fs = win_chrome::set_fullscreen_safe(ui.window(), false);
-                        if let Some(ov) = ov_weak.upgrade() {
+                ctrl_c.with_host_window(&ctx, |win| {
+                    if win.is_fullscreen() {
+                        let fs = win_chrome::set_fullscreen_safe(win, false);
+                        if let Some(ov) = ctrl_c.overlay.upgrade() {
                             ov.set_is_fullscreen(fs);
-                            ov.set_is_maximized(win_chrome::is_maximized(ui.window()));
+                            ov.set_is_maximized(win_chrome::is_maximized(win));
                         }
                         return;
                     }
-                    let maxed = win_chrome::toggle_maximize(ui.window());
-                    ui.set_is_maximized(maxed);
-                    if let Some(ov) = ov_weak.upgrade() {
+                    let maxed = win_chrome::toggle_maximize(win);
+                    if let Some(ui) = ctx.ui.upgrade() {
+                        ui.set_is_maximized(maxed);
+                    }
+                    if let Some(ov) = ctrl_c.overlay.upgrade() {
                         ov.set_is_maximized(maxed);
                     }
-                }
+                });
             });
         }
-        // 播放页右上角退出键：仅退出播放回到主界面，绝不直接关闭整个软件
+        // 播放页右上角退出键：仅退出播放回到主界面（独立播放窗则关闭该播放窗）
         {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
@@ -987,7 +1548,7 @@ impl PlayerController {
             });
         }
 
-        // 左上角返回箭头：一步到位退出播放并回到软件主界面（绝不退出整个软件）
+        // 左上角返回箭头：退出播放（独立播放窗则关闭该播放窗）
         {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
@@ -1010,14 +1571,21 @@ impl PlayerController {
                         return;
                     }
                 }
-                if let Some(ui) = ctx.ui.upgrade() {
-                    if ui.window().is_fullscreen() {
-                        let fs = win_chrome::set_fullscreen_safe(ui.window(), false);
-                        if let Some(ov) = ctrl_c.overlay.upgrade() {
-                            ov.set_is_fullscreen(fs);
+                let exited_fs = ctrl_c
+                    .with_host_window(&ctx, |win| {
+                        if win.is_fullscreen() {
+                            let fs = win_chrome::set_fullscreen_safe(win, false);
+                            if let Some(ov) = ctrl_c.overlay.upgrade() {
+                                ov.set_is_fullscreen(fs);
+                            }
+                            true
+                        } else {
+                            false
                         }
-                        return;
-                    }
+                    })
+                    .unwrap_or(false);
+                if exited_fs {
+                    return;
                 }
                 ctrl_c.stop(&ctx);
             });
@@ -1026,9 +1594,31 @@ impl PlayerController {
         {
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_pointer_activity(move || {
-                ctrl_c.clock.lock().unwrap().last_pointer_move = Instant::now();
+                let (want_top, want_bottom) = ctrl_c.refresh_cursor_hover_zones();
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
-                    ov.set_osd_visible(true);
+                    if ov.get_top_bar_visible() != want_top {
+                        ov.set_top_bar_visible(want_top);
+                    }
+                    if ov.get_bottom_bar_visible() != want_bottom {
+                        ov.set_bottom_bar_visible(want_bottom);
+                    }
+                }
+            });
+        }
+        {
+            let ctrl_c = Arc::clone(&ctrl);
+            overlay.on_set_seek_dragging(move |dragging| {
+                let (want_top, want_bottom) = {
+                    let mut ck = ctrl_c.clock.lock().unwrap();
+                    ck.seek_dragging = dragging;
+                    if dragging {
+                        ck.last_bottom_hover = Some(Instant::now());
+                    }
+                    compute_osd_visibility(&ck, Instant::now())
+                };
+                if let Some(ov) = ctrl_c.overlay.upgrade() {
+                    ov.set_top_bar_visible(want_top);
+                    ov.set_bottom_bar_visible(want_bottom);
                 }
             });
         }
@@ -1044,6 +1634,28 @@ impl PlayerController {
                         ctx_sub.toast(note, true);
                     }
                     ctrl_c.refresh_interp_levels(&ctx_sub);
+                    return;
+                }
+                if ev.name == "player.translateProgress" {
+                    ctrl_c.apply_ai_translate_status(&ev.data);
+                    let state = str_field(&ev.data, "state");
+                    let sub_id = ev.data.get("sub_id").and_then(Value::as_i64).unwrap_or(0);
+                    if sub_id > 0 || state == "done" {
+                        let c2 = ctx_sub.clone();
+                        let ctrl2 = Arc::clone(&ctrl_c);
+                        std::thread::spawn(move || ctrl2.refresh_tracks(&c2));
+                    }
+                    return;
+                }
+                if ev.name == "player.asrProgress" {
+                    ctrl_c.apply_asr_status(&ev.data);
+                    let state = str_field(&ev.data, "state");
+                    let sub_id = ev.data.get("sub_id").and_then(Value::as_i64).unwrap_or(0);
+                    if sub_id > 0 || state == "done" {
+                        let c2 = ctx_sub.clone();
+                        let ctrl2 = Arc::clone(&ctrl_c);
+                        std::thread::spawn(move || ctrl2.refresh_tracks(&c2));
+                    }
                     return;
                 }
                 if ev.name != "player.status" {
@@ -1073,36 +1685,78 @@ impl PlayerController {
                     String::new()
                 };
 
-                let (dur, skip_label, should_finish, cur_speed) = {
+                let has_next_ep = {
+                    let act = ctrl_c.active_item.read().unwrap();
+                    act.sibling_ids
+                        .iter()
+                        .position(|id| id == &act.item_id)
+                        .and_then(|p| act.sibling_ids.get(p + 1))
+                        .is_some()
+                };
+                let cur_item_id = ctrl_c.active_item.read().unwrap().item_id.clone();
+
+                let (dur, skip_label, auto_action, need_reload_chapters, dur_unlocked, should_finish, cur_speed) = {
                     let mut ck = ctrl_c.clock.lock().unwrap();
+                    let prev_dur = ck.duration;
                     // UI_PC.md §8.4: 不许用 0 盖掉已知时长
                     if dur_raw > 0.0 {
                         ck.duration = dur_raw;
                     }
                     let eff_dur = ck.duration;
+                    let unlocked = prev_dur <= 1.0 && eff_dur > 1.0;
                     ck.base_pos = pos;
                     ck.paused = paused;
                     ck.updated_at = Instant::now();
 
-                    let mut skip = String::new();
-                    if let Some((s, e)) = ck.intro_range {
-                        if pos >= s && pos < e {
-                            skip = "跳过片头".into();
-                        }
+                    // 若起播时 Emby/UHD 未返回片长，mpv 探出真实片长后补拉一次章节以准确换算相对片尾
+                    let reload_ch = eff_dur > 10.0 && ck.chapters_loaded_dur <= 1.0 && !cur_item_id.is_empty();
+                    if reload_ch {
+                        ck.chapters_loaded_dur = eff_dur;
                     }
-                    if skip.is_empty() {
-                        if let Some((s, e)) = ck.outro_range {
-                            if pos >= s && pos < e {
-                                skip = "跳过片尾 · 下一集".into();
+
+                    let (action, mut skip) = decide_skip_action(pos, eff_dur, ck.intro_range, ck.outro_range, has_next_ep);
+                    let mut fire_auto: Option<SkipAction> = None;
+
+                    if ck.skip_auto && !paused && !ck.skip_editing_open {
+                        match action {
+                            Some(SkipAction::SeekIntro(s, e)) if !ck.intro_auto_skipped && pos < e - 1.0 => {
+                                ck.intro_auto_skipped = true;
+                                fire_auto = Some(SkipAction::SeekIntro(s, e));
+                                skip.clear();
                             }
+                            Some(SkipAction::SeekOutroPreview(s, e)) if !ck.outro_auto_skipped && pos < e - 1.0 => {
+                                ck.outro_auto_skipped = true;
+                                fire_auto = Some(SkipAction::SeekOutroPreview(s, e));
+                                skip.clear();
+                            }
+                            Some(SkipAction::NextEpisodeOutro) if !ck.outro_auto_skipped => {
+                                ck.outro_auto_skipped = true;
+                                fire_auto = Some(SkipAction::NextEpisodeOutro);
+                                skip.clear();
+                            }
+                            _ => {}
                         }
                     }
+
                     let fire_eof = eof && !ck.eof_handled && eff_dur > 10.0;
                     if fire_eof {
                         ck.eof_handled = true;
                     }
-                    (eff_dur, skip, fire_eof, ck.speed)
+                    (eff_dur, skip, fire_auto, reload_ch, unlocked, fire_eof, ck.speed)
                 };
+
+                if need_reload_chapters {
+                    let c_ch = ctx_sub.clone();
+                    let ctrl_ch = Arc::clone(&ctrl_c);
+                    let id_ch = cur_item_id.clone();
+                    std::thread::spawn(move || {
+                        ctrl_ch.load_chapters(&c_ch, &id_ch, dur);
+                    });
+                }
+
+                if let Some(act) = auto_action {
+                    ctrl_c.perform_skip_action(&ctx_sub, act, true);
+                }
 
                 if super::uhd::is_watch_party_active() {
                     super::uhd::on_player_status(&ctx_sub, pos, paused, cur_speed, should_finish);
@@ -1112,6 +1766,7 @@ impl PlayerController {
                 // #67: 实时同步防待机状态（播放中防息屏，暂停即恢复系统电源策略）
                 win_chrome::set_keep_awake(win_chrome::should_keep_awake(true, paused));
                 let ov_weak = ctrl_c.overlay.clone();
+                let ctrl_sync = Arc::clone(&ctrl_c);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ov) = ov_weak.upgrade() {
                         ov.set_position_secs(pos as f32);
@@ -1122,6 +1777,9 @@ impl PlayerController {
                         ov.set_time_text(time_text.into());
                         ov.set_net_speed_text(net_text.into());
                         ov.set_skip_prompt_text(skip_label.into());
+                        if dur_unlocked {
+                            ctrl_sync.sync_skip_ui_to_overlay(&ov);
+                        }
                     }
                 });
 
@@ -1176,7 +1834,6 @@ impl PlayerController {
         let Some(ov) = self.overlay.upgrade() else {
             return false;
         };
-        ov.invoke_pointer_activity();
 
         if combo == "escape" {
             ov.invoke_close_player();
@@ -1214,6 +1871,7 @@ impl PlayerController {
             "player.fullscreen" => ov.invoke_toggle_fullscreen(),
             "player.prev_ep" => ov.invoke_step_episode(-1),
             "player.next_ep" => ov.invoke_step_episode(1),
+            "player.skip_segment" => ov.invoke_trigger_skip_prompt(),
             "player.speed_down" => ov.invoke_set_speed((ov.get_speed() - 0.25).max(0.25)),
             "player.speed_up" => ov.invoke_set_speed((ov.get_speed() + 0.25).min(4.0)),
             "player.speed_reset" => ov.invoke_set_speed(1.0),
@@ -1319,6 +1977,16 @@ impl PlayerController {
             }
         }
 
+        if !self.is_standalone() {
+            let mut spec = PlayerLaunchSpec::from_ctx(ctx, "item");
+            spec.item_id = item_id;
+            spec.resume_override = resume_override;
+            if let Err(e) = spawn_player_window(ctx, &spec) {
+                ctx.toast(format!("打开独立播放窗口失败: {e}"), true);
+            }
+            return;
+        }
+
         let Some(parent_hwnd) = self.prepare_surface(ctx) else {
             return;
         };
@@ -1405,10 +2073,23 @@ impl PlayerController {
                     series
                 };
                 let ov_weak = ctrl_bg.overlay.clone();
+                let host_weak = ctrl_bg.host_ui.clone();
+                let dm_query_default = dm_title.clone();
                 let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(hw) = host_weak.as_ref().and_then(|w| w.upgrade()) {
+                        let win_t = if sub.is_empty() {
+                            title.clone()
+                        } else {
+                            format!("{title} · {sub}")
+                        };
+                        hw.set_window_title(win_t.into());
+                    }
                     if let Some(ov) = ov_weak.upgrade() {
                         ov.set_media_title(title.into());
                         ov.set_media_subtitle(sub.into());
+                        if !dm_query_default.is_empty() {
+                            ov.set_dm_search_input(dm_query_default.into());
+                        }
                     }
                 });
             }
@@ -1452,7 +2133,18 @@ impl PlayerController {
             }
 
             // 并发补齐: 轨道 / 章节与片头片尾 / 版本列表 / 全量分页选集 / 完整弹幕匹配
-            ctrl_bg.load_chapters(&ctx_bg, &item_id, runtime_secs);
+            {
+                let c_ch = ctx_bg.clone();
+                let ctrl_ch = Arc::clone(&ctrl_bg);
+                let id_ch = item_id.clone();
+                std::thread::spawn(move || {
+                    ctrl_ch.load_chapters(&c_ch, &id_ch, runtime_secs);
+                });
+            }
+            let persisted_aspect = load_persisted_aspect(&ctx_bg.data_dir);
+            if persisted_aspect != "auto" {
+                apply_aspect_ratio(&ctx_bg, &persisted_aspect);
+            }
             ctrl_bg.load_versions(&ctx_bg, &sess, &item_id, &ms_id);
             if !season_id.is_empty() || !series_id.is_empty() {
                 let target_parent = if !season_id.is_empty() {
@@ -1516,6 +2208,14 @@ impl PlayerController {
 
     /// 播放已下载离线条目(UI_PC.md §7.9: 走核心层 player.playLocal, 进度同步服务器与本地)。
     pub fn play_downloaded(self: &Arc<Self>, ctx: &AppCtx, download_id: String) {
+        if !self.is_standalone() {
+            let mut spec = PlayerLaunchSpec::from_ctx(ctx, "downloaded");
+            spec.download_id = download_id;
+            if let Err(e) = spawn_player_window(ctx, &spec) {
+                ctx.toast(format!("打开独立播放窗口失败: {e}"), true);
+            }
+            return;
+        }
         let Some(_) = self.prepare_surface(ctx) else {
             return;
         };
@@ -1594,6 +2294,14 @@ impl PlayerController {
             ctx.toast("不支持的视频文件格式", true);
             return;
         }
+        if !self.is_standalone() {
+            let mut spec = PlayerLaunchSpec::from_ctx(ctx, "local_file");
+            spec.local_path = path;
+            if let Err(e) = spawn_player_window(ctx, &spec) {
+                ctx.toast(format!("打开独立播放窗口失败: {e}"), true);
+            }
+            return;
+        }
         let Some(_) = self.prepare_surface(ctx) else {
             return;
         };
@@ -1618,11 +2326,19 @@ impl PlayerController {
             act.local_path = path.clone();
         }
         let ov_weak = self.overlay.clone();
+        let host_weak = self.host_ui.clone();
         let title_ui = file_name.clone();
+        let dm_query_default = stem.clone();
         let _ = slint::invoke_from_event_loop(move || {
+            if let Some(hw) = host_weak.as_ref().and_then(|w| w.upgrade()) {
+                hw.set_window_title(title_ui.clone().into());
+            }
             if let Some(ov) = ov_weak.upgrade() {
                 ov.set_media_title(title_ui.into());
                 ov.set_media_subtitle("本地文件播放".into());
+                if !dm_query_default.is_empty() {
+                    ov.set_dm_search_input(dm_query_default.into());
+                }
             }
         });
         let ctx_bg = ctx.clone();
@@ -1656,28 +2372,92 @@ impl PlayerController {
     }
 
     fn prepare_surface(self: &Arc<Self>, ctx: &AppCtx) -> Option<isize> {
-        let ui = ctx.ui.upgrade()?;
-        let Some(parent_hwnd) = hwnd_from_slint_window(ui.window()) else {
+        let parent_hwnd = self.with_host_window(ctx, |win| hwnd_from_slint_window(win)).flatten();
+        let Some(parent_hwnd) = parent_hwnd else {
             ctx.toast("无法获取 Win32 窗口句柄", true);
             return None;
         };
 
-        let init_dm_on = ui.get_pref_danmaku_enabled();
-        let init_dm_op = (ui.get_pref_danmaku_opacity() / 100.0).clamp(0.2, 1.0);
-        let init_sub_scale = ui.get_pref_sub_scale().clamp(0.5, 2.0);
-        let init_sub_pos = (ui.get_pref_sub_position().round() as i32).clamp(0, 150);
-        let init_speed = ui
-            .get_pref_default_speed()
-            .as_str()
-            .trim()
-            .trim_end_matches('x')
-            .parse::<f64>()
-            .unwrap_or(1.0)
-            .clamp(0.25, 4.0);
+        let (
+            init_dm_on,
+            init_dm_op,
+            init_dm_area,
+            init_dm_scale,
+            init_dm_speed,
+            init_dm_top,
+            init_dm_bot,
+            init_dm_merge,
+            init_dm_bold,
+            init_dm_heat,
+            init_skip_auto,
+            init_sub_scale,
+            init_sub_pos,
+            init_speed,
+        ) = if let Some(ui) = ctx.ui.upgrade() {
+            (
+                ui.get_pref_danmaku_enabled(),
+                (ui.get_pref_danmaku_opacity() / 100.0).clamp(0.1, 1.0),
+                ui.get_pref_danmaku_area().clamp(0.1, 1.0),
+                ui.get_pref_danmaku_scale().clamp(0.2, 4.0),
+                ui.get_pref_danmaku_speed().clamp(0.2, 4.0),
+                ui.get_pref_danmaku_top_lines().clamp(0, 999),
+                ui.get_pref_danmaku_bottom_lines().clamp(0, 999),
+                ui.get_pref_danmaku_merge(),
+                ui.get_pref_danmaku_bold(),
+                ui.get_pref_danmaku_heatmap(),
+                ui.get_pref_skip_auto(),
+                ui.get_pref_sub_scale().clamp(0.5, 2.0),
+                (ui.get_pref_sub_position().round() as i32).clamp(0, 150),
+                ui.get_pref_default_speed()
+                    .as_str()
+                    .trim()
+                    .trim_end_matches('x')
+                    .parse::<f64>()
+                    .unwrap_or(1.0)
+                    .clamp(0.25, 4.0),
+            )
+        } else {
+            let prefs = ctx.core.prefs_get_prefs(json!({})).unwrap_or(Value::Null);
+            let pb = ctx.core.player_get_playback_prefs(json!({})).unwrap_or(Value::Null);
+            let dm = ctx.core.player_get_danmaku_style(json!({})).unwrap_or(Value::Null);
+            let sub = ctx.core.player_get_sub_style(json!({})).unwrap_or(Value::Null);
+            let dm_on = prefs.get("danmaku_enabled").and_then(Value::as_bool).unwrap_or(false);
+            let dm_op = dm.get("opacity").and_then(Value::as_f64).unwrap_or(0.85).clamp(0.1, 1.0) as f32;
+            let dm_area = dm.get("area").and_then(Value::as_f64).unwrap_or(0.5).clamp(0.1, 1.0) as f32;
+            let dm_scale = dm.get("scale").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.2, 4.0) as f32;
+            let dm_speed = dm.get("speed").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.2, 4.0) as f32;
+            let dm_top = dm.get("top_lines").and_then(Value::as_i64).unwrap_or(0).clamp(0, 999) as i32;
+            let dm_bot = dm.get("bottom_lines").and_then(Value::as_i64).unwrap_or(0).clamp(0, 999) as i32;
+            let dm_merge = dm.get("merge").and_then(Value::as_bool).unwrap_or(true);
+            let dm_bold = dm.get("bold").and_then(Value::as_bool).unwrap_or(true);
+            let dm_heat = dm.get("heatmap").and_then(Value::as_bool).unwrap_or(false);
+            let skip_auto = pb.get("skip_auto").and_then(Value::as_bool).unwrap_or(false);
+            let sub_scale = sub.get("scale").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.5, 2.0) as f32;
+            let sub_pos = sub.get("position").and_then(Value::as_f64).unwrap_or(100.0).round().clamp(0.0, 150.0) as i32;
+            let def_speed = pb.get("default_speed").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.25, 4.0);
+            (
+                dm_on, dm_op, dm_area, dm_scale, dm_speed, dm_top, dm_bot, dm_merge, dm_bold,
+                dm_heat, skip_auto, sub_scale, sub_pos, def_speed,
+            )
+        };
+        let skip_key_label = ctx
+            .shortcuts
+            .read()
+            .ok()
+            .and_then(|reg| {
+                crate::shortcuts::SHORTCUT_DEFS
+                    .iter()
+                    .find(|d| d.id == "player.skip_segment")
+                    .map(|d| format_shortcut_badge(&reg.effective_combo(d)))
+            })
+            .unwrap_or_else(|| "Enter".into());
+        let init_aspect = load_persisted_aspect(&ctx.data_dir);
         *self.danmaku_on.lock().unwrap() = init_dm_on;
         win_chrome::set_keep_awake_on_current_thread(true);
 
-        ui.set_playing_active(true);
+        if let Some(ui) = ctx.ui.upgrade() {
+            ui.set_playing_active(true);
+        }
         let (w, h) = client_size(parent_hwnd);
         {
             let mut host = self.host.lock().unwrap();
@@ -1694,10 +2474,24 @@ impl PlayerController {
             ck.sub_delay = 0.0;
             ck.intro_range = None;
             ck.outro_range = None;
+            ck.skip_auto = init_skip_auto;
+            ck.skip_source.clear();
+            ck.skip_has_manual = false;
+            ck.intro_auto_skipped = false;
+            ck.outro_auto_skipped = false;
+            ck.chapters_loaded_dur = 0.0;
+            ck.skip_editing_open = false;
             ck.resume_prompt_until = None;
             ck.eof_handled = false;
             ck.updated_at = Instant::now();
-            ck.last_pointer_move = Instant::now();
+            ck.parent_hwnd = parent_hwnd;
+            ck.in_top_zone = false;
+            ck.in_bottom_zone = false;
+            ck.last_top_hover = None;
+            ck.last_bottom_hover = None;
+            ck.bottom_peek_until = None;
+            ck.seek_dragging = false;
+            ck.drawer_open = false;
             ck.viewport_w = w as f64;
             ck.viewport_h = h as f64;
         }
@@ -1708,13 +2502,33 @@ impl PlayerController {
             prev
         };
 
+        let host_is_max = self
+            .with_host_window(ctx, |win| win_chrome::is_maximized(win))
+            .unwrap_or(false);
         if let Some(ov) = self.overlay.upgrade() {
             ov.set_media_title("正在缓冲...".into());
             ov.set_media_subtitle("".into());
-            ov.set_osd_visible(true);
+            ov.set_top_bar_visible(false);
+            ov.set_bottom_bar_visible(false);
             ov.set_drawer_tab("".into());
-            ov.set_is_maximized(win_chrome::is_maximized(ui.window()));
+            ov.set_is_maximized(host_is_max);
             ov.set_skip_prompt_text("".into());
+            ov.set_skip_prompt_key(skip_key_label.into());
+            ov.set_skip_auto_mode(init_skip_auto);
+            ov.set_skip_source_text("".into());
+            ov.set_skip_has_manual(false);
+            ov.set_intro_start_secs(0.0);
+            ov.set_intro_end_secs(0.0);
+            ov.set_intro_window_max(600.0);
+            ov.set_intro_range_text("未设置".into());
+            ov.set_intro_start_text("00:00".into());
+            ov.set_intro_end_text("00:00".into());
+            ov.set_outro_start_secs(0.0);
+            ov.set_outro_end_secs(0.0);
+            ov.set_outro_window_min(0.0);
+            ov.set_outro_range_text("未设置".into());
+            ov.set_outro_start_text("00:00".into());
+            ov.set_outro_end_text("00:00".into());
             ov.set_resume_prompt_text("".into());
             ov.set_boost_active(false);
             ov.set_speed(init_speed as f32);
@@ -1724,10 +2538,22 @@ impl PlayerController {
             ov.set_sub_position(init_sub_pos);
             ov.set_danmaku_enabled(init_dm_on);
             ov.set_danmaku_opacity(init_dm_op);
+            ov.set_danmaku_area(init_dm_area);
+            ov.set_danmaku_scale(init_dm_scale);
+            ov.set_danmaku_speed(init_dm_speed);
+            ov.set_danmaku_top_lines(init_dm_top);
+            ov.set_danmaku_bottom_lines(init_dm_bot);
+            ov.set_danmaku_merge(init_dm_merge);
+            ov.set_danmaku_bold(init_dm_bold);
+            ov.set_danmaku_heatmap(init_dm_heat);
+            ov.set_danmaku_count_text("".into());
+            ov.set_active_aspect(init_aspect.clone().into());
             ov.set_chapters(ModelRc::from(Rc::new(VecModel::<ChapterMarkData>::default())));
             let _ = ov.show();
             let vid_hwnd = self.host.lock().unwrap().video_hwnd();
-            win_chrome::attach_player_overlay(ui.window(), ov.window(), vid_hwnd);
+            self.with_host_window(ctx, |win| {
+                win_chrome::attach_player_overlay(win, ov.window(), vid_hwnd);
+            });
             self.sync_overlay_geometry(parent_hwnd, &ov);
             // 起播后把 Win32 键盘焦点与 Slint FocusScope 同步交到覆盖窗，确保所有播放快捷键即刻生效
             win_chrome::focus_window(ov.window());
@@ -1751,12 +2577,11 @@ impl PlayerController {
 
         if !already_looping {
             // 按窗口所在显示器的真实刷新率(60/120/144/165/240Hz)自适应帧循环:
-            // 几何同步 + 弹幕渲染(含倍速插值) + 悬浮鼠标唤醒/3.2秒空闲渐隐
+            // 几何同步 + 弹幕渲染(含倍速插值) + 顶栏/底栏悬停热区实时显隐
             let ctrl_tick = Arc::clone(self);
             std::thread::spawn(move || {
                 let mut frame_idx: u32 = 0;
                 let mut display_hz = win_chrome::monitor_refresh_hz(parent_hwnd);
-                let mut last_cursor: Option<(i32, i32)> = None;
                 while *ctrl_tick.playing.lock().unwrap() {
                     let tick_start = Instant::now();
                     frame_idx = frame_idx.wrapping_add(1);
@@ -1766,43 +2591,15 @@ impl PlayerController {
                     let sync_every = (display_hz / 20.0).round().max(2.0) as u32;
                     let sync_geo = frame_idx % sync_every == 0;
 
-                    // 仅当本播放窗在前台且未最小化时才由鼠标移动唤醒 OSD，绝不在切换到别的软件时弹出压过屏幕
-                    let mut wake_osd = false;
-                    if sync_geo {
-                        let is_fg = win_chrome::is_player_window_foreground(parent_hwnd);
-                        if !is_fg {
-                            last_cursor = None;
-                        } else {
-                            let mut pt = POINT::default();
-                            let mut wrc = RECT::default();
-                            let ok = unsafe {
-                                GetCursorPos(&mut pt).is_ok()
-                                    && GetWindowRect(HWND(parent_hwnd as *mut std::ffi::c_void), &mut wrc)
-                                        .is_ok()
-                            };
-                            if ok {
-                                let inside = pt.x >= wrc.left
-                                    && pt.x <= wrc.right
-                                    && pt.y >= wrc.top
-                                    && pt.y <= wrc.bottom;
-                                if inside {
-                                    let moved = match last_cursor {
-                                        Some((lx, ly)) => (pt.x - lx).abs() >= 2 || (pt.y - ly).abs() >= 2,
-                                        None => false,
-                                    };
-                                    last_cursor = Some((pt.x, pt.y));
-                                    if moved {
-                                        ctrl_tick.clock.lock().unwrap().last_pointer_move = Instant::now();
-                                        wake_osd = true;
-                                    }
-                                } else {
-                                    last_cursor = None;
-                                }
-                            }
-                        }
-                    }
+                    // 20Hz 校验光标是否在顶部/底部热区（即使光标移出窗口也能即时收起顶栏/进度条）
+                    let (want_top, want_bottom) = if sync_geo {
+                        ctrl_tick.refresh_cursor_hover_zones()
+                    } else {
+                        let ck = ctrl_tick.clock.lock().unwrap();
+                        compute_osd_visibility(&ck, Instant::now())
+                    };
 
-                    let (now_pos, vw, vh, idle_hide, expire_resume_pill) = {
+                    let (now_pos, vw, vh, expire_resume_pill) = {
                         let mut ck = ctrl_tick.clock.lock().unwrap();
                         let pos = if ck.paused {
                             ck.base_pos
@@ -1820,7 +2617,6 @@ impl PlayerController {
                             pos,
                             ck.viewport_w.max(1.0),
                             ck.viewport_h.max(1.0),
-                            !ck.paused && ck.last_pointer_move.elapsed() > Duration::from_millis(3200),
                             expired,
                         )
                     };
@@ -1853,10 +2649,11 @@ impl PlayerController {
                             if sync_geo {
                                 ctrl_inner.sync_overlay_geometry(parent_hwnd, &ov);
                             }
-                            if wake_osd && !ov.get_osd_visible() {
-                                ov.set_osd_visible(true);
-                            } else if idle_hide && ov.get_drawer_tab().is_empty() && ov.get_osd_visible() {
-                                ov.set_osd_visible(false);
+                            if ov.get_top_bar_visible() != want_top {
+                                ov.set_top_bar_visible(want_top);
+                            }
+                            if ov.get_bottom_bar_visible() != want_bottom {
+                                ov.set_bottom_bar_visible(want_bottom);
                             }
                             if expire_resume_pill {
                                 ov.set_resume_prompt_text("".into());
@@ -1878,8 +2675,7 @@ impl PlayerController {
         Some(parent_hwnd)
     }
 
-    fn apply_danmaku_items(&self, ctx: &AppCtx, items: Value) {
-        let _ = ctx.core.player_danmaku_set(json!({ "items": items }));
+    fn relayout_danmaku(&self, ctx: &AppCtx) {
         if let Ok(layout_json) = ctx.core.player_danmaku_layout(json!({})) {
             if let Some(parsed) = DanmakuLayout::from_json(&layout_json) {
                 *self.danmaku.write().unwrap() = parsed;
@@ -1887,13 +2683,249 @@ impl PlayerController {
         }
     }
 
-    fn load_chapters(&self, ctx: &AppCtx, item_id: &str, runtime_secs: f64) {
+    fn apply_danmaku_items(&self, ctx: &AppCtx, items: Value) {
+        let count = items.as_array().map(|a| a.len()).unwrap_or(0);
+        let _ = ctx.core.player_danmaku_set(json!({ "items": items }));
+        self.relayout_danmaku(ctx);
+        let ov_weak = self.overlay.clone();
+        let msg = if count > 0 {
+            format!("当前已载入 {count} 条弹幕")
+        } else {
+            String::new()
+        };
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ov) = ov_weak.upgrade() {
+                ov.set_danmaku_count_text(msg.into());
+            }
+        });
+    }
+
+    fn sync_skip_ui_to_overlay(&self, ov: &PlayerOverlayWindow) {
+        let (dur, intro, outro, skip_auto, source, has_manual) = {
+            let ck = self.clock.lock().unwrap();
+            (
+                ck.duration,
+                ck.intro_range,
+                ck.outro_range,
+                ck.skip_auto,
+                ck.skip_source.clone(),
+                ck.skip_has_manual,
+            )
+        };
+        let (is, ie) = intro.unwrap_or((0.0, 0.0));
+        let intro_wmax = skip_intro_window_max(dur, ie);
+        let (os, oe) = outro.unwrap_or_else(|| if dur > 0.0 { (dur, dur) } else { (0.0, 0.0) });
+        let outro_wmin = skip_outro_window_min(dur, if outro.is_some() { os } else { 0.0 });
+
+        ov.set_skip_auto_mode(skip_auto);
+        ov.set_skip_source_text(source.into());
+        ov.set_skip_has_manual(has_manual);
+        ov.set_intro_window_max(intro_wmax as f32);
+        ov.set_intro_start_secs(is.clamp(0.0, intro_wmax) as f32);
+        ov.set_intro_end_secs(ie.clamp(0.0, intro_wmax) as f32);
+        ov.set_intro_start_text(fmt_time(is).into());
+        ov.set_intro_end_text(fmt_time(ie).into());
+        ov.set_intro_range_text(format_intro_range_label(is, ie).into());
+
+        ov.set_outro_window_min(outro_wmin as f32);
+        let max_o = if dur > 0.0 { dur } else { outro_wmin + 1.0 };
+        ov.set_outro_start_secs(os.clamp(outro_wmin, max_o) as f32);
+        ov.set_outro_end_secs(oe.clamp(outro_wmin, max_o) as f32);
+        ov.set_outro_start_text(fmt_time(os).into());
+        ov.set_outro_end_text(fmt_time(oe).into());
+        ov.set_outro_range_text(format_outro_range_label(os, oe, dur).into());
+    }
+
+    fn save_manual_skip_update(
+        self: &Arc<Self>,
+        ctx: &AppCtx,
+        kind: &str,
+        updated: Option<(f64, f64)>,
+    ) {
+        let item_id = self.active_item.read().unwrap().item_id.clone();
+        if item_id.is_empty() {
+            return;
+        }
+        let (dur, next_intro, next_outro) = {
+            let mut ck = self.clock.lock().unwrap();
+            if kind == "intro" {
+                ck.intro_range = updated;
+            } else {
+                ck.outro_range = updated;
+            }
+            let has_any = ck.intro_range.is_some() || ck.outro_range.is_some();
+            ck.skip_has_manual = has_any;
+            ck.skip_source = if has_any { "手动设定".into() } else { String::new() };
+            (ck.duration, ck.intro_range, ck.outro_range)
+        };
+        if let Some(ov) = self.overlay.upgrade() {
+            self.sync_skip_ui_to_overlay(&ov);
+        }
+
+        let (is, ie) = next_intro.unwrap_or((0.0, 0.0));
+        let (os, oe) = next_outro.unwrap_or((0.0, 0.0));
+        // 片尾同时以「距本集结尾的起止偏移(outro_len / outro_tail)」保存，保证同剧集不同时长自动对齐且保留结尾预告
+        let (outro_len, outro_tail) = if oe > os + 0.5 && dur > os {
+            ((dur - os).max(0.0), (dur - oe).max(0.0))
+        } else {
+            (0.0, 0.0)
+        };
+
+        let c = ctx.clone();
+        let ctrl_bg = Arc::clone(self);
+        let kind_owned = kind.to_string();
+        std::thread::spawn(move || {
+            let payload = json!({
+                "item_id": item_id,
+                "intro_start": is,
+                "intro_end": ie,
+                "outro_start": os,
+                "outro_end": oe,
+                "outro_len": outro_len,
+                "outro_tail": outro_tail,
+            });
+            match c.core.player_set_skip_range(payload) {
+                Ok(_) => {
+                    let msg = match (kind_owned.as_str(), updated) {
+                        ("intro", Some((s, e))) if s >= 3.0 => format!(
+                            "已保存片头 {} ~ {}（保留开头 {}）",
+                            fmt_time(s),
+                            fmt_time(e),
+                            fmt_time(s)
+                        ),
+                        ("intro", Some((s, e))) => {
+                            format!("已保存片头 {} ~ {}", fmt_time(s), fmt_time(e))
+                        }
+                        ("intro", None) => "已清除片头区间".into(),
+                        ("outro", Some((s, e))) if dur > 0.0 && e < dur - 5.0 => format!(
+                            "已保存片尾 {} ~ {}（保留预告 {}）",
+                            fmt_time(s),
+                            fmt_time(e),
+                            fmt_time(dur - e)
+                        ),
+                        ("outro", Some((s, e))) => {
+                            format!("已保存片尾 {} ~ {}（播至片尾切下一集）", fmt_time(s), fmt_time(e))
+                        }
+                        ("outro", None) => "已清除片尾区间".into(),
+                        _ => "已更新片头片尾区间".into(),
+                    };
+                    c.toast(msg, false);
+                    if next_intro.is_none() && next_outro.is_none() {
+                        ctrl_bg.load_chapters(&c, &item_id, dur);
+                    }
+                }
+                Err(e) => {
+                    c.toast(e.advice(), true);
+                }
+            }
+        });
+    }
+
+    fn execute_skip_now(self: &Arc<Self>, ctx: &AppCtx) {
+        let has_next_ep = {
+            let act = self.active_item.read().unwrap();
+            act.sibling_ids
+                .iter()
+                .position(|id| id == &act.item_id)
+                .and_then(|p| act.sibling_ids.get(p + 1))
+                .is_some()
+        };
+        let action = {
+            let mut ck = self.clock.lock().unwrap();
+            let (act, _) = decide_skip_action(
+                ck.base_pos,
+                ck.duration,
+                ck.intro_range,
+                ck.outro_range,
+                has_next_ep,
+            );
+            match act {
+                Some(SkipAction::SeekIntro(_, _)) => ck.intro_auto_skipped = true,
+                Some(SkipAction::SeekOutroPreview(_, _) | SkipAction::NextEpisodeOutro) => {
+                    ck.outro_auto_skipped = true;
+                }
+                None => {}
+            }
+            act
+        };
+        if let Some(act) = action {
+            self.perform_skip_action(ctx, act, false);
+        }
+    }
+
+    fn perform_skip_action(self: &Arc<Self>, ctx: &AppCtx, action: SkipAction, is_auto: bool) {
+        let ov_weak = self.overlay.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ov) = ov_weak.upgrade() {
+                ov.set_skip_prompt_text("".into());
+            }
+        });
+        match action {
+            SkipAction::SeekIntro(s, e) => {
+                let c = ctx.clone();
+                let msg = if is_auto {
+                    format!("已自动跳过片头（{} → {}）", fmt_time(s), fmt_time(e))
+                } else {
+                    format!("已跳过片头（→ {}）", fmt_time(e))
+                };
+                c.toast(msg, false);
+                std::thread::spawn(move || {
+                    let _ = c.core.player_seek(json!({ "pos": e }));
+                });
+            }
+            SkipAction::SeekOutroPreview(_s, e) => {
+                let c = ctx.clone();
+                let dur = self.clock.lock().unwrap().duration;
+                let has_preview = dur > 0.0 && e < dur - 5.0;
+                let msg = match (is_auto, has_preview) {
+                    (true, true) => format!("已自动跳过片尾，保留结尾预告（→ {}）", fmt_time(e)),
+                    (false, true) => format!("已跳过片尾，继续播放结尾预告（→ {}）", fmt_time(e)),
+                    (true, false) => "已自动跳过片尾".into(),
+                    (false, false) => "已跳过片尾".into(),
+                };
+                c.toast(msg, false);
+                std::thread::spawn(move || {
+                    let _ = c.core.player_seek(json!({ "pos": e }));
+                });
+            }
+            SkipAction::NextEpisodeOutro => {
+                let next_id = {
+                    let act = self.active_item.read().unwrap();
+                    act.sibling_ids
+                        .iter()
+                        .position(|id| id == &act.item_id)
+                        .and_then(|p| act.sibling_ids.get(p + 1).cloned())
+                };
+                if let Some(nid) = next_id {
+                    ctx.toast(
+                        if is_auto {
+                            "已自动跳过片尾，切换下一集"
+                        } else {
+                            "已跳过片尾，正在播放下一集"
+                        },
+                        false,
+                    );
+                    let c2 = ctx.clone();
+                    let ctrl2 = Arc::clone(self);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        ctrl2.play_item(&c2, nid);
+                    });
+                }
+            }
+        }
+    }
+
+    fn load_chapters(self: &Arc<Self>, ctx: &AppCtx, item_id: &str, runtime_secs: f64) {
         let Ok(ch) = ctx.core.player_chapter_info(json!({
             "item_id": item_id,
             "runtime_secs": runtime_secs,
         })) else {
             return;
         };
+        // 防串集：网络查在线片头库期间若用户已切集，丢弃旧结果
+        if self.active_item.read().unwrap().item_id != item_id {
+            return;
+        }
         let intro = ch.get("intro").and_then(|o| {
             let s = o.get("start").and_then(Value::as_f64)?;
             let e = o.get("end").and_then(Value::as_f64)?;
@@ -1904,10 +2936,24 @@ impl PlayerController {
             let e = o.get("end").and_then(Value::as_f64)?;
             if e > s { Some((s, e)) } else { None }
         });
+        let skip_auto = ch.get("skip_auto").and_then(Value::as_bool);
+        let skip_source = str_field(&ch, "skip_source");
+        let has_manual = ch.get("has_manual_skip").and_then(Value::as_bool).unwrap_or(false);
         {
             let mut ck = self.clock.lock().unwrap();
             ck.intro_range = intro;
             ck.outro_range = outro;
+            if let Some(auto) = skip_auto {
+                ck.skip_auto = auto;
+            }
+            ck.skip_source = skip_source;
+            ck.skip_has_manual = has_manual;
+            if runtime_secs > 1.0 {
+                if ck.duration <= 1.0 {
+                    ck.duration = runtime_secs;
+                }
+                ck.chapters_loaded_dur = runtime_secs;
+            }
         }
         let mut marks = Vec::new();
         if runtime_secs > 0.0 {
@@ -1926,9 +2972,11 @@ impl PlayerController {
             }
         }
         let ov_weak = self.overlay.clone();
+        let ctrl_sync = Arc::clone(self);
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ov) = ov_weak.upgrade() {
                 ov.set_chapters(ModelRc::from(Rc::new(VecModel::from(marks))));
+                ctrl_sync.sync_skip_ui_to_overlay(&ov);
             }
         });
     }
@@ -1952,7 +3000,7 @@ impl PlayerController {
         else {
             return;
         };
-        let rows: Vec<StreamChoiceData> = arr
+        let mut items: Vec<(i64, StreamChoiceData)> = arr
             .iter()
             .map(|s| {
                 let id = str_field(s, "id");
@@ -1963,14 +3011,24 @@ impl PlayerController {
                 } else {
                     pref
                 };
-                StreamChoiceData {
-                    id: SharedString::from(id),
-                    label: SharedString::from(name),
-                    sublabel: SharedString::new(),
-                    active,
-                }
+                let container = str_field(s, "container").to_lowercase();
+                let bitrate = s.get("bitrate").and_then(Value::as_i64).unwrap_or(0);
+                let size_bytes = s.get("size_bytes").and_then(Value::as_f64).unwrap_or(0.0);
+                let sublabel = format_version_sublabel(&container, bitrate, size_bytes);
+                (
+                    bitrate,
+                    StreamChoiceData {
+                        id: SharedString::from(id),
+                        label: SharedString::from(name),
+                        sublabel: SharedString::from(sublabel),
+                        active,
+                    },
+                )
             })
             .collect();
+        // 按码率降序排列（画质优先），同码率保持后端返回顺序；重复线路保留并列不合并（R-0012）
+        items.sort_by(|a, b| b.0.cmp(&a.0));
+        let rows: Vec<StreamChoiceData> = items.into_iter().map(|(_, row)| row).collect();
         let ov_weak = self.overlay.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ov) = ov_weak.upgrade() {
@@ -2168,10 +3226,36 @@ impl PlayerController {
                 return;
             };
             let mut items = Vec::new();
+            let mut matched_server_id = sess.canonical_server().to_string();
             if let Some(arr) = list.as_array() {
-                for acc in arr {
-                    if str_field(acc, "server") != sess.server {
-                        continue;
+                let canon_norm = sess.canonical_server().trim_end_matches('/');
+                let srv_norm = sess.server.trim_end_matches('/');
+                let matched_acc = arr
+                    .iter()
+                    .find(|acc| {
+                        let a_srv = str_field(acc, "server");
+                        let a_norm = a_srv.trim_end_matches('/');
+                        if a_norm == canon_norm || a_norm == srv_norm {
+                            return true;
+                        }
+                        acc.get("lines")
+                            .and_then(Value::as_array)
+                            .map(|ls| {
+                                ls.iter().any(|l| {
+                                    str_field(l, "url").trim_end_matches('/') == srv_norm
+                                })
+                            })
+                            .unwrap_or(false)
+                    })
+                    .or_else(|| {
+                        arr.iter()
+                            .find(|acc| acc.get("active").and_then(Value::as_bool).unwrap_or(false))
+                    });
+
+                if let Some(acc) = matched_acc {
+                    let a_srv = str_field(acc, "server");
+                    if !a_srv.is_empty() {
+                        matched_server_id = a_srv;
                     }
                     let act = acc.get("active_line").and_then(Value::as_i64).unwrap_or(0) as usize;
                     if let Some(lines) = acc.get("lines").and_then(Value::as_array) {
@@ -2201,7 +3285,6 @@ impl PlayerController {
                             active: true,
                         });
                     }
-                    break;
                 }
             }
             let cnt = items.len();
@@ -2213,7 +3296,7 @@ impl PlayerController {
             });
             for idx in 0..cnt {
                 let c2 = c.clone();
-                let srv = sess.server.clone();
+                let srv = matched_server_id.clone();
                 let ov_w2 = ov_weak.clone();
                 std::thread::spawn(move || {
                     let (txt, tier) = match c2.core.account_probe_line(json!({
@@ -2270,7 +3353,7 @@ impl PlayerController {
         });
     }
 
-    fn refresh_interp_levels(&self, ctx: &AppCtx) {
+    pub fn refresh_interp_levels(&self, ctx: &AppCtx) {
         let c = ctx.clone();
         let ov_weak = self.overlay.clone();
         std::thread::spawn(move || {
@@ -2425,6 +3508,112 @@ impl PlayerController {
         }
     }
 
+    fn apply_ai_translate_status(&self, st: &Value) {
+        let state = str_field(st, "state");
+        let pct = st.get("percent").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+        let msg = str_field(st, "message");
+        let style = st.get("style_preset").and_then(Value::as_i64).unwrap_or(0) as i32;
+        let layout = str_field(st, "layout_order");
+        let force = st.get("force_style").and_then(Value::as_bool);
+        let can_export = st.get("can_export").and_then(Value::as_bool).unwrap_or(false);
+
+        let ov_weak = self.overlay.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ov) = ov_weak.upgrade() {
+                if !state.is_empty() {
+                    ov.set_ai_sub_state(state.into());
+                }
+                ov.set_ai_sub_percent(pct);
+                ov.set_ai_sub_message(msg.into());
+                if (1..=5).contains(&style) {
+                    ov.set_ai_sub_style(style);
+                }
+                if !layout.is_empty() {
+                    ov.set_ai_sub_layout(layout.into());
+                }
+                if let Some(f) = force {
+                    ov.set_ai_sub_force_style(f);
+                }
+                ov.set_ai_sub_can_export(can_export);
+            }
+        });
+    }
+
+    pub fn refresh_ai_translate_status(&self, ctx: &AppCtx) {
+        if let Ok(cfg) = ctx.core.prefs_get_ai_translate(json!({})) {
+            let style = cfg.get("style_preset").and_then(Value::as_i64).unwrap_or(1) as i32;
+            let layout = str_field(&cfg, "layout_order");
+            let force = cfg.get("force_style").and_then(Value::as_bool).unwrap_or(false);
+            let ov_weak = self.overlay.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ov) = ov_weak.upgrade() {
+                    ov.set_ai_sub_style(style);
+                    if !layout.is_empty() {
+                        ov.set_ai_sub_layout(layout.into());
+                    }
+                    ov.set_ai_sub_force_style(force);
+                }
+            });
+        }
+        if let Ok(st) = ctx.core.player_translate_status(json!({})) {
+            self.apply_ai_translate_status(&st);
+        }
+        if let Ok(cfg) = ctx.core.prefs_get_asr(json!({})) {
+            let model = str_field(&cfg, "default_model");
+            let backend = str_field(&cfg, "backend");
+            let lang = str_field(&cfg, "language");
+            let ov_weak = self.overlay.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ov) = ov_weak.upgrade() {
+                    if !model.is_empty() {
+                        ov.set_asr_model(model.into());
+                    }
+                    if !backend.is_empty() {
+                        ov.set_asr_backend(backend.into());
+                    }
+                    if !lang.is_empty() {
+                        ov.set_asr_language(lang.into());
+                    }
+                }
+            });
+        }
+        if let Ok(st) = ctx.core.player_asr_translate_status(json!({})) {
+            self.apply_asr_status(&st);
+        }
+    }
+
+    pub fn apply_asr_status(&self, st: &Value) {
+        let state = str_field(st, "state");
+        let msg = str_field(st, "message");
+        let model = str_field(st, "model");
+        let backend = str_field(st, "backend");
+        let lang = str_field(st, "language");
+        let has_text_subs = st.get("has_text_subs").and_then(Value::as_bool).unwrap_or(true);
+        let can_export = st.get("can_export").and_then(Value::as_bool).unwrap_or(false);
+        let ov_weak = self.overlay.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ov) = ov_weak.upgrade() {
+                if !state.is_empty() {
+                    ov.set_asr_state(state.into());
+                }
+                ov.set_asr_message(msg.into());
+                if !model.is_empty() {
+                    ov.set_asr_model(model.into());
+                }
+                if !backend.is_empty() {
+                    ov.set_asr_backend(backend.into());
+                }
+                if !lang.is_empty() {
+                    ov.set_asr_language(lang.into());
+                }
+                ov.set_asr_has_text_subs(has_text_subs);
+                if can_export {
+                    ov.set_ai_sub_can_export(true);
+                }
+            }
+        });
+    }
+
     pub fn refresh_tracks(&self, ctx: &AppCtx) {
         let Ok(val) = ctx.core.player_tracks(json!({})) else {
             return;
@@ -2477,6 +3666,10 @@ impl PlayerController {
 
     pub fn stop(&self, ctx: &AppCtx) {
         super::uhd::on_player_stopped();
+        if self.is_standalone() {
+            self.shutdown_app(ctx);
+            return;
+        }
         self.stop_inner(ctx, false);
     }
 
@@ -2524,9 +3717,9 @@ impl PlayerController {
             *self.pending_exit_stop_pos.lock().unwrap() = Some(final_pos);
         }
 
-        if let Some(ui) = ctx.ui.upgrade() {
-            win_chrome::detach_player_overlay(ui.window());
-        }
+        self.with_host_window(ctx, |win| {
+            win_chrome::detach_player_overlay(win);
+        });
         if let Some(ov) = self.overlay.upgrade() {
             ov.set_drawer_tab("".into());
             let _ = ov.hide();
@@ -2535,6 +3728,9 @@ impl PlayerController {
             let mut host = self.host.lock().unwrap();
             host.hide();
             host.detach(&ctx.core);
+        }
+        if let Some(hw) = self.host_ui.as_ref().and_then(|w| w.upgrade()) {
+            let _ = hw.hide();
         }
         if let Some(ui) = ctx.ui.upgrade() {
             if let Some((w, h, maxed)) = win_chrome::read_window_memory(ui.window()) {
@@ -2579,9 +3775,9 @@ impl PlayerController {
             };
             ctx.save_local_progress(&local_path, save_pos);
         }
-        if let Some(ui) = ctx.ui.upgrade() {
-            win_chrome::detach_player_overlay(ui.window());
-        }
+        self.with_host_window(ctx, |win| {
+            win_chrome::detach_player_overlay(win);
+        });
         if let Some(ov) = self.overlay.upgrade() {
             let _ = ov.hide();
         }
@@ -2616,6 +3812,25 @@ impl PlayerController {
         }
     }
 
+    fn refresh_cursor_hover_zones(&self) -> (bool, bool) {
+        let (parent_hwnd, scale) = {
+            let ck = self.clock.lock().unwrap();
+            (ck.parent_hwnd, ck.scale_factor.max(1.0))
+        };
+        let (in_top, in_bottom) = sample_cursor_osd_zones(parent_hwnd, scale);
+        let now = Instant::now();
+        let mut ck = self.clock.lock().unwrap();
+        ck.in_top_zone = in_top;
+        ck.in_bottom_zone = in_bottom;
+        if in_top {
+            ck.last_top_hover = Some(now);
+        }
+        if in_bottom {
+            ck.last_bottom_hover = Some(now);
+        }
+        compute_osd_visibility(&ck, now)
+    }
+
     fn sync_overlay_geometry(&self, parent_hwnd: isize, ov: &PlayerOverlayWindow) {
         if !*self.playing.lock().unwrap() {
             return;
@@ -2641,6 +3856,8 @@ impl PlayerController {
             let mut ck = self.clock.lock().unwrap();
             ck.viewport_w = w as f64;
             ck.viewport_h = h as f64;
+            ck.scale_factor = ov.window().scale_factor().max(1.0) as f64;
+            ck.parent_hwnd = parent_hwnd;
         }
 
         let screen_rect = {
@@ -2799,9 +4016,280 @@ pub fn slint_key_to_mpv_name(text: &str, ctrl: bool, alt: bool, shift: bool) -> 
     Some(out)
 }
 
+const OSD_TOP_HOT_ZONE_LOGICAL: f64 = 78.0;
+const OSD_BOTTOM_HOT_ZONE_LOGICAL: f64 = 118.0;
+const OSD_LEAVE_GRACE_MS: u64 = 180;
+
+/// 纯逻辑判定光标坐标（相对窗口顶部的逻辑像素）落入顶部热区还是底部热区。
+fn classify_osd_hover_zone(rel_y_logical: f64, win_h_logical: f64) -> (bool, bool) {
+    if win_h_logical <= 1.0 || rel_y_logical < 0.0 || rel_y_logical > win_h_logical {
+        return (false, false);
+    }
+    let in_top = rel_y_logical <= OSD_TOP_HOT_ZONE_LOGICAL;
+    let in_bottom = rel_y_logical >= (win_h_logical - OSD_BOTTOM_HOT_ZONE_LOGICAL).max(0.0);
+    (in_top, in_bottom)
+}
+
+fn sample_cursor_osd_zones(parent_hwnd: isize, scale_factor: f64) -> (bool, bool) {
+    if parent_hwnd == 0 || !win_chrome::is_player_window_foreground(parent_hwnd) {
+        return (false, false);
+    }
+    let mut pt = POINT::default();
+    let mut wrc = RECT::default();
+    let ok = unsafe {
+        GetCursorPos(&mut pt).is_ok()
+            && GetWindowRect(HWND(parent_hwnd as *mut std::ffi::c_void), &mut wrc).is_ok()
+    };
+    if !ok {
+        return (false, false);
+    }
+    if pt.x < wrc.left || pt.x > wrc.right || pt.y < wrc.top || pt.y > wrc.bottom {
+        return (false, false);
+    }
+    let sf = scale_factor.max(1.0);
+    let rel_y = (pt.y - wrc.top) as f64 / sf;
+    let win_h = (wrc.bottom - wrc.top) as f64 / sf;
+    classify_osd_hover_zone(rel_y, win_h)
+}
+
+/// 顶栏与底部进度条独立显隐规则：
+/// - 鼠标在顶部热区（或右侧抽屉打开）→ 显示上栏；移开约 180ms 后隐藏
+/// - 鼠标在底部进度条热区（或正在拖动进度条 / 抽屉打开 / 键盘快进短暂预览）→ 显示底部控制栏；移开约 180ms 后隐藏
+/// - 鼠标在画面中间移动或移出窗口 → 两者均隐藏，绝不遮挡画面与字幕
+fn compute_osd_visibility(ck: &PlaybackClock, now: Instant) -> (bool, bool) {
+    let grace = Duration::from_millis(OSD_LEAVE_GRACE_MS);
+    let top_grace = ck
+        .last_top_hover
+        .map(|t| now.saturating_duration_since(t) < grace)
+        .unwrap_or(false);
+    let bottom_grace = ck
+        .last_bottom_hover
+        .map(|t| now.saturating_duration_since(t) < grace)
+        .unwrap_or(false);
+    let bottom_peek = ck.bottom_peek_until.map(|t| now < t).unwrap_or(false);
+
+    let top = ck.drawer_open || ck.in_top_zone || top_grace;
+    let bottom = ck.drawer_open || ck.seek_dragging || ck.in_bottom_zone || bottom_grace || bottom_peek;
+    (top, bottom)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SkipAction {
+    SeekIntro(f64, f64),
+    SeekOutroPreview(f64, f64),
+    NextEpisodeOutro,
+}
+
+fn decide_skip_action(
+    pos: f64,
+    dur: f64,
+    intro: Option<(f64, f64)>,
+    outro: Option<(f64, f64)>,
+    has_next_ep: bool,
+) -> (Option<SkipAction>, String) {
+    if let Some((s, e)) = intro {
+        if e > s + 0.5 && pos >= (s - 0.5).max(0.0) && pos < e - 0.3 {
+            return (Some(SkipAction::SeekIntro(s, e)), "跳过片头".into());
+        }
+    }
+    if let Some((s, e)) = outro {
+        if e > s + 0.5 && pos >= (s - 0.5).max(0.0) && pos < e - 0.3 {
+            // 若片尾结束点距离本集结尾超过 5 秒，说明后面有结尾预告/彩蛋，跳过片尾后精准落到预告起点
+            if dur > 0.0 && e < dur - 5.0 {
+                return (Some(SkipAction::SeekOutroPreview(s, e)), "跳过片尾 · 看预告".into());
+            }
+            if has_next_ep {
+                return (Some(SkipAction::NextEpisodeOutro), "跳过片尾 · 下一集".into());
+            }
+            return (Some(SkipAction::SeekOutroPreview(s, e)), "跳过片尾".into());
+        }
+    }
+    (None, String::new())
+}
+
+fn skip_intro_window_max(dur: f64, intro_end: f64) -> f64 {
+    if dur <= 1.0 {
+        return 600.0_f64.max(intro_end + 60.0);
+    }
+    let base = (dur * 0.45).min(600.0).max(60.0_f64.min(dur));
+    let needed = if intro_end > 0.0 { (intro_end + 60.0).min(dur) } else { 0.0 };
+    base.max(needed).clamp(1.0, dur)
+}
+
+fn skip_outro_window_min(dur: f64, outro_start: f64) -> f64 {
+    if dur <= 1.0 {
+        return 0.0;
+    }
+    let base_span = (dur * 0.45).min(600.0).max(60.0_f64.min(dur));
+    let needed_span = if outro_start > 0.0 && outro_start < dur {
+        (dur - outro_start + 60.0).min(dur)
+    } else {
+        0.0
+    };
+    (dur - base_span.max(needed_span)).max(0.0)
+}
+
+fn format_intro_range_label(start: f64, end: f64) -> String {
+    if end <= start + 0.5 {
+        return "未设置".into();
+    }
+    if start >= 3.0 {
+        format!("跳过 {} · 留开头 {}", fmt_time(end - start), fmt_time(start))
+    } else {
+        format!("跳过 {}", fmt_time(end - start))
+    }
+}
+
+fn format_outro_range_label(start: f64, end: f64, dur: f64) -> String {
+    if end <= start + 0.5 {
+        return "未设置".into();
+    }
+    if dur > 0.0 && end < dur - 5.0 {
+        format!("跳过 {} · 留预告 {}", fmt_time(end - start), fmt_time(dur - end))
+    } else {
+        format!("跳过 {} · 切下一集", fmt_time(end - start))
+    }
+}
+
+fn format_shortcut_badge(combo: &str) -> String {
+    combo
+        .split('+')
+        .map(|part| match part {
+            "enter" => "Enter".to_string(),
+            "space" => "Space".to_string(),
+            "escape" => "Esc".to_string(),
+            "tab" => "Tab".to_string(),
+            "ctrl" => "Ctrl".to_string(),
+            "alt" => "Alt".to_string(),
+            "shift" => "Shift".to_string(),
+            other => {
+                let mut chs = other.chars();
+                match chs.next() {
+                    Some(c) => format!("{}{}", c.to_ascii_uppercase(), chs.as_str()),
+                    None => String::new(),
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+fn load_persisted_aspect(data_dir: &std::path::Path) -> String {
+    let raw = std::fs::read_to_string(data_dir.join("aspect_ratio.txt")).unwrap_or_default();
+    let trimmed = raw.trim();
+    match trimmed {
+        "auto" | "cover" | "autocrop" | "stretch" | "4:3" | "16:9" | "16:10" | "2.35:1"
+        | "21:9" | "mirror" => trimmed.to_string(),
+        _ => "auto".to_string(),
+    }
+}
+
+fn apply_aspect_ratio(ctx: &AppCtx, mode: &str) {
+    let _ = ctx
+        .core
+        .player_mpv_command(json!({ "args": ["vf", "remove", "@autocrop"] }));
+    let _ = ctx
+        .core
+        .player_mpv_command(json!({ "args": ["vf", "remove", "@mirror"] }));
+    match mode {
+        "auto" => {
+            let _ = ctx.core.player_set_aspect_ratio(json!({ "ratio": "-1" }));
+        }
+        "cover" => {
+            let _ = ctx.core.player_set_aspect_ratio(json!({ "ratio": "cover" }));
+        }
+        "stretch" => {
+            let _ = ctx.core.player_set_aspect_ratio(json!({ "ratio": "-2" }));
+        }
+        "autocrop" => {
+            let _ = ctx.core.player_set_aspect_ratio(json!({ "ratio": "-1" }));
+            let _ = ctx
+                .core
+                .player_mpv_command(json!({ "args": ["vf", "add", "@autocrop:cropdetect=24:2:0"] }));
+        }
+        "mirror" => {
+            let _ = ctx.core.player_set_aspect_ratio(json!({ "ratio": "-1" }));
+            let _ = ctx.core.player_mpv_command(json!({
+                "args": [
+                    "vf",
+                    "add",
+                    "@mirror:lavfi=[split[a][b];[a]scale=iw*16/9:ih,boxblur=20:5[bg];[b]scale=iw:ih[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2]"
+                ]
+            }));
+        }
+        other => {
+            let _ = ctx.core.player_set_aspect_ratio(json!({ "ratio": other }));
+        }
+    }
+}
+
+fn format_version_sublabel(container: &str, bitrate: i64, size_bytes: f64) -> String {
+    let mut parts: Vec<String> = Vec::with_capacity(3);
+    if !container.trim().is_empty() {
+        parts.push(container.trim().to_string());
+    }
+    if bitrate > 0 {
+        if bitrate >= 1_000_000 {
+            parts.push(format!("{:.2} Mbps", bitrate as f64 / 1_000_000.0));
+        } else {
+            parts.push(format!("{} kbps", bitrate / 1000));
+        }
+    }
+    if size_bytes > 0.0 {
+        if size_bytes >= 1_073_741_824.0 {
+            parts.push(format!("{:.2} GB", size_bytes / 1_073_741_824.0));
+        } else {
+            parts.push(format!("{:.0} MB", size_bytes / 1_048_576.0));
+        }
+    }
+    parts.join(" · ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skip_action_respects_cold_open_and_outro_preview() {
+        // 片头 45~135s：开头 0~45s 不跳，进入 45~135s 跳到 135s
+        assert_eq!(decide_skip_action(20.0, 1440.0, Some((45.0, 135.0)), None, true).0, None);
+        assert_eq!(
+            decide_skip_action(60.0, 1440.0, Some((45.0, 135.0)), None, true),
+            (Some(SkipAction::SeekIntro(45.0, 135.0)), "跳过片头".into())
+        );
+
+        // 片尾 1260~1350s（距结尾 1440s 留 90s 预告）：跳到 1350s 看预告，不误切下一集
+        assert_eq!(
+            decide_skip_action(1270.0, 1440.0, None, Some((1260.0, 1350.0)), true),
+            (Some(SkipAction::SeekOutroPreview(1260.0, 1350.0)), "跳过片尾 · 看预告".into())
+        );
+
+        // 片尾 1320~1440s（直达结尾且有下一集）：切下一集
+        assert_eq!(
+            decide_skip_action(1330.0, 1440.0, None, Some((1320.0, 1440.0)), true),
+            (Some(SkipAction::NextEpisodeOutro), "跳过片尾 · 下一集".into())
+        );
+    }
+
+    #[test]
+    fn dual_range_windows_and_labels_stay_bounded() {
+        assert_eq!(skip_intro_window_max(1440.0, 135.0), 600.0);
+        assert_eq!(skip_outro_window_min(1440.0, 1260.0), 840.0);
+        assert!(format_intro_range_label(45.0, 135.0).contains("留开头"));
+        assert!(format_outro_range_label(1260.0, 1350.0, 1440.0).contains("留预告"));
+        assert!(format_outro_range_label(1320.0, 1440.0, 1440.0).contains("切下一集"));
+        assert_eq!(format_shortcut_badge("enter"), "Enter");
+    }
+
+    #[test]
+    fn osd_hover_zones_only_reveal_top_or_bottom_independently() {
+        assert_eq!(classify_osd_hover_zone(20.0, 1000.0), (true, false));
+        assert_eq!(classify_osd_hover_zone(78.0, 1000.0), (true, false));
+        assert_eq!(classify_osd_hover_zone(450.0, 1000.0), (false, false));
+        assert_eq!(classify_osd_hover_zone(920.0, 1000.0), (false, true));
+        assert_eq!(classify_osd_hover_zone(-5.0, 1000.0), (false, false));
+        assert_eq!(classify_osd_hover_zone(1005.0, 1000.0), (false, false));
+    }
 
     #[test]
     fn temp_boost_speed_always_accelerates_above_current() {
@@ -2823,5 +4311,18 @@ mod tests {
         assert_eq!(slint_key_to_mpv_name("\u{f704}", false, false, false), Some("F1".into()));
         assert_eq!(slint_key_to_mpv_name("", false, false, false), None);
         assert_eq!(slint_key_to_mpv_name("\u{e010}", true, false, false), None);
+    }
+
+    #[test]
+    fn formats_version_sublabel_with_container_bitrate_and_size() {
+        assert_eq!(
+            format_version_sublabel("mkv", 12_680_000, 2.14 * 1_073_741_824.0),
+            "mkv · 12.68 Mbps · 2.14 GB"
+        );
+        assert_eq!(
+            format_version_sublabel("mp4", 5_210_000, 902.0 * 1_048_576.0),
+            "mp4 · 5.21 Mbps · 902 MB"
+        );
+        assert_eq!(format_version_sublabel("", 800_000, 0.0), "800 kbps");
     }
 }

@@ -39,6 +39,12 @@ type Adapter struct {
 
 	genreMu    sync.RWMutex
 	genreNames map[string][]string // apiBase -> genre names
+
+	statesMu    sync.Mutex
+	statesKey   string
+	statesLimit int
+	statesAt    time.Time
+	statesData  *PlaybackStatesData
 }
 
 var defaultAdapter *Adapter
@@ -551,8 +557,42 @@ func (a *Adapter) Latest(ctx context.Context, s *emby.Session, parentID string, 
 	return out, nil
 }
 
-func (a *Adapter) Resume(ctx context.Context, s *emby.Session, limit int) ([]emby.Item, error) {
+func (a *Adapter) invalidateStatesCache() {
+	a.statesMu.Lock()
+	a.statesData = nil
+	a.statesKey = ""
+	a.statesLimit = 0
+	a.statesMu.Unlock()
+}
+
+func (a *Adapter) playbackStatesCached(ctx context.Context, s *emby.Session, limit int) (*PlaybackStatesData, error) {
+	if limit < 16 {
+		limit = 16
+	}
+	key := s.Server + "|" + s.Token
+	a.statesMu.Lock()
+	if a.statesData != nil && a.statesKey == key && a.statesLimit >= limit && time.Since(a.statesAt) < 4*time.Second {
+		cached := a.statesData
+		a.statesMu.Unlock()
+		return cached, nil
+	}
+	a.statesMu.Unlock()
+
 	st, err := a.client.PlaybackStates(ctx, s.Server, s.Token, limit)
+	if err != nil {
+		return nil, err
+	}
+	a.statesMu.Lock()
+	a.statesKey = key
+	a.statesLimit = limit
+	a.statesAt = time.Now()
+	a.statesData = st
+	a.statesMu.Unlock()
+	return st, nil
+}
+
+func (a *Adapter) Resume(ctx context.Context, s *emby.Session, limit int) ([]emby.Item, error) {
+	st, err := a.playbackStatesCached(ctx, s, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -564,7 +604,7 @@ func (a *Adapter) Resume(ctx context.Context, s *emby.Session, limit int) ([]emb
 }
 
 func (a *Adapter) NextUp(ctx context.Context, s *emby.Session, limit int) ([]emby.Item, error) {
-	st, err := a.client.PlaybackStates(ctx, s.Server, s.Token, limit)
+	st, err := a.playbackStatesCached(ctx, s, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -918,6 +958,7 @@ func (a *Adapter) Detail(ctx context.Context, s *emby.Session, itemID string, wi
 			BackdropURL: backdrop,
 			LogoURL:     logo,
 			TMDBID:      ed.Series.TMDBID,
+			IMDBID:      strings.TrimSpace(ed.Series.IMDBID),
 		}, nil
 
 	case "tv":
@@ -995,6 +1036,7 @@ func (a *Adapter) Detail(ctx context.Context, s *emby.Session, itemID string, wi
 			BackdropURL:   backdrop,
 			LogoURL:       logo,
 			TMDBID:        tv.TMDBID,
+			IMDBID:        strings.TrimSpace(tv.IMDBID),
 		}
 		if pbState != nil {
 			if pbState.Resume != nil {
@@ -1053,6 +1095,7 @@ func (a *Adapter) Detail(ctx context.Context, s *emby.Session, itemID string, wi
 			BackdropURL:   backdrop,
 			LogoURL:       logo,
 			TMDBID:        mv.TMDBID,
+			IMDBID:        strings.TrimSpace(mv.IMDBID),
 		}, nil
 	}
 }
@@ -1345,6 +1388,9 @@ func (a *Adapter) SeriesProviders(ctx context.Context, s *emby.Session, itemID s
 	if det.TMDBID != nil && *det.TMDBID > 0 {
 		out["Tmdb"] = strconv.FormatInt(*det.TMDBID, 10)
 	}
+	if strings.TrimSpace(det.IMDBID) != "" {
+		out["Imdb"] = strings.TrimSpace(det.IMDBID)
+	}
 	return out
 }
 
@@ -1356,6 +1402,9 @@ func (a *Adapter) ItemForHistory(ctx context.Context, s *emby.Session, itemID st
 	pids := map[string]string{}
 	if det.TMDBID != nil && *det.TMDBID > 0 {
 		pids["Tmdb"] = strconv.FormatInt(*det.TMDBID, 10)
+	}
+	if strings.TrimSpace(det.IMDBID) != "" {
+		pids["Imdb"] = strings.TrimSpace(det.IMDBID)
 	}
 	return &emby.Item{
 		ID:          det.ID,
@@ -1471,6 +1520,7 @@ func (a *Adapter) SetFavorite(ctx context.Context, s *emby.Session, itemID strin
 }
 
 func (a *Adapter) SetPlayed(ctx context.Context, s *emby.Session, itemID string, played bool) error {
+	a.invalidateStatesCache()
 	kind := a.resolveKind(ctx, s, itemID)
 	if kind != "movie" && kind != "tv" && kind != "season" && kind != "episode" {
 		kind = "movie"
@@ -1605,6 +1655,7 @@ func (a *Adapter) ReportProgress(ctx context.Context, s *emby.Session, target *e
 }
 
 func (a *Adapter) ReportStopped(ctx context.Context, s *emby.Session, target *emby.PlaybackTarget, posSecs float64, finished bool) error {
+	a.invalidateStatesCache()
 	if target == nil || target.UHDAssetID == "" {
 		return nil
 	}

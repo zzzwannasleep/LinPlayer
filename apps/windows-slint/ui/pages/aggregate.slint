@@ -230,21 +230,38 @@ export component AggregatePage inherits Rectangle {
                             font-size: 12.5px;
                             font-weight: 600;
                         }
-                        Flickable {
+                        TouchArea {
                             height: 196px;
-                            interactive: true;
-                            content-height: 196px;
-                            content-width: agg-row.preferred-width;
-                            animate content-x { duration: Theme.dur-slow; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-                            agg-row := HorizontalLayout {
-                                y: 0px;
+                            width: 100%;
+                            scroll-event(ev) => {
+                                if agg-fl.content-width <= agg-fl.width || ev.delta-y == 0px {
+                                    return reject;
+                                }
+                                let min-x = -(agg-fl.content-width - agg-fl.width);
+                                let next-x = clamp(agg-fl.content-x + ev.delta-y, min-x, 0px);
+                                if next-x == agg-fl.content-x {
+                                    return reject;
+                                }
+                                agg-fl.content-x = next-x;
+                                accept
+                            }
+                            agg-fl := Flickable {
                                 height: 196px;
-                                spacing: 16px;
-                                alignment: start;
-                                for it in card.resume-items: CinemaContinueCard {
-                                    item: it;
-                                    clicked(id) => { root.open-agg-item(card.server-id, id); }
-                                    play-clicked(id) => { root.open-agg-item(card.server-id, id); }
+                                width: 100%;
+                                interactive: true;
+                                content-height: 196px;
+                                content-width: agg-row.preferred-width;
+                                animate content-x { duration: Theme.dur-slow; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                                agg-row := HorizontalLayout {
+                                    y: 0px;
+                                    height: 196px;
+                                    spacing: 16px;
+                                    alignment: start;
+                                    for it in card.resume-items: CinemaContinueCard {
+                                        item: it;
+                                        clicked(id) => { root.open-agg-item(card.server-id, id); }
+                                        play-clicked(id) => { root.open-agg-item(card.server-id, id); }
+                                    }
                                 }
                             }
                         }

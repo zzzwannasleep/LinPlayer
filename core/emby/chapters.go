@@ -23,10 +23,11 @@ import (
 
 // Chapter 一个章节点。ImageURL 已经拼好 api_key,调用方直接拿去显示。
 type Chapter struct {
-	Index     int     `json:"index"`
-	StartSecs float64 `json:"start_secs"`
-	Name      string  `json:"name"`
-	ImageURL  *string `json:"image_url"`
+	Index      int     `json:"index"`
+	StartSecs  float64 `json:"start_secs"`
+	Name       string  `json:"name"`
+	ImageURL   *string `json:"image_url"`
+	MarkerType string  `json:"marker_type,omitempty"`
 }
 
 // Chapters 取条目章节。
@@ -34,6 +35,10 @@ type Chapter struct {
 // ★ 失败 / 无章节都返回**空表** —— 这两个功能都是增值项,不该拦住播放。
 func (c *Client) Chapters(ctx context.Context, s *Session, itemID string, thumbWidth int) []Chapter {
 	out := []Chapter{}
+	// UHD 等非 Emby 后端无 /Users/.../Items/...?Fields=Chapters 端点，直接跳过避免无效 404 请求
+	if BackendForSession(s) != nil {
+		return out
+	}
 	u := fmt.Sprintf("%s/Users/%s/Items/%s?Fields=Chapters",
 		s.Server, url.PathEscape(s.UserID), url.PathEscape(itemID))
 	b, err := c.getBytes(ctx, s, u)
@@ -42,16 +47,22 @@ func (c *Client) Chapters(ctx context.Context, s *Session, itemID string, thumbW
 	}
 	var holder struct {
 		Chapters []struct {
-			Start    *int64  `json:"StartPositionTicks"`
-			Name     *string `json:"Name"`
-			ImageTag *string `json:"ImageTag"`
+			Start      *int64  `json:"StartPositionTicks"`
+			Name       *string `json:"Name"`
+			ImageTag   *string `json:"ImageTag"`
+			MarkerType *string `json:"MarkerType"`
 		} `json:"Chapters"`
 	}
 	if err := json.Unmarshal(b, &holder); err != nil {
 		return out
 	}
 	for i, ch := range holder.Chapters {
-		item := Chapter{Index: i, StartSecs: float64(derefI(ch.Start)) / 1e7, Name: deref(ch.Name)}
+		item := Chapter{
+			Index:      i,
+			StartSecs:  float64(derefI(ch.Start)) / 1e7,
+			Name:       deref(ch.Name),
+			MarkerType: strings.TrimSpace(deref(ch.MarkerType)),
+		}
 		if tag := nonEmpty(ch.ImageTag); tag != nil {
 			img := fmt.Sprintf("%s/Items/%s/Images/Chapter/%d?tag=%s&maxWidth=%d&api_key=%s",
 				s.Server, url.PathEscape(itemID), i, url.QueryEscape(*tag), thumbWidth, url.QueryEscape(s.Token))
@@ -105,6 +116,30 @@ func isOutroName(name string) bool {
 //
 // 返回 ok=false 表示「不跳」。
 func IntroRange(chapters []Chapter, runtimeSecs float64) (start, end float64, ok bool) {
+	// 优先识别 Emby 4.8+ 原生 IntroStart / IntroEnd MarkerType（精准度高于章节名猜测）
+	for i, c := range chapters {
+		if strings.EqualFold(c.MarkerType, "IntroStart") {
+			start = c.StartSecs
+			end = 0
+			for j := i + 1; j < len(chapters); j++ {
+				if strings.EqualFold(chapters[j].MarkerType, "IntroEnd") {
+					end = chapters[j].StartSecs
+					break
+				}
+			}
+			if end == 0 {
+				if i+1 < len(chapters) {
+					end = chapters[i+1].StartSecs
+				} else {
+					end = runtimeSecs
+				}
+			}
+			if end > start+1.0 && end-start <= 300.0 {
+				return start, end, true
+			}
+			break
+		}
+	}
 	limit := runtimeSecs * 0.4
 	if runtimeSecs <= 0 {
 		limit = 1e18
@@ -143,6 +178,21 @@ func IntroRange(chapters []Chapter, runtimeSecs float64) (start, end float64, ok
 func OutroRange(chapters []Chapter, runtimeSecs float64) (start, landing float64, ok bool) {
 	if runtimeSecs <= 0 {
 		return 0, 0, false
+	}
+	// 优先识别 Emby 4.8+ 原生 CreditsStart MarkerType
+	for i, c := range chapters {
+		if strings.EqualFold(c.MarkerType, "CreditsStart") {
+			start = c.StartSecs
+			if i+1 < len(chapters) && chapters[i+1].StartSecs > start+1.0 && chapters[i+1].StartSecs < runtimeSecs-5.0 {
+				landing = chapters[i+1].StartSecs
+			} else {
+				landing = runtimeSecs
+			}
+			if landing > start+1.0 {
+				return start, landing, true
+			}
+			break
+		}
 	}
 	floor := runtimeSecs * 0.75
 	idx := -1
