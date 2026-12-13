@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 
 	"linplayer/core/bus"
+	"linplayer/core/config"
 	"linplayer/core/httpx"
 )
 
@@ -43,6 +44,15 @@ func loadWith(url string, startSec float64, headers map[string]string, ua string
 		ua = httpx.UA()
 	}
 	setProp("user-agent", ua)
+	// ★ 媒体流代理同样无条件重设（与 user-agent / http-header-fields 同理）。
+	//   回环地址（127.0.0.1 本地 prefetch 代理）不给 mpv 设 http-proxy，由 prefetch 上游走 httpx 代理。
+	mpvProxy := ""
+	if cfg := config.Current().ProxyConf(); cfg.Enabled() && cfg.ProxyMedia && !httpx.IsLoopbackURL(url) {
+		if u := cfg.ProxyURL(); strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
+			mpvProxy = u
+		}
+	}
+	setProp("http-proxy", mpvProxy)
 
 	legacy := loadfileLegacy.Load()
 	err := mpvCommand(loadArgs(url, startSec, legacy)...)

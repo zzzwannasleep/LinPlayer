@@ -206,18 +206,55 @@ func (c *Client) SetFavorite(ctx context.Context, s *Session, itemID string, fav
 // SetPlayed 标记已看 / 未看。
 func (c *Client) SetPlayed(ctx context.Context, s *Session, itemID string, played bool) error {
 	if p := BackendForSession(s); p != nil {
-		return p.SetPlayed(ctx, s, itemID, played)
+		if err := p.SetPlayed(ctx, s, itemID, played); err != nil {
+			return err
+		}
+		UnhideResumeOnPlay(s, itemID, ResolveKnownSeriesID(s, itemID))
+		return nil
 	}
-	return c.toggle(ctx, s, fmt.Sprintf("%s/Users/%s/PlayedItems/%s",
-		s.Server, url.PathEscape(s.UserID), url.PathEscape(itemID)), played)
+	if err := c.toggle(ctx, s, fmt.Sprintf("%s/Users/%s/PlayedItems/%s",
+		s.Server, url.PathEscape(s.UserID), url.PathEscape(itemID)), played); err != nil {
+		return err
+	}
+	UnhideResumeOnPlay(s, itemID, ResolveKnownSeriesID(s, itemID))
+	return nil
 }
 
 // HideResume 从「继续观看」里拿掉 / 放回,**不动已看状态和进度**。
 // 用户要的是「不想看,也不想标成已看」:标已看会把进度和播放数一起改掉。
 // Emby 4.9.5 实测:POST 后 Items/Resume 立刻不再返回它,UserData 原样;Hide=false 能放回。
 func (c *Client) HideResume(ctx context.Context, s *Session, itemID string, hide bool) error {
-	return c.postPlain(ctx, s, fmt.Sprintf("%s/Users/%s/Items/%s/HideFromResume?Hide=%t",
-		s.Server, url.PathEscape(s.UserID), url.PathEscape(itemID), hide))
+	return c.HideResumeItem(ctx, s, itemID, "", hide)
+}
+
+// HideResumeItem 从「继续观看 / 接下来看」中彻底隐藏或恢复。
+//
+// ★ 同时处理单集与所属剧集（seriesID）：
+//   - Emby 仅对 Episode 调 HideFromResume 时，只会从 /Items/Resume 拿掉，/Shows/NextUp
+//     马上又把同剧放回合并列表末尾；同步对 seriesID 尝试 HideFromResume + 本地持久化隐藏，
+//     才能真正从合并后的「继续观看」移除。
+//   - UHD 走 Backend.HideResume 失效缓存并持久化隐藏，直到用户再次播放自动恢复。
+func (c *Client) HideResumeItem(ctx context.Context, s *Session, itemID, seriesID string, hide bool) error {
+	if seriesID == "" {
+		seriesID = ResolveKnownSeriesID(s, itemID)
+	}
+	if p := BackendForSession(s); p != nil {
+		if err := p.HideResume(ctx, s, itemID, seriesID, hide); err != nil {
+			return err
+		}
+		SetHiddenResume(s, itemID, seriesID, hide)
+		return nil
+	}
+	if err := c.postPlain(ctx, s, fmt.Sprintf("%s/Users/%s/Items/%s/HideFromResume?Hide=%t",
+		s.Server, url.PathEscape(s.UserID), url.PathEscape(itemID), hide)); err != nil {
+		return err
+	}
+	if seriesID != "" && seriesID != itemID {
+		_ = c.postPlain(ctx, s, fmt.Sprintf("%s/Users/%s/Items/%s/HideFromResume?Hide=%t",
+			s.Server, url.PathEscape(s.UserID), url.PathEscape(seriesID), hide))
+	}
+	SetHiddenResume(s, itemID, seriesID, hide)
+	return nil
 }
 
 /* ---------------- 管理员(admin)动作 ----------------

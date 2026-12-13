@@ -22,6 +22,7 @@ import (
 	"linplayer/core/download"
 	"linplayer/core/emby"
 	"linplayer/core/history"
+	"linplayer/core/mihomo"
 	"linplayer/core/player"
 	"linplayer/core/plugin"
 	"linplayer/core/prefs"
@@ -53,4 +54,5 @@ func RegisterAll(version string) {
 	plugin.RegisterCommands()
 	datasource.RegisterCommands(version)
 	uhd.RegisterCommands()
+	mihomo.RegisterCommands()
 }

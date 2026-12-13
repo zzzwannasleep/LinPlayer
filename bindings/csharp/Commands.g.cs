@@ -397,6 +397,10 @@ public static class LinPlayerCommandNames
         "uhd.teamDeleteMember",
         "uhd.teamSetMemberPassword",
         "uhd.teamSetMemberTraffic",
+        "mihomo.start",
+        "mihomo.stop",
+        "mihomo.status",
+        "mihomo.logs",
     ];
 }
 
@@ -1141,4 +1145,14 @@ public static class LinPlayerCommandsExtensions
         => c.CallAsync("uhd.teamSetMemberPassword", args, ct);
     public static Task<JsonElement> UhdTeamSetMemberTraffic(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("uhd.teamSetMemberTraffic", args, ct);
+
+    // ---- 内置 Mihomo 代理内核 · mihomo.* (4 条) ----
+    public static Task<JsonElement> MihomoStart(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("mihomo.start", args, ct);
+    public static Task<JsonElement> MihomoStop(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("mihomo.stop", args, ct);
+    public static Task<JsonElement> MihomoStatus(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("mihomo.status", args, ct);
+    public static Task<JsonElement> MihomoLogs(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("mihomo.logs", args, ct);
 }

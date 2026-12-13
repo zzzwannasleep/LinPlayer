@@ -246,10 +246,12 @@ func RegisterCommands(version string) {
 		if !ok {
 			hide = true
 		}
-		if err := defaultClient.HideResume(ctx, s, str(a, "item_id"), hide); err != nil {
+		itemID := str(a, "item_id")
+		seriesID := str(a, "series_id")
+		if err := defaultClient.HideResumeItem(ctx, s, itemID, seriesID, hide); err != nil {
 			return nil, err
 		}
-		return map[string]any{"item_id": str(a, "item_id"), "hide": hide}, nil
+		return map[string]any{"item_id": itemID, "series_id": seriesID, "hide": hide}, nil
 	})
 
 	// ---- 管理员动作 ----

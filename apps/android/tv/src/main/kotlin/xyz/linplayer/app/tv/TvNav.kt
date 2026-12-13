@@ -35,6 +35,7 @@ sealed interface TvRoute {
     data object LocalPicker : TvRoute { override val rail = 6 }
     data class LocalDir(val dirId: String, val trail: List<Pair<String?, String>>) : TvRoute { override val rail = 2 }
     data class Detail(val itemId: String, val type: String) : TvRoute { override val rail = -1 }
+    data class Person(val personId: String, val name: String = "", val role: String = "", val avatarUrl: String? = null) : TvRoute { override val rail = -1 }
     data class Episode(val itemId: String) : TvRoute { override val rail = -1 }
     data class Player(
         val itemId: String, val title: String,
@@ -63,14 +64,15 @@ sealed interface TvRoute {
     data class PluginPage(val id: String, val page: String, val title: String) : TvRoute { override val rail = 7 }
     /** 全局观看历史(SPEC 8.7)。导航轨的八格是定死的(§3.1),所以它从收藏页下钻。 */
     data object History : TvRoute { override val rail = 3 }
-    /** 原生 UHD 中心：流量套餐、馆模式切换、热播、7 日放送、线路下载测速、同看。 */
-    data object Uhd : TvRoute { override val rail = 4 }
+    /** 原生 UHD 中心：对标 PC 端，作为顶栏平级入口（仅 UHD 账号可见）。 */
+    data object Uhd : TvRoute { override val rail = 8 }
 }
 
 /** 轨上第 i 项对应的平级页。 */
 fun railRoute(i: Int): TvRoute = when (i) {
     0 -> TvRoute.Search; 1 -> TvRoute.Home; 2 -> TvRoute.Library(); 3 -> TvRoute.Favorites
-    4 -> TvRoute.Discover; 5 -> TvRoute.Downloads; 6 -> TvRoute.Servers; else -> TvRoute.Settings
+    4 -> TvRoute.Discover; 5 -> TvRoute.Downloads; 6 -> TvRoute.Servers; 7 -> TvRoute.Settings
+    8 -> TvRoute.Uhd; else -> TvRoute.Settings
 }
 
 /**
@@ -170,11 +172,13 @@ fun tvOfficialRoute(route: String, p: (String) -> String?): TvRoute? = when (rou
     "search" -> TvRoute.Search
     "library" -> TvRoute.Library(p("id") ?: p("viewId"), p("title") ?: "")
     "detail" -> TvRoute.Detail(p("id") ?: p("itemId") ?: "", p("type") ?: "Series")
+    "person" -> TvRoute.Person(p("id") ?: p("personId") ?: "", p("name") ?: p("title") ?: "")
     "favorites" -> TvRoute.Favorites
     "aggregate" -> TvRoute.Discover
     "downloads" -> TvRoute.Downloads
     "servers" -> TvRoute.Servers
     "history" -> TvRoute.History
+    "uhd" -> TvRoute.Uhd
     "player" -> TvRoute.Player(p("id") ?: p("itemId") ?: "", p("title") ?: "播放")
     "plugins" -> TvRoute.Plugins
     "settings.extensions" -> TvRoute.Extensions

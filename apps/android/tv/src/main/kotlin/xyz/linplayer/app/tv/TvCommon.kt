@@ -67,7 +67,7 @@ fun remainText(secs: Double): String {
 
 fun wideSubOf(it: Item): String = when {
     it.resumeSecs > 0 && it.runtimeSecs > it.resumeSecs -> remainText(it.runtimeSecs - it.resumeSecs)
-    it.isEpisode -> it.name
+    it.isEpisode -> if (it.name.isNotBlank()) "下一集 · ${it.name}" else "下一集"
     else -> it.year?.toString().orEmpty()
 }
 
@@ -121,16 +121,19 @@ suspend fun canDownload(app: AppState): Boolean {
  * 卡片操作面板(§5.6)。**所有出现卡片的页面都接这一个**:
  * ☠ 旧实现只有媒体库页接了长按屏蔽,「同一张卡在不同页面行为不一样」。
  *
- * [onChanged] 收到的是做了什么:`fav` / `unfav` / `played` / `unplayed` / `blocked` —— 页面按需移除或刷新。
+ * [onChanged] 收到的是做了什么:`fav` / `unfav` / `played` / `unplayed` / `hidden` / `blocked` —— 页面按需移除或刷新。
  */
-fun Overlay.openCardMenu(app: AppState, nav: TvNav, scope: CoroutineScope, item: Item, onChanged: (String) -> Unit = {}) {
-    open { CardMenu(app, nav, scope, item, onClose = { close() }, onChanged = onChanged) }
+fun Overlay.openCardMenu(
+    app: AppState, nav: TvNav, scope: CoroutineScope, item: Item,
+    inResume: Boolean = false, onChanged: (String) -> Unit = {},
+) {
+    open { CardMenu(app, nav, scope, item, inResume = inResume, onClose = { close() }, onChanged = onChanged) }
 }
 
 @Composable
 private fun BoxScope.CardMenu(
     app: AppState, nav: TvNav, scope: CoroutineScope, item: Item,
-    onClose: () -> Unit, onChanged: (String) -> Unit,
+    inResume: Boolean, onClose: () -> Unit, onChanged: (String) -> Unit,
 ) {
     var level by remember { mutableStateOf(0) }
     var fav by remember { mutableStateOf<Boolean?>(null) }
@@ -184,6 +187,16 @@ private fun BoxScope.CardMenu(
             act("emby.setPlayed", args("item_id" to item.id, "played" to !played), if (played) "已标记未看" else "已标记已看",
                 if (played) "unplayed" else "played") { played = !played }
         })
+        if (inResume) {
+            PanelItem("从继续观看移除", sub = "不影响已看状态与播放进度", onClick = {
+                act(
+                    "emby.hideResume",
+                    args("item_id" to item.id, "series_id" to (item.seriesId ?: ""), "hide" to true),
+                    "已从继续观看中移除",
+                    "hidden",
+                ) { onClose() }
+            })
+        }
         // can_download 为假时**不出现**:按下去才说没权限,等于摆一个不生效的项
         if (dl) {
             PanelGroup("其它")

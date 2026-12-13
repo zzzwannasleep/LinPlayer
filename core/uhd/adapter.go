@@ -591,6 +591,24 @@ func (a *Adapter) playbackStatesCached(ctx context.Context, s *emby.Session, lim
 	return st, nil
 }
 
+func unhideIfPlayedAfterHidden(s *emby.Session, p PlaybackItem) {
+	if p.LastPlayedAt == nil || strings.TrimSpace(*p.LastPlayedAt) == "" {
+		return
+	}
+	hiddenAt, ok := emby.HiddenResumeAt(s, p.ItemID, p.MediaID)
+	if !ok {
+		return
+	}
+	raw := strings.TrimSpace(*p.LastPlayedAt)
+	ts, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		ts, err = time.Parse(time.RFC3339, raw)
+	}
+	if err == nil && ts.Unix() > hiddenAt+5 {
+		emby.UnhideResumeOnPlay(s, p.ItemID, p.MediaID)
+	}
+}
+
 func (a *Adapter) Resume(ctx context.Context, s *emby.Session, limit int) ([]emby.Item, error) {
 	st, err := a.playbackStatesCached(ctx, s, limit)
 	if err != nil {
@@ -598,6 +616,7 @@ func (a *Adapter) Resume(ctx context.Context, s *emby.Session, limit int) ([]emb
 	}
 	out := make([]emby.Item, 0, len(st.Resume))
 	for _, p := range st.Resume {
+		unhideIfPlayedAfterHidden(s, p)
 		out = append(out, a.playbackItemToEmby(s.Server, p))
 	}
 	return out, nil
@@ -610,6 +629,7 @@ func (a *Adapter) NextUp(ctx context.Context, s *emby.Session, limit int) ([]emb
 	}
 	out := make([]emby.Item, 0, len(st.NextUp))
 	for _, p := range st.NextUp {
+		unhideIfPlayedAfterHidden(s, p)
 		out = append(out, a.playbackItemToEmby(s.Server, p))
 	}
 	return out, nil
@@ -1525,7 +1545,26 @@ func (a *Adapter) SetPlayed(ctx context.Context, s *emby.Session, itemID string,
 	if kind != "movie" && kind != "tv" && kind != "season" && kind != "episode" {
 		kind = "movie"
 	}
-	return a.client.SetPlayed(ctx, s.Server, s.Token, kind, itemID, played)
+	if err := a.client.SetPlayed(ctx, s.Server, s.Token, kind, itemID, played); err != nil {
+		return err
+	}
+	if m, ok := a.lookup(itemID); ok && m.SeriesID != "" {
+		emby.UnhideResumeOnPlay(s, itemID, m.SeriesID)
+	}
+	return nil
+}
+
+func (a *Adapter) HideResume(ctx context.Context, s *emby.Session, itemID, seriesID string, hide bool) error {
+	a.invalidateStatesCache()
+	if seriesID == "" {
+		if m, ok := a.lookup(itemID); ok && m.SeriesID != "" {
+			seriesID = m.SeriesID
+		}
+	}
+	if seriesID != "" {
+		emby.SetHiddenResume(s, itemID, seriesID, hide)
+	}
+	return nil
 }
 
 func (a *Adapter) Permissions(ctx context.Context, s *emby.Session) (map[string]any, error) {
@@ -1638,6 +1677,9 @@ func (a *Adapter) ReportStart(ctx context.Context, s *emby.Session, target *emby
 	if target == nil || target.UHDAssetID == "" {
 		return nil
 	}
+	if m, ok := a.lookup(target.ItemID); ok && m.SeriesID != "" {
+		emby.UnhideResumeOnPlay(s, target.ItemID, m.SeriesID)
+	}
 	// UHD 没有单独的 start 端点，起播时若位置 > 3s 可直接上报一次 progress
 	if posSecs > 3 {
 		_, err := a.client.ReportPlayback(ctx, s.Server, s.Token, "progress", target.UHDItemType, target.ItemID, target.UHDAssetID, int64(posSecs*1000))
@@ -1650,6 +1692,9 @@ func (a *Adapter) ReportProgress(ctx context.Context, s *emby.Session, target *e
 	if target == nil || target.UHDAssetID == "" {
 		return nil
 	}
+	if m, ok := a.lookup(target.ItemID); ok && m.SeriesID != "" {
+		emby.UnhideResumeOnPlay(s, target.ItemID, m.SeriesID)
+	}
 	_, err := a.client.ReportPlayback(ctx, s.Server, s.Token, "progress", target.UHDItemType, target.ItemID, target.UHDAssetID, int64(posSecs*1000))
 	return err
 }
@@ -1658,6 +1703,9 @@ func (a *Adapter) ReportStopped(ctx context.Context, s *emby.Session, target *em
 	a.invalidateStatesCache()
 	if target == nil || target.UHDAssetID == "" {
 		return nil
+	}
+	if m, ok := a.lookup(target.ItemID); ok && m.SeriesID != "" {
+		emby.UnhideResumeOnPlay(s, target.ItemID, m.SeriesID)
 	}
 	action := "stopped"
 	if finished {

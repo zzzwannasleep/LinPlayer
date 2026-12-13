@@ -51,9 +51,10 @@ func sub(parts ...string) string {
 
 // 下面这些就是 SPEC §10.1 那棵树。加新目录**只能加在这里**。
 
-func ConfigFile() string    { return sub("config.json") }
-func HistoryFile() string   { return sub("history.json") }
-func BlocklistFile() string { return sub("blocklist.json") }
+func ConfigFile() string       { return sub("config.json") }
+func HistoryFile() string      { return sub("history.json") }
+func BlocklistFile() string    { return sub("blocklist.json") }
+func HiddenResumeFile() string { return sub("hidden_resume.json") }
 func LogsDir() string       { return sub("logs") }
 func CacheDir() string      { return sub("cache") }
 func ImageCache() string    { return sub("cache", "img") }
@@ -108,6 +109,9 @@ func EnsureDirs() error {
 
 // DownloadsDir 下载目录。**用户的资产**,清缓存不许碰。
 func DownloadsDir() string { return sub("downloads") }
+
+// MihomoDir 内置 Mihomo 内核的工作目录（存放 geoip.metadb 与运行时配置）。
+func MihomoDir() string { return sub("mihomo") }
 
 // CacheSize 缓存目录的总占用(字节)。
 //

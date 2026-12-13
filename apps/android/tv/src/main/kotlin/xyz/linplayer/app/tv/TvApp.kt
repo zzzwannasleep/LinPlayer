@@ -129,6 +129,11 @@ fun TvRoot(app: AppState) {
         }
         // 手机遥控开机即起(§9.3 默认开)。手机形态从不调这条,所以手机上不监听
         LaunchedEffect(Unit) { runCatching { app.call("companion.start") } }
+        // 若用户上次启用了内置 Mihomo 内核代理，TV 启动时自动拉起并同步代理路由
+        val appCtx = LocalContext.current
+        LaunchedEffect(Unit) {
+            xyz.linplayer.app.tv.mihomo.MihomoManager.ensureAutoStarted(appCtx, app)
+        }
         CompanionBridge(nav)
         // 自检直达:`-e lp_page 'tv:pluginpage:<插件id>/<页面id>'`
         LaunchedEffect(loggedIn, xyz.linplayer.app.MainActivity.SelfCheck.pageTick.intValue) {
@@ -233,6 +238,7 @@ fun TvShell(nav: TvNav, booting: Boolean = false) {
             TopNavBar(
                 current = rail,
                 elevated = topBarElevated,
+                showUhd = session?.isUhd == true,
                 contentFocus = contentReq,
                 modifier = Modifier.align(Alignment.TopCenter).focusRequester(navReq),
                 onSelect = { i -> nav.rail(railRoute(i)) },
@@ -285,6 +291,7 @@ private fun TvPage(r: TvRoute) {
         TvRoute.LocalPicker -> LocalPickerPage()
         is TvRoute.LocalDir -> LocalBrowsePage(r)
         is TvRoute.Detail -> DetailPage(r)
+        is TvRoute.Person -> PersonPage(r)
         is TvRoute.Episode -> EpisodePage(r)
         is TvRoute.Player -> TvPlayerPage(r)
         is TvRoute.SourceCategory -> SourceCategoryTv(r)

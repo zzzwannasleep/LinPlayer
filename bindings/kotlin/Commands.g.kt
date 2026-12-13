@@ -387,6 +387,10 @@ object LinPlayerCommandNames {
         "uhd.teamDeleteMember",
         "uhd.teamSetMemberPassword",
         "uhd.teamSetMemberTraffic",
+        "mihomo.start",
+        "mihomo.stop",
+        "mihomo.status",
+        "mihomo.logs",
     )
 }
 
@@ -1129,3 +1133,13 @@ suspend fun LinPlayerCommands.uhdTeamSetMemberPassword(args: Map<String, Any?>? 
     call("uhd.teamSetMemberPassword", args)
 suspend fun LinPlayerCommands.uhdTeamSetMemberTraffic(args: Map<String, Any?>? = null): JsonElement =
     call("uhd.teamSetMemberTraffic", args)
+
+// ---- 内置 Mihomo 代理内核 · mihomo.* (4 条) ----
+suspend fun LinPlayerCommands.mihomoStart(args: Map<String, Any?>? = null): JsonElement =
+    call("mihomo.start", args)
+suspend fun LinPlayerCommands.mihomoStop(args: Map<String, Any?>? = null): JsonElement =
+    call("mihomo.stop", args)
+suspend fun LinPlayerCommands.mihomoStatus(args: Map<String, Any?>? = null): JsonElement =
+    call("mihomo.status", args)
+suspend fun LinPlayerCommands.mihomoLogs(args: Map<String, Any?>? = null): JsonElement =
+    call("mihomo.logs", args)

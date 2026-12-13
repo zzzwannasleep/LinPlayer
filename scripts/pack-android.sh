@@ -78,10 +78,10 @@ for abi in "${ABIS[@]}"; do
     bad "$base 里没有 APK Sig Block 42(v2/v3 签名缺失)"
   fi
 
-  # .so 必须已 strip:不 strip 的话包会从 21MB 涨到 105MB(栽过)
+  # .so 必须已 strip（TV 端内置 Mihomo 内核 + 完整 libmpv/ffmpeg，uncompressed APK 上限放宽至 220 MB）
   sz=$(( $(stat -c %s "$OUT/$base") / 1024 / 1024 ))
   echo "  体积 ${sz} MB"
-  [ "$sz" -le 60 ] || bad "$base ${sz}MB 超预算(先看 .so 有没有 strip)"
+  [ "$sz" -le 220 ] || bad "$base ${sz}MB 超预算(先看 .so 有没有 strip)"
 done
 [ "$found" = 1 ] || bad "release 目录里一个 APK 都没有"
 

@@ -367,6 +367,10 @@ pub const ALL_COMMANDS: &[&str] = &[
     "uhd.teamDeleteMember",
     "uhd.teamSetMemberPassword",
     "uhd.teamSetMemberTraffic",
+    "mihomo.start",
+    "mihomo.stop",
+    "mihomo.status",
+    "mihomo.logs",
 ];
 
 /// 核心层命令的类型化包装。**生成的,不要手写。**
@@ -1475,5 +1479,19 @@ pub trait LinPlayerCommands {
     }
     fn uhd_team_set_member_traffic(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("uhd.teamSetMemberTraffic", args)
+    }
+
+    // ---- 内置 Mihomo 代理内核 · mihomo.* (4 条) ----
+    fn mihomo_start(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("mihomo.start", args)
+    }
+    fn mihomo_stop(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("mihomo.stop", args)
+    }
+    fn mihomo_status(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("mihomo.status", args)
+    }
+    fn mihomo_logs(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("mihomo.logs", args)
     }
 }

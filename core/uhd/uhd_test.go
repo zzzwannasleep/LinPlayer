@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"linplayer/core/emby"
+	"linplayer/core/paths"
 )
 
 func TestClientAuthAndStreamingAdapter(t *testing.T) {
@@ -192,5 +193,44 @@ func TestClientAuthAndStreamingAdapter(t *testing.T) {
 	snap := wm.Snapshot()
 	if snap == nil || !snap.Intent || !snap.IsHost || snap.Revision != 2 || snap.Media == nil || snap.Media.AssetID != "ast-1" {
 		t.Fatalf("WatchParty snapshot parse failed: %+v", snap)
+	}
+}
+
+func TestUHDHideResume(t *testing.T) {
+	paths.SetRoot(t.TempDir())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/stream/me/playback-states" {
+			_, _ = w.Write([]byte(`{"ok":true,"data":{
+				"resume":[{"item_type":"episode","item_id":"ep-1","media_id":"tv-1","title":"第1集","series_title":"剧A","season_number":1,"episode_number":1,"duration":1800,"position_ms":600000,"progress_pct":33}],
+				"next_up":[{"item_type":"episode","item_id":"ep-2","media_id":"tv-1","title":"第2集","series_title":"剧A","season_number":1,"episode_number":2,"duration":1800,"position_ms":0,"progress_pct":0},
+				           {"item_type":"movie","item_id":"mv-2","media_id":"mv-2","title":"电影B","duration":7200,"position_ms":0,"progress_pct":0}]
+			}}`))
+			return
+		}
+		http.Error(w, "unexpected path: "+r.URL.Path, http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	ad := &Adapter{client: NewClient(), meta: map[string]itemMeta{}, cursors: map[string]map[int]string{}, genreNames: map[string][]string{}}
+	emby.RegisterBackend("uhd", ad)
+	ec := emby.NewClient("test")
+	sess := &emby.Session{Server: srv.URL, Token: "tok", UserID: "u1", SourceKind: "uhd"}
+	ctx := context.Background()
+
+	res, err := ec.Resume(ctx, sess, 20)
+	if err != nil || len(res) != 1 || res[0].ID != "ep-1" {
+		t.Fatalf("UHD Resume unexpected: %+v err=%v", res, err)
+	}
+	if err := ec.HideResumeItem(ctx, sess, "ep-1", "", true); err != nil {
+		t.Fatalf("UHD HideResumeItem failed: %v", err)
+	}
+	resAfter, err := ec.Resume(ctx, sess, 20)
+	if err != nil || len(resAfter) != 0 {
+		t.Fatalf("UHD Resume should be empty after hide, got: %+v err=%v", resAfter, err)
+	}
+	nextAfter, err := ec.NextUp(ctx, sess, 20)
+	if err != nil || len(nextAfter) != 1 || nextAfter[0].ID != "mv-2" {
+		t.Fatalf("UHD NextUp should hide tv-1 episode too, got: %+v err=%v", nextAfter, err)
 	}
 }

@@ -82,7 +82,6 @@ fun HomePage() {
 
     val session by app.session.collectAsStateWithLifecycle()
     val server = session?.server
-    val isUhd = session?.isUhd == true
     val ck = "tv.home.$server"
     var hero by keepState<Block<List<Item>>>("$ck.hero") { Block.Loading }
     var resume by keepState<Block<List<Item>>>("$ck.resume") { Block.Loading }
@@ -91,6 +90,7 @@ fun HomePage() {
     var latest by keepState<Map<String, Block<List<Item>>>>("$ck.latest") { emptyMap() }
     var collections by keepState<Block<List<Item>>>("$ck.coll") { Block.Loading }
     var reload by remember { mutableIntStateOf(0) }
+    var resumeReload by remember { mutableIntStateOf(0) }
     /* 插件声明的首页栏目(SPEC 6.1,D303)。桌面和手机 2026-09-21 接通,TV 这一端当时没做
        —— 官方那几行是按 Emby 的 Item 写的,插件给的是数据源形状的 JSON,得另走一条。 */
     var pluginSections by keepState<List<JsonObject>>("tv.home.plugins") { emptyList() }
@@ -101,10 +101,12 @@ fun HomePage() {
 
     /* 回来时后台静默刷新:结果回来才替换,**一次拉取失败不把手里已有的冲掉**。 */
     fun <T> keep(old: Block<T>, new: Block<T>) = if (new is Block.Fail && old is Block.Ok) old else new
-    LaunchedEffect(server, reload) {
-        if (hero !is Block.Ok || reload > 0) launch { hero = keep(hero, app.block("emby.listRandom", args("limit" to 7)).map { Item.list(it) }) }
+    LaunchedEffect(server, reload, resumeReload) {
         launch { resume = keep(resume, app.block("emby.listResume", args("limit" to 20)).map { Item.list(it) }) }
         launch { nextUp = keep(nextUp, app.block("emby.listNextUp", args("limit" to 20)).map { Item.list(it) }) }
+    }
+    LaunchedEffect(server, reload) {
+        if (hero !is Block.Ok || reload > 0) launch { hero = keep(hero, app.block("emby.listRandom", args("limit" to 7)).map { Item.list(it) }) }
         launch { collections = keep(collections, app.block("emby.listCollections").map { Item.list(it) }) }
         launch {
             val v = app.block("emby.views").map { View.list(it) }
@@ -119,7 +121,24 @@ fun HomePage() {
     }
 
     val menu: (Item) -> Unit = { item -> overlay.openCardMenu(app, nav, scope, item) { if (it == "blocked") reload++ } }
-    val allEmpty = listOf(hero, resume, nextUp, collections).all { it is Block.Ok && it.value.isEmpty() } &&
+    val resumeMenu: (Item) -> Unit = { item ->
+        overlay.openCardMenu(app, nav, scope, item, inResume = true) { tag ->
+            when (tag) {
+                "blocked" -> reload++
+                "hidden" -> {
+                    val dropSeries = item.seriesId?.takeIf { it.isNotBlank() }
+                    fun Block<List<Item>>.prune(): Block<List<Item>> = if (this is Block.Ok) {
+                        Block.Ok(value.filterNot { it.id == item.id || (dropSeries != null && it.seriesId == dropSeries) })
+                    } else this
+                    resume = resume.prune()
+                    nextUp = nextUp.prune()
+                    resumeReload++
+                }
+            }
+        }
+    }
+    val mergedResume = remember(resume, nextUp) { mergeResumeAndNextUp(resume, nextUp) }
+    val allEmpty = listOf(hero, mergedResume, collections).all { it is Block.Ok && it.value.isEmpty() } &&
         views.let { it is Block.Ok && it.value.isEmpty() } &&
         // 官方内容全空但插件有栏目时**不能**换成空状态页:那一屏正是插件栏目最该出现的时候
         pluginSections.isEmpty()
@@ -153,16 +172,10 @@ fun HomePage() {
                             onFocusTop = { scope.launch { list.animateScrollToItem(0) } },
                         )
                     }
-                    if (isUhd) {
-                        item("uhd-strip") {
-                            UhdHomeQuickStrip(onRefreshHome = { reload++ })
+                    itemRow("resume", "继续观看", mergedResume) { it ->
+                        items(it, key = { i -> i.id }) { i ->
+                            ItemWide(i, "home.resume.${i.id}", resumeMenu, showProgress = i.resumeSecs > 0)
                         }
-                    }
-                    itemRow("resume", "继续观看", resume) { it ->
-                        items(it, key = { i -> i.id }) { i -> ItemWide(i, "home.resume.${i.id}", menu) }
-                    }
-                    itemRow("next", "接下来看", nextUp) { it ->
-                        items(it, key = { i -> i.id }) { i -> ItemWide(i, "home.next.${i.id}", menu, showProgress = false) }
                     }
                     views.valueOrNull.orEmpty().forEach { v ->
                         itemRow("view.${v.id}", v.name, latest[v.id] ?: Block.Loading, link = {
@@ -181,6 +194,37 @@ fun HomePage() {
         }
         OverlayHost(overlay)
     }
+}
+
+/**
+ * 合并「继续观看」与「接下来看」为同一行（与 PC 端保持一致）。
+ * ★ 先排有进度的 Resume，再补 NextUp，并按 item.id 与 seriesId 双重去重，避免同部剧出现两张卡。
+ */
+private fun mergeResumeAndNextUp(resume: Block<List<Item>>, nextUp: Block<List<Item>>): Block<List<Item>> {
+    if (resume is Block.Loading && nextUp is Block.Loading) return Block.Loading
+    val resList = resume.valueOrNull
+    val nextList = nextUp.valueOrNull
+    if (resList == null && nextList == null) {
+        return if (resume is Block.Fail) resume else nextUp
+    }
+    val seenIds = HashSet<String>()
+    val seenSeries = HashSet<String>()
+    val merged = ArrayList<Item>()
+    resList.orEmpty().forEach { it ->
+        if (it.id.isNotEmpty() && seenIds.add(it.id)) {
+            it.seriesId?.takeIf { sid -> sid.isNotBlank() }?.let { seenSeries.add(it) }
+            merged.add(it)
+        }
+    }
+    nextList.orEmpty().forEach { it ->
+        val sid = it.seriesId?.takeIf { s -> s.isNotBlank() }
+        if (it.id.isNotEmpty() && (sid == null || sid !in seenSeries) && seenIds.add(it.id)) {
+            if (sid != null) seenSeries.add(sid)
+            merged.add(it)
+        }
+    }
+    if (merged.isEmpty() && (resume is Block.Loading || nextUp is Block.Loading)) return Block.Loading
+    return Block.Ok(merged)
 }
 
 /** 插件的一条首页栏目(D303)。空的 / 拿不到的**整行不画**,不在首页上留一行空标题。 */

@@ -1,6 +1,7 @@
 package xyz.linplayer.app.tv
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -15,7 +16,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -26,8 +30,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -50,6 +63,7 @@ import xyz.linplayer.app.data.long
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
 import xyz.linplayer.app.data.strList
+import xyz.linplayer.app.tv.kit.LocalStepRequireActivate
 import xyz.linplayer.app.tv.kit.PanelGroup
 import xyz.linplayer.app.tv.kit.PanelItem
 import xyz.linplayer.app.tv.kit.Skel
@@ -59,6 +73,7 @@ import xyz.linplayer.app.tv.kit.TvText
 import xyz.linplayer.app.tv.kit.TvW
 import xyz.linplayer.app.tv.kit.contentArea
 import xyz.linplayer.app.tv.kit.tvType
+import xyz.linplayer.app.tv.mihomo.MihomoManager
 import xyz.linplayer.app.ui.plugin.SectionBlock
 import xyz.linplayer.app.ui.plugin.heading
 import xyz.linplayer.app.ui.plugin.jsonOf
@@ -70,7 +85,8 @@ import xyz.linplayer.app.ui.pages.jsonArrayOf
 import xyz.linplayer.app.ui.player.DanmakuStyle
 import xyz.linplayer.app.ui.player.SubStyle
 
-private val Cats = listOf("通用", "播放", "跳过片头片尾", "字幕与音轨", "弹幕", "网络", "同步", "存储", "关于")
+private val Cats = listOf("通用", "播放", "跳过片头片尾", "字幕与音轨", "弹幕", "网络", "Mihomo", "同步", "存储", "关于")
+private const val CAT_MIHOMO = 6
 
 /** 语言 17 项【继承旧 TV】。核心层收 Emby 的三字母码;「自动」传 **null**,不许传空串。 */
 private val Langs = listOf(
@@ -89,42 +105,86 @@ private val Langs = listOf(
 @Composable
 fun SettingsPage() {
     val t = tvType
+    val rail = LocalRailFocus.current
     val overlay = rememberOverlay()
     var cat by keepState("tv.settings.cat") { 0 }
+    val catReqs = remember { List(Cats.size) { FocusRequester() } }
+    val leftMenuReq = remember { FocusRequester() }
+    val rightPaneReq = remember { FocusRequester() }
+    val safeCat = cat.coerceIn(0, Cats.lastIndex)
+
     Box(Modifier.fillMaxSize()) {
         Row(Modifier.contentArea()) {
-            Column(Modifier.width(180.dp)) {
+            Column(Modifier.width(180.dp).fillMaxHeight()) {
                 TvText("设置", t.headline, TvC.fg, weight = TvW.semi)
                 Spacer(Modifier.height(TvSp.x8))
-                Cats.forEachIndexed { i, c ->
-                    PanelItem(c, selected = i == cat, check = false, modifier = Modifier.memo("set.cat.$i", initial = i == cat), onClick = { cat = i })
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .focusRequester(leftMenuReq)
+                        .focusProperties {
+                            onEnter = { catReqs[safeCat].requestFocus() }
+                        }
+                        .focusGroup(),
+                ) {
+                    Cats.forEachIndexed { i, c ->
+                        PanelItem(
+                            c,
+                            selected = i == safeCat,
+                            check = false,
+                            modifier = Modifier
+                                .memo("set.cat.$i", initial = i == safeCat)
+                                .focusRequester(catReqs[i])
+                                .focusProperties {
+                                    if (i == 0 && rail != null) up = rail
+                                    right = rightPaneReq
+                                },
+                            onClick = { cat = i },
+                        )
+                    }
+                    Spacer(Modifier.height(TvSp.x12))
                 }
             }
             Spacer(Modifier.width(TvSp.x24))
             Box(Modifier.width(1.dp).fillMaxHeight().background(TvC.line))
             Spacer(Modifier.width(TvSp.x16))
-            Box(Modifier.weight(1f)) {
-                key(cat) {
-                    LazyColumn(contentPadding = PaddingValues(bottom = TvSp.x24)) {
-                        when (cat) {
-                            0 -> item { GeneralGroup(overlay) }
-                            1 -> item { PlaybackGroup(overlay) }
-                            2 -> item { SkipGroup() }
-                            3 -> item { SubAudioGroup(overlay) }
-                            4 -> item { DanmakuGroup(overlay) }
-                            5 -> item { NetworkGroup(overlay) }
-                            6 -> item { SyncGroup(overlay) }
-                            7 -> item { StorageGroup(overlay) }
-                            else -> item { AboutGroup(overlay) }
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .focusRequester(rightPaneReq)
+                    .focusGroup()
+                    // 右栏按 ←（或遥控器触控板左滑）稳定回到左侧当前一级菜单，避免被长列表或步进项卡住
+                    .onKeyEvent { ev ->
+                        if (!overlay.isOpen && ev.key == Key.DirectionLeft && ev.type == KeyEventType.KeyDown) {
+                            runCatching { catReqs[safeCat].requestFocus() }.getOrDefault(false)
+                        } else false
+                    },
+            ) {
+                CompositionLocalProvider(LocalStepRequireActivate provides true) {
+                    key(safeCat) {
+                        LazyColumn(contentPadding = PaddingValues(bottom = TvSp.x24)) {
+                            when (safeCat) {
+                                0 -> item { GeneralGroup(overlay) }
+                                1 -> item { PlaybackGroup(overlay) }
+                                2 -> item { SkipGroup() }
+                                3 -> item { SubAudioGroup(overlay) }
+                                4 -> item { DanmakuGroup(overlay) }
+                                5 -> item { NetworkGroup(overlay, onOpenMihomo = { cat = CAT_MIHOMO }) }
+                                6 -> item { MihomoGroup(overlay) }
+                                7 -> item { SyncGroup(overlay) }
+                                8 -> item { StorageGroup(overlay) }
+                                else -> item { AboutGroup(overlay) }
+                            }
+                            /* 插件分节(SPEC 6.2 D286)。「网络 / Mihomo」对应凭据页(D407)—— 故意不给锚点。 */
+                            val anchor = when (safeCat) {
+                                0 -> "settings"; 1 -> "settings.playback"; 3 -> "settings.subtitle"
+                                4 -> "settings.danmaku"; 8 -> "settings.storage"; 9 -> "settings.about"
+                                else -> null
+                            }
+                            if (anchor != null) item { PluginSections(anchor, overlay) }
                         }
-                        /* 插件分节(SPEC 6.2 D286)。「网络」那一类对应 `settings.network`,
-                           它是凭据页(D407)—— 故意不给锚点,挡掉的条数由加载时打日志。 */
-                        val anchor = when (cat) {
-                            0 -> "settings"; 1 -> "settings.playback"; 3 -> "settings.subtitle"
-                            4 -> "settings.danmaku"; 7 -> "settings.storage"; 8 -> "settings.about"
-                            else -> null
-                        }
-                        if (anchor != null) item { PluginSections(anchor, overlay) }
                     }
                 }
             }
@@ -151,7 +211,7 @@ private fun toggle(scope: CoroutineScope, app: AppState, get: () -> Boolean, set
 }
 
 /** 取值行的侧面板:**默认焦点在当前值**,选中即关面板。 */
-private fun <T> Overlay.pick(title: String, options: List<Pair<String, T>>, current: T, onPick: (T) -> Unit) {
+internal fun <T> Overlay.pick(title: String, options: List<Pair<String, T>>, current: T, onPick: (T) -> Unit) {
     open {
         TvSidePanel(title, { close() }) {
             options.forEach { (label, v) ->
@@ -567,17 +627,27 @@ private fun BoxScope.BlockwordsPanel(init: Pair<List<String>, List<String>>, onC
 
 // ---------------------------------------------------------------- 网络
 
-private val ProxyTypes = listOf("不使用" to "none", "HTTP" to "http", "HTTPS" to "https", "SOCKS5" to "socks5", "SOCKS4" to "socks4")
+private val ProxyTypes = listOf(
+    "不使用" to "none",
+    "Mihomo 内核" to "mihomo",
+    "HTTP" to "http",
+    "HTTPS" to "https",
+    "SOCKS5" to "socks5",
+    "SOCKS4" to "socks4",
+)
 
 @Composable
-private fun NetworkGroup(overlay: Overlay) {
+private fun NetworkGroup(overlay: Overlay, onOpenMihomo: () -> Unit) {
     val app = LocalApp.current
+    val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val mihomo by MihomoManager.state.collectAsStateWithLifecycle()
     var proxy by remember { mutableStateOf<JsonObject?>(null) }
     var prefetch by remember { mutableStateOf<JsonObject?>(null) }
     var preload by remember { mutableStateOf<JsonObject?>(null) }
     var accounts by remember { mutableStateOf<List<Account>>(emptyList()) }
     LaunchedEffect(Unit) {
+        MihomoManager.init(ctx)
         launch { proxy = runCatching { app.call("prefs.getProxy") }.getOrNull().obj() }
         launch { prefetch = runCatching { app.call("prefs.getPrefetchSettings") }.getOrNull().obj() }
         launch { preload = runCatching { app.call("prefs.getPreloadSettings") }.getOrNull().obj() }
@@ -592,12 +662,58 @@ private fun NetworkGroup(overlay: Overlay) {
         Group("代理")
         val px = proxy
         if (px == null) SkelRows(2) else {
-            val type = px.str("type") ?: "none"
-            PanelItem("代理类型", value = ProxyTypes.firstOrNull { it.second == type }?.first ?: type, chevron = true, modifier = Modifier.memo("set.pxtype"), onClick = {
-                overlay.pick("代理类型", ProxyTypes, type) { v -> saveProxy(JsonObject(px + ("type" to JsonPrimitive(v)))) }
-            })
-            // 代理类型为「不使用」时本组其余项隐藏
-            if (type != "none") {
+            val rawType = px.str("type") ?: "none"
+            val effectiveType = if (mihomo.config.enabled) "mihomo" else rawType
+            PanelItem(
+                "代理类型",
+                value = ProxyTypes.firstOrNull { it.second == effectiveType }?.first ?: effectiveType,
+                chevron = true,
+                modifier = Modifier.memo("set.pxtype"),
+                onClick = {
+                    overlay.pick("代理类型", ProxyTypes, effectiveType) { v ->
+                        if (v == "mihomo") {
+                            if (mihomo.config.subscriptions.isEmpty()) {
+                                app.toast("请先在 Mihomo 设置中添加订阅", ToastKind.Info)
+                                onOpenMihomo()
+                            } else {
+                                scope.launch {
+                                    MihomoManager.setEnabled(true, app)
+                                        .onSuccess {
+                                            proxy = runCatching { app.call("prefs.getProxy") }.getOrNull().obj()
+                                            app.toast("已启用 Mihomo 内核代理", ToastKind.Ok)
+                                        }
+                                        .onFailure { app.toast(it.message ?: "启动 Mihomo 失败", ToastKind.Error) }
+                                }
+                            }
+                        } else {
+                            scope.launch {
+                                if (mihomo.config.enabled) {
+                                    MihomoManager.setEnabled(false, app)
+                                }
+                                saveProxy(JsonObject(px + ("type" to JsonPrimitive(v))))
+                            }
+                        }
+                    }
+                },
+            )
+            if (effectiveType == "mihomo") {
+                val primary = mihomo.primaryGroup
+                PanelItem(
+                    "Mihomo 内核状态",
+                    sub = if (mihomo.running) "127.0.0.1:${mihomo.config.mixedPort} · ${mihomoModeLabel(mihomo.config.mode)}"
+                    else (mihomo.lastError ?: "正在准备内核…"),
+                    value = primary?.now ?: if (mihomo.running) "运行中" else "未就绪",
+                    enabled = false,
+                )
+                PanelItem(
+                    "管理 Mihomo 订阅与节点",
+                    sub = "前往独立 Mihomo 设置页添加订阅、测速与切换节点",
+                    chevron = true,
+                    modifier = Modifier.memo("set.pxmihomo"),
+                    onClick = onOpenMihomo,
+                )
+            } else if (rawType != "none") {
+                // 代理类型为「不使用」时本组其余项隐藏
                 ProxyField("服务器地址", px.str("host") ?: "", "set.pxhost") { saveProxy(JsonObject(px + ("host" to JsonPrimitive(it.trim())))) }
                 ProxyField("端口", px.long("port")?.takeIf { it > 0 }?.toString() ?: "", "set.pxport", number = true) {
                     it.trim().toIntOrNull()?.let { n -> saveProxy(JsonObject(px + ("port" to JsonPrimitive(n)))) }

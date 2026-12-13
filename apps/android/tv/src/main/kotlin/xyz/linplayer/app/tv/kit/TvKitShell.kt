@@ -1,5 +1,6 @@
 package xyz.linplayer.app.tv.kit
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -33,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,7 +66,7 @@ import xyz.linplayer.app.ui.theme.LpIcons
 val railItems = listOf(
     "搜索" to LpIcons.search, "首页" to LpIcons.home, "媒体库" to LpIcons.grid,
     "收藏" to LpIcons.heart, "发现" to LpIcons.trophy, "下载" to LpIcons.download,
-    "服务器" to LpIcons.server, "设置" to LpIcons.settings,
+    "服务器" to LpIcons.server, "设置" to LpIcons.settings, "UHD" to LpIcons.sparkle,
 )
 
 /**
@@ -102,7 +104,7 @@ fun Rail(
                 }
             }
             Spacer(Modifier.height(TvSp.x16))
-            railItems.forEachIndexed { i, (label, icon) ->
+            railItems.take(8).forEachIndexed { i, (label, icon) ->
                 if (i == 6) {
                     Spacer(Modifier.weight(1f))
                     Box(Modifier.fillMaxWidth().padding(horizontal = TvSp.x8).height(1.dp).background(TvC.line))
@@ -119,7 +121,7 @@ fun Rail(
 
 /** 轨上第 i 项对应的官方路由名(插件 SPEC 20.3),角标按它认入口。 */
 private val railTargets = listOf(
-    "search", "home", "library", "favorites", "aggregate", "downloads", "servers", "settings")
+    "search", "home", "library", "favorites", "aggregate", "downloads", "servers", "settings", "uhd")
 
 /** 轨项。收起 48×44 只有图标;展开 184×44 图标 + 文字。**不放大**:轨里放大会撑破边界。 */
 @Composable
@@ -158,8 +160,8 @@ fun RailItem(
     }
 }
 
-/** 顶部主导航分区：视觉上居中主选项 + 右侧功能入口，索引严格对应 `railRoute(0..7)`。 */
-private val topPrimaryIndices = listOf(1, 2, 3, 4, 5) // 首页、媒体库、收藏、发现、下载
+/** 顶部主导航分区：视觉上居中主选项 + 右侧功能入口，索引严格对应 `railRoute(0..8)`。 */
+private val topPrimaryIndices = listOf(1, 2, 3, 4, 5) // 首页、媒体库、收藏、发现、下载（UHD 账号动态追加 8）
 private val topUtilityIndices = listOf(0, 6, 7)       // 搜索、服务器、设置
 
 /**
@@ -174,6 +176,7 @@ fun TopNavBar(
     current: Int,
     focused: Int = -1,
     elevated: Boolean = false,
+    showUhd: Boolean = false,
     contentFocus: FocusRequester? = null,
     modifier: Modifier = Modifier,
     onSelect: (Int) -> Unit = {},
@@ -185,7 +188,8 @@ fun TopNavBar(
         label = "topBarScrim",
     )
     val reqs = remember { List(railItems.size) { FocusRequester() } }
-    val ordered = remember { topPrimaryIndices + topUtilityIndices }
+    val primaryIndices = remember(showUhd) { if (showUhd) topPrimaryIndices + 8 else topPrimaryIndices }
+    val ordered = remember(primaryIndices) { primaryIndices + topUtilityIndices }
 
     Box(
         modifier
@@ -207,7 +211,10 @@ fun TopNavBar(
             )
             .onFocusChanged { hasFocus = it.hasFocus }
             .focusProperties {
-                if (focused < 0) onEnter = { reqs[current.coerceIn(0, reqs.lastIndex)].requestFocus() }
+                if (focused < 0) onEnter = {
+                    val target = if (current in ordered) current else 1
+                    reqs[target].requestFocus()
+                }
             }
             .focusGroup(),
     ) {
@@ -239,7 +246,7 @@ fun TopNavBar(
                 horizontalArrangement = Arrangement.spacedBy(TvSp.x6),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                topPrimaryIndices.forEachIndexed { pos, routeIdx ->
+                primaryIndices.forEachIndexed { pos, routeIdx ->
                     val (label, _) = railItems[routeIdx]
                     val prevReq = if (pos > 0) reqs[ordered[pos - 1]] else FocusRequester.Cancel
                     val nextReq = reqs[ordered[pos + 1]]
@@ -268,7 +275,7 @@ fun TopNavBar(
                 horizontalArrangement = Arrangement.spacedBy(TvSp.x6),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val basePos = topPrimaryIndices.size
+                val basePos = primaryIndices.size
                 topUtilityIndices.forEachIndexed { uPos, routeIdx ->
                     val (label, icon) = railItems[routeIdx]
                     val idxInOrder = basePos + uPos
@@ -479,8 +486,14 @@ fun PanelGroup(title: String) {
 }
 
 /**
+ * 设置页等双栏页面中，步进项需先按确认键（或 →）进入调节态再响应 ← 减值，
+ * 避免用户在右栏浏览步进项时按 ← 想回到左栏一级菜单却被吞掉按键并误改数值。
+ */
+val LocalStepRequireActivate = staticCompositionLocalOf { false }
+
+/**
  * 面板项 / 设置行。
- * ★ 步进项([onStep] 非空):聚焦后 ←/→ 调值,确认无动作;调值时焦点不移出面板。
+ * ★ 步进项([onStep] 非空):侧面板中聚焦后直接 ←/→ 调值;双栏设置页中按确认进入调节态后再用 ←/→ 调值,常态按 ← 正常返回左栏。
  */
 @Composable
 fun PanelItem(
@@ -502,16 +515,36 @@ fun PanelItem(
         }
         return
     }
-    val stepKeys = if (onStep == null) Modifier else Modifier.onPreviewKeyEvent {
-        val d = when (it.key) { Key.DirectionLeft -> -1; Key.DirectionRight -> 1; else -> 0 }
-        if (d == 0) return@onPreviewKeyEvent false
-        if (it.type == KeyEventType.KeyDown) onStep(d)
-        true
+    val requireActivate = LocalStepRequireActivate.current && onStep != null
+    var stepping by remember { mutableStateOf(false) }
+    if (requireActivate && stepping) {
+        BackHandler { stepping = false }
     }
+    val stepKeys = if (onStep == null) Modifier else Modifier.onPreviewKeyEvent {
+        when (it.key) {
+            Key.DirectionLeft -> {
+                if (requireActivate && !stepping) return@onPreviewKeyEvent false
+                if (it.type == KeyEventType.KeyDown) onStep(-1)
+                true
+            }
+            Key.DirectionRight -> {
+                if (it.type == KeyEventType.KeyDown) {
+                    if (requireActivate && !stepping) stepping = true
+                    onStep(1)
+                }
+                true
+            }
+            else -> false
+        }
+    }
+    val effectiveClick: () -> Unit = if (requireActivate) {
+        { stepping = !stepping }
+    } else onClick
     Surface(
-        onClick = onClick,
+        onClick = effectiveClick,
         onLongClick = onLongClick,
         modifier = modifier.padding(horizontal = TvSp.x6).fillMaxWidth().heightIn(min = t.rowH).initialFocus(focused)
+            .onFocusChanged { if (!it.isFocused && stepping) stepping = false }
             .then(stepKeys).menuKey(onLongClick),
         shape = ClickableSurfaceDefaults.shape(TvR.md),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1f, pressedScale = 0.98f),
@@ -532,11 +565,21 @@ fun PanelItem(
                 verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(label, fontSize = t.body, fontWeight = if (selected) TvW.semi else TvW.medium, maxLines = 3)
-                    if (sub != null) Text(sub, fontSize = t.meta, maxLines = 3, modifier = Modifier.graphicsLayer { alpha = .75f })
+                    val shownSub = if (stepping) "← → 调节数值 · 按确认或返回结束调节" else sub
+                    if (shownSub != null) Text(shownSub, fontSize = t.meta, maxLines = 3, modifier = Modifier.graphicsLayer { alpha = .75f })
                 }
-                if (step) Text("−", fontSize = t.title, modifier = Modifier.padding(horizontal = TvSp.x6))
-                if (value != null) Text(value, fontSize = t.meta, maxLines = 1)
-                if (step) Text("+", fontSize = t.title, modifier = Modifier.padding(start = TvSp.x6))
+                if (step) {
+                    Row(
+                        modifier = if (stepping) Modifier.clip(TvR.sm).background(TvC.acc).padding(horizontal = TvSp.x6, vertical = TvSp.x2) else Modifier,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("−", fontSize = t.title, color = if (stepping) TvC.onAcc else Color.Unspecified, modifier = Modifier.padding(horizontal = TvSp.x6))
+                        if (value != null) Text(value, fontSize = t.meta, color = if (stepping) TvC.onAcc else Color.Unspecified, fontWeight = if (stepping) TvW.bold else TvW.medium, maxLines = 1)
+                        Text("+", fontSize = t.title, color = if (stepping) TvC.onAcc else Color.Unspecified, modifier = Modifier.padding(start = TvSp.x6))
+                    }
+                } else if (value != null) {
+                    Text(value, fontSize = t.meta, maxLines = 1)
+                }
                 if (switch != null) Toggle(switch)
                 // 导航性质的列表(设置分类、发现分类)只要竖条不要勾:勾读作「已勾选」,而那里是「在看这一类」
                 if (selected && check) Icon(LpIcons.check, null, Modifier.padding(start = TvSp.x6).size(16.dp))

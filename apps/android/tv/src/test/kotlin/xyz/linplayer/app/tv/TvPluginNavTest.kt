@@ -18,4 +18,12 @@ class TvPluginNavTest {
         assertNull(tvOfficialRoute("calendar", none))
         assertNotNull(tvOfficialRoute("settings.subtitle", none))
     }
+
+    @Test fun 演职员页和UHD中心路由正确() {
+        val p = mapOf("id" to "p42", "name" to "真田广之")
+        assertEquals(TvRoute.Person("p42", "真田广之"), tvOfficialRoute("person") { p[it] })
+        assertEquals(TvRoute.Uhd, tvOfficialRoute("uhd", none))
+        assertEquals(8, TvRoute.Uhd.rail)
+        assertEquals(TvRoute.Uhd, railRoute(8))
+    }
 }

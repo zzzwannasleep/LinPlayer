@@ -332,26 +332,46 @@ func (c *Client) Latest(ctx context.Context, s *Session, parentID string, limit 
 
 // Resume 继续观看(有播放进度的条目)。
 func (c *Client) Resume(ctx context.Context, s *Session, limit int) ([]Item, error) {
+	var (
+		items []Item
+		err   error
+	)
 	if p := BackendForSession(s); p != nil {
-		return p.Resume(ctx, s, limit)
+		items, err = p.Resume(ctx, s, limit)
+	} else {
+		limit = clampLimit(limit, 20)
+		u := fmt.Sprintf("%s/Users/%s/Items/Resume?Limit=%d&MediaTypes=Video&Recursive=true"+
+			"&Fields=PrimaryImageAspectRatio", s.Server, url.PathEscape(s.UserID), limit)
+		items, err = c.fetchItems(ctx, s, u)
 	}
-	limit = clampLimit(limit, 20)
-	u := fmt.Sprintf("%s/Users/%s/Items/Resume?Limit=%d&MediaTypes=Video&Recursive=true"+
-		"&Fields=PrimaryImageAspectRatio", s.Server, url.PathEscape(s.UserID), limit)
-	return c.fetchItems(ctx, s, u)
+	if err != nil {
+		return nil, err
+	}
+	RememberResumeItems(s, items)
+	return FilterHiddenResume(s, items), nil
 }
 
 // NextUp 接下来播放(/Shows/NextUp)。
 // 返回的是 Episode,**靠 SeriesName 才认得出是哪部剧**。
 func (c *Client) NextUp(ctx context.Context, s *Session, limit int) ([]Item, error) {
+	var (
+		items []Item
+		err   error
+	)
 	if p := BackendForSession(s); p != nil {
-		return p.NextUp(ctx, s, limit)
+		items, err = p.NextUp(ctx, s, limit)
+	} else {
+		limit = clampLimit(limit, 20)
+		u := fmt.Sprintf("%s/Shows/NextUp?UserId=%s&Limit=%d"+
+			"&Fields=PrimaryImageAspectRatio,Genres,ProductionYear,CommunityRating",
+			s.Server, url.QueryEscape(s.UserID), limit)
+		items, err = c.fetchItems(ctx, s, u)
 	}
-	limit = clampLimit(limit, 20)
-	u := fmt.Sprintf("%s/Shows/NextUp?UserId=%s&Limit=%d"+
-		"&Fields=PrimaryImageAspectRatio,Genres,ProductionYear,CommunityRating",
-		s.Server, url.QueryEscape(s.UserID), limit)
-	return c.fetchItems(ctx, s, u)
+	if err != nil {
+		return nil, err
+	}
+	RememberResumeItems(s, items)
+	return FilterHiddenResume(s, items), nil
 }
 
 // Collections 合集。

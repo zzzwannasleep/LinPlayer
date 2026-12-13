@@ -36,6 +36,7 @@ type Backend interface {
 
 	SetFavorite(ctx context.Context, s *Session, itemID string, fav bool) error
 	SetPlayed(ctx context.Context, s *Session, itemID string, played bool) error
+	HideResume(ctx context.Context, s *Session, itemID, seriesID string, hide bool) error
 	Permissions(ctx context.Context, s *Session) (map[string]any, error)
 
 	Relogin(ctx context.Context, acc *config.Account, username, password string) (string, error)

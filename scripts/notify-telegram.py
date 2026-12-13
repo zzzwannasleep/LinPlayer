@@ -43,7 +43,8 @@ USER_AGENT = (
 def format_apk_label(filename: str) -> str:
     """从 APK 文件名提取简洁的架构/变体标签。"""
     stem = filename[:-4] if filename.lower().endswith(".apk") else filename
-    stem = re.sub(r"^app-(?:tv-)?", "", stem)
+    stem = re.sub(r"^(?:LinPlayer|app)-(?:TV-|tv-)?", "", stem)
+    stem = re.sub(r"-v\d.*$", "", stem)
     stem = re.sub(r"-release$", "", stem)
     return stem or filename
 

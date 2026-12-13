@@ -1,5 +1,7 @@
 package xyz.linplayer.app.tv
 
+import androidx.compose.foundation.MarqueeAnimationMode
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -323,74 +325,124 @@ private fun personSubtitle(p: Person): String = when {
     else -> ""
 }
 
-/** 演职人员:**整块一个族 F 焦点** —— 无头像时显示精致首字占位，不再出现黑洞圆圈；同人去重。 */
+/** 演职人员：横向满幅列表，每位演职人员独立聚焦并可点击进入人物详情与参演作品页。 */
 @Composable
 internal fun PeopleBlock(people: List<Person>, key: String) {
     if (people.isEmpty()) return
     val app = LocalApp.current
+    val nav = LocalNav.current
     Spacer(Modifier.height(28.dp))
-    DetailSectionHeader("演职人员", meta = people.size.takeIf { it > 0 }?.let { "共 $it 位" })
-    Spacer(Modifier.height(14.dp))
-    FBlock(Modifier.fillMaxWidth().memo(key)) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
+    DetailSectionHeader(
+        title = "演职人员",
+        meta = "共 ${people.size} 位 · 点击查看参演作品",
+        modifier = Modifier.padding(horizontal = TvDim.safeH),
+    )
+    Spacer(Modifier.height(12.dp))
+    ProvideRowKeyline(TvDim.safeH) {
+        LazyRow(
+            contentPadding = PaddingValues(start = TvDim.safeH, end = TvDim.safeH, top = TvSp.x6, bottom = TvSp.x6),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            people.take(9).forEach { p ->
+            items(people, key = { it.id }) { p ->
                 val avatarUrl = p.imageUrl?.let { app.proxiedImage(it, 160) }
                     ?: if (p.hasPrimary) app.imageUrl(p.id, "Primary", 160) else null
-                val initial = p.name.trim().firstOrNull()?.uppercase() ?: "?"
                 val sub = personSubtitle(p)
-                Column(Modifier.width(78.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(
-                        Modifier
-                            .size(62.dp)
-                            .clip(TvR.pill)
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(Color(0xFF282830), Color(0xFF16161B))
-                                )
-                            )
-                            .border(1.dp, Color(0x26FFFFFF), TvR.pill),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = initial,
-                            color = Color(0x99F5F5F7),
-                            fontSize = 20.sp,
-                            fontWeight = TvW.semi,
+                PersonCard(
+                    person = p,
+                    avatarUrl = avatarUrl,
+                    sub = sub,
+                    modifier = Modifier.memo("$key.${p.id}"),
+                    onClick = { nav.push(TvRoute.Person(p.id, p.name, sub, avatarUrl)) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PersonCard(
+    person: Person,
+    avatarUrl: String?,
+    sub: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val src = remember { MutableInteractionSource() }
+    val focused by src.collectIsFocusedAsState()
+    val initial = person.name.trim().firstOrNull()?.uppercase() ?: "?"
+    Surface(
+        onClick = onClick,
+        interactionSource = src,
+        modifier = modifier.width(96.dp),
+        shape = ClickableSurfaceDefaults.shape(TvR.lg),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f, pressedScale = 0.97f),
+        border = ClickableSurfaceDefaults.border(
+            border = Border.None,
+            focusedBorder = Border(BorderStroke(1.5.dp, TvC.focus), shape = TvR.lg),
+        ),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = Color.Transparent,
+            contentColor = TvC.fg,
+            focusedContainerColor = Color(0x1EFFFFFF),
+            focusedContentColor = TvC.fg,
+        ),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(
+                Modifier
+                    .size(64.dp)
+                    .clip(TvR.pill)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFF282830), Color(0xFF16161B))
                         )
-                        if (!avatarUrl.isNullOrEmpty()) {
-                            AsyncImage(
-                                model = avatarUrl,
-                                contentDescription = null,
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Crop,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = p.name,
-                        color = TvC.fg,
-                        fontSize = 12.sp,
-                        fontWeight = TvW.medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
                     )
-                    if (sub.isNotBlank()) {
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = sub,
-                            color = TvC.fg3,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
+                    .border(
+                        width = if (focused) 2.dp else 1.dp,
+                        color = if (focused) TvC.focus else Color(0x26FFFFFF),
+                        shape = TvR.pill,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = initial,
+                    color = Color(0x99F5F5F7),
+                    fontSize = 20.sp,
+                    fontWeight = TvW.semi,
+                )
+                if (!avatarUrl.isNullOrEmpty()) {
+                    AsyncImage(
+                        model = avatarUrl,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                    )
                 }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = person.name,
+                color = TvC.fg,
+                fontSize = 12.5.sp,
+                fontWeight = if (focused) TvW.semi else TvW.medium,
+                maxLines = 1,
+                overflow = if (focused) TextOverflow.Clip else TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = if (focused) Modifier.basicMarquee(Int.MAX_VALUE, MarqueeAnimationMode.Immediately, repeatDelayMillis = 1200, velocity = 28.dp) else Modifier,
+            )
+            if (sub.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = sub,
+                    color = if (focused) Color(0xCCF5F5F7) else TvC.fg3,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                )
             }
         }
     }
@@ -931,9 +983,7 @@ private fun SeriesBody(id: String, d: JsonObject, overlay: Overlay, scope: Corou
         }
     }
     Anchored(PluginAnchors.DETAIL_SIMILAR, Modifier.padding(horizontal = TvDim.safeH)) { SimilarRow(similar, overlay, scope) }
-    Column(Modifier.padding(horizontal = TvDim.safeH)) {
-        Anchored(PluginAnchors.DETAIL_CAST) { PeopleBlock(peopleOf(d), "detail.people") }
-    }
+    Anchored(PluginAnchors.DETAIL_CAST, Modifier.padding(horizontal = TvDim.safeH)) { PeopleBlock(peopleOf(d), "detail.people") }
 }
 
 internal fun peopleOf(d: JsonObject?): List<Person> {
@@ -1096,8 +1146,8 @@ private fun MovieBody(id: String, d: JsonObject, overlay: Overlay, scope: Corout
         PickBar(pick, overlay, "detail")
     }
     VersionRow(pick.cards, pick.shownKey(), pick.picked?.key, onPick = { pick.pickCard(it) }, down = { null }, above = 28.dp, gap = 12.dp)
+    Anchored(PluginAnchors.DETAIL_CAST, Modifier.padding(horizontal = TvDim.safeH)) { PeopleBlock(peopleOf(d), "detail.people") }
     Column(Modifier.padding(horizontal = TvDim.safeH)) {
-        Anchored(PluginAnchors.DETAIL_CAST) { PeopleBlock(peopleOf(d), "detail.people") }
         shown?.let { MediaInfoBlock(it, "detail.media") }
     }
     Anchored(PluginAnchors.DETAIL_SIMILAR, Modifier.padding(horizontal = TvDim.safeH)) { SimilarRow(similar, overlay, scope) }

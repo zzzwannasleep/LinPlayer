@@ -375,8 +375,8 @@ private fun BoxScope.ServerPanel(o: JsonObject, index: Int, overlay: Overlay, on
             else PanelItem("切换到此服务器", focused = true, onClick = {
                 scope.launch { if (switchServerIfNeeded(app, id)) { overlay.close(); onChanged() } }
             })
-            if (uhd && o.bool("active")) PanelItem("UHD 中心", sub = "流量 / 馆模式 / 热播 / 放送表 / 同看", chevron = true,
-                focused = true, onClick = { overlay.close(); nav.push(TvRoute.Uhd) })
+            if (uhd && o.bool("active")) PanelItem("UHD 中心", sub = "概览 / 媒体库 / 线路测速 / 同看", chevron = true,
+                focused = true, onClick = { overlay.close(); nav.rail(TvRoute.Uhd) })
             if (!local) PanelItem("线路管理", value = "${o["lines"].arr().size.coerceAtLeast(1)} 条", chevron = true,
                 focused = o.bool("active") && !uhd, onClick = { overlay.close(); nav.push(TvRoute.Lines(id, name)) })
             // 本机文件夹不进聚合(核心层 IsFileBrowse 先一步跳过),开关画出来也是摆设

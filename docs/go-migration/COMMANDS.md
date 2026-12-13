@@ -471,4 +471,13 @@
 | [x] | `uhd.teamDeleteMember` | **新增** | `server_id?, member_id` | `{ok}` | — |
 | [x] | `uhd.teamSetMemberPassword` | **新增** | `server_id?, member_id, password` | `{ok}` | — |
 | [x] | `uhd.teamSetMemberTraffic` | **新增** | `server_id?, member_id, traffic_used_bytes` | `{ok}` | — |
+
+### 内置 Mihomo 代理内核 · `mihomo.*` — 4 条
+
+| 移植 | 新命令名 | 现有名 | 参数 | 返回 | 安卓已注册 |
+|:--:|---|---|---|---|:--:|
+| [x] | `mihomo.start` | **新增** | `config_yaml, controller?, secret?, home_dir?` | `{running, version, controller, home_dir}` | ✅ |
+| [x] | `mihomo.stop` | **新增** | `—` | `{running, version}` | ✅ |
+| [x] | `mihomo.status` | **新增** | `—` | `{running, version, controller, home_dir}` | ✅ |
+| [x] | `mihomo.logs` | **新增** | `—` | `{lines}` | ✅ |
 <!-- END GENERATED -->

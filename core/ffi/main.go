@@ -30,6 +30,7 @@ import (
 	"linplayer/core/config"
 	"linplayer/core/datasource"
 	"linplayer/core/download"
+	"linplayer/core/emby"
 	"linplayer/core/httpx"
 	"linplayer/core/net/localserve"
 	"linplayer/core/paths"
@@ -150,6 +151,7 @@ func lp_init(configJSON *C.char) (ret C.int32_t) {
 		   必须排在 paths.SetRoot 之后(它要按数据根拼路径),
 		   而且要在命令注册之前:注册完就可能有列表请求进来,那时候名单得是全的。 */
 		blocklist.Load()
+		emby.LoadHiddenResume()
 		/* ★★ 接管上一份安装的数据,**必须排在 config.Load 之前**。
 		   排在后面的话:配置读不到 → 当场生成设备 id 并保存 → 新根里落下一份空配置
 		   → 接管看见目标已存在就跳过 → 用户升级后「服务器全没了」。

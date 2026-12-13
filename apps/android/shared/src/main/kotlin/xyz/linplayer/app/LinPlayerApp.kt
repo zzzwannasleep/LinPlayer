@@ -11,6 +11,7 @@ import coil3.request.crossfade
 import okhttp3.OkHttpClient
 import xyz.linplayer.app.core.CoreClient
 import xyz.linplayer.app.core.Logs
+import xyz.linplayer.app.net.AppProxyBridge
 import xyz.linplayer.shared.BuildConfig
 
 /**
@@ -56,15 +57,17 @@ class LinPlayerApp : Application(), SingletonImageLoader.Factory {
      *   变成一个安慰剂按钮。
      */
     override fun newImageLoader(context: PlatformContext): ImageLoader {
-        val ok = OkHttpClient.Builder().addInterceptor { chain ->
-            val req = chain.request()
-            val isLocal = req.url.host == "127.0.0.1" || req.url.host == "localhost"
-            chain.proceed(
-                if (isLocal && core.localToken.isNotEmpty())
-                    req.newBuilder().header("X-LP-Token", core.localToken).build()
-                else req
-            )
-        }.build()
+        val ok = OkHttpClient.Builder()
+            .proxySelector(AppProxyBridge.proxySelector)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val isLocal = req.url.host == "127.0.0.1" || req.url.host == "localhost"
+                chain.proceed(
+                    if (isLocal && core.localToken.isNotEmpty())
+                        req.newBuilder().header("X-LP-Token", core.localToken).build()
+                    else req
+                )
+            }.build()
 
         return ImageLoader.Builder(context)
             .components { add(OkHttpNetworkFetcherFactory(callFactory = { ok })) }
