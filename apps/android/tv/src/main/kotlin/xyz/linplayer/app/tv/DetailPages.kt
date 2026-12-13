@@ -1,5 +1,7 @@
 package xyz.linplayer.app.tv
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -39,12 +42,18 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
+import coil3.compose.AsyncImage
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
@@ -68,7 +77,6 @@ import xyz.linplayer.app.data.long
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
 import xyz.linplayer.app.data.strList
-import xyz.linplayer.app.tv.kit.Badge
 import xyz.linplayer.app.tv.kit.CardEpisode
 import xyz.linplayer.app.tv.kit.FullState
 import xyz.linplayer.app.tv.kit.PanelGroup
@@ -82,8 +90,6 @@ import xyz.linplayer.app.ui.plugin.PluginAnchors
 import xyz.linplayer.app.ui.plugin.detailProps
 import xyz.linplayer.app.ui.plugin.rememberAnchorScope
 import xyz.linplayer.app.tv.kit.ProvideRowKeyline
-import xyz.linplayer.app.tv.kit.RowTitle
-import xyz.linplayer.app.tv.kit.ScopeChips
 import xyz.linplayer.app.tv.kit.Skel
 import xyz.linplayer.app.tv.kit.TvButton
 import xyz.linplayer.app.tv.kit.TvC
@@ -92,7 +98,6 @@ import xyz.linplayer.app.tv.kit.TvR
 import xyz.linplayer.app.tv.kit.TvSp
 import xyz.linplayer.app.tv.kit.TvText
 import xyz.linplayer.app.tv.kit.TvW
-import xyz.linplayer.app.tv.kit.ValueChip
 import xyz.linplayer.app.tv.kit.VersionCard
 import xyz.linplayer.app.tv.kit.tvType
 import xyz.linplayer.app.ui.pages.Version
@@ -126,33 +131,139 @@ internal fun seasonsOf(e: JsonElement?): List<Season> = e.arr().mapNotNull {
     )
 }
 
-/** 影院级全出血背景：右上方留出通透剧照呼吸感，左下与底部丝滑融入纯黑画廊底色。 */
+/** 影院级全出血背景：右侧留出通透剧照呼吸感，左侧与下半屏丝滑过渡到纯黑画廊底色，随滚动柔和退隐。 */
 @Composable
-fun BoxScope.DetailBackdrop(id: String, hasBackdrop: Boolean, detail: JsonObject? = null) {
+fun BoxScope.DetailBackdrop(
+    id: String,
+    hasBackdrop: Boolean,
+    detail: JsonObject? = null,
+    scrollPx: Int = 0,
+) {
     val app = LocalApp.current
     val url = app.detailImageUrl(detail, id, if (hasBackdrop) "Backdrop" else "Primary", 1080)
         ?: app.imageUrl(id, if (hasBackdrop) "Backdrop" else "Primary", 1080)
-    TvImage(url)
+    val dimAlpha = (1f - scrollPx / 480f).coerceIn(0.22f, 1f)
     Box(
-        Modifier.fillMaxSize().background(
-            Brush.horizontalGradient(
-                0f to TvC.bg.copy(alpha = 0.94f),
-                0.42f to TvC.bg.copy(alpha = 0.62f),
-                0.78f to TvC.bg.copy(alpha = 0.22f),
-                1f to TvC.bg.copy(alpha = 0.14f),
+        Modifier
+            .fillMaxWidth()
+            .height(430.dp)
+            .graphicsLayer {
+                alpha = dimAlpha
+                translationY = -(scrollPx * 0.18f).coerceAtMost(96f)
+            },
+    ) {
+        TvImage(url)
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.horizontalGradient(
+                    0f to TvC.bg.copy(alpha = 0.97f),
+                    0.34f to TvC.bg.copy(alpha = 0.86f),
+                    0.56f to TvC.bg.copy(alpha = 0.42f),
+                    0.80f to TvC.bg.copy(alpha = 0.12f),
+                    1f to TvC.bg.copy(alpha = 0.06f),
+                )
             )
         )
-    )
-    Box(
-        Modifier.fillMaxSize().background(
-            Brush.verticalGradient(
-                0f to TvC.bg.copy(alpha = 0.16f),
-                0.48f to TvC.bg.copy(alpha = 0.56f),
-                0.78f to TvC.bg.copy(alpha = 0.92f),
-                1f to TvC.bg,
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.verticalGradient(
+                    0f to TvC.bg.copy(alpha = 0.22f),
+                    0.38f to TvC.bg.copy(alpha = 0.28f),
+                    0.70f to TvC.bg.copy(alpha = 0.84f),
+                    0.92f to TvC.bg,
+                    1f to TvC.bg,
+                )
             )
         )
-    )
+    }
+}
+
+/** 详情页统一节标题：严格贴齐 48dp 左基线（不带 RowTitle 的 8dp 内缩进），保持整页垂直对齐。 */
+@Composable
+internal fun DetailSectionHeader(
+    title: String,
+    meta: String? = null,
+    modifier: Modifier = Modifier,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(3.dp, 15.dp)
+                .clip(TvR.pill)
+                .background(TvC.acc.copy(alpha = 0.85f))
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = title,
+            color = TvC.fg,
+            fontSize = 16.sp,
+            fontWeight = TvW.semi,
+            maxLines = 1,
+        )
+        if (!meta.isNullOrBlank()) {
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = meta,
+                color = TvC.fg3,
+                fontSize = 12.sp,
+                fontWeight = TvW.medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        trailing?.invoke()
+    }
+}
+
+/** 紧凑胶囊切换组（季切换 / 选集视图）：30dp 精致高度，与节标题视觉平衡。 */
+@Composable
+internal fun DetailPillTabs(
+    items: List<String>,
+    selected: Int,
+    itemModifier: @Composable (Int) -> Modifier = { Modifier },
+    onSelect: (Int) -> Unit,
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(TvSp.x6), verticalAlignment = Alignment.CenterVertically) {
+        items.forEachIndexed { i, label ->
+            val active = i == selected
+            val src = remember { MutableInteractionSource() }
+            val focused by src.collectIsFocusedAsState()
+            Surface(
+                onClick = { onSelect(i) },
+                interactionSource = src,
+                modifier = itemModifier(i).height(30.dp),
+                shape = ClickableSurfaceDefaults.shape(TvR.pill),
+                scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f, pressedScale = 0.97f),
+                border = ClickableSurfaceDefaults.border(
+                    border = Border(
+                        BorderStroke(1.dp, if (active) Color(0x4DD9AE5F) else Color(0x1CFFFFFF)),
+                        shape = TvR.pill,
+                    ),
+                    focusedBorder = Border(BorderStroke(1.5.dp, TvC.focus), shape = TvR.pill),
+                ),
+                colors = ClickableSurfaceDefaults.colors(
+                    containerColor = if (active) Color(0x22D9AE5F) else Color(0xA6141418),
+                    contentColor = if (active) TvC.acc else TvC.fg2,
+                    focusedContainerColor = TvC.focus,
+                    focusedContentColor = TvC.onFocus,
+                ),
+            ) {
+                Box(Modifier.fillMaxHeight().padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = label,
+                        fontSize = 12.sp,
+                        fontWeight = if (active || focused) TvW.semi else TvW.medium,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -176,7 +287,7 @@ fun FBlock(modifier: Modifier = Modifier, onClick: () -> Unit = {}, content: @Co
 @Composable
 fun OverviewBlock(text: String, lines: Int, overlay: Overlay, key: String) {
     if (text.isBlank()) return
-    FBlock(Modifier.widthIn(max = 580.dp).memo(key), onClick = {
+    FBlock(Modifier.widthIn(max = 490.dp).memo(key), onClick = {
         overlay.open {
             TvSidePanel("简介", { overlay.close() }) {
                 FBlock(Modifier.padding(horizontal = TvSp.x16)) { TvText(text, tvType.body, TvC.fg2, maxLines = 40) }
@@ -185,81 +296,156 @@ fun OverviewBlock(text: String, lines: Int, overlay: Overlay, key: String) {
     }) {
         Text(
             text = text,
-            color = Color(0xD6F5F5F7),
-            fontSize = 14.sp,
-            lineHeight = 22.sp,
+            color = Color(0xD9F5F5F7),
+            fontSize = 13.5.sp,
+            lineHeight = 21.sp,
             maxLines = lines,
             overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
-internal data class Person(val id: String, val name: String, val photoUrl: String? = null)
+internal data class Person(
+    val id: String,
+    val name: String,
+    val role: String? = null,
+    val type: String? = null,
+    val hasPrimary: Boolean = false,
+    val imageUrl: String? = null,
+)
 
-/** 演职人员:**整块一个族 F 焦点** —— 没有人物页,头像能聚焦 = 按下去没反应。空就不画。 */
+private fun personSubtitle(p: Person): String = when {
+    !p.role.isNullOrBlank() -> p.role
+    p.type.equals("Director", true) -> "导演"
+    p.type.equals("Writer", true) -> "编剧"
+    p.type.equals("Producer", true) -> "制片"
+    p.type.equals("Actor", true) -> "演员"
+    else -> ""
+}
+
+/** 演职人员:**整块一个族 F 焦点** —— 无头像时显示精致首字占位，不再出现黑洞圆圈；同人去重。 */
 @Composable
 internal fun PeopleBlock(people: List<Person>, key: String) {
     if (people.isEmpty()) return
     val app = LocalApp.current
-    Spacer(Modifier.height(TvSp.x32))
-    RowTitle("演职人员")
-    Spacer(Modifier.height(TvSp.x12))
-    FBlock(Modifier.memo(key)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(TvSp.x24)) {
-            people.take(8).forEach { p ->
-                Column(Modifier.width(80.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Spacer(Modifier.height(28.dp))
+    DetailSectionHeader("演职人员", meta = people.size.takeIf { it > 0 }?.let { "共 $it 位" })
+    Spacer(Modifier.height(14.dp))
+    FBlock(Modifier.fillMaxWidth().memo(key)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            people.take(9).forEach { p ->
+                val avatarUrl = p.imageUrl?.let { app.proxiedImage(it, 160) }
+                    ?: if (p.hasPrimary) app.imageUrl(p.id, "Primary", 160) else null
+                val initial = p.name.trim().firstOrNull()?.uppercase() ?: "?"
+                val sub = personSubtitle(p)
+                Column(Modifier.width(78.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(
                         Modifier
-                            .size(66.dp)
+                            .size(62.dp)
                             .clip(TvR.pill)
-                            .border(1.dp, Color(0x26FFFFFF), TvR.pill)
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(Color(0xFF282830), Color(0xFF16161B))
+                                )
+                            )
+                            .border(1.dp, Color(0x26FFFFFF), TvR.pill),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        TvImage(p.photoUrl?.let { app.proxiedImage(it, 160) } ?: app.imageUrl(p.id, "Primary", 160))
+                        Text(
+                            text = initial,
+                            color = Color(0x99F5F5F7),
+                            fontSize = 20.sp,
+                            fontWeight = TvW.semi,
+                        )
+                        if (!avatarUrl.isNullOrEmpty()) {
+                            AsyncImage(
+                                model = avatarUrl,
+                                contentDescription = null,
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop,
+                            )
+                        }
                     }
-                    Spacer(Modifier.height(TvSp.x8))
-                    TvText(p.name, tvType.meta, TvC.fg2)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = p.name,
+                        color = TvC.fg,
+                        fontSize = 12.sp,
+                        fontWeight = TvW.medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
+                    if (sub.isNotBlank()) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = sub,
+                            color = TvC.fg3,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-/** 媒体信息(族 F,磨砂暗玻璃卡片 + 4 列键值)。缺的整项不画,SDR 不画。 */
+/** 媒体信息(族 F,全宽对齐磨砂暗玻璃规格卡 + 4 列键值)。缺的整项不画,SDR 不画。 */
 @Composable
 internal fun MediaInfoBlock(v: Version, key: String) {
     val video = v.of("Video").firstOrNull()
+    val audio = v.of("Audio").firstOrNull()
+    val subCount = v.of("Subtitle").size
     val rows = listOfNotNull(
         video?.let { s -> s.width?.let { w -> s.height?.let { h -> "分辨率" to "$w×$h" } } },
-        video?.codec?.uppercase()?.takeIf { it.isNotBlank() }?.let { "编码" to it },
+        video?.codec?.uppercase()?.takeIf { it.isNotBlank() }?.let { "视频编码" to (codecName(it) ?: it) },
         xyz.linplayer.app.ui.pages.fmtRate(v.bitrate ?: video?.bitrate)?.let { "码率" to it },
-        xyz.linplayer.app.ui.pages.fmtSize(v.sizeBytes)?.let { "体积" to it },
-        video?.fps?.takeIf { it > 0 }?.let { "帧率" to "%.3f".format(it) },
+        xyz.linplayer.app.ui.pages.fmtSize(v.sizeBytes)?.let { "文件体积" to it },
+        video?.fps?.takeIf { it > 0 }?.let { "帧率" to "%.2f fps".format(it) },
         video?.range?.takeIf { !it.equals("SDR", true) }?.let { "动态范围" to it },
-        v.container?.uppercase()?.let { "封装" to it },
+        audio?.let { a -> listOfNotNull(codecName(a.codec), cleanAudioLayout(a.layout)).joinToString(" ").takeIf { it.isNotBlank() } }
+            ?.let { "主音轨" to it },
+        v.container?.uppercase()?.let { "封装格式" to it },
+        if (subCount > 0) "内封/外挂字幕" to "$subCount 条" else null,
     )
     if (rows.isEmpty()) return
-    val t = tvType
-    Spacer(Modifier.height(TvSp.x32))
-    RowTitle("媒体信息")
-    Spacer(Modifier.height(TvSp.x12))
-    FBlock(Modifier.memo(key)) {
+    Spacer(Modifier.height(28.dp))
+    DetailSectionHeader("媒体信息", meta = v.name.takeIf { it.isNotBlank() })
+    Spacer(Modifier.height(12.dp))
+    FBlock(Modifier.fillMaxWidth().memo(key)) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .widthIn(max = 720.dp)
                 .clip(TvR.lg)
-                .background(Color(0xB3141418))
-                .border(1.dp, TvC.line, TvR.lg)
-                .padding(horizontal = TvSp.x24, vertical = TvSp.x16),
-            verticalArrangement = Arrangement.spacedBy(TvSp.x12),
+                .background(Color(0xB3121216))
+                .border(1.dp, Color(0x1CFFFFFF), TvR.lg)
+                .padding(horizontal = 24.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            rows.chunked(4).forEach { line ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(TvSp.x16)) {
+            rows.chunked(4).forEachIndexed { rIdx, line ->
+                if (rIdx > 0) {
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x12FFFFFF)))
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                     line.forEach { (k, value) ->
                         Column(Modifier.weight(1f)) {
-                            TvText(k, t.meta, TvC.fg3)
-                            Spacer(Modifier.height(TvSp.x2))
-                            TvText(value, t.body, TvC.fg, weight = TvW.medium, mono = true)
+                            Text(k, color = TvC.fg3, fontSize = 11.sp, fontWeight = TvW.medium, maxLines = 1)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = value,
+                                color = TvC.fg,
+                                fontSize = 13.5.sp,
+                                fontWeight = TvW.semi,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                     repeat(4 - line.size) { Spacer(Modifier.weight(1f)) }
@@ -324,22 +510,25 @@ internal suspend fun loadVersionCards(
     emit()
 }
 
-/** 版本卡一行。卡片 ≤ 1 张时整行不画。 */
+/** 版本卡一行（满幅不裁白框）。卡片 ≤ 1 张时整行不画。 */
 @Composable
 internal fun VersionRow(
     cards: List<VCard>, shownKey: String?, pickedKey: String?, onPick: (VCard) -> Unit,
     down: () -> androidx.compose.ui.focus.FocusRequester?,
-    above: androidx.compose.ui.unit.Dp = TvSp.x16, gap: androidx.compose.ui.unit.Dp = TvSp.x6,
+    above: androidx.compose.ui.unit.Dp = 24.dp, gap: androidx.compose.ui.unit.Dp = 12.dp,
 ) {
     if (cards.size <= 1) return
     val servers = cards.map { it.serverId }.distinct().size
     Spacer(Modifier.height(above))
-    RowTitle("版本", trailing = if (servers > 1) "来自 $servers 台服务器" else null)
+    DetailSectionHeader(
+        title = "片源版本",
+        meta = if (servers > 1) "聚合自 $servers 台服务器 · 共 ${cards.size} 个版本" else "共 ${cards.size} 个版本",
+        modifier = Modifier.padding(horizontal = TvDim.safeH),
+    )
     Spacer(Modifier.height(gap))
     ProvideRowKeyline(TvDim.safeH) {
-        // 上下不留内边距:LazyRow 只裁主轴,交叉轴留有 15dp,选中框画得出来
         LazyRow(
-            contentPadding = PaddingValues(end = TvDim.safeH),
+            contentPadding = PaddingValues(start = TvDim.safeH, end = TvDim.safeH, top = TvSp.x6, bottom = TvSp.x6),
             horizontalArrangement = Arrangement.spacedBy(TvSp.x12),
         ) {
             items(cards, key = { it.key }) { c ->
@@ -364,7 +553,7 @@ fun DetailPage(r: TvRoute.Detail) {
     val nav = LocalNav.current
     val scope = rememberCoroutineScope()
     val overlay = rememberOverlay()
-    val t = tvType
+    val scroll = rememberScrollState()
     val server = app.session.collectAsStateWithLifecycle().value?.server
     val ck = "tv.detail.${r.itemId}.$server"
 
@@ -377,24 +566,23 @@ fun DetailPage(r: TvRoute.Detail) {
     val type = d.str("type_") ?: r.type
 
     Box(Modifier.fillMaxSize().background(TvC.bg)) {
-        DetailBackdrop(r.itemId, d?.bool("has_backdrop") ?: true, detail = d)
+        DetailBackdrop(r.itemId, d?.bool("has_backdrop") ?: true, detail = d, scrollPx = scroll.value)
         when (val b = detail) {
             is Block.Fail -> FullState(LpIcons.info, "没加载出来", detail = b.message, buttons = listOf("重试", "返回"),
                 tone = TvC.bad, onButton = { if (it == 0) reload++ else nav.pop() })
-            is Block.Loading -> Row(
-                Modifier.padding(start = TvDim.safeH, end = TvDim.safeH, top = 56.dp),
-                horizontalArrangement = Arrangement.spacedBy(28.dp),
-                verticalAlignment = Alignment.Bottom,
+            is Block.Loading -> Column(
+                Modifier.padding(start = TvDim.safeH, end = TvDim.safeH, top = 48.dp),
+                verticalArrangement = Arrangement.spacedBy(TvSp.x12),
             ) {
-                Skel(Modifier.size(144.dp, 216.dp), TvR.lg)
-                Column(verticalArrangement = Arrangement.spacedBy(TvSp.x12)) {
-                    Skel(Modifier.width(340.dp).height(34.dp))
-                    Skel(Modifier.width(420.dp).height(16.dp))
-                    Skel(Modifier.width(540.dp).height(58.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(TvSp.x12)) {
-                        Skel(Modifier.size(120.dp, 40.dp), TvR.pill)
-                        Skel(Modifier.size(96.dp, 40.dp), TvR.pill)
-                    }
+                Skel(Modifier.width(120.dp).height(14.dp))
+                Skel(Modifier.width(340.dp).height(38.dp))
+                Skel(Modifier.width(380.dp).height(18.dp))
+                Skel(Modifier.width(480.dp).height(56.dp))
+                Spacer(Modifier.height(TvSp.x8))
+                Row(horizontalArrangement = Arrangement.spacedBy(TvSp.x12)) {
+                    Skel(Modifier.size(128.dp, 40.dp), TvR.md)
+                    Skel(Modifier.size(96.dp, 40.dp), TvR.md)
+                    Skel(Modifier.size(96.dp, 40.dp), TvR.md)
                 }
             }
             is Block.Ok -> ProvideColumnSpec(above = 72.dp, below = TvDim.safeV + TvDim.captionH) {
@@ -405,7 +593,7 @@ fun DetailPage(r: TvRoute.Detail) {
                 androidx.compose.runtime.CompositionLocalProvider(
                     LocalAnchors provides rememberAnchorScope(PluginAnchors.Detail, detailProps(b.value))
                 ) {
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 56.dp, bottom = 56.dp)) {
+                    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(top = 42.dp, bottom = 52.dp)) {
                         when (type) {
                             "Series", "Season" -> SeriesBody(r.itemId, b.value, overlay, scope)
                             "BoxSet" -> BoxSetBody(r.itemId, b.value, overlay, scope)
@@ -423,19 +611,47 @@ fun DetailPage(r: TvRoute.Detail) {
 }
 
 @Composable
-private fun SpecCapsule(text: String) {
+internal fun SpecCapsule(text: String, accent: Boolean = false) {
     Box(
         Modifier
+            .height(22.dp)
             .clip(TvR.sm)
-            .background(Color(0x88000000))
-            .border(0.8.dp, Color(0x2EFFFFFF), TvR.sm)
-            .padding(horizontal = 8.dp, vertical = 2.dp),
+            .background(if (accent) Color(0x22D9AE5F) else Color(0x8C141418))
+            .border(0.8.dp, if (accent) Color(0x52D9AE5F) else Color(0x28FFFFFF), TvR.sm)
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Text(text, color = Color(0xEBFFFFFF), fontSize = 11.sp, fontWeight = TvW.medium, maxLines = 1)
+        Text(
+            text = text,
+            color = if (accent) TvC.acc else Color(0xE6F5F5F7),
+            fontSize = 11.sp,
+            fontWeight = TvW.semi,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+        )
     }
 }
 
-/** 宽敞无界影院首屏头：左侧精装 2:3 海报锚点，右侧疏朗标题 / 评分规格 / 简介 / 操作行。 */
+internal fun isHighlightSpec(tag: String): Boolean {
+    val u = tag.uppercase()
+    return u.contains("2160") || u.contains("4K") || u.contains("HDR") || u.contains("DV") || u.contains("DOLBY")
+}
+
+private fun detailEyebrowOf(d: JsonObject): String {
+    val status = when (d.str("status")?.trim()?.lowercase()) {
+        "continuing" -> "连载中"
+        "ended" -> "已完结"
+        else -> null
+    }
+    val rating = d.str("official_rating")?.takeIf { it.isNotBlank() }
+    val studio = d["studios"].arr().firstOrNull()?.obj()?.str("name")?.takeIf { it.isNotBlank() }
+    return listOfNotNull(status, rating, studio).joinToString("  ·  ")
+}
+
+/**
+ * 无界影院首屏头：有剧照背景时不再在左侧重复叠放小海报，文字严格对齐 48dp 左基线并收束在暗幕内，
+ * 右侧剧照完全通透舒展；仅当无剧照背景时在右侧优雅补一张精装海报。
+ */
 @Composable
 private fun DetailHeroStage(
     id: String,
@@ -447,35 +663,36 @@ private fun DetailHeroStage(
     actions: @Composable () -> Unit,
 ) {
     val app = LocalApp.current
-    val t = tvType
-    val titleShadow = Shadow(color = Color(0xB8000000), offset = Offset(0f, 2f), blurRadius = 10f)
-    val posterUrl = app.detailImageUrl(d, id, "Primary", 480)
+    val titleShadow = Shadow(color = Color(0xCC000000), offset = Offset(0f, 2f), blurRadius = 12f)
+    val hasBackdrop = d.bool("has_backdrop") || !d.str("backdrop_url").isNullOrBlank()
+    val fallbackPoster = if (!hasBackdrop) app.detailImageUrl(d, id, "Primary", 480) else null
+    val eyebrow = detailEyebrowOf(d)
 
     Row(
         Modifier.fillMaxWidth().padding(horizontal = TvDim.safeH),
-        horizontalArrangement = Arrangement.spacedBy(28.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.Bottom,
     ) {
-        if (!posterUrl.isNullOrEmpty()) {
-            Box(
-                Modifier
-                    .size(144.dp, 216.dp)
-                    .shadow(16.dp, TvR.lg)
-                    .clip(TvR.lg)
-                    .border(1.dp, Color(0x2BFFFFFF), TvR.lg),
-            ) {
-                TvImage(posterUrl)
-            }
-        }
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.widthIn(max = 510.dp).weight(1f, fill = false)) {
             Anchored(PluginAnchors.DETAIL_HEADER) {
+                if (eyebrow.isNotBlank()) {
+                    Text(
+                        text = eyebrow,
+                        color = Color(0xA6F5F5F7),
+                        fontSize = 11.5.sp,
+                        fontWeight = TvW.medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
                 Anchored(PluginAnchors.DETAIL_TITLE) {
                     Text(
                         text = d.str("name") ?: "",
                         style = TextStyle(
                             color = TvC.fg,
-                            fontSize = 30.sp,
-                            lineHeight = 36.sp,
+                            fontSize = 34.sp,
+                            lineHeight = 40.sp,
                             fontWeight = TvW.bold,
                             shadow = titleShadow,
                         ),
@@ -483,11 +700,11 @@ private fun DetailHeroStage(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Spacer(Modifier.height(TvSp.x12))
+                Spacer(Modifier.height(10.dp))
                 Anchored(PluginAnchors.DETAIL_RATINGS) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(TvSp.x8),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         d.dbl("rating")?.takeIf { it > 0 }?.let {
                             Text(
@@ -502,19 +719,49 @@ private fun DetailHeroStage(
                             )
                         }
                         if (meta.isNotBlank()) {
-                            TvText(meta, t.body, Color(0xCCF5F5F7))
+                            Text(
+                                text = meta,
+                                color = Color(0xCCF5F5F7),
+                                fontSize = 13.5.sp,
+                                fontWeight = TvW.medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                        tags.forEach { SpecCapsule(it) }
+                    }
+                    if (tags.isNotEmpty()) {
+                        Spacer(Modifier.height(9.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            tags.forEach { tag -> SpecCapsule(tag, accent = isHighlightSpec(tag)) }
+                        }
                     }
                 }
-                Spacer(Modifier.height(TvSp.x12))
-                Anchored(PluginAnchors.DETAIL_OVERVIEW) {
-                    OverviewBlock(d.str("overview").orEmpty(), lines, overlay, "detail.overview")
+                val overview = d.str("overview").orEmpty()
+                if (overview.isNotBlank()) {
+                    Spacer(Modifier.height(12.dp))
+                    Anchored(PluginAnchors.DETAIL_OVERVIEW) {
+                        OverviewBlock(overview, lines, overlay, "detail.overview")
+                    }
                 }
             }
-            Spacer(Modifier.height(TvSp.x20))
+            Spacer(Modifier.height(20.dp))
             Anchored(PluginAnchors.DETAIL_ACTIONS) {
                 actions()
+            }
+        }
+        if (!fallbackPoster.isNullOrEmpty()) {
+            Spacer(Modifier.width(32.dp))
+            Box(
+                Modifier
+                    .size(136.dp, 204.dp)
+                    .shadow(16.dp, TvR.lg)
+                    .clip(TvR.lg)
+                    .border(1.dp, Color(0x2BFFFFFF), TvR.lg),
+            ) {
+                TvImage(fallbackPoster)
             }
         }
     }
@@ -639,41 +886,43 @@ private fun SeriesBody(id: String, d: JsonObject, overlay: Overlay, scope: Corou
         }
     }
 
-    Spacer(Modifier.height(TvSp.x32))
+    Spacer(Modifier.height(28.dp))
 
     val ss = seasons.orEmpty()
     val epsList = episodes.valueOrNull.orEmpty()
     Column(Modifier.padding(horizontal = TvDim.safeH)) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(TvSp.x16),
-        ) {
-            RowTitle(
-                "剧集",
-                trailing = listOfNotNull(
-                    season?.name?.takeIf { ss.size <= 1 },
-                    epsList.size.takeIf { it > 0 }?.let { "共 $it 集" },
-                ).joinToString(" · ").takeIf { it.isNotEmpty() },
-            )
-            Spacer(Modifier.weight(1f))
-            Anchored(PluginAnchors.DETAIL_SEASONS) {
-                if (ss.size > 1) {
-                    ScopeChips(ss.map { it.name }, ss.indexOfFirst { it.id == season?.id },
-                        itemModifier = { i -> Modifier.memo("season.${ss[i].id}") }, onSelect = { i ->
-                            season = ss[i]
-                            scope.launch { loadEpisodes(ss[i].id) }
-                        })
+        DetailSectionHeader(
+            title = "剧集",
+            meta = listOfNotNull(
+                season?.name?.takeIf { ss.size <= 1 },
+                epsList.size.takeIf { it > 0 }?.let { "共 $it 集" },
+            ).joinToString(" · ").takeIf { it.isNotEmpty() },
+            trailing = if (ss.size > 1) {
+                {
+                    Anchored(PluginAnchors.DETAIL_SEASONS) {
+                        DetailPillTabs(
+                            items = ss.map { it.name },
+                            selected = ss.indexOfFirst { it.id == season?.id },
+                            itemModifier = { i -> Modifier.memo("season.${ss[i].id}") },
+                            onSelect = { i ->
+                                season = ss[i]
+                                scope.launch { loadEpisodes(ss[i].id) }
+                            },
+                        )
+                    }
                 }
-            }
+            } else null,
+        )
+        if (ss.size <= 1) {
+            Anchored(PluginAnchors.DETAIL_SEASONS) {}
         }
-        Spacer(Modifier.height(TvSp.x12))
+        Spacer(Modifier.height(12.dp))
     }
     // 分集行是满幅的,插件块得自己吃安全边距,否则它顶到屏幕边上(电视会切掉)
     Anchored(PluginAnchors.DETAIL_EPISODES, Modifier.padding(horizontal = TvDim.safeH)) {
         when (val e = episodes) {
-            is Block.Loading -> Row(Modifier.padding(start = TvDim.safeH), horizontalArrangement = Arrangement.spacedBy(TvSp.x16)) {
-                repeat(5) { Skel(Modifier.size(TvDim.epW, TvDim.epH)) }
+            is Block.Loading -> Row(Modifier.padding(start = TvDim.safeH), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                repeat(5) { Skel(Modifier.size(164.dp, 92.dp)) }
             }
             is Block.Fail -> xyz.linplayer.app.tv.kit.InlineError(e.message, Modifier.padding(start = TvDim.safeH))
             is Block.Ok -> EpisodeCards(e.value, currentId = null, targetId = tg?.id, keyPrefix = "detail.ep",
@@ -687,9 +936,28 @@ private fun SeriesBody(id: String, d: JsonObject, overlay: Overlay, scope: Corou
     }
 }
 
-internal fun peopleOf(d: JsonObject?): List<Person> = d?.get("people").arr().mapNotNull {
-    val p = it.obj() ?: return@mapNotNull null
-    Person(p.str("id") ?: return@mapNotNull null, p.str("name") ?: "", p.str("photo_url")?.takeIf { s -> s.isNotBlank() })
+internal fun peopleOf(d: JsonObject?): List<Person> {
+    val seen = LinkedHashSet<String>()
+    val out = ArrayList<Person>()
+    for (el in d?.get("people").arr()) {
+        val p = el.obj() ?: continue
+        val id = p.str("id")?.takeIf { it.isNotBlank() } ?: continue
+        val name = p.str("name")?.trim().orEmpty()
+        if (name.isEmpty()) continue
+        val dedupKey = "$id|${name.lowercase()}"
+        if (!seen.add(dedupKey) || !seen.add("n|${name.lowercase()}")) continue
+        val img = p.str("image_url")?.takeIf { it.isNotBlank() }
+            ?: p.str("photo_url")?.takeIf { it.isNotBlank() }
+        out += Person(
+            id = id,
+            name = name,
+            role = p.str("role")?.trim()?.takeIf { it.isNotBlank() },
+            type = p.str("type_")?.trim()?.takeIf { it.isNotBlank() },
+            hasPrimary = p.bool("has_primary"),
+            imageUrl = img,
+        )
+    }
+    return out
 }
 
 /**
@@ -719,26 +987,30 @@ internal fun EpisodeCards(
                 }
             },
             contentPadding = PaddingValues(start = TvDim.safeH, end = TvDim.safeH, top = TvSp.x6, bottom = TvSp.x4),
-            horizontalArrangement = Arrangement.spacedBy(TvSp.x16),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             items(eps, key = { it.id }) { ep ->
                 val no = "E${ep.episodeNo ?: "?"}"
-                run {
-                    CardEpisode(
-                        cover = { TvImage(app.itemImageUrl(ep, "Primary", 320)) },
-                        no = no, title = "$no · ${ep.name}",
-                        sub = listOfNotNull(ep.runtimeSecs.takeIf { it > 0 }?.let { "${(it / 60).toInt()} 分钟" },
-                            when {
-                                ep.played -> "已看完"
-                                ep.resumeSecs > 0 && ep.runtimeSecs > ep.resumeSecs -> remainText(ep.runtimeSecs - ep.resumeSecs)
-                                else -> null
-                            }).joinToString(" · "),
-                        progress = if (ep.resumeSecs > 0 && !ep.played) ep.progress else null,
-                        done = ep.played, current = ep.id == currentId,
-                        modifier = Modifier.memo("$keyPrefix.${ep.id}"),
-                        onLongClick = { onMenu(ep) }, onClick = { onOpen(ep) },
-                    )
-                }
+                val epTitle = ep.name.trim().ifBlank { "第 ${ep.episodeNo ?: "?"} 集" }
+                CardEpisode(
+                    cover = { TvImage(app.itemImageUrl(ep, "Primary", 360)) },
+                    no = no,
+                    title = epTitle,
+                    sub = listOfNotNull(ep.runtimeSecs.takeIf { it > 0 }?.let { "${(it / 60).toInt()} 分钟" },
+                        when {
+                            ep.played -> "已看完"
+                            ep.resumeSecs > 0 && ep.runtimeSecs > ep.resumeSecs -> remainText(ep.runtimeSecs - ep.resumeSecs)
+                            else -> null
+                        }).joinToString(" · "),
+                    progress = if (ep.resumeSecs > 0 && !ep.played) ep.progress else null,
+                    done = ep.played,
+                    current = ep.id == currentId,
+                    w = 164.dp,
+                    h = 92.dp,
+                    modifier = Modifier.memo("$keyPrefix.${ep.id}"),
+                    onLongClick = { onMenu(ep) },
+                    onClick = { onOpen(ep) },
+                )
             }
         }
     }
@@ -749,13 +1021,13 @@ internal fun SimilarRow(similar: List<Item>, overlay: Overlay, scope: CoroutineS
     if (similar.isEmpty()) return
     val app = LocalApp.current
     val nav = LocalNav.current
-    Spacer(Modifier.height(TvSp.x32))
-    Box(Modifier.padding(start = TvDim.safeH - TvSp.x8)) { RowTitle("相似推荐") }
-    Spacer(Modifier.height(TvSp.x12))
+    Spacer(Modifier.height(28.dp))
+    DetailSectionHeader("相似推荐", modifier = Modifier.padding(horizontal = TvDim.safeH))
+    Spacer(Modifier.height(12.dp))
     ProvideRowKeyline(TvDim.safeH) {
         LazyRow(
-            contentPadding = PaddingValues(start = TvDim.safeH, end = TvDim.safeH, top = TvSp.x4, bottom = TvSp.x4),
-            horizontalArrangement = Arrangement.spacedBy(TvSp.x16),
+            contentPadding = PaddingValues(start = TvDim.safeH, end = TvDim.safeH, top = TvSp.x6, bottom = TvSp.x4),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             items(similar, key = { it.id }) { it ->
                 ItemPoster(it, "detail.sim.${it.id}", { item -> overlay.openCardMenu(app, nav, scope, item) })
@@ -783,7 +1055,7 @@ private fun MovieBody(id: String, d: JsonObject, overlay: Overlay, scope: Corout
     val tags = listOfNotNull(
         // 分辨率和动态范围各占一个徽标:挤成「2160p HDR10」一眼读不出是两件事
         *shown?.let(::resLabel)?.takeIf { it != "—" }?.split(" ", limit = 2)?.toTypedArray().orEmpty(),
-        shown?.of("Audio")?.firstOrNull()?.let { a -> listOfNotNull(codecName(a.codec), a.layout).joinToString(" ") },
+        shown?.of("Audio")?.firstOrNull()?.let { a -> listOfNotNull(codecName(a.codec), cleanAudioLayout(a.layout)).joinToString(" ").takeIf { it.isNotBlank() } },
         if (resume > 0 && runtime > 0) "已看 ${Math.round(resume * 100 / runtime)}%" else null,
     )
     val meta = listOfNotNull(d.long("year")?.toString(), runtime.takeIf { it > 0 }?.let { "${(it / 60).toInt()} 分钟" },
@@ -820,9 +1092,11 @@ private fun MovieBody(id: String, d: JsonObject, overlay: Overlay, scope: Corout
         }
     }
     Column(Modifier.padding(horizontal = TvDim.safeH)) {
-        Spacer(Modifier.height(TvSp.x24))
+        Spacer(Modifier.height(14.dp))
         PickBar(pick, overlay, "detail")
-        VersionRow(pick.cards, pick.shownKey(), pick.picked?.key, onPick = { pick.pickCard(it) }, down = { null }, above = TvSp.x32, gap = TvSp.x12)
+    }
+    VersionRow(pick.cards, pick.shownKey(), pick.picked?.key, onPick = { pick.pickCard(it) }, down = { null }, above = 28.dp, gap = 12.dp)
+    Column(Modifier.padding(horizontal = TvDim.safeH)) {
         Anchored(PluginAnchors.DETAIL_CAST) { PeopleBlock(peopleOf(d), "detail.people") }
         shown?.let { MediaInfoBlock(it, "detail.media") }
     }
@@ -844,12 +1118,12 @@ private fun BoxSetBody(id: String, d: JsonObject, overlay: Overlay, scope: Corou
         }
     }
     groups.orEmpty().filter { it.second.isNotEmpty() }.forEachIndexed { gi, (label, list) ->
-        Spacer(Modifier.height(TvSp.x32))
-        Box(Modifier.padding(start = TvDim.safeH - TvSp.x8)) { RowTitle("$label · ${list.size}") }
-        Spacer(Modifier.height(TvSp.x12))
+        Spacer(Modifier.height(28.dp))
+        DetailSectionHeader(label, meta = "共 ${list.size} 部", modifier = Modifier.padding(horizontal = TvDim.safeH))
+        Spacer(Modifier.height(12.dp))
         ProvideRowKeyline(TvDim.safeH) {
-            LazyRow(contentPadding = PaddingValues(start = TvDim.safeH, end = TvDim.safeH, top = TvSp.x6, bottom = TvSp.x2),
-                horizontalArrangement = Arrangement.spacedBy(TvSp.x16)) {
+            LazyRow(contentPadding = PaddingValues(start = TvDim.safeH, end = TvDim.safeH, top = TvSp.x6, bottom = TvSp.x4),
+                horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 items(list, key = { it.id }) { it ->
                     ItemPoster(it, "box.${it.id}", { item -> overlay.openCardMenu(app, nav, scope, item) },
                         initial = gi == 0 && it == list.first())
@@ -919,8 +1193,66 @@ internal class PickState(val itemId: String) {
 @Composable
 internal fun rememberPickState(itemId: String) = remember(itemId) { PickState(itemId) }
 
+/** 精致单行参数选择胶囊（34dp 轻量视觉层级，清晰弱于主操作行，聚焦反白）。 */
+@Composable
+private fun DetailPickChip(
+    label: String,
+    value: String,
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val src = remember { MutableInteractionSource() }
+    val focused by src.collectIsFocusedAsState()
+    Surface(
+        onClick = onClick,
+        interactionSource = src,
+        modifier = modifier.height(34.dp),
+        shape = ClickableSurfaceDefaults.shape(TvR.md),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f, pressedScale = 0.97f),
+        border = ClickableSurfaceDefaults.border(
+            border = Border(BorderStroke(1.dp, Color(0x1CFFFFFF)), shape = TvR.md),
+            focusedBorder = Border(BorderStroke(2.dp, TvC.focus), inset = 1.dp, shape = TvR.md),
+        ),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = Color(0xA6141418),
+            contentColor = TvC.fg,
+            focusedContainerColor = TvC.focus,
+            focusedContentColor = TvC.onFocus,
+        ),
+    ) {
+        Row(
+            Modifier.fillMaxHeight().padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                icon,
+                null,
+                Modifier.size(15.dp).graphicsLayer { alpha = if (focused) 0.9f else 0.65f },
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                fontWeight = TvW.medium,
+                maxLines = 1,
+                modifier = Modifier.graphicsLayer { alpha = if (focused) 0.72f else 0.58f },
+            )
+            Spacer(Modifier.width(7.dp))
+            Text(
+                text = value,
+                fontSize = 12.5.sp,
+                fontWeight = TvW.semi,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 124.dp),
+            )
+        }
+    }
+}
+
 /**
- * 选择条(§7.5):四个 chip,**按钮里带当前值**。没有可选项时 chip 照样画,面板里如实说「没有」。
+ * 选择条(§7.5):四个轻盈暗玻璃 chip,**按钮里带当前值**。没有可选项时 chip 照样画,面板里如实说「没有」。
  */
 @Composable
 internal fun PickBar(pick: PickState, overlay: Overlay, keyPrefix: String) {
@@ -933,8 +1265,11 @@ internal fun PickBar(pick: PickState, overlay: Overlay, keyPrefix: String) {
     val subShown = if (pick.subOff || (pick.sub == null && !pick.subEnabled)) null
         else subs.firstOrNull { it.index == pick.sub } ?: subs.firstOrNull { it.lang == pick.subLang }
             ?: subs.firstOrNull { it.isDefault } ?: subs.firstOrNull()
-    Row(horizontalArrangement = Arrangement.spacedBy(TvSp.x8)) {
-        ValueChip("版本", v?.let(::resLabel) ?: "—", LpIcons.version, modifier = Modifier.memo("$keyPrefix.pick.ver"), onClick = {
+    val subLabel = subShown?.let {
+        cleanTrackDisplay(it.title) ?: cleanTrackDisplay(it.display) ?: langCn(it.lang) ?: streamLabel(it)
+    } ?: if (subs.isEmpty()) "无" else "关闭"
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        DetailPickChip("版本", v?.let(::resLabel) ?: "—", LpIcons.version, modifier = Modifier.memo("$keyPrefix.pick.ver"), onClick = {
             overlay.open {
                 TvSidePanel("版本", { overlay.close() }) {
                     val cur = pick.cards.filter { it.version != null }
@@ -947,7 +1282,7 @@ internal fun PickBar(pick: PickState, overlay: Overlay, keyPrefix: String) {
                 }
             }
         })
-        ValueChip("音频", audioShown?.let { listOfNotNull(langCn(it.lang), codecName(it.codec)).joinToString(" ") } ?: "无",
+        DetailPickChip("音频", audioShown?.let { listOfNotNull(langCn(it.lang), codecName(it.codec)).joinToString(" ") } ?: "无",
             LpIcons.audio, modifier = Modifier.memo("$keyPrefix.pick.audio"), onClick = {
                 overlay.open {
                     TvSidePanel("音频", { overlay.close() }) {
@@ -959,21 +1294,20 @@ internal fun PickBar(pick: PickState, overlay: Overlay, keyPrefix: String) {
                     }
                 }
             })
-        ValueChip("字幕", subShown?.let { it.title ?: it.display ?: langCn(it.lang) ?: streamLabel(it) } ?: if (subs.isEmpty()) "无" else "关闭",
-            LpIcons.sub, modifier = Modifier.memo("$keyPrefix.pick.sub"), onClick = {
-                overlay.open {
-                    TvSidePanel("字幕", { overlay.close() }) {
-                        if (subs.isEmpty()) PanelItem("该版本没有字幕", enabled = false)
-                        subs.forEach { s ->
-                            PanelItem(streamLabel(s), selected = s == subShown, focused = s == subShown,
-                                onClick = { pick.sub = s.index; pick.subOff = false; overlay.close() })
-                        }
-                        if (subs.isNotEmpty()) PanelItem("关闭字幕", selected = subShown == null, focused = subShown == null,
-                            onClick = { pick.subOff = true; pick.sub = null; overlay.close() })
+        DetailPickChip("字幕", subLabel, LpIcons.sub, modifier = Modifier.memo("$keyPrefix.pick.sub"), onClick = {
+            overlay.open {
+                TvSidePanel("字幕", { overlay.close() }) {
+                    if (subs.isEmpty()) PanelItem("该版本没有字幕", enabled = false)
+                    subs.forEach { s ->
+                        PanelItem(streamLabel(s), selected = s == subShown, focused = s == subShown,
+                            onClick = { pick.sub = s.index; pick.subOff = false; overlay.close() })
                     }
+                    if (subs.isNotEmpty()) PanelItem("关闭字幕", selected = subShown == null, focused = subShown == null,
+                        onClick = { pick.subOff = true; pick.sub = null; overlay.close() })
                 }
-            })
-        ValueChip("线路", pick.lineLabel ?: "…", LpIcons.line, modifier = Modifier.memo("$keyPrefix.pick.line"), onClick = {
+            }
+        })
+        DetailPickChip("线路", pick.lineLabel ?: "…", LpIcons.line, modifier = Modifier.memo("$keyPrefix.pick.line"), onClick = {
             // 换线路不在播放页做,也不在这里做:进线路管理(§8.6【用户定 2026-07-20】)
             pick.serverId?.let { nav.push(TvRoute.Lines(it, "")) }
         })

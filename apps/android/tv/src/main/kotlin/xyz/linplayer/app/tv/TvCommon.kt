@@ -248,6 +248,31 @@ internal fun codecName(c: String?): String? {
     }
 }
 
+/** 清理 ffmpeg 原始声道布局后缀（如 `5.1(side)` → `5.1`、`stereo` → `2.0`）。 */
+internal fun cleanAudioLayout(layout: String?): String? {
+    val raw = layout?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val base = raw.substringBefore('(').trim()
+    return when (base.lowercase()) {
+        "stereo" -> "2.0"
+        "mono" -> "1.0"
+        "quad" -> "4.0"
+        else -> base
+    }
+}
+
+/** 将常见原始英文轨道标题规范为更易读的中文显示（如 `Simplified` → `简体中文`）。 */
+internal fun cleanTrackDisplay(raw: String?): String? {
+    val s = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return when (s.lowercase()) {
+        "simplified", "chs", "sc", "zh-hans", "zh-cn", "chinese (simplified)" -> "简体中文"
+        "traditional", "cht", "tc", "zh-hant", "zh-tw", "chinese (traditional)" -> "繁体中文"
+        "english", "eng", "en" -> "英语"
+        "japanese", "jpn", "ja" -> "日语"
+        "korean", "kor", "ko" -> "韩语"
+        else -> s
+    }
+}
+
 internal fun resLabel(v: Version): String {
     val s = v.of("Video").firstOrNull() ?: return "—"
     val h = s.height ?: return "—"

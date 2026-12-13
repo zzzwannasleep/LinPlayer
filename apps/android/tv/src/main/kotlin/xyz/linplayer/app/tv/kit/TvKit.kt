@@ -417,26 +417,30 @@ fun CardPoster(
 fun CardEpisode(
     cover: @Composable BoxScope.() -> Unit, no: String, title: String, sub: String, progress: Float? = null,
     done: Boolean = false, current: Boolean = false, focused: Boolean = false, fake: Boolean = false,
+    w: Dp = TvDim.epW, h: Dp = TvDim.epH,
     modifier: Modifier = Modifier, onLongClick: (() -> Unit)? = null, onClick: () -> Unit = {},
 ) {
     val t = tvType
     val src = remember { MutableInteractionSource() }
     val isFocused by src.collectIsFocusedAsState()
-    Column(Modifier.width(TvDim.epW)) {
-        CoverSurface(TvDim.epW, TvDim.epH, focused, fake = fake, modifier = modifier, interactionSource = src,
+    Column(Modifier.width(w)) {
+        CoverSurface(w, h, focused, selected = current, fake = fake, modifier = modifier, interactionSource = src,
             onLongClick = onLongClick, onClick = onClick) {
             cover()
-            if (done) Box(Modifier.fillMaxSize().background(TvC.bg.copy(alpha = .3f)))
-            Badge(no, Color(0xB8080C12), TvC.fg, Modifier.align(Alignment.TopStart).padding(TvSp.x6))
+            if (done) Box(Modifier.fillMaxSize().background(TvC.bg.copy(alpha = .32f)))
+            Badge(no, Color(0xCC0A0A0D), if (current) TvC.acc else TvC.fg, Modifier.align(Alignment.TopStart).padding(TvSp.x6))
             when {
                 done -> ProgressLine(1f, Modifier.align(Alignment.BottomStart))
                 progress != null -> ProgressLine(progress, Modifier.align(Alignment.BottomStart))
             }
             if (progress != null && !done) Badge("继续", TvC.acc, TvC.onAcc, Modifier.align(Alignment.TopEnd).padding(TvSp.x6))
         }
-        Spacer(Modifier.height(TvSp.x6))
+        Spacer(Modifier.height(TvSp.x8))
         CardTitle(title, isFocused, if (current) TvC.acc else if (done) TvC.fg2 else TvC.fg)
-        TvText(sub, t.meta, TvC.fg2)
+        if (sub.isNotBlank()) {
+            Spacer(Modifier.height(TvSp.x2))
+            TvText(sub, t.meta, TvC.fg3)
+        }
     }
 }
 

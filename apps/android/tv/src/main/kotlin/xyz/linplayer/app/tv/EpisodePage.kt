@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -45,6 +46,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,11 +66,10 @@ import xyz.linplayer.app.data.dbl
 import xyz.linplayer.app.data.long
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
+import xyz.linplayer.app.tv.kit.Badge
 import xyz.linplayer.app.tv.kit.FullState
 import xyz.linplayer.app.tv.kit.PanelItem
 import xyz.linplayer.app.tv.kit.ProvideColumnSpec
-import xyz.linplayer.app.tv.kit.RowTitle
-import xyz.linplayer.app.tv.kit.ScopeChips
 import xyz.linplayer.app.tv.kit.Skel
 import xyz.linplayer.app.tv.kit.TvButton
 import xyz.linplayer.app.tv.kit.TvC
@@ -96,7 +97,7 @@ fun EpisodePage(r: TvRoute.Episode) {
     val overlay = rememberOverlay()
     val mem = LocalFocusMemory.current
     val ctx = LocalContext.current
-    val t = tvType
+    val scroll = rememberScrollState()
 
     var epId by rememberSaveable { mutableStateOf(r.itemId) }
     var detail by remember(epId) { mutableStateOf<Block<JsonObject>>(Block.Loading) }
@@ -124,124 +125,221 @@ fun EpisodePage(r: TvRoute.Episode) {
     val d = detail.valueOrNull
     Box(Modifier.fillMaxSize().background(TvC.bg)) {
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = fade.value }) {
-            DetailBackdrop(d.str("series_id") ?: epId, d?.bool("has_backdrop") ?: (d.str("series_id") != null), detail = d)
+            DetailBackdrop(
+                d.str("series_id") ?: epId,
+                d?.bool("has_backdrop") ?: (d.str("series_id") != null),
+                detail = d,
+                scrollPx = scroll.value,
+            )
         }
         when (val b = detail) {
             is Block.Fail -> FullState(LpIcons.info, "没加载出来", detail = b.message, buttons = listOf("重试", "返回"),
                 tone = TvC.bad, onButton = { if (it == 0) reload++ else nav.pop() })
             is Block.Loading -> if (siblings.isEmpty()) Row(
-                Modifier.padding(start = TvDim.safeH, end = TvDim.safeH, top = 52.dp),
-                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                Modifier.fillMaxWidth().padding(start = TvDim.safeH, end = TvDim.safeH, top = 46.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Bottom,
             ) {
-                Skel(Modifier.size(232.dp, 130.dp), TvR.lg)
                 Column(verticalArrangement = Arrangement.spacedBy(TvSp.x12)) {
-                    Skel(Modifier.width(200.dp).height(14.dp))
-                    Skel(Modifier.width(360.dp).height(32.dp))
-                    Skel(Modifier.width(500.dp).height(44.dp))
+                    Skel(Modifier.width(180.dp).height(16.dp))
+                    Skel(Modifier.width(340.dp).height(34.dp))
+                    Skel(Modifier.width(240.dp).height(16.dp))
+                    Skel(Modifier.width(460.dp).height(42.dp))
+                    Spacer(Modifier.height(TvSp.x6))
+                    Row(horizontalArrangement = Arrangement.spacedBy(TvSp.x12)) {
+                        Skel(Modifier.size(120.dp, 40.dp), TvR.md)
+                        Skel(Modifier.size(96.dp, 40.dp), TvR.md)
+                        Skel(Modifier.size(96.dp, 40.dp), TvR.md)
+                    }
                 }
+                Skel(Modifier.size(248.dp, 140.dp), TvR.lg)
             }
             is Block.Ok -> Unit
         }
         if (d != null) ProvideColumnSpec(above = 72.dp, below = TvDim.safeV + TvDim.captionH) {
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 52.dp, bottom = 52.dp)) {
+            Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(top = 42.dp, bottom = 52.dp)) {
                 val resume = d.dbl("resume_secs") ?: 0.0
                 val runtime = d.dbl("runtime_secs") ?: 0.0
                 val series = d.str("series_name")
                 val seasonNo = d.long("season_no")
                 val epNo = d.long("episode_no")
                 val epLabel = epNo?.let { "E%02d".format(it) }
+                val rawName = d.str("name")?.trim().orEmpty()
                 val title = listOfNotNull(series, if (seasonNo != null && epNo != null) "S${seasonNo}E$epNo" else null,
-                    d.str("name")).joinToString(" · ")
-                val stillUrl = app.detailImageUrl(d, epId, "Primary", 480)
-                val titleShadow = Shadow(color = Color(0xB8000000), offset = Offset(0f, 2f), blurRadius = 10f)
+                    rawName.takeIf { it.isNotEmpty() }).joinToString(" · ")
+                val stillUrl = app.detailImageUrl(d, epId, "Primary", 560)
+                val titleShadow = Shadow(color = Color(0xCC000000), offset = Offset(0f, 2f), blurRadius = 12f)
+                val shown = pick.shownVersion()
+                val specTags = listOfNotNull(
+                    *shown?.let(::resLabel)?.takeIf { it != "—" }?.split(" ", limit = 2)?.toTypedArray().orEmpty(),
+                    shown?.of("Audio")?.firstOrNull()?.let { a -> listOfNotNull(codecName(a.codec), cleanAudioLayout(a.layout)).joinToString(" ").takeIf { it.isNotBlank() } },
+                    if (resume > 0 && runtime > 0) "已看 ${Math.round(resume * 100 / runtime)}%" else null,
+                )
+                val metaLine = listOfNotNull(
+                    runtime.takeIf { it > 0 }?.let { "${(it / 60).toInt()} 分钟" },
+                    if (resume > 0 && runtime > resume) remainText(runtime - resume) else null,
+                ).joinToString(" · ")
 
-                Column(Modifier.padding(horizontal = TvDim.safeH).graphicsLayer { alpha = fade.value }) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(24.dp),
-                        verticalAlignment = Alignment.Bottom,
-                    ) {
-                        if (!stillUrl.isNullOrEmpty()) {
-                            Box(
-                                Modifier
-                                    .size(232.dp, 130.dp)
-                                    .shadow(14.dp, TvR.lg)
-                                    .clip(TvR.lg)
-                                    .border(1.dp, Color(0x2BFFFFFF), TvR.lg),
-                            ) {
-                                TvImage(stillUrl)
-                                if (resume > 0 && runtime > 0) {
-                                    Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp).background(Color(0x52000000))) {
-                                        Box(Modifier.fillMaxHeight().fillMaxWidthFraction((resume / runtime).toFloat()).background(TvC.acc))
-                                    }
+                // 顶部主舞台：左侧 48dp 严格对齐编辑排布，右侧优雅锚定 16:9 单集剧照
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = TvDim.safeH)
+                        .graphicsLayer { alpha = fade.value },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    Column(Modifier.widthIn(max = 520.dp).weight(1f, fill = false)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (epLabel != null) {
+                                Box(
+                                    Modifier
+                                        .height(20.dp)
+                                        .clip(TvR.sm)
+                                        .background(Color(0x29D9AE5F))
+                                        .border(0.8.dp, Color(0x59D9AE5F), TvR.sm)
+                                        .padding(horizontal = 7.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = epLabel,
+                                        color = TvC.acc,
+                                        fontSize = 11.sp,
+                                        fontWeight = TvW.bold,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
                                 }
                             }
-                        }
-                        Column(Modifier.weight(1f)) {
-                            TvText(listOfNotNull(series, seasonNo?.let { "第 $it 季" }).joinToString(" · "), t.body, Color(0xB3F5F5F7))
-                            Spacer(Modifier.height(TvSp.x6))
                             Text(
-                                text = listOfNotNull(epLabel, d.str("name")).joinToString(" · "),
-                                style = TextStyle(
-                                    color = TvC.fg,
-                                    fontSize = 28.sp,
-                                    lineHeight = 34.sp,
-                                    fontWeight = TvW.bold,
-                                    shadow = titleShadow,
-                                ),
-                                maxLines = 2,
+                                text = listOfNotNull(series, seasonNo?.let { "第 $it 季" }).joinToString(" · "),
+                                color = Color(0xBFF5F5F7),
+                                fontSize = 13.sp,
+                                fontWeight = TvW.medium,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Spacer(Modifier.height(TvSp.x8))
-                            TvText(listOfNotNull(runtime.takeIf { it > 0 }?.let { "${(it / 60).toInt()} 分钟" },
-                                if (resume > 0 && runtime > resume) remainText(runtime - resume) else null).joinToString(" · "), t.body, TvC.fg2)
-                            Spacer(Modifier.height(TvSp.x12))
-                            OverviewBlock(d.str("overview").orEmpty(), 2, overlay, "ep.overview")
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = rawName.ifBlank { epLabel ?: "第 ${epNo ?: "?"} 集" },
+                            style = TextStyle(
+                                color = TvC.fg,
+                                fontSize = 32.sp,
+                                lineHeight = 38.sp,
+                                fontWeight = TvW.bold,
+                                shadow = titleShadow,
+                            ),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (metaLine.isNotBlank() || specTags.isNotEmpty()) {
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (metaLine.isNotBlank()) {
+                                    Text(
+                                        text = metaLine,
+                                        color = Color(0xCCF5F5F7),
+                                        fontSize = 13.sp,
+                                        fontWeight = TvW.medium,
+                                        maxLines = 1,
+                                    )
+                                }
+                                specTags.forEach { tag -> SpecCapsule(tag, accent = isHighlightSpec(tag)) }
+                            }
+                        }
+                        val overview = d.str("overview").orEmpty()
+                        if (overview.isNotBlank()) {
+                            Spacer(Modifier.height(12.dp))
+                            OverviewBlock(overview, 2, overlay, "ep.overview")
+                        }
+                        Spacer(Modifier.height(20.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(TvSp.x12)) {
+                            TvButton(if (resume > 0) "继续播放 ${fmtTime(resume)}" else "播放", LpIcons.play, primary = true,
+                                modifier = Modifier.memo("ep.play", initial = true),
+                                onClick = { scope.launch { pick.play(app, nav, epId, title, false) } })
+                            if (resume > 0) TvButton("从头播放", LpIcons.refresh, modifier = Modifier.memo("ep.restart"),
+                                onClick = { scope.launch { pick.play(app, nav, epId, title, true) } })
+                            // 拿不到这一集的已看状态时整个按钮不画,不猜默认值(§7.6)
+                            if (d.containsKey("played")) PlayedButton(app, scope, epId, d.bool("played"))
+                            FavButton(app, scope, epId, d.bool("is_favorite"), "ep.fav")
+                            TvButton("更多", LpIcons.more, modifier = Modifier.memo("ep.more"), onClick = {
+                                scope.launch {
+                                    val dl = canDownload(app)
+                                    val blockId = d.str("series_id") ?: epId
+                                    val blockName = series ?: rawName
+                                    overlay.openMore(title, app, nav, scope, blockId, blockName) { close ->
+                                        if (dl) PanelItem("下载", focused = true, onClick = {
+                                            scope.launch {
+                                                runCatching { app.call("download.enqueue", args("item_id" to epId)) }
+                                                    .onSuccess { close(); app.toast("已加入下载队列", ToastKind.Ok) }.onFailure { app.report(it) }
+                                            }
+                                        })
+                                    }
+                                }
+                            })
                         }
                     }
-                    Spacer(Modifier.height(TvSp.x24))
-                    Row(horizontalArrangement = Arrangement.spacedBy(TvSp.x12)) {
-                        TvButton(if (resume > 0) "继续播放 ${fmtTime(resume)}" else "播放", LpIcons.play, primary = true,
-                            modifier = Modifier.memo("ep.play", initial = true),
-                            onClick = { scope.launch { pick.play(app, nav, epId, title, false) } })
-                        if (resume > 0) TvButton("从头播放", LpIcons.refresh, modifier = Modifier.memo("ep.restart"),
-                            onClick = { scope.launch { pick.play(app, nav, epId, title, true) } })
-                        // 拿不到这一集的已看状态时整个按钮不画,不猜默认值(§7.6)
-                        if (d.containsKey("played")) PlayedButton(app, scope, epId, d.bool("played"))
-                        FavButton(app, scope, epId, d.bool("is_favorite"), "ep.fav")
-                        TvButton("更多", LpIcons.more, modifier = Modifier.memo("ep.more"), onClick = {
-                            scope.launch {
-                                val dl = canDownload(app)
-                                val blockId = d.str("series_id") ?: epId
-                                val blockName = series ?: (d.str("name") ?: "")
-                                overlay.openMore(title, app, nav, scope, blockId, blockName) { close ->
-                                    if (dl) PanelItem("下载", focused = true, onClick = {
-                                        scope.launch {
-                                            runCatching { app.call("download.enqueue", args("item_id" to epId)) }
-                                                .onSuccess { close(); app.toast("已加入下载队列", ToastKind.Ok) }.onFailure { app.report(it) }
-                                        }
-                                    })
+                    if (!stillUrl.isNullOrEmpty()) {
+                        Spacer(Modifier.width(28.dp))
+                        Box(
+                            Modifier
+                                .size(248.dp, 140.dp)
+                                .shadow(18.dp, TvR.lg)
+                                .clip(TvR.lg)
+                                .border(1.dp, Color(0x2BFFFFFF), TvR.lg),
+                        ) {
+                            TvImage(stillUrl)
+                            if (epLabel != null) {
+                                Badge(epLabel, Color(0xCC0A0A0D), TvC.fg, Modifier.align(Alignment.TopStart).padding(TvSp.x8))
+                            }
+                            if (resume > 0 && runtime > 0) {
+                                Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp).background(Color(0x52000000))) {
+                                    Box(Modifier.fillMaxHeight().fillMaxWidthFraction((resume / runtime).toFloat()).background(TvC.acc))
                                 }
                             }
-                        })
+                        }
                     }
-                    Spacer(Modifier.height(TvSp.x20))
+                }
+
+                Column(Modifier.padding(horizontal = TvDim.safeH)) {
+                    Spacer(Modifier.height(14.dp))
                     PickBar(pick, overlay, "ep")
-                    VersionRow(pick.cards, pick.shownKey(), pick.picked?.key, onPick = { pick.pickCard(it) },
-                        down = { mem.requesters["epbar.$epId"] }, above = TvSp.x24, gap = TvSp.x12)
-                    Spacer(Modifier.height(TvSp.x24))
+                }
+
+                VersionRow(
+                    pick.cards, pick.shownKey(), pick.picked?.key,
+                    onPick = { pick.pickCard(it) },
+                    down = { mem.requesters["epbar.$epId"] },
+                    above = 24.dp,
+                    gap = 12.dp,
+                )
+
+                Column(Modifier.padding(horizontal = TvDim.safeH)) {
+                    Spacer(Modifier.height(28.dp))
                     val detailView = UiPrefs.tvEpisodeView.value == "detail"
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        RowTitle("选集", trailing = listOfNotNull(seasonNo?.let { "第 $it 季" },
-                            siblings.size.takeIf { it > 0 }?.let { "共 $it 集" }).joinToString(" · "))
-                        Spacer(Modifier.weight(1f))
-                        // 视图选择**持久化**在本机:切一次详细下次进来还是详细
-                        ScopeChips(listOf("紧凑", "详细"), if (detailView) 1 else 0,
-                            itemModifier = { i -> Modifier.memo("ep.view.$i") },
-                            onSelect = { i -> UiPrefs.setTv(ctx, "tv_episode_view", if (i == 1) "detail" else "compact") })
-                    }
-                    Spacer(Modifier.height(TvSp.x12))
+                    DetailSectionHeader(
+                        title = "选集",
+                        meta = listOfNotNull(
+                            seasonNo?.let { "第 $it 季" },
+                            siblings.size.takeIf { it > 0 }?.let { "共 $it 集" },
+                        ).joinToString(" · "),
+                        trailing = {
+                            // 视图选择**持久化**在本机:切一次详细下次进来还是详细
+                            DetailPillTabs(
+                                items = listOf("紧凑", "详细"),
+                                selected = if (detailView) 1 else 0,
+                                itemModifier = { i -> Modifier.memo("ep.view.$i") },
+                                onSelect = { i -> UiPrefs.setTv(ctx, "tv_episode_view", if (i == 1) "detail" else "compact") },
+                            )
+                        },
+                    )
+                    Spacer(Modifier.height(12.dp))
                 }
                 if (UiPrefs.tvEpisodeView.value == "detail") {
                     EpisodeCards(siblings, currentId = epId, targetId = epId, keyPrefix = "epbar",
