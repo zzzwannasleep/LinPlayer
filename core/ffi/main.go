@@ -174,8 +174,11 @@ func lp_init(configJSON *C.char) (ret C.int32_t) {
 		ph := plugin.Default()
 		datasource.Wire(ph)
 		localserve.PluginAssetDir = ph.PkgDir
-		ph.Start(hostCfg.Platform, system.Version)
-		go ph.AutoUpdateOnStart(context.Background())
+		// 异步启动插件宿主，避免阻塞冷启动与独立播放子进程的 lp_init 首帧速度
+		go func() {
+			ph.Start(hostCfg.Platform, system.Version)
+			ph.AutoUpdateOnStart(context.Background())
+		}()
 
 		/* 快捷方式体检。**必须排在 config.Load 之后**:它要往配置里记一句
 		   「exe 现在在哪」,而 Load 之前 Current() 回的是空配置 ——

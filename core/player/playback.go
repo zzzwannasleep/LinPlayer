@@ -225,10 +225,14 @@ func play(ctx context.Context, s *emby.Session, itemID string, resumeSecs float6
 		}
 	}
 
-	// 上报 start。★ 失败**不阻断播放** —— 上报是记账,播放是主线。
-	if err := prefsClient.ReportStart(ctx, s, target, resumeSecs); err != nil {
-		bus.Logf("warn", "report_start 失败(不影响播放): %v", err)
-	}
+	// 上报 start。★ 失败**不阻断播放**，异步发送避免阻塞 player.play 返回与起播速度。
+	go func(s *emby.Session, t *emby.PlaybackTarget, pos float64) {
+		rctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		if err := prefsClient.ReportStart(rctx, s, t, pos); err != nil {
+			bus.Logf("warn", "report_start 失败(不影响播放): %v", err)
+		}
+	}(s, target, resumeSecs)
 
 	return &PlayResult{
 		ResumeSecs:    resumeSecs,

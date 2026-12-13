@@ -13,9 +13,18 @@ func TestStatusFields(t *testing.T) {
 		"pause":            "yes",
 		"paused-for-cache": "yes",
 		"eof-reached":      "no",
+		"mute":             "no",
 		"hwdec-current":    "mediacodec",
 	}
-	nums := map[string]float64{"time-pos": 12.5, "duration": 1440, "frame-drop-count": 3}
+	nums := map[string]float64{
+		"time-pos":               12.5,
+		"duration":               1440,
+		"demuxer-cache-time":     185.0,
+		"demuxer-cache-duration": 40.0,
+		"cache-speed":            2_500_000,
+		"volume":                 85,
+		"frame-drop-count":       3,
+	}
 	got := statusFields(
 		func(k string) string { return props[k] },
 		func(k string) float64 { return nums[k] },
@@ -23,7 +32,8 @@ func TestStatusFields(t *testing.T) {
 	)
 	want := map[string]any{
 		"position": 12.5, "duration": 1440.0, "paused": true, "buffering": true,
-		"eof": false, "dropped": 3.0, "hwdec": "mediacodec", "renderFps": int64(77),
+		"eof": false, "buffered": 185.0, "cache_speed": 2_500_000.0, "volume": 85.0,
+		"mute": false, "dropped": 3.0, "hwdec": "mediacodec", "renderFps": int64(77),
 	}
 	if len(got) != len(want) {
 		t.Fatalf("字段数不对:%d,要 %d(%v)", len(got), len(want), got)

@@ -461,6 +461,10 @@ func pumpStatus() {
 		} else {
 			f["item_id"] = ""
 		}
+		if spans := cachedSpans(); len(spans) > 0 {
+			f["cached"] = spans
+		}
+		f["cached_kind"] = cachedKind()
 		bus.Emit("player.status", f, "player.status")
 	}
 }
@@ -472,15 +476,24 @@ func pumpStatus() {
 // `paused-for-cache` 写错的表现是起播那句 4 秒兜底永远不放行 ——
 // 两个都不报错,而单测能当场逮住。
 func statusFields(get func(string) string, getF func(string) float64, fps int64) map[string]any {
+	pos := getF("time-pos")
+	bufTime := getF("demuxer-cache-time")
+	if bufDur := getF("demuxer-cache-duration"); bufDur > 0 && pos+bufDur > bufTime {
+		bufTime = pos + bufDur
+	}
 	return map[string]any{
-		"position":  getF("time-pos"),
-		"duration":  getF("duration"),
-		"paused":    get("pause") == "yes",
-		"buffering": get("paused-for-cache") == "yes",
-		"eof":       get("eof-reached") == "yes",
-		"dropped":   getF("frame-drop-count"),
-		"hwdec":     get("hwdec-current"),
-		"renderFps": fps,
+		"position":    pos,
+		"duration":    getF("duration"),
+		"paused":      get("pause") == "yes",
+		"buffering":   get("paused-for-cache") == "yes",
+		"eof":         get("eof-reached") == "yes",
+		"buffered":    bufTime,
+		"cache_speed": getF("cache-speed"),
+		"volume":      getF("volume"),
+		"mute":        get("mute") == "yes",
+		"dropped":     getF("frame-drop-count"),
+		"hwdec":       get("hwdec-current"),
+		"renderFps":   fps,
 	}
 }
 
