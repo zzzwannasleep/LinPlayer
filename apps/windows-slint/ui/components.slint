@@ -362,15 +362,15 @@ export component MetaTag inherits Rectangle {
     width: self.preferred-width;
     border-radius: Theme.radius-xs;
     background: root.gold
-        ? Theme.gold-soft
+        ? (root.on-dark-media ? #D9AE5F24 : Theme.gold-soft)
         : (root.on-dark-media
             ? (root.accent ? #FFFFFF24 : #FFFFFF14)
             : (root.accent ? Theme.accent-soft : Theme.surface-pill));
     border-width: 1px;
     border-color: root.gold
-        ? Theme.gold-border
+        ? (root.on-dark-media ? #D9AE5F5C : Theme.gold-border)
         : (root.on-dark-media
-            ? (root.accent ? #FFFFFF44 : #FFFFFF22)
+            ? (root.accent ? #FFFFFF44 : #FFFFFF24)
             : (root.accent ? Theme.accent-border : Theme.border));
 
     HorizontalLayout {
@@ -380,8 +380,8 @@ export component MetaTag inherits Rectangle {
         Text {
             text: root.label;
             color: root.gold
-                ? Theme.gold
-                : (root.on-dark-media ? #FFFFFF : Theme.text);
+                ? (root.on-dark-media ? #E5BE73 : Theme.gold)
+                : (root.on-dark-media ? #F5F5F7 : Theme.text);
             font-size: 11px;
             font-weight: 600;
             vertical-alignment: center;
@@ -580,20 +580,20 @@ export component CinemaPosterCard inherits Rectangle {
     // 外层无圆角矩形 clip：在 FemtoVG 中走零 FBO 纯矩形裁剪，滚出视口立即跳过全部 10+ 子节点遍历
     clip: true;
 
-    // 滚动期间抑制鼠标路过卡片触发的悬停上抬与遮罩闪烁，停稳后即刻响应
-    property <bool> hovered: !root.scrolling && (ta.has-hover || play-ta.has-hover);
+    // 滚动期间抑制鼠标路过卡片触发的悬停上抬与遮罩闪烁（has-hover 短路在前，未悬停卡不订阅 is-scrolling）
+    property <bool> hovered: (ta.has-hover || play-ta.has-hover) && !root.scrolling;
     property <length> box-y: ta.pressed ? 4px : (root.hovered ? 0px : 5px);
     animate box-y { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 
+    // 零 FBO 单层圆角海报槽（Rust 后台线程已将抗锯齿圆角、底部暗角与 1px 玻璃内描边直接烘焙进像素，有图时仅 1 次 Image 绘制）
     poster-box := Rectangle {
         x: 0;
         y: root.box-y;
         width: root.card-width;
         height: root.poster-h;
         border-radius: Theme.radius-md;
-        clip: true;
-        background: Theme.placeholder-bg;
-        border-width: 1px;
+        background: root.item.has-poster ? transparent : Theme.placeholder-bg;
+        border-width: root.item.has-poster ? 0px : 1px;
         border-color: Theme.border;
 
         if !root.item.has-poster: VerticalLayout {
@@ -609,19 +609,11 @@ export component CinemaPosterCard inherits Rectangle {
             }
         }
 
-        // 封面到位后直接绘制（移除圆角 FBO 内部 240ms opacity 动画，避免 180Hz 下连续 43 帧整卡 FBO 重绘）
         if root.item.has-poster: Image {
             source: root.item.poster;
             width: 100%;
             height: 100%;
-            image-fit: cover;
-        }
-
-        Rectangle {
-            y: parent.height - 54px;
-            width: parent.width;
-            height: 54px;
-            background: @linear-gradient(180deg, #00000000 0%, #000000AA 100%);
+            image-fit: fill;
         }
 
         // 左上角: 榜单名次 或 香槟金评分
@@ -710,18 +702,20 @@ export component CinemaPosterCard inherits Rectangle {
             }
         }
 
-        // 底部纯白进度条
+        // 底部纯白内缩圆角进度条（零 clip FBO）
         if root.item.progress > 0.01: Rectangle {
-            x: 0;
-            y: parent.height - 3.5px;
-            width: parent.width;
+            x: 8px;
+            y: parent.height - 8px;
+            width: parent.width - 16px;
             height: 3.5px;
-            background: #FFFFFF26;
+            border-radius: 2px;
+            background: #FFFFFF2E;
             Rectangle {
                 x: 0;
                 y: 0;
                 width: parent.width * clamp(root.item.progress, 0, 1);
                 height: 100%;
+                border-radius: 2px;
                 background: #FFFFFF;
             }
         }
@@ -741,7 +735,7 @@ export component CinemaPosterCard inherits Rectangle {
         }
     }
 
-    // 悬停柔暗遮罩（纯叶子节点颜色透明过渡，彻底杜绝容器级 opacity 分配第二张整卡 GPU FBO）
+    // 悬停柔暗遮罩（未悬停卡片 visible: false，零圆角路径绘制开销；悬停单卡才绘制）
     Rectangle {
         x: 0;
         y: root.box-y;
@@ -749,9 +743,9 @@ export component CinemaPosterCard inherits Rectangle {
         height: root.poster-h;
         border-radius: Theme.radius-md;
         border-width: 1px;
-        border-color: root.hovered ? Theme.border-strong : transparent;
-        background: root.hovered ? #00000062 : #00000000;
-        animate background { duration: 130ms; }
+        border-color: Theme.border-strong;
+        background: #00000062;
+        visible: root.hovered;
     }
 
     // 居中快捷播放键（无父级 Opacity 图层，仅悬停显示，零 FBO 分配且可直点）
@@ -818,7 +812,7 @@ export component CinemaContinueCard inherits Rectangle {
     background: transparent;
     clip: true;
 
-    property <bool> hovered: !root.scrolling && (ta.has-hover || play-ta.has-hover);
+    property <bool> hovered: (ta.has-hover || play-ta.has-hover) && !root.scrolling;
     property <length> box-y: ta.pressed ? 4px : (root.hovered ? 0px : 5px);
     animate box-y { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 
@@ -828,36 +822,30 @@ export component CinemaContinueCard inherits Rectangle {
         width: root.card-width;
         height: root.thumb-h;
         border-radius: Theme.radius-md;
-        clip: true;
-        background: Theme.placeholder-bg;
-        border-width: 1px;
+        background: root.item.has-poster ? transparent : Theme.placeholder-bg;
+        border-width: root.item.has-poster ? 0px : 1px;
         border-color: Theme.border;
 
         if root.item.has-poster: Image {
             source: root.item.poster;
             width: 100%;
             height: 100%;
-            image-fit: cover;
-        }
-
-        Rectangle {
-            y: parent.height - 44px;
-            width: parent.width;
-            height: 44px;
-            background: @linear-gradient(180deg, #00000000 0%, #00000099 100%);
+            image-fit: fill;
         }
 
         if root.item.progress > 0.01: Rectangle {
-            x: 0;
-            y: parent.height - 3.5px;
-            width: parent.width;
+            x: 10px;
+            y: parent.height - 8px;
+            width: parent.width - 20px;
             height: 3.5px;
-            background: #FFFFFF28;
+            border-radius: 2px;
+            background: #FFFFFF2E;
             Rectangle {
                 x: 0;
                 y: 0;
                 width: parent.width * clamp(root.item.progress, 0.02, 1);
                 height: 100%;
+                border-radius: 2px;
                 background: #FFFFFF;
             }
         }
@@ -873,7 +861,7 @@ export component CinemaContinueCard inherits Rectangle {
         }
     }
 
-    // 悬停柔暗遮罩（叶子色值过渡，零 FBO）
+    // 悬停柔暗遮罩（未悬停卡片 visible: false，零圆角路径开销）
     Rectangle {
         x: 0;
         y: root.box-y;
@@ -881,9 +869,9 @@ export component CinemaContinueCard inherits Rectangle {
         height: root.thumb-h;
         border-radius: Theme.radius-md;
         border-width: 1px;
-        border-color: root.hovered ? Theme.border-strong : transparent;
-        background: root.hovered ? #00000055 : #00000000;
-        animate background { duration: 130ms; }
+        border-color: Theme.border-strong;
+        background: #00000055;
+        visible: root.hovered;
     }
 
     Rectangle {
@@ -958,7 +946,7 @@ export component CinemaLibraryBanner inherits Rectangle {
     background: transparent;
     clip: true;
 
-    property <bool> hovered: !root.scrolling && ta.has-hover;
+    property <bool> hovered: ta.has-hover && !root.scrolling;
     property <length> box-y: ta.pressed ? 4px : (root.hovered ? 0px : 5px);
     animate box-y { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 
@@ -968,24 +956,24 @@ export component CinemaLibraryBanner inherits Rectangle {
         width: root.card-width;
         height: root.card-height;
         border-radius: Theme.radius-md;
-        clip: true;
         background: Theme.placeholder-bg;
-        border-width: 1px;
-        border-color: Theme.border;
 
         if root.view.has-cover: Image {
             source: root.view.cover;
             width: 100%;
             height: 100%;
-            image-fit: cover;
+            image-fit: fill;
         }
 
         Rectangle {
             width: 100%;
             height: 100%;
+            border-radius: Theme.radius-md;
             background: root.view.blocked
                 ? #00000099
                 : @linear-gradient(180deg, #00000010 0%, #00000048 52%, #000000DD 100%);
+            border-width: 1px;
+            border-color: Theme.border;
         }
 
         if root.view.blocked: Rectangle {
@@ -1037,7 +1025,7 @@ export component CinemaLibraryBanner inherits Rectangle {
         }
     }
 
-    // 轻量悬停描边高亮（纯色值过渡，零 FBO 缓存失效）
+    // 轻量悬停描边高亮（未悬停卡片 visible: false，零圆角路径开销）
     Rectangle {
         x: 0;
         y: root.box-y;
@@ -1045,9 +1033,9 @@ export component CinemaLibraryBanner inherits Rectangle {
         height: root.card-height;
         border-radius: Theme.radius-md;
         border-width: 1.5px;
-        border-color: root.hovered ? Theme.border-strong : transparent;
-        background: root.hovered ? #FFFFFF0C : #FFFFFF00;
-        animate background { duration: 130ms; }
+        border-color: Theme.border-strong;
+        background: #FFFFFF0C;
+        visible: root.hovered;
     }
 
     ta := TouchArea {
@@ -1075,7 +1063,7 @@ export component CinemaEpisodeCard inherits Rectangle {
     background: transparent;
     clip: true;
 
-    property <bool> hovered: !root.scrolling && (ta.has-hover || play-ta.has-hover);
+    property <bool> hovered: (ta.has-hover || play-ta.has-hover) && !root.scrolling;
     property <length> box-y: ta.pressed ? 4px : (root.hovered ? 0px : 5px);
     animate box-y { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 
@@ -1085,22 +1073,21 @@ export component CinemaEpisodeCard inherits Rectangle {
         width: root.card-width;
         height: root.thumb-h;
         border-radius: Theme.radius-md;
-        clip: true;
         background: Theme.placeholder-bg;
-        border-width: root.ep.current ? 2px : 1px;
-        border-color: root.ep.current ? Theme.primary-bg : Theme.border;
 
         if root.ep.has-thumb: Image {
             source: root.ep.thumb;
             width: 100%;
             height: 100%;
-            image-fit: cover;
+            image-fit: fill;
         }
 
         Rectangle {
             y: parent.height - 48px;
             width: parent.width;
             height: 48px;
+            border-bottom-left-radius: Theme.radius-md;
+            border-bottom-right-radius: Theme.radius-md;
             background: @linear-gradient(180deg, #00000000 0%, #000000AA 100%);
         }
 
@@ -1146,18 +1133,29 @@ export component CinemaEpisodeCard inherits Rectangle {
         }
 
         if root.ep.progress > 0.01: Rectangle {
-            x: 0;
-            y: parent.height - 3.5px;
-            width: parent.width;
+            x: 10px;
+            y: parent.height - 8px;
+            width: parent.width - 20px;
             height: 3.5px;
-            background: #FFFFFF26;
+            border-radius: 2px;
+            background: #FFFFFF2E;
             Rectangle {
                 x: 0;
                 y: 0;
                 width: parent.width * clamp(root.ep.progress, 0, 1);
                 height: 100%;
+                border-radius: 2px;
                 background: #FFFFFF;
             }
+        }
+
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            border-radius: Theme.radius-md;
+            background: transparent;
+            border-width: root.ep.current ? 2px : 1px;
+            border-color: root.ep.current ? Theme.primary-bg : Theme.border;
         }
     }
 
@@ -1336,9 +1334,10 @@ export component ResponsivePosterGrid inherits Rectangle {
         width: root.card-w;
         height: root.card-h;
         background: transparent;
+        visible: in-window;
         clip: true;
 
-        if in-window: CinemaPosterCard {
+        CinemaPosterCard {
             x: 0px;
             y: 0px;
             item: item;
@@ -2131,6 +2130,7 @@ export component SmoothScroll inherits Rectangle {
     in property <length> content-height: 0px;
     in-out property <length> content-y: 0px;
     in property <bool> show-scrollbar: true;
+    in property <bool> consume-scroll: false;
     // 供虚拟列表与卡片悬停抑制使用的实时视口范围与滚动态
     out property <length> visual-y: content-box.y;
     out property <length> vis-top: min(-content-box.y, -root.clamped-y);
@@ -2139,6 +2139,11 @@ export component SmoothScroll inherits Rectangle {
         || (root.clamped-y - content-box.y) > 1px
         || root.bar-dragging;
     callback flicked();
+    callback scrolling-changed(bool);
+
+    changed is-scrolling => {
+        root.scrolling-changed(root.is-scrolling);
+    }
 
     private property <length> max-scroll: max(0px, root.content-height - root.height);
     private property <length> clamped-y: clamp(root.content-y, -root.max-scroll, 0px);
@@ -2160,15 +2165,15 @@ export component SmoothScroll inherits Rectangle {
         height: 100%;
 
         scroll-event(ev) => {
-            if root.max-scroll <= 0px {
-                return reject;
-            }
             if ev.modifiers.shift || ev.delta-y == 0px {
-                return reject;
+                return root.consume-scroll ? accept : reject;
+            }
+            if root.max-scroll <= 0px {
+                return root.consume-scroll ? accept : reject;
             }
             let next-y = clamp(root.clamped-y + ev.delta-y, -root.max-scroll, 0px);
             if next-y == root.content-y {
-                return reject;
+                return root.consume-scroll ? accept : reject;
             }
             root.content-y = next-y;
             root.flicked();
@@ -2208,11 +2213,10 @@ export component SmoothScroll inherits Rectangle {
             width: bar-ta.has-hover || root.bar-dragging ? 6px : 4px;
             height: parent.thumb-h;
             border-radius: 3px;
-            background: Theme.text-muted;
-            opacity: root.bar-dragging ? 0.78 : (bar-ta.has-hover ? 0.54 : 0.24);
+            background: Theme.text-muted.with-alpha(root.bar-dragging ? 0.78 : (bar-ta.has-hover ? 0.54 : 0.24));
             animate x { duration: 140ms; }
             animate width { duration: 140ms; }
-            animate opacity { duration: 140ms; }
+            animate background { duration: 140ms; }
         }
 
         bar-ta := TouchArea {

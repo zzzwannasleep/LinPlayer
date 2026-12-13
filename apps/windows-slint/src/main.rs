@@ -9,6 +9,7 @@ pub static AmdPowerXpressRequestHighPerformance: u32 = 1;
 
 mod core;
 mod pages;
+mod perf_bench;
 mod player;
 mod shortcuts;
 mod win_chrome;
@@ -252,7 +253,7 @@ fn run_player_window_mode(core: CoreClient, data_dir: PathBuf, spec_path: PathBu
                 if rx.recv().unwrap_or(true) {
                     break;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
         });
     }
@@ -265,6 +266,9 @@ fn run_player_window_mode(core: CoreClient, data_dir: PathBuf, spec_path: PathBu
 }
 
 fn main() -> Result<()> {
+    if std::env::var("LP_PERF_BENCH").is_ok() {
+        return perf_bench::run();
+    }
     // 将 Windows 系统定时器精度提至 1ms，让 Slint 180Hz/144Hz/120Hz 高刷帧调度不被默认 15.6ms 节流卡成 ~30fps
     let _high_res_timer = win_chrome::enable_high_res_timer();
     let core_dll = find_core_dll()?;
@@ -700,7 +704,12 @@ fn main() -> Result<()> {
     }
     {
         let c = ctx.clone();
-        main_ui.on_hero_select(move |i| home::select_side_hero(&c, i.max(0) as usize));
+        main_ui.on_hero_select(move |i| home::select_side_hero(&c, i));
+    }
+    {
+        main_ui.on_home_scrolling_changed(move |scrolling| {
+            core::images::set_scrolling(scrolling);
+        });
     }
     {
         let c = ctx.clone();
@@ -1410,6 +1419,38 @@ fn main() -> Result<()> {
     }
     {
         let c = ctx.clone();
+        main_ui.on_set_theme_font(move |f| settings::set_theme_font(&c, f.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_set_theme_accent(move |h| settings::set_theme_accent(&c, h.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_set_theme_bg(move |h| settings::set_theme_bg(&c, h.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_set_theme_surface(move |h| settings::set_theme_surface(&c, h.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_set_theme_detail_scrim(move |v| settings::set_theme_detail_scrim(&c, v));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_set_theme_radius_scale(move |v| settings::set_theme_radius_scale(&c, v));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_set_theme_surface_alpha(move |v| settings::set_theme_surface_alpha(&c, v));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_reset_theme_custom(move || settings::reset_theme_custom(&c));
+    }
+    {
+        let c = ctx.clone();
         main_ui.on_set_calendar_notify(move |v| settings::set_calendar_notify(&c, v));
     }
     {
@@ -1856,14 +1897,13 @@ fn main() -> Result<()> {
         }
     }
 
-    let initial_dark = match std::env::var("LP_THEME").as_deref() {
-        Ok("light") => false,
-        Ok("dark") => true,
-        _ => settings::load_persisted_dark_theme(&data_dir),
-    };
-    if !initial_dark {
-        settings::set_dark_theme(&ctx, false);
+    let mut initial_theme = settings::load_persisted_theme_config(&data_dir);
+    match std::env::var("LP_THEME").as_deref() {
+        Ok("light") => initial_theme.dark = false,
+        Ok("dark") => initial_theme.dark = true,
+        _ => {}
     }
+    settings::apply_theme_to_ui(&main_ui, &initial_theme);
 
     servers::refresh_accounts(&ctx);
     settings::load(&ctx, LP_VERSION);
@@ -1886,26 +1926,8 @@ fn main() -> Result<()> {
         });
     }
 
-    // 自动轮播首页 Hero(每 8 秒轻柔切换,仅在首页且未播放时)
-    {
-        let c = ctx.clone();
-        std::thread::spawn(move || loop {
-            std::thread::sleep(std::time::Duration::from_secs(8));
-            let ui_weak = c.ui.clone();
-            let c2 = c.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = ui_weak.upgrade() {
-                    if ui.get_current_route().as_str() == "home"
-                        && !ui.get_playing_active()
-                        && ui.get_home_hero_count() > 1
-                        && ui.get_home_scroll_y() > -280.0
-                    {
-                        home::step_hero(&c2, 1);
-                    }
-                }
-            });
-        });
-    }
+    // 自动轮播首页 Hero(每 6 秒切换一次；任意手动切页立即重新计时，仅在首页且未悬停/未播放时触发)
+    home::start_hero_auto_advance(ctx.clone());
 
     // 自检/截图模式支持直接跳转到任意路由并导出真实 GPU 渲染帧
     if let Ok(route) = std::env::var("LP_START_ROUTE") {

@@ -81,56 +81,80 @@ fn parse_accounts(list: &Value) -> Vec<AccountMeta> {
 }
 
 pub fn refresh_accounts(ctx: &AppCtx) {
-    refresh_accounts_inner(ctx, true);
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        refresh_accounts_sync(&ctx, true);
+    });
 }
 
 pub fn refresh_accounts_silent(ctx: &AppCtx) {
-    refresh_accounts_inner(ctx, false);
-}
-
-fn refresh_accounts_inner(ctx: &AppCtx, allow_auto_nav: bool) {
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        let accounts = ctx
-            .core
-            .account_list_accounts(json!({}))
-            .map(|v| parse_accounts(&v))
-            .unwrap_or_default();
+        refresh_accounts_sync(&ctx, false);
+    });
+}
 
-        let mut active_name = String::new();
-        let mut active_kind = "emby".to_string();
-        for a in &accounts {
-            if a.active {
-                active_name = a.name.clone();
-                active_kind = a.source_kind.clone();
-            }
+fn refresh_accounts_sync(ctx: &AppCtx, allow_auto_nav: bool) {
+    let accounts = ctx
+        .core
+        .account_list_accounts(json!({}))
+        .map(|v| parse_accounts(&v))
+        .unwrap_or_default();
+
+    let mut active_name = String::new();
+    let mut active_kind = "emby".to_string();
+    for a in &accounts {
+        if a.active {
+            active_name = a.name.clone();
+            active_kind = a.source_kind.clone();
         }
-        let accounts_for_ui = accounts.clone();
+    }
+    let accounts_for_ui = accounts.clone();
 
-        let mut active_session: Option<Session> = ctx
-            .core
-            .emby_current_session(json!({}))
-            .ok()
-            .and_then(|cur| Session::from_account_json(&cur));
-        if let Some(ref mut s) = active_session {
-            if !active_name.is_empty() {
-                s.server_name = active_name;
-            }
-            if !active_kind.is_empty() {
-                s.source_kind = active_kind;
-            }
+    let mut active_session: Option<Session> = ctx
+        .core
+        .emby_current_session(json!({}))
+        .ok()
+        .and_then(|cur| Session::from_account_json(&cur));
+    if let Some(ref mut s) = active_session {
+        if !active_name.is_empty() {
+            s.server_name = active_name;
         }
+        if !active_kind.is_empty() {
+            s.source_kind = active_kind;
+        }
+    }
 
-        let has_active = active_session.is_some();
-        ctx.set_session(active_session);
+    let has_active = active_session.is_some();
+    ctx.set_session(active_session);
 
-        let auto_gate = allow_auto_nav && std::env::var("LP_START_ROUTE").is_err();
-        let ui_weak = ctx.ui.clone();
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(ui) = ui_weak.upgrade() {
-                let rows: Vec<ServerItemData> = accounts_for_ui
-                    .into_iter()
-                    .map(|a| ServerItemData {
+    let auto_gate = allow_auto_nav && std::env::var("LP_START_ROUTE").is_err();
+    let ui_weak = ctx.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            // 保留既有探测状态（up/down），避免切服或刷新列表时状态点闪烁
+            let mut prev_status: HashMap<String, (SharedString, SharedString)> = HashMap::new();
+            let old_model = ui.get_servers_list();
+            for i in 0..old_model.row_count() {
+                if let Some(r) = old_model.row_data(i) {
+                    if r.status == "up" || r.status == "down" {
+                        prev_status.insert(r.id.to_string(), (r.status, r.status_tip));
+                    }
+                }
+            }
+            let rows: Vec<ServerItemData> = accounts_for_ui
+                .into_iter()
+                .map(|a| {
+                    let (st, tip) = prev_status
+                        .get(a.server.as_str())
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            (
+                                SharedString::from("up"),
+                                SharedString::from("正在检测连通性..."),
+                            )
+                        });
+                    ServerItemData {
                         id: SharedString::from(a.server.as_str()),
                         name: SharedString::from(a.name.as_str()),
                         url: SharedString::from(a.server.as_str()),
@@ -139,29 +163,29 @@ fn refresh_accounts_inner(ctx: &AppCtx, allow_auto_nav: bool) {
                         source_kind: SharedString::from(a.source_kind.as_str()),
                         line_count: a.lines.len().max(1) as i32,
                         allow_insecure_tls: a.allow_insecure_tls,
-                        status: SharedString::from("unknown"),
-                        status_tip: SharedString::from("尚未探测连通性"),
+                        status: st,
+                        status_tip: tip,
                         active: a.active,
                         icon: Image::default(),
                         has_icon: false,
-                    })
-                    .collect();
-                ui.set_servers_list(ModelRc::from(Rc::new(VecModel::from(rows))));
-                if !has_active && auto_gate {
-                    ui.set_current_route("servers".into());
-                }
+                    }
+                })
+                .collect();
+            ui.set_servers_list(ModelRc::from(Rc::new(VecModel::from(rows))));
+            if !has_active && auto_gate {
+                ui.set_current_route("servers".into());
             }
-        });
-
-        if has_active && auto_gate {
-            home::load(&ctx);
-        }
-
-        // 异步探测各台服务器连通性(区分 up / down / unknown, UI_PC.md §7.5)
-        if !accounts.is_empty() {
-            probe_all_accounts(&ctx);
         }
     });
+
+    if has_active && auto_gate {
+        home::load(ctx);
+    }
+
+    // 异步探测各台服务器连通性（仅区分在线绿 up / 离线红 down）
+    if !accounts.is_empty() {
+        probe_all_accounts(ctx);
+    }
 }
 
 pub fn probe_all_accounts(ctx: &AppCtx) {
@@ -398,8 +422,10 @@ pub fn select_server(ctx: &AppCtx, server_id: String) {
         .account_set_active_server(json!({ "server_id": server_id }))
     {
         Ok(_) => {
-            refresh_accounts(&ctx);
+            // 先同步更新当前 Session 与服务器列表，再切回首页并触发刷新，避免竞态读到旧服
+            refresh_accounts_sync(&ctx, false);
             ctx.navigate("home");
+            home::load(&ctx);
         }
         Err(e) => ctx.toast(e.advice(), true),
     });

@@ -166,8 +166,8 @@ fn apply_views_value(
                 (None, false)
             } else {
                 match images::try_cached_best(&cover_url, 360) {
-                    Some(CachedMatch::Exact(dec)) => (Some(dec), false),
-                    Some(CachedMatch::Preview(dec)) => (Some(dec), true),
+                    Some(CachedMatch::Exact(dec)) => (Some(dec.to_rounded_landscape_card()), false),
+                    Some(CachedMatch::Preview(dec)) => (Some(dec.to_rounded_landscape_card()), true),
                     None => (None, true),
                 }
             };
@@ -231,16 +231,18 @@ fn apply_views_value(
                 let Some(&(all_idx, vis_idx)) = cover_map.get(k) else {
                     return;
                 };
+                let rounded = decoded.to_rounded_landscape_card();
                 let ui_weak = ui_weak_cov.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_weak.upgrade() {
+                        let img = rounded.to_slint();
                         if let Some(vm) = ui
                             .get_library_views()
                             .as_any()
                             .downcast_ref::<VecModel<LibraryViewData>>()
                         {
                             if let Some(mut row) = vm.row_data(all_idx) {
-                                row.cover = decoded.to_slint();
+                                row.cover = img.clone();
                                 row.has_cover = true;
                                 vm.set_row_data(all_idx, row);
                             }
@@ -252,7 +254,7 @@ fn apply_views_value(
                                 .downcast_ref::<VecModel<LibraryViewData>>()
                             {
                                 if let Some(mut row) = vm.row_data(vi) {
-                                    row.cover = decoded.to_slint();
+                                    row.cover = img;
                                     row.has_cover = true;
                                     vm.set_row_data(vi, row);
                                 }

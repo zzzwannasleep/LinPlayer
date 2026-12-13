@@ -1,13 +1,143 @@
-import { Theme, MediaItemData } from "../tokens.slint";
-import { CircleIconButton, PillChip, ResponsivePosterGrid, PosterGridSkeleton, SmoothScroll } from "../components.slint";
+import { Theme, MediaItemData, FavoriteSeriesGroup, FavoriteEpisodeRow } from "../tokens.slint";
+import {
+    CircleIconButton, PillChip, GlassButton,
+    ResponsivePosterGrid, PosterGridSkeleton, SmoothScroll
+} from "../components.slint";
 
-// 独立「我的收藏」页：满宽桌面画廊，服务端排序 + 右键菜单（与探索/日历/聚合完全分离）
+/// 剧集收藏卡（展示剧封面；含收藏单集时角标显示集数并支持点击下拉展开收藏集列表）
+component FavoriteSeriesCard inherits Rectangle {
+    in property <FavoriteSeriesGroup> group;
+    in property <bool> expanded: false;
+    callback clicked();
+    callback open-detail();
+    callback context-requested(length, length);
+
+    width: 168px;
+    height: 296px;
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 8px;
+
+        poster-box := Rectangle {
+            width: 168px;
+            height: 244px;
+            border-radius: Theme.radius-md;
+            clip: true;
+            background: Theme.placeholder-bg;
+            border-width: root.expanded ? 2px : (ta.has-hover ? 1.5px : 1px);
+            border-color: root.expanded ? Theme.accent : (ta.has-hover ? Theme.border-strong : Theme.border);
+            animate border-color { duration: Theme.dur-fast; }
+
+            if root.group.has-poster: Image {
+                source: root.group.poster;
+                width: 100%;
+                height: 100%;
+                image-fit: cover;
+            }
+
+            if !root.group.has-poster: Text {
+                text: root.group.title;
+                color: Theme.text-muted;
+                font-size: 13px;
+                font-weight: 600;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                x: 12px;
+                width: parent.width - 24px;
+            }
+
+            // 左上角评分
+            if root.group.rating != "": Rectangle {
+                x: 8px;
+                y: 8px;
+                height: 20px;
+                width: rt-txt.preferred-width + 12px;
+                border-radius: 6px;
+                background: #000000B0;
+                rt-txt := Text {
+                    text: "★ " + root.group.rating;
+                    color: Theme.gold;
+                    font-size: 11px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            // 右上角收藏集数角标（可下拉展开指示）
+            if root.group.episode-count > 0: Rectangle {
+                x: parent.width - ep-badge.preferred-width - 14px;
+                y: 8px;
+                height: 22px;
+                width: ep-badge.preferred-width + 10px;
+                border-radius: 6px;
+                background: root.expanded ? Theme.accent : #000000CC;
+                border-width: 1px;
+                border-color: root.expanded ? Theme.accent : #FFFFFF33;
+                ep-badge := Text {
+                    text: "已藏 " + root.group.episode-count + " 集 " + (root.expanded ? "▴" : "▾");
+                    color: root.expanded ? Theme.primary-text : #FFFFFF;
+                    font-size: 10.5px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            // 悬停轻压暗
+            Rectangle {
+                width: 100%;
+                height: 100%;
+                background: ta.has-hover ? #FFFFFF0E : transparent;
+                animate background { duration: Theme.dur-fast; }
+            }
+
+            ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.clicked(); }
+                pointer-event(ev) => {
+                    if ev.kind == PointerEventKind.up && ev.button == PointerEventButton.right {
+                        root.context-requested(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    }
+                }
+            }
+        }
+
+        VerticalLayout {
+            spacing: 2px;
+            Text {
+                text: root.group.title;
+                color: root.expanded ? Theme.accent : Theme.text;
+                font-size: 13.5px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.group.episode-count > 0
+                    ? ("点击展开 " + root.group.episode-count + " 个收藏单集")
+                    : (root.group.subtitle != "" ? root.group.subtitle : "剧集");
+                color: Theme.text-muted;
+                font-size: 11.5px;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// 独立「我的收藏」页：分开电影与剧集，收藏单集显示剧封面，点击下拉一行列表显示收藏集数
 export component FavoritesPage inherits Rectangle {
     in property <string> favorites-sort: "默认";
     in property <[MediaItemData]> favorites;
+    in property <[MediaItemData]> favorite-movies;
+    in property <[FavoriteSeriesGroup]> favorite-series;
     in property <string> favorites-error: "";
     in property <bool> loading: false;
     in-out property <length> scroll-y: 0px;
+
+    private property <string> kind-filter: "all"; // "all" | "movie" | "series"
+    private property <int> expanded-series-idx: -1;
 
     callback change-favorites-sort(string);
     callback refresh();
@@ -30,8 +160,9 @@ export component FavoritesPage inherits Rectangle {
             padding-left: 20px;
             padding-right: 20px;
             padding-bottom: 52px;
-            spacing: 18px;
+            spacing: 20px;
 
+            // 顶栏：标题 + 统计 + 类型筛选 + 排序 + 刷新
             HorizontalLayout {
                 alignment: space-between;
                 height: 44px;
@@ -45,7 +176,7 @@ export component FavoritesPage inherits Rectangle {
                         font-weight: 800;
                         vertical-alignment: center;
                     }
-                    if root.favorites.length > 0: VerticalLayout {
+                    if (root.favorite-movies.length + root.favorite-series.length) > 0: VerticalLayout {
                         alignment: center;
                         Rectangle {
                             height: 26px;
@@ -58,7 +189,7 @@ export component FavoritesPage inherits Rectangle {
                                 padding-left: 11px;
                                 padding-right: 11px;
                                 Text {
-                                    text: root.favorites.length + " 部影片";
+                                    text: root.favorite-movies.length + " 部电影 · " + root.favorite-series.length + " 部剧集";
                                     color: Theme.text-secondary;
                                     font-size: 12px;
                                     font-weight: 600;
@@ -67,6 +198,39 @@ export component FavoritesPage inherits Rectangle {
                             }
                         }
                     }
+
+                    // 类型分区筛选
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        VerticalLayout {
+                            alignment: center;
+                            PillChip {
+                                label: "全部";
+                                active: root.kind-filter == "all";
+                                clicked => { root.kind-filter = "all"; }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            PillChip {
+                                label: "电影 (" + root.favorite-movies.length + ")";
+                                active: root.kind-filter == "movie";
+                                clicked => { root.kind-filter = "movie"; }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            PillChip {
+                                label: "剧集 (" + root.favorite-series.length + ")";
+                                active: root.kind-filter == "series";
+                                clicked => { root.kind-filter = "series"; }
+                            }
+                        }
+                    }
+
+                    Rectangle { width: 1px; height: 18px; y: 13px; background: Theme.border; }
+
                     HorizontalLayout {
                         spacing: 6px;
                         alignment: start;
@@ -75,7 +239,10 @@ export component FavoritesPage inherits Rectangle {
                             PillChip {
                                 label: s;
                                 active: root.favorites-sort == s;
-                                clicked => { root.change-favorites-sort(s); }
+                                clicked => {
+                                    root.expanded-series-idx = -1;
+                                    root.change-favorites-sort(s);
+                                }
                             }
                         }
                     }
@@ -87,7 +254,10 @@ export component FavoritesPage inherits Rectangle {
                         icon: @image-url("../icons/refresh.svg");
                         size: 34px;
                         icon-size: 15px;
-                        clicked => { root.refresh(); }
+                        clicked => {
+                            root.expanded-series-idx = -1;
+                            root.refresh();
+                        }
                     }
                 }
             }
@@ -109,22 +279,218 @@ export component FavoritesPage inherits Rectangle {
                 }
             }
 
-            if root.favorites.length == 0 && root.loading: PosterGridSkeleton {}
+            if (root.favorite-movies.length + root.favorite-series.length) == 0 && root.loading: PosterGridSkeleton {}
 
-            if root.favorites.length > 0: ResponsivePosterGrid {
-                items: root.favorites;
-                viewport-top: fav-scroll.vis-top;
-                viewport-bottom: fav-scroll.vis-bottom;
-                grid-offset-y: 140px;
-                scrolling: fav-scroll.is-scrolling;
-                open-item(id) => { root.open-item(id); }
-                play-item(id) => { root.play-item(id); }
-                context-requested(id, title, mx, my) => {
-                    root.context-requested("media", id, title, mx, my, false);
+            // ── 电影分区 ─────────────────────────────────────────────────────
+            if (root.kind-filter == "all" || root.kind-filter == "movie") && root.favorite-movies.length > 0: VerticalLayout {
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    Text {
+                        text: "电影";
+                        color: Theme.text;
+                        font-size: 18px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.favorite-movies.length + " 部";
+                        color: Theme.text-muted;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                }
+
+                ResponsivePosterGrid {
+                    items: root.favorite-movies;
+                    viewport-top: fav-scroll.vis-top;
+                    viewport-bottom: fav-scroll.vis-bottom;
+                    grid-offset-y: 160px;
+                    scrolling: fav-scroll.is-scrolling;
+                    open-item(id) => { root.open-item(id); }
+                    play-item(id) => { root.play-item(id); }
+                    context-requested(id, title, mx, my) => {
+                        root.context-requested("media", id, title, mx, my, false);
+                    }
                 }
             }
 
-            if root.favorites.length == 0 && !root.loading: Rectangle {
+            // ── 剧集分区（含单集按剧归组，点击下拉展开一行收藏集数列表） ───────
+            if (root.kind-filter == "all" || root.kind-filter == "series") && root.favorite-series.length > 0: VerticalLayout {
+                spacing: 14px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        Text {
+                            text: "剧集";
+                            color: Theme.text;
+                            font-size: 18px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.favorite-series.length + " 部 · 含单集收藏可点击展开";
+                            color: Theme.text-muted;
+                            font-size: 12.5px;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if series-fl.content-width > series-fl.width || root.favorite-series.length > 5: HorizontalLayout {
+                        spacing: 6px;
+                        CircleIconButton {
+                            size: 28px;
+                            icon-size: 13px;
+                            icon: @image-url("../icons/chevron-left.svg");
+                            clicked => {
+                                series-fl.content-x = min(0px, series-fl.content-x + 680px);
+                            }
+                        }
+                        CircleIconButton {
+                            size: 28px;
+                            icon-size: 13px;
+                            icon: @image-url("../icons/chevron-right.svg");
+                            clicked => {
+                                series-fl.content-x = max(-(max(0px, series-fl.content-width - series-fl.width)), series-fl.content-x - 680px);
+                            }
+                        }
+                    }
+                }
+
+                series-fl := Flickable {
+                    height: 300px;
+                    width: 100%;
+                    interactive: true;
+                    content-height: 300px;
+                    content-width: series-row.preferred-width;
+                    animate content-x { duration: Theme.dur-med; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+                    series-row := HorizontalLayout {
+                        spacing: 16px;
+                        alignment: start;
+                        for grp[g-idx] in root.favorite-series: FavoriteSeriesCard {
+                            group: grp;
+                            expanded: root.expanded-series-idx == g-idx;
+                            clicked => {
+                                if grp.episode-count > 0 {
+                                    root.expanded-series-idx = (root.expanded-series-idx == g-idx) ? -1 : g-idx;
+                                } else {
+                                    root.open-item(grp.series-id);
+                                }
+                            }
+                            open-detail => { root.open-item(grp.series-id); }
+                            context-requested(mx, my) => {
+                                root.context-requested("media", grp.series-id, grp.title, mx, my, false);
+                            }
+                        }
+                    }
+                }
+
+                // 下拉展开的一行收藏集数列表（点击有收藏单集的剧封面时出现）
+                if root.expanded-series-idx >= 0 && root.expanded-series-idx < root.favorite-series.length: Rectangle {
+                    property <FavoriteSeriesGroup> sel: root.favorite-series[root.expanded-series-idx];
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface-card;
+                    border-width: 1px;
+                    border-color: Theme.accent-border;
+
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 12px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            HorizontalLayout {
+                                spacing: 10px;
+                                alignment: start;
+                                Text {
+                                    text: sel.title + " · 已收藏集数 (" + sel.episode-count + ")";
+                                    color: Theme.text;
+                                    font-size: 14.5px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                GlassButton {
+                                    label: "进入剧集详情";
+                                    btn-height: 28px;
+                                    clicked => { root.open-item(sel.series-id); }
+                                }
+                                GlassButton {
+                                    label: "收起";
+                                    btn-height: 28px;
+                                    clicked => { root.expanded-series-idx = -1; }
+                                }
+                            }
+                        }
+
+                        ep-fl := Flickable {
+                            height: 62px;
+                            width: 100%;
+                            interactive: true;
+                            content-height: 62px;
+                            content-width: ep-row.preferred-width;
+
+                            ep-row := HorizontalLayout {
+                                spacing: 10px;
+                                alignment: start;
+                                for ep in sel.episodes: Rectangle {
+                                    width: max(180px, ep-box.preferred-width + 24px);
+                                    height: 58px;
+                                    border-radius: Theme.radius-sm;
+                                    background: ep-ta.has-hover ? Theme.surface-hover : Theme.surface;
+                                    border-width: 1px;
+                                    border-color: ep-ta.has-hover ? Theme.accent-border : Theme.border;
+                                    animate background { duration: Theme.dur-fast; }
+
+                                    ep-box := VerticalLayout {
+                                        x: 12px;
+                                        y: 8px;
+                                        width: parent.width - 24px;
+                                        spacing: 3px;
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            alignment: start;
+                                            if ep.code != "": Text {
+                                                text: ep.code;
+                                                color: Theme.accent;
+                                                font-size: 12px;
+                                                font-weight: 700;
+                                            }
+                                            Text {
+                                                text: ep.title;
+                                                color: Theme.text;
+                                                font-size: 12.5px;
+                                                font-weight: 600;
+                                                overflow: elide;
+                                            }
+                                        }
+                                        Text {
+                                            text: ep.subtitle != "" ? ep.subtitle : "点击播放 / 查看该集";
+                                            color: Theme.text-muted;
+                                            font-size: 11px;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    ep-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.open-item(ep.id); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (root.favorite-movies.length + root.favorite-series.length) == 0 && !root.loading: Rectangle {
                 height: 200px;
                 border-radius: Theme.radius-md;
                 background: Theme.surface-card;

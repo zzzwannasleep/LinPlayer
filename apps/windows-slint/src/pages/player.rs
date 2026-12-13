@@ -56,6 +56,7 @@ struct PlaybackClock {
     intro_auto_skipped: bool,
     outro_auto_skipped: bool,
     chapters_loaded_dur: f64,
+    chapters: Vec<(f64, String)>,
     skip_editing_open: bool,
     resume_prompt_until: Option<Instant>,
     eof_handled: bool,
@@ -272,6 +273,7 @@ impl PlayerController {
                 intro_auto_skipped: false,
                 outro_auto_skipped: false,
                 chapters_loaded_dur: 0.0,
+                chapters: Vec::new(),
                 skip_editing_open: false,
                 resume_prompt_until: None,
                 eof_handled: false,
@@ -307,6 +309,27 @@ impl PlayerController {
         }
 
         // 进度跳转(含 duration==0 防护, UI_PC.md §8.4)
+        {
+            let ctrl_c = Arc::clone(&ctrl);
+            overlay.on_format_seek_preview(move |secs| {
+                let target = (secs as f64).max(0.0);
+                let time_str = fmt_time(target);
+                let chapter_title = {
+                    let ck = ctrl_c.clock.lock().unwrap();
+                    ck.chapters
+                        .iter()
+                        .rev()
+                        .find(|(s, _)| *s <= target + 0.5)
+                        .map(|(_, title)| title.clone())
+                        .filter(|t| !t.is_empty())
+                };
+                match chapter_title {
+                    Some(title) => SharedString::from(format!("{time_str} · {title}")),
+                    None => SharedString::from(time_str),
+                }
+            });
+        }
+
         {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
@@ -920,6 +943,13 @@ impl PlayerController {
                 });
             });
         }
+        {
+            let ctx = ctx.clone();
+            let ctrl_c = Arc::clone(&ctrl);
+            overlay.on_probe_lines(move || {
+                ctrl_c.probe_lines_now(&ctx);
+            });
+        }
 
         // 画质(比例 / 超分 / 补帧)
         {
@@ -1454,7 +1484,7 @@ impl PlayerController {
                     }
                 }
                 if t == "lines" {
-                    ctrl_c.refresh_and_probe_lines(&ctx);
+                    ctrl_c.refresh_lines_list(&ctx);
                 } else if t == "quality" {
                     ctrl_c.refresh_shader_level(&ctx);
                     ctrl_c.refresh_interp_levels(&ctx);
@@ -1667,23 +1697,32 @@ impl PlayerController {
                 let pos = ev.data.get("position").and_then(Value::as_f64).unwrap_or(0.0);
                 let dur_raw = ev.data.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
                 let paused = ev.data.get("paused").and_then(Value::as_bool).unwrap_or(false);
+                let buffering = ev.data.get("buffering").and_then(Value::as_bool).unwrap_or(false);
                 let eof = ev.data.get("eof").and_then(Value::as_bool).unwrap_or(false);
-                let buffered = ev.data.get("buffered").and_then(Value::as_f64).unwrap_or(0.0);
-                let vol = ev.data.get("volume").and_then(Value::as_f64).unwrap_or(100.0);
+                let raw_buffered = ev.data.get("buffered").and_then(Value::as_f64).unwrap_or(0.0);
+                let cached_kind = ev.data.get("cached_kind").and_then(Value::as_str).unwrap_or("");
+                let cached_spans: Vec<(f64, f64)> = ev
+                    .data
+                    .get("cached")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|item| {
+                                let pair = item.as_array()?;
+                                let s = pair.first()?.as_f64()?;
+                                let e = pair.get(1)?.as_f64()?;
+                                Some((s, e))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let vol_opt = ev.data.get("volume").and_then(Value::as_f64).filter(|v| *v >= 0.0);
                 let speed_bps = ev
                     .data
                     .get("cache_speed")
                     .or_else(|| ev.data.get("net_speed"))
                     .and_then(Value::as_f64)
                     .unwrap_or(0.0);
-                // UI_PC.md §8.2: 缓冲速度 0 或负数 -> 什么都不画
-                let net_text = if speed_bps >= 1_048_576.0 {
-                    format!("{:.1} MB/s", speed_bps / 1_048_576.0)
-                } else if speed_bps >= 1024.0 {
-                    format!("{:.0} KB/s", speed_bps / 1024.0)
-                } else {
-                    String::new()
-                };
 
                 let has_next_ep = {
                     let act = ctrl_c.active_item.read().unwrap();
@@ -1762,6 +1801,19 @@ impl PlayerController {
                     super::uhd::on_player_status(&ctx_sub, pos, paused, cur_speed, should_finish);
                 }
 
+                let (eff_buffered, buffer_complete) =
+                    compute_effective_buffer(pos, dur, raw_buffered, cached_kind, &cached_spans);
+                // UI_PC.md §8.2: 缓冲速度 0 或已缓冲完毕 -> 什么都不画
+                let net_text = if buffer_complete {
+                    String::new()
+                } else if speed_bps >= 1_048_576.0 {
+                    format!("{:.1} MB/s", speed_bps / 1_048_576.0)
+                } else if speed_bps >= 1024.0 {
+                    format!("{:.0} KB/s", speed_bps / 1024.0)
+                } else {
+                    String::new()
+                };
+
                 let time_text = format!("{} / {}", fmt_time(pos), fmt_time(dur));
                 // #67: 实时同步防待机状态（播放中防息屏，暂停即恢复系统电源策略）
                 win_chrome::set_keep_awake(win_chrome::should_keep_awake(true, paused));
@@ -1770,10 +1822,14 @@ impl PlayerController {
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ov) = ov_weak.upgrade() {
                         ov.set_position_secs(pos as f32);
-                        ov.set_buffered_secs(buffered as f32);
+                        ov.set_buffered_secs(eff_buffered as f32);
+                        ov.set_buffer_complete(buffer_complete);
+                        ov.set_buffering(buffering);
                         ov.set_duration_secs(dur as f32);
                         ov.set_paused(paused);
-                        ov.set_volume(vol as f32);
+                        if let Some(vol) = vol_opt {
+                            ov.set_volume(vol as f32);
+                        }
                         ov.set_time_text(time_text.into());
                         ov.set_net_speed_text(net_text.into());
                         ov.set_skip_prompt_text(skip_label.into());
@@ -2010,99 +2066,171 @@ impl PlayerController {
         let ctrl_bg = Arc::clone(self);
 
         std::thread::spawn(move || {
-            let mut dm_title = String::new();
-            let mut dm_alt_titles: Vec<String> = Vec::new();
-            let mut dm_file_name = String::new();
-            let mut dm_season_no: Option<i64> = None;
-            let mut dm_episode_no: Option<i64> = None;
-            let mut dm_genres: Vec<String> = Vec::new();
-            let mut dm_bgm_id: Option<i64> = None;
-            let mut series_id = String::new();
-            let mut season_id = String::new();
-            let mut runtime_secs = 0.0f64;
-            let mut movie_parts: Vec<Value> = Vec::new();
-
-            if let Ok(detail) = ctx_bg
-                .core
-                .emby_item_detail(sess.to_args_with(json!({ "item_id": item_id })))
             {
-                if let Some(parts) = detail
-                    .get("additional_parts")
-                    .and_then(Value::as_array)
-                    .filter(|a| a.len() > 1)
-                {
-                    movie_parts = parts.clone();
-                }
-                let name = str_field(&detail, "name");
-                let series = str_field(&detail, "series_name");
-                let raw_type = str_field(&detail, "type_");
-                let orig_title = str_field(&detail, "original_title");
-                dm_file_name = str_field(&detail, "file_name");
-                series_id = str_field(&detail, "series_id");
-                season_id = str_field(&detail, "season_id");
-                runtime_secs = detail
-                    .get("runtime_secs")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0);
-                // 仅 Episode 传 season_no / episode_no，电影明确不传避免误匹配为 E1 (同 Rodel #484)
-                if raw_type == "Episode" {
-                    dm_season_no = detail.get("season_no").and_then(Value::as_i64);
-                    dm_episode_no = detail.get("episode_no").and_then(Value::as_i64);
-                }
-                dm_bgm_id = detail.get("bgm_id").and_then(Value::as_i64).filter(|n| *n > 0);
-                if let Some(gs) = detail.get("genres").and_then(Value::as_array) {
-                    dm_genres.extend(gs.iter().filter_map(Value::as_str).map(String::from));
-                }
-                if let Some(ts) = detail.get("tags").and_then(Value::as_array) {
-                    dm_genres.extend(ts.iter().filter_map(Value::as_str).map(String::from));
-                }
-                if !orig_title.is_empty() && orig_title != name && orig_title != series {
-                    dm_alt_titles.push(orig_title);
-                }
-                let (title, sub) = if series.is_empty() {
-                    (name.clone(), String::new())
-                } else {
-                    (series.clone(), name.clone())
-                };
-                dm_title = if series.is_empty() {
-                    name
-                } else {
-                    if !name.is_empty() && name != series {
-                        dm_alt_titles.push(name);
+                let mut act = ctrl_bg.active_item.write().unwrap();
+                act.item_id = item_id.clone();
+                act.server = sess.server.clone();
+                act.local_path.clear();
+            }
+
+            // 1) 并行拉取元数据（标题/剧集/章节/选集/弹幕），绝不阻塞 player_play 首帧起播！
+            {
+                let ctx_meta = ctx_bg.clone();
+                let ctrl_meta = Arc::clone(&ctrl_bg);
+                let sess_meta = sess.clone();
+                let item_id_meta = item_id.clone();
+                std::thread::spawn(move || {
+                    let Ok(detail) = ctx_meta
+                        .core
+                        .emby_item_detail(sess_meta.to_args_with(json!({ "item_id": item_id_meta })))
+                    else {
+                        return;
+                    };
+                    let mut dm_alt_titles: Vec<String> = Vec::new();
+                    let mut dm_season_no: Option<i64> = None;
+                    let mut dm_episode_no: Option<i64> = None;
+                    let mut dm_genres: Vec<String> = Vec::new();
+                    let mut movie_parts: Vec<Value> = Vec::new();
+
+                    if let Some(parts) = detail
+                        .get("additional_parts")
+                        .and_then(Value::as_array)
+                        .filter(|a| a.len() > 1)
+                    {
+                        movie_parts = parts.clone();
                     }
-                    series
-                };
-                let ov_weak = ctrl_bg.overlay.clone();
-                let host_weak = ctrl_bg.host_ui.clone();
-                let dm_query_default = dm_title.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(hw) = host_weak.as_ref().and_then(|w| w.upgrade()) {
-                        let win_t = if sub.is_empty() {
-                            title.clone()
-                        } else {
-                            format!("{title} · {sub}")
-                        };
-                        hw.set_window_title(win_t.into());
+                    let name = str_field(&detail, "name");
+                    let series = str_field(&detail, "series_name");
+                    let raw_type = str_field(&detail, "type_");
+                    let orig_title = str_field(&detail, "original_title");
+                    let dm_file_name = str_field(&detail, "file_name");
+                    let series_id = str_field(&detail, "series_id");
+                    let season_id = str_field(&detail, "season_id");
+                    let runtime_secs = detail
+                        .get("runtime_secs")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0);
+                    if raw_type == "Episode" {
+                        dm_season_no = detail.get("season_no").and_then(Value::as_i64);
+                        dm_episode_no = detail.get("episode_no").and_then(Value::as_i64);
                     }
-                    if let Some(ov) = ov_weak.upgrade() {
-                        ov.set_media_title(title.into());
-                        ov.set_media_subtitle(sub.into());
-                        if !dm_query_default.is_empty() {
-                            ov.set_dm_search_input(dm_query_default.into());
+                    let dm_bgm_id = detail
+                        .get("bgm_id")
+                        .and_then(Value::as_i64)
+                        .filter(|n| *n > 0);
+                    if let Some(gs) = detail.get("genres").and_then(Value::as_array) {
+                        dm_genres.extend(gs.iter().filter_map(Value::as_str).map(String::from));
+                    }
+                    if let Some(ts) = detail.get("tags").and_then(Value::as_array) {
+                        dm_genres.extend(ts.iter().filter_map(Value::as_str).map(String::from));
+                    }
+                    if !orig_title.is_empty() && orig_title != name && orig_title != series {
+                        dm_alt_titles.push(orig_title);
+                    }
+                    let (title, sub) = if series.is_empty() {
+                        (name.clone(), String::new())
+                    } else {
+                        (series.clone(), name.clone())
+                    };
+                    let dm_title = if series.is_empty() {
+                        name
+                    } else {
+                        if !name.is_empty() && name != series {
+                            dm_alt_titles.push(name);
+                        }
+                        series
+                    };
+
+                    {
+                        let mut act = ctrl_meta.active_item.write().unwrap();
+                        if act.item_id == item_id_meta {
+                            act.series_id = series_id.clone();
+                            act.season_id = season_id.clone();
+                        }
+                    }
+
+                    let ov_weak = ctrl_meta.overlay.clone();
+                    let host_weak = ctrl_meta.host_ui.clone();
+                    let dm_query_default = dm_title.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(hw) = host_weak.as_ref().and_then(|w| w.upgrade()) {
+                            let win_t = if sub.is_empty() {
+                                title.clone()
+                            } else {
+                                format!("{title} · {sub}")
+                            };
+                            hw.set_window_title(win_t.into());
+                        }
+                        if let Some(ov) = ov_weak.upgrade() {
+                            ov.set_media_title(title.into());
+                            ov.set_media_subtitle(sub.into());
+                            if !dm_query_default.is_empty() {
+                                ov.set_dm_search_input(dm_query_default.into());
+                            }
+                        }
+                    });
+
+                    // 并行补齐：章节 / 剧集列表或分段 / 弹幕自动匹配
+                    {
+                        let c_ch = ctx_meta.clone();
+                        let ctrl_ch = Arc::clone(&ctrl_meta);
+                        let id_ch = item_id_meta.clone();
+                        std::thread::spawn(move || {
+                            ctrl_ch.load_chapters(&c_ch, &id_ch, runtime_secs);
+                        });
+                    }
+                    {
+                        let c_ep = ctx_meta.clone();
+                        let ctrl_ep = Arc::clone(&ctrl_meta);
+                        let sess_ep = sess_meta.clone();
+                        let id_ep = item_id_meta.clone();
+                        std::thread::spawn(move || {
+                            if !season_id.is_empty() || !series_id.is_empty() {
+                                let target_parent = if !season_id.is_empty() {
+                                    season_id
+                                } else {
+                                    series_id
+                                };
+                                ctrl_ep.load_episode_drawer(&c_ep, &sess_ep, &target_parent, &id_ep);
+                            } else if movie_parts.len() > 1 {
+                                ctrl_ep.load_parts_drawer(&c_ep, &sess_ep, &movie_parts, &id_ep);
+                            }
+                        });
+                    }
+                    if !dm_title.is_empty() {
+                        let mut input = json!({ "title": dm_title });
+                        if !dm_alt_titles.is_empty() {
+                            input["alt_titles"] = json!(dm_alt_titles);
+                        }
+                        if !dm_file_name.is_empty() {
+                            input["file_name"] = json!(dm_file_name);
+                        }
+                        if let Some(sn) = dm_season_no {
+                            input["season_no"] = json!(sn);
+                        }
+                        if let Some(en) = dm_episode_no {
+                            input["episode_no"] = json!(en);
+                        }
+                        if runtime_secs > 1.0 {
+                            input["duration_secs"] = json!(runtime_secs);
+                        }
+                        if !dm_genres.is_empty() {
+                            input["genres"] = json!(dm_genres);
+                        }
+                        if let Some(bgm) = dm_bgm_id {
+                            input["bgm_id"] = json!(bgm);
+                        }
+                        if let Ok(items) = ctx_meta
+                            .core
+                            .danmaku_auto_load(json!({ "input": input }))
+                        {
+                            ctrl_meta.apply_danmaku_items(&ctx_meta, items);
                         }
                     }
                 });
             }
 
-            {
-                let mut act = ctrl_bg.active_item.write().unwrap();
-                act.item_id = item_id.clone();
-                act.server = sess.server.clone();
-                act.series_id = series_id.clone();
-                act.season_id = season_id.clone();
-                act.local_path.clear();
-            }
-
+            // 2) 零延迟直接起播，砍掉 emby_item_detail 串行 RTT
             let mut play_args = json!({
                 "item_id": item_id,
                 "resume_secs": resume_override,
@@ -2132,33 +2260,24 @@ impl PlayerController {
                 ctrl_bg.show_resume_prompt(actual_resume);
             }
 
-            // 并发补齐: 轨道 / 章节与片头片尾 / 版本列表 / 全量分页选集 / 完整弹幕匹配
-            {
-                let c_ch = ctx_bg.clone();
-                let ctrl_ch = Arc::clone(&ctrl_bg);
-                let id_ch = item_id.clone();
-                std::thread::spawn(move || {
-                    ctrl_ch.load_chapters(&c_ch, &id_ch, runtime_secs);
-                });
-            }
             let persisted_aspect = load_persisted_aspect(&ctx_bg.data_dir);
             if persisted_aspect != "auto" {
                 apply_aspect_ratio(&ctx_bg, &persisted_aspect);
             }
-            ctrl_bg.load_versions(&ctx_bg, &sess, &item_id, &ms_id);
-            if !season_id.is_empty() || !series_id.is_empty() {
-                let target_parent = if !season_id.is_empty() {
-                    season_id
-                } else {
-                    series_id
-                };
-                ctrl_bg.load_episode_drawer(&ctx_bg, &sess, &target_parent, &item_id);
-            } else if movie_parts.len() > 1 {
-                // #68: 多 CD 电影装入分段队列，支持选段播放与 CD1 播完自动连播 CD2
-                ctrl_bg.load_parts_drawer(&ctx_bg, &sess, &movie_parts, &item_id);
+
+            // 并行加载版本列表，不阻塞音轨/字幕恢复
+            {
+                let c_v = ctx_bg.clone();
+                let ctrl_v = Arc::clone(&ctrl_bg);
+                let sess_v = sess.clone();
+                let id_v = item_id.clone();
+                let ms_v = ms_id.clone();
+                std::thread::spawn(move || {
+                    ctrl_v.load_versions(&c_v, &sess_v, &id_v, &ms_v);
+                });
             }
 
-            std::thread::sleep(Duration::from_millis(450));
+            std::thread::sleep(Duration::from_millis(180));
             ctrl_bg.refresh_tracks(&ctx_bg);
             if let Some(aid) = pre_audio {
                 let _ = ctx_bg.core.player_set_track(json!({ "kind": "audio", "id": aid }));
@@ -2170,37 +2289,6 @@ impl PlayerController {
             } else {
                 // 若未在详情页显式覆写，则自动还原该季/剧记住的手动音轨/主字幕/第二字幕选择
                 ctrl_bg.apply_remembered_season_tracks(&ctx_bg);
-            }
-
-            if !dm_title.is_empty() {
-                let mut input = json!({ "title": dm_title });
-                if !dm_alt_titles.is_empty() {
-                    input["alt_titles"] = json!(dm_alt_titles);
-                }
-                if !dm_file_name.is_empty() {
-                    input["file_name"] = json!(dm_file_name);
-                }
-                if let Some(sn) = dm_season_no {
-                    input["season_no"] = json!(sn);
-                }
-                if let Some(en) = dm_episode_no {
-                    input["episode_no"] = json!(en);
-                }
-                if runtime_secs > 1.0 {
-                    input["duration_secs"] = json!(runtime_secs);
-                }
-                if !dm_genres.is_empty() {
-                    input["genres"] = json!(dm_genres);
-                }
-                if let Some(bgm) = dm_bgm_id {
-                    input["bgm_id"] = json!(bgm);
-                }
-                if let Ok(items) = ctx_bg
-                    .core
-                    .danmaku_auto_load(json!({ "input": input }))
-                {
-                    ctrl_bg.apply_danmaku_items(&ctx_bg, items);
-                }
             }
             let _ = parent_hwnd;
         });
@@ -2480,6 +2568,7 @@ impl PlayerController {
             ck.intro_auto_skipped = false;
             ck.outro_auto_skipped = false;
             ck.chapters_loaded_dur = 0.0;
+            ck.chapters.clear();
             ck.skip_editing_open = false;
             ck.resume_prompt_until = None;
             ck.eof_handled = false;
@@ -2508,6 +2597,11 @@ impl PlayerController {
         if let Some(ov) = self.overlay.upgrade() {
             ov.set_media_title("正在缓冲...".into());
             ov.set_media_subtitle("".into());
+            ov.set_position_secs(0.0);
+            ov.set_buffered_secs(0.0);
+            ov.set_buffer_complete(false);
+            ov.set_buffering(false);
+            ov.set_net_speed_text("".into());
             ov.set_top_bar_visible(false);
             ov.set_bottom_bar_visible(false);
             ov.set_drawer_tab("".into());
@@ -2956,11 +3050,15 @@ impl PlayerController {
             }
         }
         let mut marks = Vec::new();
+        let mut chapter_index: Vec<(f64, String)> = Vec::new();
         if runtime_secs > 0.0 {
             if let Some(arr) = ch.get("chapters").and_then(Value::as_array) {
                 for c in arr {
                     let start = c.get("start_secs").and_then(Value::as_f64).unwrap_or(0.0);
                     let title = str_field(c, "name");
+                    if !title.is_empty() && start >= 0.0 && start < runtime_secs {
+                        chapter_index.push((start, title.clone()));
+                    }
                     if start > 1.0 && start < runtime_secs {
                         marks.push(ChapterMarkData {
                             title: SharedString::from(title),
@@ -2970,6 +3068,11 @@ impl PlayerController {
                     }
                 }
             }
+        }
+        chapter_index.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        {
+            let mut ck = self.clock.lock().unwrap();
+            ck.chapters = chapter_index;
         }
         let ov_weak = self.overlay.clone();
         let ctrl_sync = Arc::clone(self);
@@ -3215,7 +3318,17 @@ impl PlayerController {
         );
     }
 
-    fn refresh_and_probe_lines(&self, ctx: &AppCtx) {
+    /// 仅加载当前服务器线路列表（不自动测速；复用已有测速结果，否则显示「未测速」）。
+    fn refresh_lines_list(&self, ctx: &AppCtx) {
+        self.load_lines_internal(ctx, false);
+    }
+
+    /// 手动点击「测试延迟」按钮时并发探测当前服务器所有线路延迟。
+    fn probe_lines_now(&self, ctx: &AppCtx) {
+        self.load_lines_internal(ctx, true);
+    }
+
+    fn load_lines_internal(&self, ctx: &AppCtx, run_probe: bool) {
         let Some(sess) = ctx.current_session() else {
             return;
         };
@@ -3252,6 +3365,12 @@ impl PlayerController {
                             .find(|acc| acc.get("active").and_then(Value::as_bool).unwrap_or(false))
                     });
 
+                let (init_txt, init_tier) = if run_probe {
+                    ("测速中...", "pending")
+                } else {
+                    ("未测速", "idle")
+                };
+
                 if let Some(acc) = matched_acc {
                     let a_srv = str_field(acc, "server");
                     if !a_srv.is_empty() {
@@ -3269,8 +3388,8 @@ impl PlayerController {
                                     n
                                 }),
                                 url: SharedString::new(),
-                                latency_text: SharedString::from("测速中..."),
-                                latency_tier: SharedString::from("pending"),
+                                latency_text: SharedString::from(init_txt),
+                                latency_tier: SharedString::from(init_tier),
                                 active: idx == act,
                             });
                         }
@@ -3280,8 +3399,8 @@ impl PlayerController {
                             index: 0,
                             name: SharedString::from("主线路"),
                             url: SharedString::new(),
-                            latency_text: SharedString::from("测速中..."),
-                            latency_tier: SharedString::from("pending"),
+                            latency_text: SharedString::from(init_txt),
+                            latency_tier: SharedString::from(init_tier),
                             active: true,
                         });
                     }
@@ -3291,9 +3410,29 @@ impl PlayerController {
             let ov_w = ov_weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ov) = ov_w.upgrade() {
+                    if !run_probe {
+                        // 非测速模式下，若之前已经测过且线路数一致，保留已测出的延迟结果
+                        let prev = ov.get_drawer_lines();
+                        if prev.row_count() == items.len() {
+                            for (i, it) in items.iter_mut().enumerate() {
+                                if let Some(old) = prev.row_data(i) {
+                                    if old.name == it.name
+                                        && old.latency_tier.as_str() != "idle"
+                                        && old.latency_tier.as_str() != "pending"
+                                    {
+                                        it.latency_text = old.latency_text;
+                                        it.latency_tier = old.latency_tier;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     ov.set_drawer_lines(ModelRc::from(Rc::new(VecModel::from(items))));
                 }
             });
+            if !run_probe {
+                return;
+            }
             for idx in 0..cnt {
                 let c2 = c.clone();
                 let srv = matched_server_id.clone();
@@ -4324,5 +4463,65 @@ mod tests {
             "mp4 · 5.21 Mbps · 902 MB"
         );
         assert_eq!(format_version_sublabel("", 800_000, 0.0), "800 kbps");
+    }
+
+    #[test]
+    fn computes_effective_buffer_and_completion_for_stream_proxy_and_local() {
+        // 网络流正常缓冲中
+        let (buf, done) = compute_effective_buffer(60.0, 1440.0, 240.0, "none", &[]);
+        assert_eq!(buf, 240.0);
+        assert!(!done);
+
+        // 多线程预取代理缓存段覆盖当前播放位置并延伸更远
+        let (buf, done) =
+            compute_effective_buffer(100.0, 1000.0, 180.0, "proxy", &[(0.0, 0.45), (0.8, 0.9)]);
+        assert!((buf - 450.0).abs() < 0.01);
+        assert!(!done);
+
+        // 缓冲前沿到达片尾附近 -> 视为缓冲完毕并满轨
+        let (buf, done) = compute_effective_buffer(300.0, 1440.0, 1439.2, "none", &[]);
+        assert_eq!(buf, 1440.0);
+        assert!(done);
+
+        // 本地文件 -> 直接满轨已缓冲
+        let (buf, done) = compute_effective_buffer(10.0, 1200.0, 0.0, "file", &[]);
+        assert_eq!(buf, 1200.0);
+        assert!(done);
+    }
+}
+
+/// 合并 mpv 解复用缓存前沿与多线程预取本地环形缓存区间，返回 `(有效已缓冲秒数, 是否已全部缓冲完毕)`。
+fn compute_effective_buffer(
+    pos: f64,
+    dur: f64,
+    raw_buffered: f64,
+    cached_kind: &str,
+    cached_spans: &[(f64, f64)],
+) -> (f64, bool) {
+    if dur <= 1.0 {
+        return (raw_buffered.max(0.0), false);
+    }
+    if cached_kind == "file" {
+        return (dur, true);
+    }
+    let mut best = raw_buffered.clamp(0.0, dur);
+    let pos_frac = (pos / dur).clamp(0.0, 1.0);
+    for &(s, e) in cached_spans {
+        if e <= s {
+            continue;
+        }
+        // 找到覆盖当前播放位置（允许微小容差）的连续缓存段末端
+        if s <= pos_frac + 0.01 && e >= pos_frac {
+            let span_end = (e.clamp(0.0, 1.0)) * dur;
+            if span_end > best {
+                best = span_end;
+            }
+        }
+    }
+    let complete = best >= (dur - 1.2).max(dur * 0.992);
+    if complete {
+        (dur, true)
+    } else {
+        (best.max(pos.clamp(0.0, dur)), false)
     }
 }

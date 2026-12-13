@@ -6,17 +6,29 @@ export global Theme {
     // 实时双主题开关(true = 纯黑深色, false = 纯白浅色,零闪烁即时切换)
     in-out property <bool> dark: true;
 
-    // ── 画布与层级表面(纯中性黑白灰阶,零蓝偏) ────────────────────────
-    out property <color> bg:             dark ? #000000   : #FFFFFF;
-    out property <color> bg-elevated:    dark ? #0A0A0A   : #F5F5F7;
-    out property <color> surface:        dark ? #141414   : #F5F5F7;
-    out property <color> surface-card:   dark ? #141414   : #FFFFFF;
-    out property <color> surface-hover:  dark ? #1F1F22   : #EBEBF0;
-    out property <color> surface-glass:  dark ? #101012E6 : #FFFFFFE8;
+    // ── 用户自定义样式调节点（字体、颜色、详情页遮罩浓度、圆角、表面透明度）──
+    in-out property <string> font-family: "Microsoft YaHei UI";
+    in-out property <bool> use-custom-accent: false;
+    in-out property <color> custom-accent: #E5A93C;
+    in-out property <bool> use-custom-bg: false;
+    in-out property <color> custom-bg: #0B1020;
+    in-out property <bool> use-custom-surface: false;
+    in-out property <color> custom-surface: #151E32;
+    in-out property <float> detail-scrim-opacity: 0.72;
+    in-out property <float> radius-scale: 1.0;
+    in-out property <float> surface-alpha: 1.0;
+
+    // ── 画布与层级表面(纯中性黑白灰阶,支持用户自定义配色与不透明度) ────────
+    out property <color> bg:             use-custom-bg ? custom-bg : (dark ? #000000 : #FFFFFF);
+    out property <color> bg-elevated:    use-custom-bg ? custom-bg.brighter(dark ? 0.12 : -0.04) : (dark ? #0A0A0A : #F5F5F7);
+    out property <color> surface:        (use-custom-surface ? custom-surface : (dark ? #141414 : #F5F5F7)).with-alpha(surface-alpha);
+    out property <color> surface-card:   (use-custom-surface ? custom-surface : (dark ? #141414 : #FFFFFF)).with-alpha(surface-alpha);
+    out property <color> surface-hover:  use-custom-surface ? custom-surface.brighter(dark ? 0.16 : -0.06) : (dark ? #1F1F22 : #EBEBF0);
+    out property <color> surface-glass:  (use-custom-surface ? custom-surface : (dark ? #101012 : #FFFFFF)).with-alpha(clamp(surface-alpha * 0.90, 0.50, 0.95));
     out property <color> surface-pill:   dark ? #FFFFFF12 : #0000000A;
     out property <color> surface-pill-h: dark ? #FFFFFF20 : #00000014;
-    out property <color> chip-bg:        dark ? #141414CC : #FFFFFFD8;
-    out property <color> input-bg:       dark ? #121214   : #F2F2F5;
+    out property <color> chip-bg:        (use-custom-surface ? custom-surface : (dark ? #141414 : #FFFFFF)).with-alpha(clamp(surface-alpha * 0.84, 0.45, 0.92));
+    out property <color> input-bg:       use-custom-surface ? custom-surface.darker(dark ? 0.12 : 0.03) : (dark ? #121214 : #F2F2F5);
     out property <color> placeholder-bg: dark ? #1A1A1D   : #E8E8ED;
 
     // ── 边框与发丝线 ─────────────────────────────────────────────────
@@ -29,17 +41,17 @@ export global Theme {
     out property <color> text-secondary: dark ? #A1A1A6   : #515154;
     out property <color> text-muted:     dark ? #6E6E73   : #86868B;
 
-    // ── 主操作(无彩色高对比: 深色纯白 / 浅色炭黑,拒绝 AI 霓虹蓝) ──────
-    out property <color> primary-bg:     dark ? #FFFFFF   : #1D1D1F;
-    out property <color> primary-hover:  dark ? #E5E5EA   : #323236;
+    // ── 主操作(无彩色高对比或用户自定义强调色) ──────────────────────
+    out property <color> primary-bg:     use-custom-accent ? custom-accent : (dark ? #FFFFFF : #1D1D1F);
+    out property <color> primary-hover:  use-custom-accent ? custom-accent.brighter(0.10) : (dark ? #E5E5EA : #323236);
     out property <color> primary-text:   dark ? #000000   : #FFFFFF;
 
     // ── 选中高亮与进度条 ─────────────────────────────────────────────
-    out property <color> accent:         dark ? #FFFFFF   : #1D1D1F;
-    out property <color> accent-soft:    dark ? #FFFFFF16 : #0000000D;
-    out property <color> accent-border:  dark ? #FFFFFF44 : #00000033;
+    out property <color> accent:         use-custom-accent ? custom-accent : (dark ? #FFFFFF : #1D1D1F);
+    out property <color> accent-soft:    use-custom-accent ? custom-accent.with-alpha(0.16) : (dark ? #FFFFFF16 : #0000000D);
+    out property <color> accent-border:  use-custom-accent ? custom-accent.with-alpha(0.45) : (dark ? #FFFFFF44 : #00000033);
     out property <color> progress-track: dark ? #FFFFFF26 : #00000018;
-    out property <color> progress-fill:  dark ? #FFFFFF   : #1D1D1F;
+    out property <color> progress-fill:  use-custom-accent ? custom-accent : (dark ? #FFFFFF : #1D1D1F);
 
     // ── 语义色(香槟金评分/4K · 翡翠绿已看/在线 · 绯红收藏/删除) ──────
     out property <color> gold:           dark ? #D9AE5F   : #A67312;
@@ -50,22 +62,22 @@ export global Theme {
     out property <color> danger:         dark ? #FF453A   : #D70015;
     out property <color> danger-soft:    dark ? #FF453A22 : #D7001518;
 
-    // ── 影院头图遮罩底色(与 bg 一致无缝融底) ─────────────────────────
-    out property <color> scrim-edge:     dark ? #000000   : #FFFFFF;
-    out property <color> scrim-mid:      dark ? #00000099 : #FFFFFF99;
-    out property <color> scrim-clear:    dark ? #00000000 : #FFFFFF00;
+    // ── 影院头图遮罩底色(与 bg 一致无缝融底，并响应详情页遮罩浓度) ────
+    out property <color> scrim-edge:     bg;
+    out property <color> scrim-mid:      bg.with-alpha(clamp(detail-scrim-opacity * 0.85, 0.0, 0.96));
+    out property <color> scrim-clear:    bg.with-alpha(clamp(detail-scrim-opacity * 0.18, 0.0, 0.65));
     out property <color> shadow-card:    dark ? #000000B0 : #00000028;
 
-    // ── 动效时长与尺寸刻度(对齐 UI_PC.md §2.1) ───────────────────────
+    // ── 动效时长与尺寸刻度(圆角响应用户 radius-scale) ────────────────
     out property <duration> dur-fast:    140ms;
     out property <duration> dur-med:     240ms;
     out property <duration> dur-slow:    380ms;
 
     out property <length> topbar-h:      58px;
-    out property <length> radius-xs:     6px;
-    out property <length> radius-sm:     10px;
-    out property <length> radius-md:     14px;
-    out property <length> radius-lg:     18px;
+    out property <length> radius-xs:     6px * radius-scale;
+    out property <length> radius-sm:     10px * radius-scale;
+    out property <length> radius-md:     14px * radius-scale;
+    out property <length> radius-lg:     18px * radius-scale;
     out property <length> radius-pill:   999px;
 }
 
@@ -95,6 +107,18 @@ export struct HeroSlideData {
     runtime: string,
     backdrop: image,
     has-backdrop: bool,
+    frosted-bg: image,
+    has-frosted-bg: bool,
+    frosted-is-dark: bool,
+    folded: image,
+    has-folded: bool,
+    folded-left: image,
+    has-folded-left: bool,
+    folded-right: image,
+    has-folded-right: bool,
+    ambient-dark: color,
+    ambient-light: color,
+    has-ambient: bool,
     logo: image,
     has-logo: bool,
 }
@@ -269,6 +293,25 @@ export struct AggregateOverviewCard {
     counts-text: string,
     error-text: string,
     resume-items: [MediaItemData],
+}
+
+export struct FavoriteEpisodeRow {
+    id: string,
+    code: string,
+    title: string,
+    subtitle: string,
+}
+
+export struct FavoriteSeriesGroup {
+    series-id: string,
+    title: string,
+    subtitle: string,
+    rating: string,
+    poster: image,
+    has-poster: bool,
+    is-series-favorited: bool,
+    episode-count: int,
+    episodes: [FavoriteEpisodeRow],
 }
 
 // ── 下载结构 ─────────────────────────────────────────────────────────

@@ -216,10 +216,10 @@ fn prefill_episodes(
     for (idx, dto) in dtos.into_iter().enumerate() {
         let cached = if let Some(u) = url_map.get(&idx) {
             match images::try_cached_best(u, 220) {
-                Some(CachedMatch::Exact(d)) => Some(d),
+                Some(CachedMatch::Exact(d)) => Some(d.to_rounded_landscape_card()),
                 Some(CachedMatch::Preview(d)) => {
                     missing.push((idx, u.clone()));
-                    Some(d)
+                    Some(d.to_rounded_landscape_card())
                 }
                 None => {
                     missing.push((idx, u.clone()));
@@ -479,6 +479,7 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
             ui.set_detail_has_backdrop(false);
             ui.set_detail_backdrop_dark(ui.get_dark_theme());
             ui.set_detail_has_logo(false);
+            ui.set_detail_logo_aspect(2.5);
             ui.set_detail_series_id("".into());
             ui.set_detail_series_name("".into());
             ui.set_detail_episode_badge("".into());
@@ -832,7 +833,7 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
             None
         };
         let logo_exact = pre_logo.as_ref().is_some_and(CachedMatch::is_exact);
-        let pre_logo_img = pre_logo.map(CachedMatch::into_image);
+        let pre_logo_prepared = pre_logo.map(|m| m.into_image().prepare_clearlogo());
 
         let (prefilled_parts, missing_parts_urls) = prefill_episodes(movie_parts_dtos, movie_parts_urls);
         let (prefilled_people, missing_people_urls) = prefill_people(people_dtos, people_urls);
@@ -877,8 +878,9 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
                     }
                     ui.set_detail_has_backdrop(true);
                 }
-                if let Some(dec) = pre_logo_img {
+                if let Some((dec, aspect)) = pre_logo_prepared {
                     ui.set_detail_logo(dec.to_slint());
+                    ui.set_detail_logo_aspect(aspect);
                     ui.set_detail_has_logo(true);
                 }
                 if !prefilled_parts.is_empty() {
@@ -952,10 +954,12 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
                 logo_url,
                 600,
                 move |decoded| {
+                    let (trimmed, aspect) = decoded.prepare_clearlogo();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(ui) = ui_w_logo.upgrade() {
                             if ui.get_detail_item_id().as_str() == want_logo {
-                                ui.set_detail_logo(decoded.to_slint());
+                                ui.set_detail_logo(trimmed.to_slint());
+                                ui.set_detail_logo_aspect(aspect);
                                 ui.set_detail_has_logo(true);
                             }
                         }
@@ -2762,6 +2766,7 @@ fn patch_episode_thumbs(ctx: &AppCtx, mut urls: Vec<(usize, String)>) {
         urls,
         360,
         move |idx, decoded| {
+            let rounded = decoded.to_rounded_landscape_card();
             let ui_weak = ui_weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(ui) = ui_weak.upgrade() else {
@@ -2773,7 +2778,7 @@ fn patch_episode_thumbs(ctx: &AppCtx, mut urls: Vec<(usize, String)>) {
                     return;
                 };
                 if let Some(mut row) = vec_model.row_data(idx) {
-                    row.thumb = decoded.to_slint();
+                    row.thumb = rounded.to_slint();
                     row.has_thumb = true;
                     vec_model.set_row_data(idx, row);
                 }

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -10,12 +11,12 @@ use crate::core::metacache;
 use crate::win_chrome;
 use crate::{
     AggregateOverviewCard, CalendarDayTabData, CalendarEntryData, CalendarTimelineGroup,
-    MediaItemData, RankingCategoryData,
+    FavoriteEpisodeRow, FavoriteSeriesGroup, MediaItemData, RankingCategoryData,
 };
 
 use super::{
-    AppCtx, build_prefilled_model, json_array_to_media_items, patch_model_poster_scoped, servers,
-    split_prefilled_posters, str_field, to_slint_model,
+    AppCtx, MediaCardDto, build_prefilled_model, json_array_to_media_items, media_item_from_json,
+    patch_model_poster_scoped, servers, split_prefilled_posters, str_field, to_slint_model,
 };
 
 const FAV_LIST_FRESH: Duration = Duration::from_secs(120);
@@ -320,6 +321,276 @@ pub fn change_favorites_sort(ctx: &AppCtx, sort: String) {
     load_favorites(ctx);
 }
 
+struct FavEpDto {
+    id: String,
+    season_no: i64,
+    episode_no: i64,
+    code: String,
+    title: String,
+    subtitle: String,
+}
+
+struct FavSeriesDto {
+    series_id: String,
+    title: String,
+    subtitle: String,
+    rating: String,
+    poster_url: String,
+    is_series_favorited: bool,
+    episodes: Vec<FavEpDto>,
+}
+
+fn emby_primary_url(server: &str, item_id: &str) -> String {
+    let base = server.trim_end_matches('/');
+    if base.is_empty() || item_id.is_empty() {
+        String::new()
+    } else {
+        format!("{base}/emby/Items/{item_id}/Images/Primary?maxWidth=400&quality=90")
+    }
+}
+
+fn parse_favorites_grouped(
+    v: &Value,
+    server: &str,
+) -> (
+    Vec<MediaCardDto>,
+    Vec<String>,
+    Vec<FavSeriesDto>,
+    Vec<String>,
+) {
+    let Some(arr) = v.as_array() else {
+        return (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    };
+    let mut movies: Vec<MediaCardDto> = Vec::new();
+    let mut movie_urls: Vec<String> = Vec::new();
+    let mut series_order: Vec<String> = Vec::new();
+    let mut series_map: HashMap<String, FavSeriesDto> = HashMap::new();
+
+    for raw in arr {
+        let item_type = str_field(raw, "type_");
+        let item_id = str_field(raw, "id");
+        if item_id.is_empty() {
+            continue;
+        }
+        if item_type.eq_ignore_ascii_case("Episode") {
+            let sid = str_field(raw, "series_id");
+            let group_key = if sid.is_empty() { item_id.clone() } else { sid };
+            let sname = str_field(raw, "series_name");
+            let ep_name = str_field(raw, "name");
+            let s_no = raw.get("season_no").and_then(|x| x.as_i64()).unwrap_or(0);
+            let e_no = raw.get("episode_no").and_then(|x| x.as_i64()).unwrap_or(0);
+            let code = if s_no > 0 || e_no > 0 {
+                format!("S{s_no:02}E{e_no:02}")
+            } else {
+                String::new()
+            };
+            let year = raw
+                .get("year")
+                .and_then(|x| x.as_i64())
+                .filter(|&y| y > 0)
+                .map(|y| y.to_string())
+                .unwrap_or_default();
+            let rating = raw
+                .get("rating")
+                .and_then(|x| x.as_f64())
+                .filter(|&r| r > 0.0)
+                .map(|r| format!("{r:.1}"))
+                .unwrap_or_default();
+            let ep_sub = match (year.is_empty(), rating.is_empty()) {
+                (false, false) => format!("{year} · ★ {rating}"),
+                (false, true) => year.clone(),
+                (true, false) => format!("★ {rating}"),
+                (true, true) => String::new(),
+            };
+            let entry = series_map.entry(group_key.clone()).or_insert_with(|| {
+                series_order.push(group_key.clone());
+                FavSeriesDto {
+                    series_id: group_key.clone(),
+                    title: if !sname.is_empty() {
+                        sname.clone()
+                    } else {
+                        ep_name.clone()
+                    },
+                    subtitle: year.clone(),
+                    rating: rating.clone(),
+                    poster_url: emby_primary_url(server, &group_key),
+                    is_series_favorited: false,
+                    episodes: Vec::new(),
+                }
+            });
+            if entry.title.is_empty() && !sname.is_empty() {
+                entry.title = sname;
+            }
+            if !entry.episodes.iter().any(|e| e.id == item_id) {
+                entry.episodes.push(FavEpDto {
+                    id: item_id,
+                    season_no: s_no,
+                    episode_no: e_no,
+                    code,
+                    title: ep_name,
+                    subtitle: ep_sub,
+                });
+            }
+        } else if item_type.eq_ignore_ascii_case("Series") {
+            let (card, poster_url) = media_item_from_json(raw, server, false);
+            let entry = series_map.entry(item_id.clone()).or_insert_with(|| {
+                series_order.push(item_id.clone());
+                FavSeriesDto {
+                    series_id: item_id.clone(),
+                    title: card.title.clone(),
+                    subtitle: card.subtitle.clone(),
+                    rating: card.rating.clone(),
+                    poster_url: if !poster_url.is_empty() {
+                        poster_url.clone()
+                    } else {
+                        emby_primary_url(server, &item_id)
+                    },
+                    is_series_favorited: true,
+                    episodes: Vec::new(),
+                }
+            });
+            entry.is_series_favorited = true;
+            if !card.title.is_empty() {
+                entry.title = card.title;
+            }
+            if !card.subtitle.is_empty() {
+                entry.subtitle = card.subtitle;
+            }
+            if !card.rating.is_empty() {
+                entry.rating = card.rating;
+            }
+            if !poster_url.is_empty() {
+                entry.poster_url = poster_url;
+            }
+        } else {
+            let (card, poster_url) = media_item_from_json(raw, server, false);
+            movies.push(card);
+            movie_urls.push(poster_url);
+        }
+    }
+
+    let mut series_list: Vec<FavSeriesDto> = Vec::with_capacity(series_order.len());
+    let mut series_urls: Vec<String> = Vec::with_capacity(series_order.len());
+    for key in series_order {
+        if let Some(mut grp) = series_map.remove(&key) {
+            grp.episodes
+                .sort_by_key(|e| (e.season_no, e.episode_no, e.title.clone()));
+            series_urls.push(grp.poster_url.clone());
+            series_list.push(grp);
+        }
+    }
+
+    (movies, movie_urls, series_list, series_urls)
+}
+
+fn render_favorites_grouped_to_ui(c: &AppCtx, server: &str, v: &Value) {
+    let (items, urls) = json_array_to_media_items(v, server, false);
+    let (all_prefilled, _) = split_prefilled_posters(items, urls, 330);
+
+    let (movies, movie_urls, series_list, series_urls) = parse_favorites_grouped(v, server);
+    let movie_url_pairs: Vec<(usize, String)> = movie_urls
+        .into_iter()
+        .enumerate()
+        .filter(|(_, u)| !u.is_empty())
+        .collect();
+    let (movies_prefilled, movies_missing) = split_prefilled_posters(movies, movie_url_pairs, 330);
+
+    let mut series_prefilled: Vec<(FavSeriesDto, Option<images::DecodedImage>)> =
+        Vec::with_capacity(series_list.len());
+    let mut series_missing: Vec<(usize, String)> = Vec::new();
+    for (idx, (grp, url)) in series_list.into_iter().zip(series_urls.into_iter()).enumerate() {
+        let cached = images::try_cached_best(&url, 330);
+        let exact = cached.as_ref().is_some_and(images::CachedMatch::is_exact);
+        if !exact && !url.is_empty() {
+            series_missing.push((idx, url));
+        }
+        series_prefilled.push((grp, cached.map(images::CachedMatch::into_image)));
+    }
+
+    let ui_weak = c.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_favorites_items(build_prefilled_model(all_prefilled));
+            ui.set_favorites_movies(build_prefilled_model(movies_prefilled));
+            let s_rows: Vec<FavoriteSeriesGroup> = series_prefilled
+                .into_iter()
+                .map(|(grp, dec)| {
+                    let eps: Vec<FavoriteEpisodeRow> = grp
+                        .episodes
+                        .into_iter()
+                        .map(|e| FavoriteEpisodeRow {
+                            id: SharedString::from(e.id),
+                            code: SharedString::from(e.code),
+                            title: SharedString::from(e.title),
+                            subtitle: SharedString::from(e.subtitle),
+                        })
+                        .collect();
+                    let ep_cnt = eps.len() as i32;
+                    let (poster, has_poster) = match dec {
+                        Some(d) => (d.to_slint(), true),
+                        None => (Image::default(), false),
+                    };
+                    FavoriteSeriesGroup {
+                        series_id: SharedString::from(grp.series_id),
+                        title: SharedString::from(grp.title),
+                        subtitle: SharedString::from(grp.subtitle),
+                        rating: SharedString::from(grp.rating),
+                        poster,
+                        has_poster,
+                        is_series_favorited: grp.is_series_favorited,
+                        episode_count: ep_cnt,
+                        episodes: ModelRc::from(Rc::new(VecModel::from(eps))),
+                    }
+                })
+                .collect();
+            ui.set_favorites_series(ModelRc::from(Rc::new(VecModel::from(s_rows))));
+            ui.set_favorites_loading(false);
+        }
+    });
+
+    if !movies_missing.is_empty() {
+        patch_model_poster_scoped(
+            c.ui.clone(),
+            Scope::Favorites,
+            Priority::Primary,
+            movies_missing,
+            &c.core,
+            330,
+            |ui| ui.get_favorites_movies(),
+        );
+    }
+
+    if !series_missing.is_empty() {
+        let ui_w = c.ui.clone();
+        images::batch_load_for_indices_scoped(
+            &c.core,
+            Scope::Favorites,
+            Priority::Primary,
+            series_missing,
+            330,
+            move |idx, decoded| {
+                let ui_w2 = ui_w.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(ui) = ui_w2.upgrade() else {
+                        return;
+                    };
+                    if let Some(vm) = ui
+                        .get_favorites_series()
+                        .as_any()
+                        .downcast_ref::<VecModel<FavoriteSeriesGroup>>()
+                    {
+                        if let Some(mut row) = vm.row_data(idx) {
+                            row.poster = decoded.to_slint();
+                            row.has_poster = true;
+                            vm.set_row_data(idx, row);
+                        }
+                    }
+                });
+            },
+        );
+    }
+}
+
 pub fn load_favorites(ctx: &AppCtx) {
     let Some(sess) = ctx.current_session() else {
         return;
@@ -345,34 +616,11 @@ pub fn load_favorites(ctx: &AppCtx) {
     });
 
     std::thread::spawn(move || {
-        let render_fav = |c: &AppCtx, s: &crate::core::Session, v: &Value| {
-            let (items, urls) = json_array_to_media_items(v, &s.server, false);
-            let (prefilled, missing) = split_prefilled_posters(items, urls, 330);
-            let ui_weak = c.ui.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = ui_weak.upgrade() {
-                    ui.set_favorites_items(build_prefilled_model(prefilled));
-                    ui.set_favorites_loading(false);
-                }
-            });
-            if !missing.is_empty() {
-                patch_model_poster_scoped(
-                    c.ui.clone(),
-                    Scope::Favorites,
-                    Priority::Primary,
-                    missing,
-                    &c.core,
-                    330,
-                    |ui| ui.get_favorites_items(),
-                );
-            }
-        };
-
         if let Some(hit) = metacache::get(&fav_key, FAV_LIST_FRESH) {
             if images::current_generation(Scope::Favorites) != fav_gen {
                 return;
             }
-            render_fav(&ctx, &sess, &hit.value);
+            render_favorites_grouped_to_ui(&ctx, &sess.server, &hit.value);
             if !hit.is_fresh {
                 let c_bg = ctx.clone();
                 let s_bg = sess.clone();
@@ -388,26 +636,7 @@ pub fn load_favorites(ctx: &AppCtx) {
                         if fresh != old_v
                             && images::current_generation(Scope::Favorites) == fav_gen
                         {
-                            let (items, urls) =
-                                json_array_to_media_items(&fresh, &s_bg.server, false);
-                            let (prefilled, missing) = split_prefilled_posters(items, urls, 330);
-                            let ui_weak = c_bg.ui.clone();
-                            let _ = slint::invoke_from_event_loop(move || {
-                                if let Some(ui) = ui_weak.upgrade() {
-                                    ui.set_favorites_items(build_prefilled_model(prefilled));
-                                }
-                            });
-                            if !missing.is_empty() {
-                                patch_model_poster_scoped(
-                                    c_bg.ui.clone(),
-                                    Scope::Favorites,
-                                    Priority::Primary,
-                                    missing,
-                                    &c_bg.core,
-                                    330,
-                                    |ui| ui.get_favorites_items(),
-                                );
-                            }
+                            render_favorites_grouped_to_ui(&c_bg, &s_bg.server, &fresh);
                         }
                     }
                 });
@@ -424,7 +653,7 @@ pub fn load_favorites(ctx: &AppCtx) {
                 if images::current_generation(Scope::Favorites) != fav_gen {
                     return;
                 }
-                render_fav(&ctx, &sess, &v);
+                render_favorites_grouped_to_ui(&ctx, &sess.server, &v);
             }
             Err(e) => {
                 let msg = e.advice();
@@ -1280,6 +1509,7 @@ pub fn load_aggregate(ctx: &AppCtx) {
                 urls,
                 320,
                 move |i_idx, dec| {
+                let rounded = dec.to_rounded_landscape_card();
                 let ui_w = ui_w.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_w.upgrade() {
@@ -1291,7 +1521,7 @@ pub fn load_aggregate(ctx: &AppCtx) {
                                 .downcast_ref::<VecModel<MediaItemData>>()
                             {
                                 if let Some(mut row) = vm.row_data(i_idx) {
-                                    row.poster = dec.to_slint();
+                                    row.poster = rounded.to_slint();
                                     row.has_poster = true;
                                     vm.set_row_data(i_idx, row);
                                 }

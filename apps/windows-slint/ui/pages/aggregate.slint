@@ -224,21 +224,51 @@ export component AggregatePage inherits Rectangle {
 
                     if card.resume-items.length > 0: VerticalLayout {
                         spacing: 10px;
-                        Text {
-                            text: "该服继续观看（" + card.resume-items.length + "）";
-                            color: Theme.text-muted;
-                            font-size: 12.5px;
-                            font-weight: 600;
+                        HorizontalLayout {
+                            alignment: space-between;
+                            height: 28px;
+                            Text {
+                                text: "该服继续观看（" + card.resume-items.length + "）";
+                                color: Theme.text-muted;
+                                font-size: 12.5px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                            if agg-fl.content-width > agg-fl.width || card.resume-items.length > 3: HorizontalLayout {
+                                spacing: 6px;
+                                alignment: end;
+                                CircleIconButton {
+                                    size: 28px;
+                                    icon-size: 13px;
+                                    icon: @image-url("../icons/chevron-left.svg");
+                                    clicked => {
+                                        agg-fl.content-x = min(0px, agg-fl.content-x + 600px);
+                                    }
+                                }
+                                CircleIconButton {
+                                    size: 28px;
+                                    icon-size: 13px;
+                                    icon: @image-url("../icons/chevron-right.svg");
+                                    clicked => {
+                                        agg-fl.content-x = max(-(max(0px, agg-fl.content-width - agg-fl.width)), agg-fl.content-x - 600px);
+                                    }
+                                }
+                            }
                         }
                         TouchArea {
                             height: 196px;
                             width: 100%;
                             scroll-event(ev) => {
-                                if agg-fl.content-width <= agg-fl.width || ev.delta-y == 0px {
+                                if agg-fl.content-width <= agg-fl.width {
+                                    return reject;
+                                }
+                                // 仅处理横向滚轮或 Shift+滚轮，放行普通垂直滚轮给外层页面滚动
+                                let dx = ev.delta-x != 0px ? ev.delta-x : (ev.modifiers.shift ? ev.delta-y : 0px);
+                                if dx == 0px {
                                     return reject;
                                 }
                                 let min-x = -(agg-fl.content-width - agg-fl.width);
-                                let next-x = clamp(agg-fl.content-x + ev.delta-y, min-x, 0px);
+                                let next-x = clamp(agg-fl.content-x + dx, min-x, 0px);
                                 if next-x == agg-fl.content-x {
                                     return reject;
                                 }
@@ -251,7 +281,7 @@ export component AggregatePage inherits Rectangle {
                                 interactive: true;
                                 content-height: 196px;
                                 content-width: agg-row.preferred-width;
-                                animate content-x { duration: Theme.dur-slow; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                                animate content-x { duration: Theme.dur-med; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                                 agg-row := HorizontalLayout {
                                     y: 0px;
                                     height: 196px;

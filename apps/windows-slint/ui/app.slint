@@ -3,7 +3,7 @@ import {
     ServerItemData, ServerLineItem, BatchPreviewItem, IconPresetItem,
     SeasonItemData, EpisodeItemData, PersonItemData, MediaSpecBadge, StreamChoiceData, MediaInfoKv, MediaInfoBlock,
     AggregateSearchGroup, RankingCategoryData, CalendarDayTabData, CalendarEntryData,
-    CalendarTimelineGroup, AggregateOverviewCard,
+    CalendarTimelineGroup, AggregateOverviewCard, FavoriteEpisodeRow, FavoriteSeriesGroup,
     DownloadItemData, DownloadGroupData, DownloadPickEpisodeData, ShaderLevelData, NetworkLineRow, InterpLevelData, ShortcutRowData,
     DanmakuSourceRow, CfSpeedResultRow, WatchHistoryRow, BlockedItemRow, HomeServerToggleRow,
     PluginItemData, PluginMarketItem, PluginRepoItem, PluginTakeoverSlot,
@@ -34,7 +34,7 @@ export {
     ServerItemData, ServerLineItem, BatchPreviewItem, IconPresetItem,
     SeasonItemData, EpisodeItemData, PersonItemData, MediaSpecBadge, StreamChoiceData, MediaInfoKv, MediaInfoBlock,
     AggregateSearchGroup, RankingCategoryData, CalendarDayTabData, CalendarEntryData,
-    CalendarTimelineGroup, AggregateOverviewCard,
+    CalendarTimelineGroup, AggregateOverviewCard, FavoriteEpisodeRow, FavoriteSeriesGroup,
     DownloadItemData, DownloadGroupData, DownloadPickEpisodeData, ShaderLevelData, NetworkLineRow, InterpLevelData, ShortcutRowData,
     DanmakuSourceRow, CfSpeedResultRow, WatchHistoryRow, BlockedItemRow, HomeServerToggleRow,
     PluginItemData, PluginMarketItem, PluginRepoItem, PluginTakeoverSlot,
@@ -83,7 +83,7 @@ export component MainWindow inherits Window {
     min-height: 640px;
     no-frame: true;
     background: Theme.bg;
-    default-font-family: "Microsoft YaHei UI";
+    default-font-family: Theme.font-family;
 
     // ── 窗口、主题、路由与全局浮层状态 ─────────────────────────────
     in-out property <string> current-route: "home";
@@ -97,7 +97,8 @@ export component MainWindow inherits Window {
     in-out property <bool> playing-active: false;
     in-out property <bool> update-available-badge: false;
     private property <bool> server-menu-open: false;
-    property <bool> over-hero: false;
+    property <bool> over-hero: root.current-route == "home" && root.has-server && root.home-scroll-y > -120px;
+    property <bool> over-dark-hero: root.over-hero && (root.home-hero.has-frosted-bg ? root.home-hero.frosted-is-dark : Theme.dark);
 
     // 全局右键菜单 / Ctrl+K 搜索浮层 / Shift+? 快捷键一览 / ; 按键提示
     in-out property <bool> ctx-menu-open: false;
@@ -121,13 +122,18 @@ export component MainWindow inherits Window {
     in-out property <int> home-hero-from-slot: 0;
     in-out property <int> home-hero-dir: 1;
     in-out property <[HeroSlideData]> home-hero-slides;
+    in-out property <[HeroSlideData]> home-hero-items;
+    in-out property <int> home-hero-step: 0;
     in-out property <int> home-hero-count: 0;
     in-out property <int> home-hero-index: 0;
+    in-out property <bool> home-hero-hovered: false;
+    callback home-scrolling-changed(bool);
     in-out property <[MediaItemData]> home-resume;
     in-out property <[LibraryViewData]> home-libraries;
     in-out property <[HomeShelfData]> home-library-shelves;
     in-out property <[MediaItemData]> home-latest;
     in-out property <[MediaItemData]> home-collections;
+    in-out property <string> home-warmup-text: "";
     // #55: 记住主浏览页滚动位置，进详情页返回后原位还原不跳顶
     in-out property <length> home-scroll-y: 0px;
     in-out property <length> library-scroll-y: 0px;
@@ -192,6 +198,7 @@ export component MainWindow inherits Window {
     in-out property <bool> detail-backdrop-dark: true;
     in-out property <bool> detail-has-logo: false;
     in-out property <image> detail-logo;
+    in-out property <float> detail-logo-aspect: 2.5;
     in-out property <bool> detail-loading: false;
     in-out property <[MediaSpecBadge]> detail-spec-badges;
     in-out property <string> detail-tech-summary: "";
@@ -240,6 +247,8 @@ export component MainWindow inherits Window {
     // ── 探索 / 收藏 / 日历 / 聚合独立页面状态 ──────────────────────
     in-out property <string> favorites-sort: "默认";
     in-out property <[MediaItemData]> favorites-items;
+    in-out property <[MediaItemData]> favorites-movies;
+    in-out property <[FavoriteSeriesGroup]> favorites-series;
     in-out property <string> favorites-error: "";
     in-out property <[RankingCategoryData]> ranking-categories;
     in-out property <string> ranking-active-cat: "";
@@ -297,6 +306,13 @@ export component MainWindow inherits Window {
     in-out property <string> settings-core-status: "Go 核心层 + libmpv D3D11 零拷贝就绪";
     in-out property <int> pref-detail-blur: 20;
     in-out property <bool> pref-calendar-notify: true;
+    in-out property <string> pref-theme-font-family: "Microsoft YaHei UI";
+    in-out property <string> pref-theme-accent-hex: "";
+    in-out property <string> pref-theme-bg-hex: "";
+    in-out property <string> pref-theme-surface-hex: "";
+    in-out property <int> pref-theme-detail-scrim: 72;
+    in-out property <int> pref-theme-radius-scale: 100;
+    in-out property <int> pref-theme-surface-alpha: 100;
     in-out property <[HomeServerToggleRow]> pref-home-servers;
     in-out property <bool> pref-cross-server-resume: true;
     in-out property <string> pref-hwdec-mode: "auto-safe";
@@ -668,6 +684,14 @@ export component MainWindow inherits Window {
     pure callback settings-tab-matches(int, string) -> bool;
     callback set-detail-blur(int);
     callback set-calendar-notify(bool);
+    callback set-theme-font(string);
+    callback set-theme-accent(string);
+    callback set-theme-bg(string);
+    callback set-theme-surface(string);
+    callback set-theme-detail-scrim(int);
+    callback set-theme-radius-scale(int);
+    callback set-theme-surface-alpha(int);
+    callback reset-theme-custom();
     callback toggle-home-collections(string, bool);
     callback toggle-cross-server-resume-pref(bool);
     callback select-hwdec-pref(string);
@@ -757,7 +781,21 @@ export component MainWindow inherits Window {
                 if root.server-menu-open { root.server-menu-open = false; root-focus.focus(); return accept; }
                 if root.detail-dl-modal-open { root.detail-dl-modal-open = false; root-focus.focus(); return accept; }
                 if root.downloads-modal-open { root.close-download-group(); root-focus.focus(); return accept; }
-                if root.dispatch-key(ev.text, ev.modifiers.control, ev.modifiers.alt, ev.modifiers.shift, ev.modifiers.meta) {
+                if root.current-route == "home" && !root.playing-active
+                && !root.ctx-menu-open && !root.quick-search-open
+                && !root.shortcuts-help-open && !root.server-menu-open
+                && !ev.modifiers.control && !ev.modifiers.alt && !ev.modifiers.meta
+                && root.home-hero-count > 1 {
+                if ev.text == Key.LeftArrow {
+                    root.hero-prev();
+                    return accept;
+                }
+                if ev.text == Key.RightArrow {
+                    root.hero-next();
+                    return accept;
+                }
+            }
+            if root.dispatch-key(ev.text, ev.modifiers.control, ev.modifiers.alt, ev.modifiers.shift, ev.modifiers.meta) {
                     return accept;
                 }
                 root-focus.focus();
@@ -778,17 +816,31 @@ export component MainWindow inherits Window {
                 if ev.text == "b" || ev.text == "B" { root.global-shortcut("alt+left"); return accept; }
                 return accept;
             }
+            if root.current-route == "home" && !root.playing-active
+                && !root.ctx-menu-open && !root.quick-search-open
+                && !root.shortcuts-help-open && !root.server-menu-open
+                && !ev.modifiers.control && !ev.modifiers.alt && !ev.modifiers.meta
+                && root.home-hero-count > 1 {
+                if ev.text == Key.LeftArrow {
+                    root.hero-prev();
+                    return accept;
+                }
+                if ev.text == Key.RightArrow {
+                    root.hero-next();
+                    return accept;
+                }
+            }
             if root.dispatch-key(ev.text, ev.modifiers.control, ev.modifiers.alt, ev.modifiers.shift, ev.modifiers.meta) {
                 return accept;
             }
             reject
         }
 
-        // ── 主内容容器(切页只淡入不位移, 严格遵守 UI_PC.md §2.3) ────
+        // ── 主内容容器(背景透明复用 Window.background 清屏，省去每帧 300 万像素全屏过绘) ──
         Rectangle {
             width: 100%;
             height: 100%;
-            background: Theme.bg;
+            background: transparent;
             opacity: root.page-opacity;
             animate opacity { duration: Theme.dur-med; easing: cubic-bezier(0.22, 0.61, 0.36, 1); }
 
@@ -807,13 +859,17 @@ export component MainWindow inherits Window {
                 hero-from-slot: root.home-hero-from-slot;
                 hero-dir: root.home-hero-dir;
                 hero-slides: root.home-hero-slides;
+                hero-items: root.home-hero-items;
+                hero-step: root.home-hero-step;
                 hero-count: root.home-hero-count;
                 hero-index: root.home-hero-index;
+                hero-hovered <=> root.home-hero-hovered;
                 resume-items: root.home-resume;
                 libraries: root.home-libraries;
                 library-shelves: root.home-library-shelves;
                 latest-items: root.home-latest;
                 collection-items: root.home-collections;
+                warmup-text: root.home-warmup-text;
                 scroll-y <=> root.home-scroll-y;
                 open-item(id) => { root.open-item(id); }
                 play-item(id) => { root.play-item(id); }
@@ -824,6 +880,7 @@ export component MainWindow inherits Window {
                 refresh => { root.refresh-home(); }
                 go-servers => { root.navigate("servers"); }
                 open-local-folder => { root.open-local-folder(); }
+                scrolling-changed(s) => { root.home-scrolling-changed(s); }
                 context-requested(k, id, title, mx, my, blk) => {
                     root.open-context-menu(k, id, title, mx / 1px, my / 1px, blk);
                 }
@@ -912,6 +969,7 @@ export component MainWindow inherits Window {
                 backdrop-is-dark: root.detail-backdrop-dark;
                 has-logo: root.detail-has-logo;
                 logo: root.detail-logo;
+                logo-aspect: root.detail-logo-aspect;
                 loading: root.detail-loading;
                 spec-badges: root.detail-spec-badges;
                 tech-summary: root.detail-tech-summary;
@@ -1031,6 +1089,8 @@ export component MainWindow inherits Window {
                 height: 100%;
                 favorites-sort: root.favorites-sort;
                 favorites: root.favorites-items;
+                favorite-movies: root.favorites-movies;
+                favorite-series: root.favorites-series;
                 favorites-error: root.favorites-error;
                 loading: root.favorites-loading;
                 scroll-y <=> root.favorites-scroll-y;
@@ -1250,6 +1310,13 @@ export component MainWindow inherits Window {
                 dark-theme: root.dark-theme;
                 detail-blur: root.pref-detail-blur;
                 calendar-notify: root.pref-calendar-notify;
+                theme-font-family <=> root.pref-theme-font-family;
+                theme-accent-hex <=> root.pref-theme-accent-hex;
+                theme-bg-hex <=> root.pref-theme-bg-hex;
+                theme-surface-hex <=> root.pref-theme-surface-hex;
+                theme-detail-scrim <=> root.pref-theme-detail-scrim;
+                theme-radius-scale <=> root.pref-theme-radius-scale;
+                theme-surface-alpha <=> root.pref-theme-surface-alpha;
                 home-servers: root.pref-home-servers;
                 cross-server-resume: root.pref-cross-server-resume;
                 hwdec-mode: root.pref-hwdec-mode;
@@ -1397,6 +1464,14 @@ export component MainWindow inherits Window {
                 set-dark-theme(v) => { root.set-dark-theme(v); }
                 set-detail-blur(v) => { root.set-detail-blur(v); }
                 set-calendar-notify(v) => { root.set-calendar-notify(v); }
+                set-theme-font(f) => { root.set-theme-font(f); }
+                set-theme-accent(h) => { root.set-theme-accent(h); }
+                set-theme-bg(h) => { root.set-theme-bg(h); }
+                set-theme-surface(h) => { root.set-theme-surface(h); }
+                set-theme-detail-scrim(v) => { root.set-theme-detail-scrim(v); }
+                set-theme-radius-scale(v) => { root.set-theme-radius-scale(v); }
+                set-theme-surface-alpha(v) => { root.set-theme-surface-alpha(v); }
+                reset-theme-custom => { root.reset-theme-custom(); }
                 toggle-home-collections(s, v) => { root.toggle-home-collections(s, v); }
                 toggle-cross-server-resume(v) => { root.toggle-cross-server-resume-pref(v); }
                 select-hwdec(m) => { root.select-hwdec-pref(m); }
@@ -1469,15 +1544,13 @@ export component MainWindow inherits Window {
             }
         }
 
-        // ── 顶部窗口栏(首页/常规页为有界实体底色+底部发丝线；仅详情页叠加暗幕) ──
+        // ── 顶部窗口栏(首页 Banner 上方透明直透毛玻璃背景，无黑白遮罩；常规页使用 Theme.bg + 底发丝线) ──
         if !root.playing-active: Rectangle {
             x: 0;
             y: 0;
             width: root.width;
             height: Theme.topbar-h;
-            background: root.over-hero
-                ? @linear-gradient(180deg, #000000B0 0%, #00000050 75%, #00000000 100%)
-                : Theme.bg;
+            background: root.over-hero ? transparent : Theme.bg;
 
             if !root.over-hero: Rectangle {
                 x: 0;
@@ -1525,7 +1598,7 @@ export component MainWindow inherits Window {
                         }
                         Text {
                             text: "LinPlayer";
-                            color: root.over-hero ? #FFFFFF : Theme.text;
+                            color: root.over-dark-hero ? #FFFFFF : Theme.text;
                             font-size: 15.5px;
                             font-weight: 800;
                             vertical-alignment: center;
@@ -1605,11 +1678,11 @@ export component MainWindow inherits Window {
                 height: 40px;
                 width: 8px + (root.is-uhd-server ? 9 : 8) * self.tab-w;
                 border-radius: Theme.radius-pill;
-                background: Theme.surface-glass;
+                background: root.over-dark-hero ? #101012C4 : Theme.surface-glass;
                 border-width: 1px;
-                border-color: Theme.border-strong;
+                border-color: root.over-dark-hero ? #FFFFFF28 : Theme.border-strong;
                 drop-shadow-blur: 16px;
-                drop-shadow-color: Theme.shadow-card;
+                drop-shadow-color: root.over-dark-hero ? #00000099 : Theme.shadow-card;
 
                 // 主滑动高亮胶囊（320ms 明显平滑过渡）
                 Rectangle {
@@ -1618,10 +1691,10 @@ export component MainWindow inherits Window {
                     width: nav-dock.tab-w;
                     height: 32px;
                     border-radius: Theme.radius-pill;
-                    background: Theme.primary-bg;
+                    background: root.over-dark-hero ? #FFFFFF : Theme.primary-bg;
                     opacity: nav-dock.nav-idx >= 0 ? 1.0 : 0.0;
                     drop-shadow-blur: 8px;
-                    drop-shadow-color: Theme.shadow-card;
+                    drop-shadow-color: root.over-dark-hero ? #00000080 : Theme.shadow-card;
                     animate x { duration: 320ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                     animate opacity { duration: 180ms; }
                 }
@@ -1633,7 +1706,7 @@ export component MainWindow inherits Window {
                     width: nav-dock.tab-w - 30px;
                     height: 2.5px;
                     border-radius: 1.5px;
-                    background: Theme.text;
+                    background: root.over-dark-hero ? #FFFFFF : Theme.text;
                     opacity: nav-dock.nav-idx >= 0 ? 0.45 : 0.0;
                     animate x { duration: 360ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
                     animate opacity { duration: 180ms; }
@@ -1654,12 +1727,18 @@ export component MainWindow inherits Window {
                     width: nav-dock.tab-w;
                     height: 32px;
                     border-radius: Theme.radius-pill;
-                    background: idx != nav-dock.nav-idx && nav-ta.has-hover ? Theme.surface-pill-h : transparent;
+                    background: idx != nav-dock.nav-idx && nav-ta.has-hover
+                        ? (root.over-dark-hero ? #FFFFFF1F : Theme.surface-pill-h)
+                        : transparent;
                     animate background { duration: Theme.dur-fast; }
 
                     Text {
                         text: item.label;
-                        color: idx == nav-dock.nav-idx ? Theme.primary-text : (nav-ta.has-hover ? Theme.text : Theme.text-secondary);
+                        color: idx == nav-dock.nav-idx
+                            ? (root.over-dark-hero ? #000000 : Theme.primary-text)
+                            : (root.over-dark-hero
+                                ? (nav-ta.has-hover ? #FFFFFF : #D1D1D6)
+                                : (nav-ta.has-hover ? Theme.text : Theme.text-secondary));
                         font-size: 13px;
                         font-weight: idx == nav-dock.nav-idx ? 700 : 500;
                         horizontal-alignment: center;
@@ -1684,12 +1763,18 @@ export component MainWindow inherits Window {
                     width: nav-dock.tab-w;
                     height: 32px;
                     border-radius: Theme.radius-pill;
-                    background: 8 != nav-dock.nav-idx && uhd-nav-ta.has-hover ? Theme.surface-pill-h : transparent;
+                    background: 8 != nav-dock.nav-idx && uhd-nav-ta.has-hover
+                        ? (root.over-dark-hero ? #FFFFFF1F : Theme.surface-pill-h)
+                        : transparent;
                     animate background { duration: Theme.dur-fast; }
 
                     Text {
                         text: "UHD";
-                        color: 8 == nav-dock.nav-idx ? Theme.primary-text : (uhd-nav-ta.has-hover ? Theme.text : Theme.text-secondary);
+                        color: 8 == nav-dock.nav-idx
+                            ? (root.over-dark-hero ? #000000 : Theme.primary-text)
+                            : (root.over-dark-hero
+                                ? (uhd-nav-ta.has-hover ? #FFFFFF : #D1D1D6)
+                                : (uhd-nav-ta.has-hover ? Theme.text : Theme.text-secondary));
                         font-size: 13px;
                         font-weight: 8 == nav-dock.nav-idx ? 700 : 600;
                         horizontal-alignment: center;
@@ -1724,7 +1809,7 @@ export component MainWindow inherits Window {
                         icon: @image-url("icons/search.svg");
                         size: 33px;
                         icon-size: 14px;
-                        on-dark-media: root.over-hero;
+                        on-dark-media: root.over-dark-hero;
                         clicked => { root.server-menu-open = false; root.navigate("search"); }
                     }
                 }
@@ -1735,11 +1820,11 @@ export component MainWindow inherits Window {
                         height: 33px;
                         width: self.preferred-width;
                         border-radius: Theme.radius-pill;
-                        background: root.over-hero
+                        background: root.over-dark-hero
                             ? (srv-ta.has-hover || root.server-menu-open ? #FFFFFF24 : #00000099)
                             : (srv-ta.has-hover || root.server-menu-open ? Theme.surface-pill-h : Theme.chip-bg);
                         border-width: 1px;
-                        border-color: root.over-hero
+                        border-color: root.over-dark-hero
                             ? (root.server-menu-open ? #FFFFFF66 : #FFFFFF26)
                             : (root.server-menu-open ? Theme.border-strong : Theme.border);
                         animate background { duration: Theme.dur-fast; }
@@ -1759,7 +1844,7 @@ export component MainWindow inherits Window {
                             }
                             Text {
                                 text: root.has-server ? root.server-name : "添加服务器";
-                                color: root.over-hero ? #FFFFFF : Theme.text;
+                                color: root.over-dark-hero ? #FFFFFF : Theme.text;
                                 font-size: 12px;
                                 font-weight: 600;
                                 vertical-alignment: center;
@@ -1772,7 +1857,7 @@ export component MainWindow inherits Window {
                                     source: @image-url("icons/chevron-down.svg");
                                     width: 12px;
                                     height: 12px;
-                                    colorize: root.over-hero ? #C7C7CC : Theme.text-muted;
+                                    colorize: root.over-dark-hero ? #C7C7CC : Theme.text-muted;
                                 }
                             }
                         }
@@ -1796,7 +1881,7 @@ export component MainWindow inherits Window {
                         icon: root.dark-theme ? @image-url("icons/sun.svg") : @image-url("icons/moon.svg");
                         size: 33px;
                         icon-size: 15px;
-                        on-dark-media: root.over-hero;
+                        on-dark-media: root.over-dark-hero;
                         clicked => { root.set-dark-theme(!root.dark-theme); }
                     }
                 }
@@ -1811,7 +1896,7 @@ export component MainWindow inherits Window {
                             icon: @image-url("icons/settings.svg");
                             size: 33px;
                             icon-size: 15px;
-                            on-dark-media: root.over-hero;
+                            on-dark-media: root.over-dark-hero;
                             clicked => { root.server-menu-open = false; root.navigate("settings"); }
                         }
                         if root.update-available-badge: Rectangle {
@@ -1830,22 +1915,22 @@ export component MainWindow inherits Window {
                     Rectangle {
                         width: 1px;
                         height: 16px;
-                        background: root.over-hero ? #FFFFFF28 : Theme.border-strong;
+                        background: root.over-dark-hero ? #FFFFFF28 : Theme.border-strong;
                     }
                 }
 
                 HorizontalLayout {
                     spacing: 2px;
-                    VerticalLayout { alignment: center; WinControlBtn { icon: @image-url("icons/win-min.svg"); on-dark-hero: root.over-hero; clicked => { root.window-minimize(); } } }
+                    VerticalLayout { alignment: center; WinControlBtn { icon: @image-url("icons/win-min.svg"); on-dark-hero: root.over-dark-hero; clicked => { root.window-minimize(); } } }
                     VerticalLayout {
                         alignment: center;
                         WinControlBtn {
                             icon: root.is-maximized ? @image-url("icons/win-restore.svg") : @image-url("icons/win-max.svg");
-                            on-dark-hero: root.over-hero;
+                            on-dark-hero: root.over-dark-hero;
                             clicked => { root.window-toggle-maximize(); }
                         }
                     }
-                    VerticalLayout { alignment: center; WinControlBtn { icon: @image-url("icons/win-close.svg"); is-close: true; on-dark-hero: root.over-hero; clicked => { root.window-close(); } } }
+                    VerticalLayout { alignment: center; WinControlBtn { icon: @image-url("icons/win-close.svg"); is-close: true; on-dark-hero: root.over-dark-hero; clicked => { root.window-close(); } } }
                 }
             }
         }
@@ -1899,7 +1984,7 @@ export component MainWindow inherits Window {
                             height: 7px;
                             y: 18.5px;
                             border-radius: 3.5px;
-                            background: s.status == "down" ? Theme.danger : (s.active ? Theme.success : Theme.text-muted);
+                            background: s.status == "down" ? Theme.danger : Theme.success;
                         }
                         VerticalLayout {
                             horizontal-stretch: 1;

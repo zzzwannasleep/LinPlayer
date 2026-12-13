@@ -277,6 +277,7 @@ pub fn run(ctx: &AppCtx, query: String, filter_type: String) {
                             urls,
                             320,
                             move |i_idx, dec| {
+                            let rounded = dec.to_rounded_poster_card();
                             let ui_w = ui_w.clone();
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(ui) = ui_w.upgrade() {
@@ -286,7 +287,7 @@ pub fn run(ctx: &AppCtx, query: String, filter_type: String) {
                                             grp.items.as_any().downcast_ref::<VecModel<MediaItemData>>()
                                         {
                                             if let Some(mut row) = vm.row_data(i_idx) {
-                                                row.poster = dec.to_slint();
+                                                row.poster = rounded.to_slint();
                                                 row.has_poster = true;
                                                 vm.set_row_data(i_idx, row);
                                             }

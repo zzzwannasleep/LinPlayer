@@ -436,15 +436,14 @@ export component ServersPage inherits Rectangle {
                         padding-right: 14px;
                         spacing: 12px;
 
-                        // 连通状态点(严格区分 up=绿 / down=红 / unknown=灰)
+                        // 连通状态点（仅区分在线绿 / 离线红）
                         VerticalLayout {
                             alignment: center;
                             Rectangle {
                                 width: 9px;
                                 height: 9px;
                                 border-radius: 5px;
-                                background: srv.status == "up" ? Theme.success
-                                    : (srv.status == "down" ? Theme.danger : Theme.text-muted);
+                                background: srv.status == "down" ? Theme.danger : Theme.success;
                             }
                         }
 

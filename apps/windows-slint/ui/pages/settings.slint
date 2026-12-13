@@ -668,6 +668,13 @@ export component SettingsPage inherits Rectangle {
     in property <int> detail-blur: 40;
     in property <bool> calendar-notify: true;
     in property <[HomeServerToggleRow]> home-servers;
+    in-out property <string> theme-font-family: "Microsoft YaHei UI";
+    in-out property <string> theme-accent-hex: "";
+    in-out property <string> theme-bg-hex: "";
+    in-out property <string> theme-surface-hex: "";
+    in-out property <int> theme-detail-scrim: 72;
+    in-out property <int> theme-radius-scale: 100;
+    in-out property <int> theme-surface-alpha: 100;
 
     // 1: 播放与字幕
     in property <string> hwdec-mode: "auto-safe";
@@ -845,6 +852,14 @@ export component SettingsPage inherits Rectangle {
     callback set-dark-theme(bool);
     callback set-detail-blur(int);
     callback set-calendar-notify(bool);
+    callback set-theme-font(string);
+    callback set-theme-accent(string);
+    callback set-theme-bg(string);
+    callback set-theme-surface(string);
+    callback set-theme-detail-scrim(int);
+    callback set-theme-radius-scale(int);
+    callback set-theme-surface-alpha(int);
+    callback reset-theme-custom();
     callback toggle-home-collections(string, bool);
     callback toggle-cross-server-resume(bool);
     callback select-hwdec(string);
@@ -1157,6 +1172,260 @@ export component SettingsPage inherits Rectangle {
                                         dark-sample: false;
                                         active: !root.dark-theme;
                                         clicked => { root.set-dark-theme(false); }
+                                    }
+                                }
+                            }
+
+                            SettingsPanel {
+                                title: "自定义界面样式";
+                                description: "字体与配色支持点选或自定义输入，遮罩浓度、圆角与透明度支持滑条实时微调";
+                                badge: (root.theme-accent-hex != "" || root.theme-bg-hex != "" || root.theme-surface-hex != "" || root.theme-font-family != "Microsoft YaHei UI" || root.theme-radius-scale != 100 || root.theme-surface-alpha != 100) ? "已自定义" : "默认预设";
+
+                                // 1) 全局界面字体（点选预设 + 输入）
+                                VerticalLayout {
+                                    spacing: 8px;
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        Text {
+                                            text: "全局字体";
+                                            color: Theme.text;
+                                            font-size: 13.5px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            text: root.theme-font-family != "" ? root.theme-font-family : "Microsoft YaHei UI";
+                                            color: Theme.text-muted;
+                                            font-size: 12px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        SettingChip {
+                                            label: "雅黑 UI";
+                                            active: root.theme-font-family == "" || root.theme-font-family == "Microsoft YaHei UI";
+                                            clicked => { root.theme-font-family = "Microsoft YaHei UI"; root.set-theme-font("Microsoft YaHei UI"); }
+                                        }
+                                        SettingChip {
+                                            label: "Segoe UI";
+                                            active: root.theme-font-family == "Segoe UI";
+                                            clicked => { root.theme-font-family = "Segoe UI"; root.set-theme-font("Segoe UI"); }
+                                        }
+                                        SettingChip {
+                                            label: "微软雅黑";
+                                            active: root.theme-font-family == "Microsoft YaHei";
+                                            clicked => { root.theme-font-family = "Microsoft YaHei"; root.set-theme-font("Microsoft YaHei"); }
+                                        }
+                                        SettingChip {
+                                            label: "黑体";
+                                            active: root.theme-font-family == "SimHei";
+                                            clicked => { root.theme-font-family = "SimHei"; root.set-theme-font("SimHei"); }
+                                        }
+                                        SettingChip {
+                                            label: "楷体";
+                                            active: root.theme-font-family == "KaiTi";
+                                            clicked => { root.theme-font-family = "KaiTi"; root.set-theme-font("KaiTi"); }
+                                        }
+                                        CinemaInput {
+                                            horizontal-stretch: 1;
+                                            height: 30px;
+                                            placeholder: "或输入系统字体名回车应用";
+                                            text <=> root.theme-font-family;
+                                            accepted => { root.set-theme-font(root.theme-font-family); }
+                                        }
+                                    }
+                                }
+
+                                Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                                // 2) 强调色（点选色块 + HEX）
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    alignment: space-between;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text { text: "主题强调色"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                                        Text { text: "控制主按钮、选中态、进度条与指示器高亮色"; color: Theme.text-muted; font-size: 11.5px; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        alignment: end;
+                                        SettingChip {
+                                            label: "默认";
+                                            active: root.theme-accent-hex == "";
+                                            clicked => { root.theme-accent-hex = ""; root.set-theme-accent(""); }
+                                        }
+                                        ColorSwatchBtn { swatch-color: #E5A93C; active: root.theme-accent-hex == "#E5A93C"; clicked => { root.theme-accent-hex = "#E5A93C"; root.set-theme-accent("#E5A93C"); } }
+                                        ColorSwatchBtn { swatch-color: #E5484D; active: root.theme-accent-hex == "#E5484D"; clicked => { root.theme-accent-hex = "#E5484D"; root.set-theme-accent("#E5484D"); } }
+                                        ColorSwatchBtn { swatch-color: #3B82F6; active: root.theme-accent-hex == "#3B82F6"; clicked => { root.theme-accent-hex = "#3B82F6"; root.set-theme-accent("#3B82F6"); } }
+                                        ColorSwatchBtn { swatch-color: #2ECC71; active: root.theme-accent-hex == "#2ECC71"; clicked => { root.theme-accent-hex = "#2ECC71"; root.set-theme-accent("#2ECC71"); } }
+                                        ColorSwatchBtn { swatch-color: #F472B6; active: root.theme-accent-hex == "#F472B6"; clicked => { root.theme-accent-hex = "#F472B6"; root.set-theme-accent("#F472B6"); } }
+                                        ColorSwatchBtn { swatch-color: #8B5CF6; active: root.theme-accent-hex == "#8B5CF6"; clicked => { root.theme-accent-hex = "#8B5CF6"; root.set-theme-accent("#8B5CF6"); } }
+                                        CinemaInput {
+                                            width: 96px;
+                                            height: 28px;
+                                            placeholder: "#HEX";
+                                            text <=> root.theme-accent-hex;
+                                            edited(v) => { root.set-theme-accent(v); }
+                                        }
+                                    }
+                                }
+
+                                Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                                // 3) 背景基调色与卡片表面色（点选色块 + HEX）
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    alignment: space-between;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text { text: "画布背景色"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                                        Text { text: "自定义软件整体底色（留空跟随明暗预设）"; color: Theme.text-muted; font-size: 11.5px; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        alignment: end;
+                                        SettingChip {
+                                            label: "默认";
+                                            active: root.theme-bg-hex == "";
+                                            clicked => { root.theme-bg-hex = ""; root.set-theme-bg(""); }
+                                        }
+                                        ColorSwatchBtn { swatch-color: #090D16; active: root.theme-bg-hex == "#090D16"; clicked => { root.theme-bg-hex = "#090D16"; root.set-theme-bg("#090D16"); } }
+                                        ColorSwatchBtn { swatch-color: #12100E; active: root.theme-bg-hex == "#12100E"; clicked => { root.theme-bg-hex = "#12100E"; root.set-theme-bg("#12100E"); } }
+                                        ColorSwatchBtn { swatch-color: #0B1512; active: root.theme-bg-hex == "#0B1512"; clicked => { root.theme-bg-hex = "#0B1512"; root.set-theme-bg("#0B1512"); } }
+                                        ColorSwatchBtn { swatch-color: #FAF7F2; active: root.theme-bg-hex == "#FAF7F2"; clicked => { root.theme-bg-hex = "#FAF7F2"; root.set-theme-bg("#FAF7F2"); } }
+                                        ColorSwatchBtn { swatch-color: #F1F3F6; active: root.theme-bg-hex == "#F1F3F6"; clicked => { root.theme-bg-hex = "#F1F3F6"; root.set-theme-bg("#F1F3F6"); } }
+                                        CinemaInput {
+                                            width: 96px;
+                                            height: 28px;
+                                            placeholder: "#HEX";
+                                            text <=> root.theme-bg-hex;
+                                            edited(v) => { root.set-theme-bg(v); }
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    alignment: space-between;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text { text: "卡片表面色"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                                        Text { text: "自定义侧栏、设置面板与卡片容器底色"; color: Theme.text-muted; font-size: 11.5px; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        alignment: end;
+                                        SettingChip {
+                                            label: "默认";
+                                            active: root.theme-surface-hex == "";
+                                            clicked => { root.theme-surface-hex = ""; root.set-theme-surface(""); }
+                                        }
+                                        ColorSwatchBtn { swatch-color: #141B2D; active: root.theme-surface-hex == "#141B2D"; clicked => { root.theme-surface-hex = "#141B2D"; root.set-theme-surface("#141B2D"); } }
+                                        ColorSwatchBtn { swatch-color: #1E1A17; active: root.theme-surface-hex == "#1E1A17"; clicked => { root.theme-surface-hex = "#1E1A17"; root.set-theme-surface("#1E1A17"); } }
+                                        ColorSwatchBtn { swatch-color: #14221E; active: root.theme-surface-hex == "#14221E"; clicked => { root.theme-surface-hex = "#14221E"; root.set-theme-surface("#14221E"); } }
+                                        ColorSwatchBtn { swatch-color: #FFFFFF; active: root.theme-surface-hex == "#FFFFFF"; clicked => { root.theme-surface-hex = "#FFFFFF"; root.set-theme-surface("#FFFFFF"); } }
+                                        ColorSwatchBtn { swatch-color: #EAECEF; active: root.theme-surface-hex == "#EAECEF"; clicked => { root.theme-surface-hex = "#EAECEF"; root.set-theme-surface("#EAECEF"); } }
+                                        CinemaInput {
+                                            width: 96px;
+                                            height: 28px;
+                                            placeholder: "#HEX";
+                                            text <=> root.theme-surface-hex;
+                                            edited(v) => { root.set-theme-surface(v); }
+                                        }
+                                    }
+                                }
+
+                                Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                                // 4) 连续参数滑条调节：详情页遮罩浓度 / 界面圆角 / 面板不透明度
+                                SettingRow {
+                                    title: "详情页遮罩浓度 (" + root.theme-detail-scrim + "%)";
+                                    subtitle: "实时控制详情页顶部剧照暗化与融底遮罩浓度";
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            CinemaSlider {
+                                                width: 180px;
+                                                max-value: 100;
+                                                value: root.theme-detail-scrim;
+                                                changed(v) => {
+                                                    root.theme-detail-scrim = round(v);
+                                                    root.set-theme-detail-scrim(round(v));
+                                                }
+                                            }
+                                        }
+                                        SegmentedControl {
+                                            width: 146px;
+                                            seg-height: 30px;
+                                            options: ["通透", "均衡", "深邃"];
+                                            active-index: root.theme-detail-scrim <= 45 ? 0 : (root.theme-detail-scrim <= 80 ? 1 : 2);
+                                            selected(i) => {
+                                                root.theme-detail-scrim = i == 0 ? 35 : (i == 1 ? 72 : 95);
+                                                root.set-theme-detail-scrim(root.theme-detail-scrim);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingRow {
+                                    title: "界面圆角风格 (" + root.theme-radius-scale + "%)";
+                                    subtitle: "0% 硬朗直角 · 100% 标准圆角 · 160% 柔和圆润";
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            CinemaSlider {
+                                                width: 180px;
+                                                max-value: 160;
+                                                value: root.theme-radius-scale;
+                                                changed(v) => {
+                                                    root.theme-radius-scale = round(v);
+                                                    root.set-theme-radius-scale(round(v));
+                                                }
+                                            }
+                                        }
+                                        SegmentedControl {
+                                            width: 146px;
+                                            seg-height: 30px;
+                                            options: ["方正", "标准", "圆润"];
+                                            active-index: root.theme-radius-scale <= 40 ? 0 : (root.theme-radius-scale <= 120 ? 1 : 2);
+                                            selected(i) => {
+                                                root.theme-radius-scale = i == 0 ? 25 : (i == 1 ? 100 : 145);
+                                                root.set-theme-radius-scale(root.theme-radius-scale);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingRow {
+                                    title: "面板与卡片不透明度 (" + root.theme-surface-alpha + "%)";
+                                    subtitle: "调节设置卡片与顶栏玻璃层的通透程度";
+                                    divider: false;
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            CinemaSlider {
+                                                width: 180px;
+                                                max-value: 45;
+                                                value: clamp(root.theme-surface-alpha - 55, 0, 45);
+                                                changed(v) => {
+                                                    root.theme-surface-alpha = 55 + round(v);
+                                                    root.set-theme-surface-alpha(root.theme-surface-alpha);
+                                                }
+                                            }
+                                        }
+                                        SettingChip {
+                                            label: "恢复默认外观";
+                                            chip-height: 30px;
+                                            clicked => { root.reset-theme-custom(); }
+                                        }
                                     }
                                 }
                             }

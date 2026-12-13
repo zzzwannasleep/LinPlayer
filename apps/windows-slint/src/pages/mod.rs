@@ -768,24 +768,49 @@ pub fn to_slint_model(dtos: Vec<MediaCardDto>) -> ModelRc<MediaItemData> {
     ModelRc::from(Rc::new(VecModel::from(items)))
 }
 
-/// 在后台线程中按 URL 预查内存已解码缓存（支持精确/高档位直接复用，以及低档位零闪烁预览）：
+/// 在后台线程中按 URL 预查内存已解码缓存并生成零 FBO 抗锯齿圆角海报纹理（支持精确/高档位复用与低档位预览）：
 /// 返回 `(可直接首帧渲染的行数据, 仍需入队拉取/升级清晰度的 URL 列表)`。
 pub fn split_prefilled_posters(
     items: Vec<MediaCardDto>,
     urls: Vec<(usize, String)>,
     max_height: u32,
 ) -> (Vec<(MediaCardDto, Option<images::DecodedImage>)>, Vec<(usize, String)>) {
+    split_prefilled_cards(items, urls, max_height, false)
+}
+
+/// 16:9 横卡（继续观看）后台预查缓存并生成抗锯齿圆角纹理。
+pub fn split_prefilled_landscape(
+    items: Vec<MediaCardDto>,
+    urls: Vec<(usize, String)>,
+    max_height: u32,
+) -> (Vec<(MediaCardDto, Option<images::DecodedImage>)>, Vec<(usize, String)>) {
+    split_prefilled_cards(items, urls, max_height, true)
+}
+
+fn split_prefilled_cards(
+    items: Vec<MediaCardDto>,
+    urls: Vec<(usize, String)>,
+    max_height: u32,
+    landscape: bool,
+) -> (Vec<(MediaCardDto, Option<images::DecodedImage>)>, Vec<(usize, String)>) {
     let url_map: HashMap<usize, String> = urls.into_iter().collect();
     let mut rows = Vec::with_capacity(items.len());
     let mut missing = Vec::new();
     for (idx, dto) in items.into_iter().enumerate() {
         let cached = if let Some(u) = url_map.get(&idx) {
+            let round = |dec: images::DecodedImage| {
+                if landscape {
+                    dec.to_rounded_landscape_card()
+                } else {
+                    dec.to_rounded_poster_card()
+                }
+            };
             match images::try_cached_best(u, max_height) {
-                Some(images::CachedMatch::Exact(dec)) => Some(dec),
+                Some(images::CachedMatch::Exact(dec)) => Some(round(dec)),
                 Some(images::CachedMatch::Preview(dec)) => {
                     // 先用已有小图零闪烁上屏，再后台升级目标分辨率
                     missing.push((idx, u.clone()));
-                    Some(dec)
+                    Some(round(dec))
                 }
                 None => {
                     missing.push((idx, u.clone()));
@@ -829,11 +854,101 @@ pub fn patch_model_poster_scoped<F>(
 ) where
     F: Fn(&MainWindow) -> ModelRc<MediaItemData> + Send + Sync + 'static,
 {
+    patch_model_card_scoped(ui_weak, scope, priority, urls, core, max_height, false, get_model);
+}
+
+pub fn patch_model_landscape_scoped<F>(
+    ui_weak: slint::Weak<MainWindow>,
+    scope: images::Scope,
+    priority: images::Priority,
+    urls: Vec<(usize, String)>,
+    core: &CoreClient,
+    max_height: u32,
+    get_model: F,
+) where
+    F: Fn(&MainWindow) -> ModelRc<MediaItemData> + Send + Sync + 'static,
+{
+    patch_model_card_scoped(ui_weak, scope, priority, urls, core, max_height, true, get_model);
+}
+
+fn patch_model_card_scoped<F>(
+    ui_weak: slint::Weak<MainWindow>,
+    scope: images::Scope,
+    priority: images::Priority,
+    urls: Vec<(usize, String)>,
+    core: &CoreClient,
+    max_height: u32,
+    landscape: bool,
+    get_model: F,
+) where
+    F: Fn(&MainWindow) -> ModelRc<MediaItemData> + Send + Sync + 'static,
+{
     let getter = Arc::new(get_model);
-    // 同帧合批队列：快通道并发命中磁盘缓存时，把同帧到达的多张封面合并在一次 UI 事件循环回调里批量写入 VecModel，
-    // 避免滚屏翻页瞬间连续唤醒 48 次事件循环打断 180Hz 帧节奏；慢速单张回源仍保持 0ms 零延迟上屏。
-    let pending: Arc<std::sync::Mutex<(Vec<(usize, images::DecodedImage)>, bool)>> =
-        Arc::new(std::sync::Mutex::new((Vec::new(), false)));
+    // 滚动避让 + 每帧限额合批队列：快通道并发命中磁盘缓存时，滚动中暂停写入、静止时每帧最多提交 4 张，
+    // 防止滚轮拖动或切页瞬间同帧涌入几十张新纹理打断高刷帧节奏。
+    let pending: Arc<std::sync::Mutex<(std::collections::VecDeque<(usize, images::DecodedImage)>, bool)>> =
+        Arc::new(std::sync::Mutex::new((std::collections::VecDeque::new(), false)));
+    fn flush_card_patch_frame<F>(
+        ui_weak: slint::Weak<MainWindow>,
+        getter: Arc<F>,
+        pending: Arc<std::sync::Mutex<(std::collections::VecDeque<(usize, images::DecodedImage)>, bool)>>,
+    ) where
+        F: Fn(&MainWindow) -> ModelRc<MediaItemData> + Send + Sync + 'static,
+    {
+        if images::is_scrolling() {
+            let has_more = pending
+                .lock()
+                .map(|g| !g.0.is_empty())
+                .unwrap_or(false);
+            if has_more {
+                slint::Timer::single_shot(Duration::from_millis(32), move || {
+                    flush_card_patch_frame(ui_weak, getter, pending);
+                });
+            } else if let Ok(mut g) = pending.lock() {
+                g.1 = false;
+            }
+            return;
+        }
+        const MAX_PER_FRAME: usize = 4;
+        let (batch, has_more) = {
+            let Ok(mut guard) = pending.lock() else {
+                return;
+            };
+            let mut out = Vec::with_capacity(MAX_PER_FRAME);
+            for _ in 0..MAX_PER_FRAME {
+                if let Some(v) = guard.0.pop_front() {
+                    out.push(v);
+                } else {
+                    break;
+                }
+            }
+            let more = !guard.0.is_empty();
+            if !more {
+                guard.1 = false;
+            }
+            (out, more)
+        };
+        if !batch.is_empty() {
+            if let Some(ui) = ui_weak.upgrade() {
+                let model = getter(&ui);
+                if let Some(vec_model) = model.as_any().downcast_ref::<VecModel<MediaItemData>>() {
+                    for (row_idx, dec) in batch {
+                        if let Some(mut row) = vec_model.row_data(row_idx) {
+                            row.poster = dec.to_slint();
+                            row.has_poster = true;
+                            vec_model.set_row_data(row_idx, row);
+                        }
+                    }
+                }
+            }
+        }
+        if has_more {
+            slint::Timer::single_shot(Duration::from_millis(16), move || {
+                flush_card_patch_frame(ui_weak, getter, pending);
+            });
+        }
+    }
+
     images::batch_load_for_indices_scoped(
         core,
         scope,
@@ -841,11 +956,16 @@ pub fn patch_model_poster_scoped<F>(
         urls,
         max_height,
         move |idx, decoded| {
+            let rounded = if landscape {
+                decoded.to_rounded_landscape_card()
+            } else {
+                decoded.to_rounded_poster_card()
+            };
             let need_schedule = {
                 let Ok(mut guard) = pending.lock() else {
                     return;
                 };
-                guard.0.push((idx, decoded));
+                guard.0.push_back((idx, rounded));
                 if !guard.1 {
                     guard.1 = true;
                     true
@@ -860,31 +980,7 @@ pub fn patch_model_poster_scoped<F>(
             let getter = Arc::clone(&getter);
             let pending_flush = Arc::clone(&pending);
             let _ = slint::invoke_from_event_loop(move || {
-                let batch = {
-                    let Ok(mut guard) = pending_flush.lock() else {
-                        return;
-                    };
-                    guard.1 = false;
-                    std::mem::take(&mut guard.0)
-                };
-                if batch.is_empty() {
-                    return;
-                }
-                let Some(ui) = ui_weak.upgrade() else {
-                    return;
-                };
-                let model = getter(&ui);
-                let Some(vec_model) = model.as_any().downcast_ref::<VecModel<MediaItemData>>()
-                else {
-                    return;
-                };
-                for (row_idx, dec) in batch {
-                    if let Some(mut row) = vec_model.row_data(row_idx) {
-                        row.poster = dec.to_slint();
-                        row.has_poster = true;
-                        vec_model.set_row_data(row_idx, row);
-                    }
-                }
+                flush_card_patch_frame(ui_weak, getter, pending_flush);
             });
         },
     );

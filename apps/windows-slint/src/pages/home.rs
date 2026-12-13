@@ -1,18 +1,23 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::{
+    Arc, Condvar, Mutex, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::{Duration, Instant};
 
 use linplayer_core::LinPlayerCommands;
 use serde_json::{Value, json};
-use slint::{Image, Model, ModelRc, SharedString, VecModel};
+use slint::{Color, Image, Model, ModelRc, SharedString, VecModel};
 
-use crate::core::images::{self, CachedMatch, Priority, Scope};
+use crate::core::images::{self, CachedMatch, HeroCardFold, Priority, Scope};
 use crate::core::{Session, metacache};
 use crate::{HeroSlideData, HomeShelfData, LibraryViewData, MediaItemData};
 
 use super::{
     AppCtx, MediaCardDto, build_prefilled_model, json_array_to_media_items, library,
-    patch_model_poster_scoped, split_prefilled_posters, str_field, to_slint_model,
+    patch_model_landscape_scoped, patch_model_poster_scoped, split_prefilled_landscape,
+    split_prefilled_posters, str_field, to_slint_model,
 };
 
 const HOME_RESUME_FRESH: Duration = Duration::from_secs(45);
@@ -20,6 +25,113 @@ const HOME_VIEWS_FRESH: Duration = Duration::from_secs(300);
 const HOME_SHELF_FRESH: Duration = Duration::from_secs(300);
 const HOME_HERO_FRESH: Duration = Duration::from_secs(600);
 const HOME_COLLECTIONS_FRESH: Duration = Duration::from_secs(600);
+const HERO_AUTO_ADVANCE_INTERVAL: Duration = Duration::from_secs(6);
+
+/// 可随时重置的首页 Banner 自动轮播倒计时器：
+/// 每次用户点击左右切换、侧翼或指示点时立即重置完整间隔，彻底杜绝自动轮播与手动切页打架。
+struct HeroAutoClock {
+    deadline: Mutex<Instant>,
+    cvar: Condvar,
+}
+
+impl HeroAutoClock {
+    fn new(interval: Duration) -> Self {
+        Self {
+            deadline: Mutex::new(Instant::now() + interval),
+            cvar: Condvar::new(),
+        }
+    }
+
+    fn reset_with(&self, interval: Duration) {
+        if let Ok(mut d) = self.deadline.lock() {
+            *d = Instant::now() + interval;
+            self.cvar.notify_all();
+        }
+    }
+
+    fn is_due(&self) -> bool {
+        self.deadline
+            .lock()
+            .map(|d| Instant::now() >= *d)
+            .unwrap_or(false)
+    }
+
+    fn defer_if_due(&self, grace: Duration) {
+        if let Ok(mut d) = self.deadline.lock() {
+            let now = Instant::now();
+            if now >= *d {
+                *d = now + grace;
+                self.cvar.notify_all();
+            }
+        }
+    }
+
+    fn wait_until_due(&self) {
+        let Ok(mut guard) = self.deadline.lock() else {
+            return;
+        };
+        loop {
+            let now = Instant::now();
+            if now >= *guard {
+                return;
+            }
+            let wait = *guard - now;
+            match self.cvar.wait_timeout(guard, wait) {
+                Ok((g, _)) => guard = g,
+                Err(poisoned) => guard = poisoned.into_inner().0,
+            }
+        }
+    }
+}
+
+fn hero_auto_clock() -> &'static HeroAutoClock {
+    static CLOCK: OnceLock<HeroAutoClock> = OnceLock::new();
+    CLOCK.get_or_init(|| HeroAutoClock::new(HERO_AUTO_ADVANCE_INTERVAL))
+}
+
+/// 重置首页 Banner 自动轮播倒计时（任意手动切页或重载 Hero 后重新开始完整 6 秒计时）。
+pub fn reset_hero_auto_timer() {
+    hero_auto_clock().reset_with(HERO_AUTO_ADVANCE_INTERVAL);
+}
+
+/// 启动可重置的首页 Banner 自动轮播线程（每 6 秒切换一次；任意手动切换立即重新计时，UI 线程内二次复核杜绝竞态）。
+pub fn start_hero_auto_advance(ctx: AppCtx) {
+    reset_hero_auto_timer();
+    std::thread::spawn(move || loop {
+        let clock = hero_auto_clock();
+        clock.wait_until_due();
+        let ui_weak = ctx.ui.clone();
+        let c2 = ctx.clone();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<bool>(1);
+        let sent = slint::invoke_from_event_loop(move || {
+            let mut advanced = false;
+            if hero_auto_clock().is_due() {
+                if let Some(ui) = ui_weak.upgrade() {
+                    if ui.get_current_route().as_str() == "home"
+                        && !ui.get_playing_active()
+                        && ui.get_home_hero_count() > 1
+                        && !ui.get_home_hero_hovered()
+                        && ui.get_home_scroll_y() > -280.0
+                    {
+                        step_hero(&c2, 1);
+                        advanced = true;
+                    }
+                }
+            }
+            let _ = tx.send(advanced);
+        });
+        if sent.is_err() {
+            break;
+        }
+        match rx.recv() {
+            Ok(true) => {}
+            Ok(false) => {
+                clock.defer_if_due(Duration::from_millis(1200));
+            }
+            Err(_) => break,
+        }
+    });
+}
 
 #[derive(Clone, Default)]
 pub struct HeroSlideDto {
@@ -32,6 +144,7 @@ pub struct HeroSlideDto {
     pub runtime: String,
     pub backdrop_url: String,
     pub fallback_url: String,
+    #[allow(dead_code)]
     pub logo_url: String,
 }
 
@@ -47,6 +160,18 @@ impl HeroSlideDto {
             runtime: SharedString::from(self.runtime.as_str()),
             backdrop: Image::default(),
             has_backdrop: false,
+            frosted_bg: Image::default(),
+            has_frosted_bg: false,
+            frosted_is_dark: true,
+            folded: Image::default(),
+            has_folded: false,
+            folded_left: Image::default(),
+            has_folded_left: false,
+            folded_right: Image::default(),
+            has_folded_right: false,
+            ambient_dark: Color::from_rgb_u8(18, 20, 26),
+            ambient_light: Color::from_rgb_u8(234, 236, 240),
+            has_ambient: false,
             logo: Image::default(),
             has_logo: false,
         }
@@ -64,7 +189,7 @@ fn parse_hero_slides(raw: &Value, sess: &Session) -> Vec<HeroSlideDto> {
         let has_bg = it.get("has_backdrop").and_then(Value::as_bool).unwrap_or(false);
         if has_bg { 0 } else { 1 }
     });
-    for it in ordered.into_iter().take(5) {
+    for it in ordered.into_iter().take(7) {
         let id = str_field(it, "id");
         if id.is_empty() {
             continue;
@@ -141,7 +266,7 @@ fn render_resume_value(ctx: &AppCtx, sess: &Session, combined: &Value) {
     let resume_res = combined.get("resume").unwrap_or(&Value::Null);
     let next_res = combined.get("next_up").unwrap_or(&Value::Null);
     let (merged_items, merged_urls) = merge_resume_and_next(resume_res, next_res, &sess.server);
-    let (prefilled, missing_urls) = split_prefilled_posters(merged_items, merged_urls, 360);
+    let (prefilled, missing_urls) = split_prefilled_landscape(merged_items, merged_urls, 360);
     let ui_weak = ctx.ui.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = ui_weak.upgrade() {
@@ -149,7 +274,7 @@ fn render_resume_value(ctx: &AppCtx, sess: &Session, combined: &Value) {
         }
     });
     if !missing_urls.is_empty() {
-        patch_model_poster_scoped(
+        patch_model_landscape_scoped(
             ctx.ui.clone(),
             Scope::Home,
             Priority::Primary,
@@ -306,8 +431,8 @@ fn apply_views_to_ui(
             (None, false)
         } else {
             match images::try_cached_best(&cover_url, 360) {
-                Some(CachedMatch::Exact(dec)) => (Some(dec), false),
-                Some(CachedMatch::Preview(dec)) => (Some(dec), true),
+                Some(CachedMatch::Exact(dec)) => (Some(dec.to_rounded_landscape_card()), false),
+                Some(CachedMatch::Preview(dec)) => (Some(dec.to_rounded_landscape_card()), true),
                 None => (None, true),
             }
         };
@@ -376,10 +501,14 @@ fn apply_views_to_ui(
             .enumerate()
             .map(|(k, (_, _, u))| (k, u.clone()))
             .collect();
-        let cover_map: Vec<(usize, Option<usize>)> = cover_targets
-            .into_iter()
-            .map(|(a, v, _)| (a, v))
-            .collect();
+        let cover_map: Arc<Vec<(usize, Option<usize>)>> = Arc::new(
+            cover_targets
+                .into_iter()
+                .map(|(a, v, _)| (a, v))
+                .collect(),
+        );
+        let pending_views: Arc<Mutex<(Vec<(usize, Option<usize>, images::DecodedImage)>, bool)>> =
+            Arc::new(Mutex::new((Vec::new(), false)));
         let ui_weak_cov = ctx.ui.clone();
         images::batch_load_for_indices_scoped(
             &ctx.core,
@@ -391,32 +520,58 @@ fn apply_views_to_ui(
                 let Some(&(all_idx, vis_idx)) = cover_map.get(k) else {
                     return;
                 };
+                let rounded = decoded.to_rounded_landscape_card();
+                let need_schedule = {
+                    let Ok(mut g) = pending_views.lock() else {
+                        return;
+                    };
+                    g.0.push((all_idx, vis_idx, rounded));
+                    if !g.1 {
+                        g.1 = true;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if !need_schedule {
+                    return;
+                }
                 let ui_w = ui_weak_cov.clone();
+                let pv = Arc::clone(&pending_views);
                 let _ = slint::invoke_from_event_loop(move || {
+                    let batch = {
+                        let Ok(mut g) = pv.lock() else {
+                            return;
+                        };
+                        g.1 = false;
+                        std::mem::take(&mut g.0)
+                    };
+                    if batch.is_empty() {
+                        return;
+                    }
                     let Some(ui) = ui_w.upgrade() else {
                         return;
                     };
-                    if let Some(vm) = ui
-                        .get_library_views()
-                        .as_any()
-                        .downcast_ref::<VecModel<LibraryViewData>>()
-                    {
-                        if let Some(mut row) = vm.row_data(all_idx) {
-                            row.cover = decoded.to_slint();
-                            row.has_cover = true;
-                            vm.set_row_data(all_idx, row);
-                        }
-                    }
-                    if let Some(vi) = vis_idx {
-                        if let Some(vm) = ui
-                            .get_home_libraries()
-                            .as_any()
-                            .downcast_ref::<VecModel<LibraryViewData>>()
-                        {
-                            if let Some(mut row) = vm.row_data(vi) {
-                                row.cover = decoded.to_slint();
+                    let all_views = ui.get_library_views();
+                    let home_libs = ui.get_home_libraries();
+                    let all_vm = all_views.as_any().downcast_ref::<VecModel<LibraryViewData>>();
+                    let vis_vm = home_libs.as_any().downcast_ref::<VecModel<LibraryViewData>>();
+                    for (all_idx, vis_idx, dec) in batch {
+                        let img = dec.to_slint();
+                        if let Some(vm) = all_vm {
+                            if let Some(mut row) = vm.row_data(all_idx) {
+                                row.cover = img.clone();
                                 row.has_cover = true;
-                                vm.set_row_data(vi, row);
+                                vm.set_row_data(all_idx, row);
+                            }
+                        }
+                        if let Some(vi) = vis_idx {
+                            if let Some(vm) = vis_vm {
+                                if let Some(mut row) = vm.row_data(vi) {
+                                    row.cover = img;
+                                    row.has_cover = true;
+                                    vm.set_row_data(vi, row);
+                                }
                             }
                         }
                     }
@@ -453,11 +608,13 @@ fn upsert_home_shelf(
                     if let Some(existing) = vm.row_data(idx) {
                         if existing.id.as_str() == shelf_id {
                             vm.set_row_data(idx, new_row);
+                            schedule_home_glyph_warmup(&ui);
                             return;
                         }
                     }
                 }
                 vm.push(new_row);
+                schedule_home_glyph_warmup(&ui);
             }
         }
     });
@@ -467,57 +624,74 @@ fn upsert_home_shelf(
     }
 }
 
-/// 同帧合批写入首页分库书架封面：高并发拉图或本地缓存批量命中时，合并 UI 线程唤醒以保持 180Hz 顺滑。
-fn patch_home_shelf_posters(
-    ui_weak: slint::Weak<crate::MainWindow>,
-    core: &crate::core::CoreClient,
-    shelf_id: String,
-    prio: Priority,
-    missing_urls: Vec<(usize, String)>,
-) {
-    let pending: std::sync::Arc<std::sync::Mutex<(Vec<(usize, images::DecodedImage)>, bool)>> =
-        std::sync::Arc::new(std::sync::Mutex::new((Vec::new(), false)));
-    images::batch_load_for_indices_scoped(
-        core,
-        Scope::Home,
-        prio,
-        missing_urls,
-        330,
-        move |item_idx, decoded| {
-            let need_schedule = {
-                let Ok(mut guard) = pending.lock() else {
-                    return;
-                };
-                guard.0.push((item_idx, decoded));
-                if !guard.1 {
-                    guard.1 = true;
-                    true
-                } else {
-                    false
-                }
-            };
-            if !need_schedule {
-                return;
+struct ShelfPosterPump {
+    queue: Mutex<VecDeque<(String, usize, images::DecodedImage)>>,
+    scheduled: AtomicBool,
+}
+
+fn shelf_poster_pump() -> &'static ShelfPosterPump {
+    static PUMP: OnceLock<ShelfPosterPump> = OnceLock::new();
+    PUMP.get_or_init(|| ShelfPosterPump {
+        queue: Mutex::new(VecDeque::new()),
+        scheduled: AtomicBool::new(false),
+    })
+}
+
+fn schedule_shelf_poster_flush(ui_weak: slint::Weak<crate::MainWindow>) {
+    let pump = shelf_poster_pump();
+    if pump
+        .scheduled
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(move || {
+        flush_shelf_poster_frame(ui_weak);
+    });
+}
+
+fn flush_shelf_poster_frame(ui_weak: slint::Weak<crate::MainWindow>) {
+    let pump = shelf_poster_pump();
+    // 滚动期间暂缓向 GPU 提交大尺寸原图纹理，避免抢占滚屏动画帧；32ms 后复检
+    if images::is_scrolling() {
+        let has_more = pump.queue.lock().map(|q| !q.is_empty()).unwrap_or(false);
+        if has_more {
+            let ui_next = ui_weak.clone();
+            slint::Timer::single_shot(Duration::from_millis(32), move || {
+                flush_shelf_poster_frame(ui_next);
+            });
+        } else {
+            pump.scheduled.store(false, Ordering::Release);
+        }
+        return;
+    }
+
+    // 每帧最多提交 3 张预圆角海报到 VecModel，防止一帧内批量 GPU 上传卡顿主线程
+    const MAX_UPLOADS_PER_FRAME: usize = 3;
+    let mut batch: Vec<(String, usize, images::DecodedImage)> =
+        Vec::with_capacity(MAX_UPLOADS_PER_FRAME);
+    let has_more = {
+        let Ok(mut q) = pump.queue.lock() else {
+            pump.scheduled.store(false, Ordering::Release);
+            return;
+        };
+        for _ in 0..MAX_UPLOADS_PER_FRAME {
+            if let Some(item) = q.pop_front() {
+                batch.push(item);
+            } else {
+                break;
             }
-            let ui_w = ui_weak.clone();
-            let sid_c = shelf_id.clone();
-            let pending_flush = std::sync::Arc::clone(&pending);
-            let _ = slint::invoke_from_event_loop(move || {
-                let batch = {
-                    let Ok(mut guard) = pending_flush.lock() else {
-                        return;
-                    };
-                    guard.1 = false;
-                    std::mem::take(&mut guard.0)
-                };
-                if batch.is_empty() {
-                    return;
-                }
-                let Some(ui) = ui_w.upgrade() else {
-                    return;
-                };
-                let shelves_model = ui.get_home_library_shelves();
-                for s_idx in 0..shelves_model.row_count() {
+        }
+        !q.is_empty()
+    };
+
+    if !batch.is_empty() {
+        if let Some(ui) = ui_weak.upgrade() {
+            let shelves_model = ui.get_home_library_shelves();
+            let row_count = shelves_model.row_count();
+            for (sid_c, idx, dec) in batch {
+                for s_idx in 0..row_count {
                     if let Some(shelf) = shelves_model.row_data(s_idx) {
                         if shelf.id.as_str() == sid_c {
                             if let Some(vec_model) = shelf
@@ -525,19 +699,50 @@ fn patch_home_shelf_posters(
                                 .as_any()
                                 .downcast_ref::<VecModel<MediaItemData>>()
                             {
-                                for (idx, dec) in batch {
-                                    if let Some(mut row) = vec_model.row_data(idx) {
-                                        row.poster = dec.to_slint();
-                                        row.has_poster = true;
-                                        vec_model.set_row_data(idx, row);
-                                    }
+                                if let Some(mut row) = vec_model.row_data(idx) {
+                                    row.poster = dec.to_slint();
+                                    row.has_poster = true;
+                                    vec_model.set_row_data(idx, row);
                                 }
                             }
                             break;
                         }
                     }
                 }
-            });
+            }
+        }
+    }
+
+    if has_more {
+        let ui_next = ui_weak.clone();
+        slint::Timer::single_shot(Duration::from_millis(16), move || {
+            flush_shelf_poster_frame(ui_next);
+        });
+    } else {
+        pump.scheduled.store(false, Ordering::Release);
+    }
+}
+
+/// 分帧限流合批写入首页分库书架封面：滚动中暂停纹理上屏、静止时每帧限额提交，兼顾无损画质与丝滑帧率。
+fn patch_home_shelf_posters(
+    ui_weak: slint::Weak<crate::MainWindow>,
+    core: &crate::core::CoreClient,
+    shelf_id: String,
+    prio: Priority,
+    missing_urls: Vec<(usize, String)>,
+) {
+    images::batch_load_for_indices_scoped(
+        core,
+        Scope::Home,
+        prio,
+        missing_urls,
+        330,
+        move |item_idx, decoded| {
+            let rounded = decoded.to_rounded_poster_card();
+            if let Ok(mut q) = shelf_poster_pump().queue.lock() {
+                q.push_back((shelf_id.clone(), item_idx, rounded));
+            }
+            schedule_shelf_poster_flush(ui_weak.clone());
         },
     );
 }
@@ -557,10 +762,22 @@ fn load_with_mode(ctx: &AppCtx, force_refresh: bool) {
         return;
     };
     let scope_id = sess.cache_scope();
-    if let Ok(mut g) = ctx.home_loaded_server.write() {
+    let server_changed = if let Ok(mut g) = ctx.home_loaded_server.write() {
+        let changed = !g.is_empty() && *g != scope_id;
         *g = scope_id.clone();
-    }
+        changed
+    } else {
+        false
+    };
     let home_gen = images::begin_scope(Scope::Home);
+    if server_changed {
+        if let Ok(mut q) = shelf_poster_pump().queue.lock() {
+            q.clear();
+        }
+        if let Ok(mut g) = ctx.hero_slides.write() {
+            g.clear();
+        }
+    }
     let on_home = ctx
         .ui
         .upgrade()
@@ -577,6 +794,21 @@ fn load_with_mode(ctx: &AppCtx, force_refresh: bool) {
     let ui_weak = ctx.ui.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = ui_weak.upgrade() {
+            if server_changed {
+                ui.set_home_hero(HeroSlideData::default());
+                ui.set_home_prev_hero(HeroSlideData::default());
+                ui.set_home_hero_slides(ModelRc::from(Rc::new(VecModel::<HeroSlideData>::default())));
+                ui.set_home_hero_items(ModelRc::from(Rc::new(VecModel::<HeroSlideData>::default())));
+                ui.set_home_hero_step(0);
+                ui.set_home_hero_count(0);
+                ui.set_home_hero_index(0);
+                ui.set_home_resume(to_slint_model(Vec::new()));
+                ui.set_home_libraries(ModelRc::from(Rc::new(VecModel::<LibraryViewData>::default())));
+                ui.set_home_library_shelves(ModelRc::from(Rc::new(VecModel::<HomeShelfData>::default())));
+                ui.set_home_latest(to_slint_model(Vec::new()));
+                ui.set_home_collections(to_slint_model(Vec::new()));
+                ui.set_home_scroll_y(0.0);
+            }
             // 有本地持久化缓存时零白屏秒开，不展示 Loading 遮罩
             if !has_cached_views {
                 ui.set_home_loading(true);
@@ -605,7 +837,7 @@ fn load_with_mode(ctx: &AppCtx, force_refresh: bool) {
                     if let Ok(mut g) = ctx.hero_slides.write() {
                         *g = slides;
                     }
-                    show_hero_with_slot(&ctx, 0, 0, 1, false);
+                    init_hero_carousel(&ctx);
                 }
                 if !hit.is_fresh {
                     let c_bg = ctx.clone();
@@ -648,7 +880,7 @@ fn load_with_mode(ctx: &AppCtx, force_refresh: bool) {
                 if let Ok(mut g) = ctx.hero_slides.write() {
                     *g = slides;
                 }
-                show_hero_with_slot(&ctx, 0, 0, 1, false);
+                init_hero_carousel(&ctx);
             }
         });
     }
@@ -839,6 +1071,7 @@ fn load_with_mode(ctx: &AppCtx, force_refresh: bool) {
                             .collect();
                         ui.set_home_library_shelves(ModelRc::from(Rc::new(VecModel::from(rows))));
                         ui.set_home_latest(to_slint_model(Vec::new()));
+                        schedule_home_glyph_warmup(&ui);
                     }
                 });
                 for (order_idx, sid, missing_urls) in cached_shelf_posters {
@@ -1073,207 +1306,192 @@ fn load_with_mode(ctx: &AppCtx, force_refresh: bool) {
     }
 }
 
-pub fn step_hero(ctx: &AppCtx, delta: isize) {
-    let count = ctx.hero_slides.read().map(|g| g.len()).unwrap_or(0);
-    if count == 0 {
-        return;
-    }
-    let cur = *ctx.hero_index.read().unwrap();
-    let next = ((cur as isize + delta).rem_euclid(count as isize)) as usize;
-    let (from_slot, dir) = if delta < 0 { (2, -1) } else { (0, 1) };
-    show_hero_with_slot(ctx, next, from_slot, dir, true);
+/// 将原始解码剧照一次性衍生为首页 Banner 全套零 FBO 纹理：
+/// - 居中 16:9 抗锯齿圆角卡（960x540）
+/// - 纯毛玻璃高斯模糊背景（320x180）及感知明暗标记
+/// - 左右 ±62° 透视折翼侧卡
+struct PreparedHeroTextures {
+    center: images::DecodedImage,
+    frosted: images::DecodedImage,
+    frosted_is_dark: bool,
+    folded_left: images::DecodedImage,
+    folded_right: images::DecodedImage,
+    ambient_dark: [u8; 3],
+    ambient_light: [u8; 3],
 }
 
-pub fn select_side_hero(ctx: &AppCtx, side_slot: usize) {
-    let count = ctx.hero_slides.read().map(|g| g.len()).unwrap_or(0);
-    if count <= 1 {
-        return;
+fn prepare_hero_textures(key: &str, raw: &images::DecodedImage) -> PreparedHeroTextures {
+    let center = images::hero_center_cached(key, raw);
+    let (frosted, frosted_is_dark) = images::hero_frosted_cached(key, raw);
+    let folded_left = images::hero_folded_cached(key, HeroCardFold::LeftSide, raw);
+    let folded_right = images::hero_folded_cached(key, HeroCardFold::RightSide, raw);
+    let (ambient_dark, ambient_light) = raw.extract_ambient_colors();
+    PreparedHeroTextures {
+        center,
+        frosted,
+        frosted_is_dark,
+        folded_left,
+        folded_right,
+        ambient_dark,
+        ambient_light,
     }
-    let cur = *ctx.hero_index.read().unwrap();
-    let target = (cur + 1 + side_slot) % count;
-    show_hero_with_slot(ctx, target, side_slot.min(2) as i32, 1, true);
 }
 
-pub fn show_hero_with_slot(
-    ctx: &AppCtx,
-    index: usize,
-    from_slot: i32,
-    dir: i32,
-    animate: bool,
-) {
-    let (slide, side_slides, count, idx_usize) = {
+fn apply_prepared_textures(row: &mut HeroSlideData, tex: &PreparedHeroTextures) {
+    row.backdrop = tex.center.to_slint();
+    row.has_backdrop = true;
+    row.frosted_bg = tex.frosted.to_slint();
+    row.has_frosted_bg = true;
+    row.frosted_is_dark = tex.frosted_is_dark;
+    row.folded_left = tex.folded_left.to_slint();
+    row.has_folded_left = true;
+    row.folded_right = tex.folded_right.to_slint();
+    row.has_folded_right = true;
+    row.folded = row.folded_left.clone();
+    row.has_folded = true;
+    row.ambient_dark = Color::from_rgb_u8(
+        tex.ambient_dark[0],
+        tex.ambient_dark[1],
+        tex.ambient_dark[2],
+    );
+    row.ambient_light = Color::from_rgb_u8(
+        tex.ambient_light[0],
+        tex.ambient_light[1],
+        tex.ambient_light[2],
+    );
+    row.has_ambient = true;
+}
+
+/// 初始化整组 Hero 连续轮播模型（最多 7 项常驻 `home-hero-items`，切换时零模型重建、零纹理重复上传）。
+pub fn init_hero_carousel(ctx: &AppCtx) {
+    let slides: Vec<HeroSlideDto> = {
         let g = ctx.hero_slides.read().unwrap();
         if g.is_empty() {
             return;
         }
-        let n = g.len();
-        let idx = index % n;
-        // 右侧展示接下来 3 张待轮换卡片（不含当前主图，形成「左 1 主 + 右 3 待轮换」黄金结构）
-        let side_cnt = (n.saturating_sub(1)).min(3);
-        let mut sides = Vec::with_capacity(side_cnt);
-        for offset in 1..=side_cnt {
-            sides.push(g[(idx + offset) % n].clone());
-        }
-        (g[idx].clone(), sides, n, idx)
+        g.clone()
     };
+    let count = slides.len();
+    reset_hero_auto_timer();
     if let Ok(mut ix) = ctx.hero_index.write() {
-        *ix = idx_usize;
+        *ix = 0;
     }
 
-    // 预查内存缓存（支持精确/高档位与低档位预览），首帧即显零黑闪
-    let pre_main_bg = images::try_cached_best(&slide.backdrop_url, 1280)
-        .or_else(|| images::try_cached_best(&slide.fallback_url, 800));
-    let main_bg_exact = pre_main_bg.as_ref().is_some_and(CachedMatch::is_exact);
-    let pre_main_bg_img = pre_main_bg.map(CachedMatch::into_image);
-    let pre_main_logo = images::try_cached_best(&slide.logo_url, 240);
-    let main_logo_exact = pre_main_logo.as_ref().is_some_and(CachedMatch::is_exact);
-    let pre_main_logo_img = pre_main_logo.map(CachedMatch::into_image);
+    // 后台线程预查所有已缓存剧照，首帧即呈毛玻璃与 3D 侧翼，零黑闪
+    let mut prefilled: Vec<(HeroSlideDto, Option<PreparedHeroTextures>, bool)> =
+        Vec::with_capacity(count);
+    for s in &slides {
+        let cached = images::try_cached_best(&s.backdrop_url, 1280)
+            .or_else(|| images::try_cached_best(&s.fallback_url, 800));
+        let exact = cached.as_ref().is_some_and(CachedMatch::is_exact);
+        let tex = cached
+            .map(CachedMatch::into_image)
+            .map(|dec| prepare_hero_textures(&s.backdrop_url, &dec));
+        prefilled.push((s.clone(), tex, exact));
+    }
 
-    let pre_sides: Vec<(HeroSlideDto, Option<images::DecodedImage>, bool)> = side_slides
+    let init_rows: Vec<(HeroSlideDto, Option<PreparedHeroTextures>)> = prefilled
         .iter()
-        .map(|s| {
-            let m = images::try_cached_best(&s.backdrop_url, 640)
-                .or_else(|| images::try_cached_best(&s.fallback_url, 420));
-            let exact = m.as_ref().is_some_and(CachedMatch::is_exact);
-            (s.clone(), m.map(CachedMatch::into_image), exact)
+        .map(|(s, tex, _)| {
+            (
+                s.clone(),
+                tex.as_ref().map(|t| PreparedHeroTextures {
+                    center: t.center.clone(),
+                    frosted: t.frosted.clone(),
+                    frosted_is_dark: t.frosted_is_dark,
+                    folded_left: t.folded_left.clone(),
+                    folded_right: t.folded_right.clone(),
+                    ambient_dark: t.ambient_dark,
+                    ambient_light: t.ambient_light,
+                }),
+            )
         })
         .collect();
 
-    let slint_slide = slide.clone();
-    let side_for_ui: Vec<(HeroSlideDto, Option<images::DecodedImage>)> = pre_sides
-        .iter()
-        .map(|(s, img, _)| (s.clone(), img.clone()))
-        .collect();
     let ui_weak = ctx.ui.clone();
-    let idx_i32 = idx_usize as i32;
     let cnt_i32 = count as i32;
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = ui_weak.upgrade() {
-            // 收集旧 Hero 和旧右侧已解码好的图片，切换时立即复用零黑闪
-            let mut cached_imgs: HashMap<String, Image> = HashMap::new();
-            let old_hero = ui.get_home_hero();
-            if old_hero.has_backdrop && !old_hero.id.is_empty() {
-                cached_imgs.insert(old_hero.id.to_string(), old_hero.backdrop.clone());
-            }
-            let old_sides = ui.get_home_hero_slides();
-            for i in 0..old_sides.row_count() {
-                if let Some(r) = old_sides.row_data(i) {
-                    if r.has_backdrop && !r.id.is_empty() {
-                        cached_imgs.entry(r.id.to_string()).or_insert(r.backdrop);
-                    }
-                }
-            }
-
-            let mut next_hero = slint_slide.into_slint();
-            if let Some(dec) = pre_main_bg_img {
-                next_hero.backdrop = dec.to_slint();
-                next_hero.has_backdrop = true;
-            } else if let Some(img) = cached_imgs.get(next_hero.id.as_str()) {
-                next_hero.backdrop = img.clone();
-                next_hero.has_backdrop = true;
-            }
-            if let Some(dec) = pre_main_logo_img {
-                next_hero.logo = dec.to_slint();
-                next_hero.has_logo = true;
-            }
-
-            let side_rows: Vec<HeroSlideData> = side_for_ui
+            let rows: Vec<HeroSlideData> = init_rows
                 .into_iter()
-                .map(|(s, pre)| {
-                    let mut row = s.into_slint();
-                    if let Some(dec) = pre {
-                        row.backdrop = dec.to_slint();
-                        row.has_backdrop = true;
-                    } else if let Some(img) = cached_imgs.get(row.id.as_str()) {
-                        row.backdrop = img.clone();
-                        row.has_backdrop = true;
+                .map(|(dto, tex)| {
+                    let mut row = dto.into_slint();
+                    if let Some(t) = tex {
+                        apply_prepared_textures(&mut row, &t);
                     }
                     row
                 })
                 .collect();
-
-            let should_anim = animate
-                && !old_hero.id.is_empty()
-                && old_hero.id.as_str() != next_hero.id.as_str()
-                && next_hero.has_backdrop;
-
-            if should_anim {
-                ui.set_home_prev_hero(old_hero);
-                ui.set_home_hero_from_slot(from_slot.clamp(0, 2));
-                ui.set_home_hero_dir(if dir < 0 { -1 } else { 1 });
-                ui.set_home_hero(next_hero);
-                ui.set_home_hero_slides(ModelRc::from(Rc::new(VecModel::from(side_rows))));
-                ui.set_home_hero_index(idx_i32);
-                ui.set_home_hero_count(cnt_i32);
-                // 翻转状态位驱动 Slint 原生 920ms 右→中→满幅平滑过渡 + 右侧卡片顺滑上移补位
-                ui.set_home_hero_flip(!ui.get_home_hero_flip());
-            } else {
-                ui.set_home_prev_hero(next_hero.clone());
-                ui.set_home_hero(next_hero);
-                ui.set_home_hero_slides(ModelRc::from(Rc::new(VecModel::from(side_rows))));
-                ui.set_home_hero_index(idx_i32);
-                ui.set_home_hero_count(cnt_i32);
-            }
+            let first = rows.first().cloned().unwrap_or_default();
+            ui.set_home_hero_items(ModelRc::from(Rc::new(VecModel::from(rows))));
+            ui.set_home_prev_hero(first.clone());
+            ui.set_home_hero(first);
+            ui.set_home_hero_step(0);
+            ui.set_home_hero_index(0);
+            ui.set_home_hero_count(cnt_i32);
         }
     });
 
-    // 最高优拉取主图高清 Backdrop (1280px)
-    if !main_bg_exact {
-        let want_id = slide.id.clone();
-        let ui_weak = ctx.ui.clone();
-        images::load_with_fallback(
-            &ctx.core,
-            Scope::Home,
-            Priority::Hero,
-            slide.backdrop_url,
-            1280,
-            slide.fallback_url,
-            800,
-            move |decoded| {
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = ui_weak.upgrade() {
-                        if ui.get_home_hero().id.as_str() == want_id {
-                            let mut cur = ui.get_home_hero();
-                            cur.backdrop = decoded.to_slint();
-                            cur.has_backdrop = true;
-                            ui.set_home_hero(cur);
-                        }
-                    }
-                });
-            },
-        );
+    // 按视觉重心顺序（中央 0 → 近邻 +1/-1 → 外翼 +2/-2 → 其余）并发异步补全高清剧照与毛玻璃/折翼纹理
+    let mut load_order: Vec<usize> = Vec::with_capacity(count);
+    load_order.push(0);
+    for dist in 1..count {
+        let right = dist % count;
+        if !load_order.contains(&right) {
+            load_order.push(right);
+        }
+        let left = (count - (dist % count)) % count;
+        if !load_order.contains(&left) {
+            load_order.push(left);
+        }
     }
 
-    // 最高优按顺序加载右侧 3 张 16:9 轮换大卡高清剧照 (640px)
-    for (slot_idx, (s, _, exact)) in pre_sides.into_iter().enumerate() {
-        if exact {
+    for slide_idx in load_order {
+        let (s, _, exact) = &prefilled[slide_idx];
+        if *exact {
             continue;
         }
-        let ui_w_thumb = ctx.ui.clone();
-        let slide_id = s.id.clone();
+        let ui_w = ctx.ui.clone();
+        let want_id = s.id.clone();
+        let tex_key = s.backdrop_url.clone();
+        let bg_url = s.backdrop_url.clone();
+        let fb_url = s.fallback_url.clone();
+        let prio = if slide_idx == 0 {
+            Priority::Hero
+        } else {
+            Priority::Primary
+        };
         images::load_with_fallback(
             &ctx.core,
             Scope::Home,
-            Priority::Hero,
-            s.backdrop_url,
-            640,
-            s.fallback_url,
-            420,
+            prio,
+            bg_url,
+            1280,
+            fb_url,
+            800,
             move |decoded| {
+                let prepared = prepare_hero_textures(&tex_key, &decoded);
                 let _ = slint::invoke_from_event_loop(move || {
-                    let Some(ui) = ui_w_thumb.upgrade() else {
+                    let Some(ui) = ui_w.upgrade() else {
                         return;
                     };
                     if let Some(vm) = ui
-                        .get_home_hero_slides()
+                        .get_home_hero_items()
                         .as_any()
                         .downcast_ref::<VecModel<HeroSlideData>>()
                     {
-                        if let Some(mut row) = vm.row_data(slot_idx) {
-                            if row.id.as_str() == slide_id {
-                                row.backdrop = decoded.to_slint();
-                                row.has_backdrop = true;
-                                vm.set_row_data(slot_idx, row);
+                        if let Some(mut row) = vm.row_data(slide_idx) {
+                            if row.id.as_str() == want_id {
+                                apply_prepared_textures(&mut row, &prepared);
+                                vm.set_row_data(slide_idx, row.clone());
+                                if ui.get_home_hero().id.as_str() == want_id {
+                                    ui.set_home_hero(row.clone());
+                                }
+                                if ui.get_home_prev_hero().id.as_str() == want_id
+                                    && !ui.get_home_prev_hero().has_frosted_bg
+                                {
+                                    ui.set_home_prev_hero(row);
+                                }
                             }
                         }
                     }
@@ -1281,28 +1499,205 @@ pub fn show_hero_with_slot(
             },
         );
     }
+}
 
-    if !slide.logo_url.is_empty() && !main_logo_exact {
-        let want_logo = slide.id;
-        let ui_weak_logo = ctx.ui.clone();
-        images::load_with_priority(
-            &ctx.core,
-            Scope::Home,
-            Priority::Hero,
-            slide.logo_url,
-            240,
-            move |decoded| {
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = ui_weak_logo.upgrade() {
-                        if ui.get_home_hero().id.as_str() == want_logo {
-                            let mut cur = ui.get_home_hero();
-                            cur.logo = decoded.to_slint();
-                            cur.has_logo = true;
-                            ui.set_home_hero(cur);
-                        }
+/// 连续方向步进切换首页 Banner（delta < 0 向左切上一张，delta > 0 向右切下一张）：
+/// 零 VecModel 重建、零纹理重复解码，直接平滑推进 `home-hero-step` 驱动 5 槽位 3D 弧形滑移与毛玻璃柔溶。
+pub fn step_hero(ctx: &AppCtx, delta: isize) {
+    if delta == 0 {
+        return;
+    }
+    reset_hero_auto_timer();
+    let count = ctx.hero_slides.read().map(|g| g.len()).unwrap_or(0);
+    if count <= 1 {
+        return;
+    }
+    let next_idx = {
+        let mut cur = ctx.hero_index.write().unwrap();
+        let next = ((*cur as isize + delta).rem_euclid(count as isize)) as usize;
+        *cur = next;
+        next
+    };
+
+    let ui_weak = ctx.ui.clone();
+    let delta_i32 = delta as i32;
+    let dir_i32 = if delta < 0 { -1 } else { 1 };
+    let next_i32 = next_idx as i32;
+    let _ = slint::invoke_from_event_loop(move || {
+        let Some(ui) = ui_weak.upgrade() else {
+            return;
+        };
+        let items = ui.get_home_hero_items();
+        let Some(next_row) = items.row_data(next_idx) else {
+            return;
+        };
+        let old_hero = ui.get_home_hero();
+        ui.set_home_prev_hero(old_hero);
+        ui.set_home_hero(next_row);
+        ui.set_home_hero_dir(dir_i32);
+        ui.set_home_hero_index(next_i32);
+        ui.set_home_hero_step(ui.get_home_hero_step().saturating_add(delta_i32));
+        ui.set_home_hero_flip(!ui.get_home_hero_flip());
+    });
+}
+
+struct GlyphWarmupPump {
+    queue: Mutex<VecDeque<String>>,
+    seen: Mutex<HashSet<char>>,
+    scheduled: AtomicBool,
+}
+
+fn glyph_warmup_pump() -> &'static GlyphWarmupPump {
+    static PUMP: OnceLock<GlyphWarmupPump> = OnceLock::new();
+    PUMP.get_or_init(|| GlyphWarmupPump {
+        queue: Mutex::new(VecDeque::new()),
+        seen: Mutex::new(HashSet::new()),
+        scheduled: AtomicBool::new(false),
+    })
+}
+
+/// 在 UI 空闲帧中分批预热首页所有书架、片名与副标题的去重字符进入 FemtoVG 全局字形图集：
+/// 每帧仅光栅化 ~24 个新字（< 1.5ms，滚动时自动让路），彻底消除用户初次下拉整页时的中文字形光栅化大卡顿。
+pub fn schedule_home_glyph_warmup(ui: &crate::MainWindow) {
+    use slint::ComponentHandle;
+
+    let mut fresh: Vec<char> = Vec::new();
+    let collect_str = |s: &str, seen: &mut HashSet<char>, out: &mut Vec<char>| {
+        for ch in s.chars() {
+            if !ch.is_control() && !ch.is_whitespace() && seen.insert(ch) {
+                out.push(ch);
+            }
+        }
+    };
+
+    if let Ok(mut seen) = glyph_warmup_pump().seen.lock() {
+        let shelves = ui.get_home_library_shelves();
+        for s_idx in 0..shelves.row_count() {
+            if let Some(shelf) = shelves.row_data(s_idx) {
+                collect_str(shelf.title.as_str(), &mut seen, &mut fresh);
+                for i in 0..shelf.items.row_count() {
+                    if let Some(it) = shelf.items.row_data(i) {
+                        collect_str(it.title.as_str(), &mut seen, &mut fresh);
+                        collect_str(it.subtitle.as_str(), &mut seen, &mut fresh);
                     }
-                });
-            },
+                }
+            }
+        }
+        let resume = ui.get_home_resume();
+        for i in 0..resume.row_count() {
+            if let Some(it) = resume.row_data(i) {
+                collect_str(it.title.as_str(), &mut seen, &mut fresh);
+                collect_str(it.subtitle.as_str(), &mut seen, &mut fresh);
+            }
+        }
+        let libs = ui.get_home_libraries();
+        for i in 0..libs.row_count() {
+            if let Some(v) = libs.row_data(i) {
+                collect_str(v.name.as_str(), &mut seen, &mut fresh);
+            }
+        }
+    }
+
+    if fresh.is_empty() {
+        return;
+    }
+
+    if let Ok(mut q) = glyph_warmup_pump().queue.lock() {
+        for chunk in fresh.chunks(24) {
+            let s: String = chunk.iter().collect();
+            q.push_back(s);
+        }
+    }
+
+    let pump = glyph_warmup_pump();
+    if pump
+        .scheduled
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let ui_weak = ui.as_weak();
+    slint::Timer::single_shot(Duration::from_millis(16), move || {
+        pump_home_glyph_warmup_frame(ui_weak);
+    });
+}
+
+fn pump_home_glyph_warmup_frame(ui_weak: slint::Weak<crate::MainWindow>) {
+    let pump = glyph_warmup_pump();
+    if images::is_scrolling() {
+        let has_more = pump.queue.lock().map(|q| !q.is_empty()).unwrap_or(false);
+        if has_more {
+            slint::Timer::single_shot(Duration::from_millis(48), move || {
+                pump_home_glyph_warmup_frame(ui_weak);
+            });
+        } else {
+            pump.scheduled.store(false, Ordering::Release);
+        }
+        return;
+    }
+
+    let next_chunk = pump.queue.lock().ok().and_then(|mut q| q.pop_front());
+    let Some(ui) = ui_weak.upgrade() else {
+        pump.scheduled.store(false, Ordering::Release);
+        return;
+    };
+    if let Some(chunk) = next_chunk {
+        ui.set_home_warmup_text(chunk.into());
+        slint::Timer::single_shot(Duration::from_millis(16), move || {
+            pump_home_glyph_warmup_frame(ui_weak);
+        });
+    } else {
+        ui.set_home_warmup_text("".into());
+        pump.scheduled.store(false, Ordering::Release);
+    }
+}
+
+pub fn select_side_hero(ctx: &AppCtx, slot_or_delta: i32) {
+    let count = ctx.hero_slides.read().map(|g| g.len()).unwrap_or(0);
+    if count <= 1 {
+        return;
+    }
+    // 约定：点击 5 槽位左右侧翼直接传入相对偏移（-2, -1, 1, 2）；
+    // 点击底部指示点传入 100 + target_idx，自动按最短环绕弧线步进。
+    if slot_or_delta >= 100 {
+        let target = ((slot_or_delta - 100) as usize) % count;
+        let cur = *ctx.hero_index.read().unwrap();
+        if target == cur {
+            return;
+        }
+        let fwd = (target + count - cur) % count;
+        let bwd = (cur + count - target) % count;
+        let delta = if fwd <= bwd {
+            fwd as isize
+        } else {
+            -(bwd as isize)
+        };
+        step_hero(ctx, delta);
+    } else if slot_or_delta != 0 {
+        step_hero(ctx, slot_or_delta as isize);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hero_auto_clock_resets_deadline_on_manual_switch() {
+        let clock = HeroAutoClock::new(Duration::from_millis(40));
+        assert!(!clock.is_due(), "fresh clock should not be due immediately");
+        std::thread::sleep(Duration::from_millis(25));
+        // 模拟中途点击左右切换：重新计时 120ms，原 40ms 时刻不应触发自动切页
+        clock.reset_with(Duration::from_millis(120));
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(
+            !clock.is_due(),
+            "manual switch reset must push back auto-advance deadline"
         );
+        clock.wait_until_due();
+        assert!(clock.is_due(), "clock should become due after full reset interval");
+        clock.defer_if_due(Duration::from_millis(80));
+        assert!(!clock.is_due(), "defer_if_due should grant grace period while paused");
     }
 }

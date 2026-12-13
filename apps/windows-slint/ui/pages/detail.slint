@@ -338,6 +338,8 @@ component InlineSelectChip inherits Rectangle {
                 source: @image-url("../icons/chevron-down.svg");
                 width: 12px;
                 height: 12px;
+                transform-rotation: root.open ? 180deg : 0deg;
+                animate transform-rotation { duration: 260ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
                 colorize: root.open ? Theme.primary-text : Theme.text-secondary;
             }
         }
@@ -848,6 +850,7 @@ export component DetailPage inherits Rectangle {
     in property <bool> backdrop-is-dark: true;
     in property <bool> has-logo: false;
     in property <image> logo;
+    in property <float> logo-aspect: 2.5;
     in property <bool> loading: false;
 
     in property <[MediaSpecBadge]> spec-badges;
@@ -883,9 +886,27 @@ export component DetailPage inherits Rectangle {
     private property <bool> more-open: false;
     private property <bool> play-menu-open: false;
     private property <string> open-selector: ""; // "" | "line" | "version" | "audio" | "sub"
+    private property <string> active-dropdown-kind: "";
+    private property <length> dropdown-x: 0px;
+    private property <length> dropdown-y: 0px;
+    private property <length> dropdown-min-w: 240px;
+    private property <length> dropdown-scroll-y: 0px;
     private property <bool> compact-episodes: false;
 
     property <length> backdrop-h: clamp(root.width * 0.34, 420px, 560px);
+    // 艺术字 ClearLogo 横/方/竖自适应放大容器（固定右上角，横版大气展开、竖版修长挺拔）
+    property <bool> logo-is-tall: root.logo-aspect < 0.85;
+    property <bool> logo-is-square: root.logo-aspect >= 0.85 && root.logo-aspect < 1.55;
+    property <length> logo-box-w: root.logo-is-tall
+        ? clamp(root.width * 0.17, 156px, 232px)
+        : (root.logo-is-square
+            ? clamp(root.width * 0.24, 216px, 316px)
+            : clamp(root.width * 0.38, 380px, 580px));
+    property <length> logo-box-h: root.logo-is-tall
+        ? clamp(root.backdrop-h * 0.66, 272px, 352px)
+        : (root.logo-is-square
+            ? clamp(root.backdrop-h * 0.46, 196px, 246px)
+            : clamp(root.backdrop-h * 0.32, 140px, 160px));
     // 根据 Backdrop 标题区真实像素亮度自动反色（未加载出 Backdrop 时跟随当前深浅主题）
     property <bool> hero-on-dark: root.has-backdrop ? root.backdrop-is-dark : Theme.dark;
     property <bool> has-selectors:
@@ -959,35 +980,37 @@ export component DetailPage inherits Rectangle {
                 animate opacity { duration: Theme.dur-slow; }
             }
 
-            // 仅在最底缘 28% 做短而自然的融底过渡，上方 72% 保持完全清透锐利
+            // 下半区柔和融底过渡，上方 56% 保持通透锐利，下方信息与简介区更沉稳易读
             Rectangle {
                 x: 0;
-                y: parent.height * 0.72;
+                y: parent.height * 0.56;
                 width: 100%;
-                height: parent.height * 0.28 + 2px;
+                height: parent.height * 0.44 + 2px;
                 background: @linear-gradient(180deg,
-                    Theme.scrim-clear 0%,
-                    Theme.scrim-mid 58%,
+                    Theme.bg.with-alpha(0.0) 0%,
+                    Theme.scrim-mid 54%,
                     Theme.bg 100%);
             }
 
-            // 艺术字 ClearLogo 置于屏幕右侧 Backdrop 留白区
+            // 艺术字 ClearLogo 固定于右上部分（按裁边后真实宽高比自动适配横版/方版/竖版尺寸）
             if root.has-logo: Image {
                 source: root.logo;
-                width: min(360px, parent.width * 0.28);
-                height: 112px;
-                x: parent.width - self.width - 42px;
-                y: 36px;
+                width: root.logo-box-w;
+                height: root.logo-box-h;
+                x: parent.width - self.width - 40px;
+                y: 18px;
                 image-fit: contain;
                 horizontal-alignment: right;
-                vertical-alignment: center;
+                vertical-alignment: top;
+                opacity: root.has-logo ? 1.0 : 0.0;
+                animate opacity { duration: Theme.dur-med; }
             }
         }
 
         // ── 2) 主内容流 ───────────────────────────────────────────────────────
         col := VerticalLayout {
             width: root.width;
-            padding-top: 176px;
+            padding-top: 184px;
             padding-left: 38px;
             padding-right: 38px;
             padding-bottom: 64px;
@@ -1098,127 +1121,134 @@ export component DetailPage inherits Rectangle {
                     }
                 }
 
-                // 右侧主信息区
+                // 右侧主信息区（与左侧海报顶部完全齐平；若右上角为竖版/方版艺术字则顶部标题区自动预留右侧安全宽度防重叠）
                 VerticalLayout {
                     horizontal-stretch: 1;
-                    padding-top: 84px;
+                    padding-top: 0px;
                     spacing: 12px;
                     alignment: start;
 
-                    // 1) 正经主标题（随 Backdrop 实时检测明暗自动反转前景色）
-                    Text {
-                        text: root.title != "" ? root.title : (root.loading ? "正在加载详情..." : "");
-                        color: root.hero-on-dark ? #FFFFFF : #1D1D1F;
-                        font-size: 32px;
-                        font-weight: 800;
-                        wrap: word-wrap;
-                    }
-
-                    // 2) 单行元信息条（年份 · 时长 · 分级 · 完结状态 · 季数 · 评分，自动适配背景明暗）
-                    HorizontalLayout {
+                    VerticalLayout {
                         spacing: 12px;
-                        alignment: start;
+                        padding-right: (root.has-logo && (root.logo-is-tall || root.logo-is-square))
+                            ? (root.logo-box-w + 24px)
+                            : 0px;
 
-                        if root.year != "": Text {
-                            text: root.year;
-                            color: root.hero-on-dark ? #E5E5EA : #3A3A3C;
-                            font-size: 14px;
-                            font-weight: 600;
-                            vertical-alignment: center;
+                        // 1) 正经主标题（随 Backdrop 实时检测明暗自动反转前景色）
+                        Text {
+                            text: root.title != "" ? root.title : (root.loading ? "正在加载详情..." : "");
+                            color: root.hero-on-dark ? #FFFFFF : #1D1D1F;
+                            font-size: 32px;
+                            font-weight: 800;
+                            wrap: word-wrap;
                         }
 
-                        if root.duration != "": Text {
-                            text: root.duration;
-                            color: root.hero-on-dark ? #E5E5EA : #3A3A3C;
-                            font-size: 14px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
+                        // 2) 单行元信息条（年份 · 时长 · 分级 · 完结状态 · 季数 · 评分，自动适配背景明暗）
+                        HorizontalLayout {
+                            spacing: 12px;
+                            alignment: start;
 
-                        if root.official-rating != "": VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                height: 23px;
-                                width: or-lbl.preferred-width + 12px;
-                                border-radius: 6px;
-                                background: root.hero-on-dark ? #12151ED4 : #FFFFFFEB;
-                                border-width: 1px;
-                                border-color: root.hero-on-dark ? #FFFFFF3D : #00000028;
-                                or-lbl := Text {
-                                    text: root.official-rating;
-                                    color: root.hero-on-dark ? #FFFFFF : #1D1D1F;
-                                    font-size: 11px;
-                                    font-weight: 700;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
+                            if root.year != "": Text {
+                                text: root.year;
+                                color: root.hero-on-dark ? #E5E5EA : #3A3A3C;
+                                font-size: 14px;
+                                font-weight: 600;
+                                vertical-alignment: center;
                             }
-                        }
 
-                        if root.status != "": VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                height: 23px;
-                                width: st-row.preferred-width;
-                                border-radius: 6px;
-                                background: root.status == "连载中"
-                                    ? (root.hero-on-dark ? #112A19E6 : #EBF9EFEF)
-                                    : (root.hero-on-dark ? #12151ED4 : #FFFFFFEB);
-                                border-width: 1px;
-                                border-color: root.status == "连载中"
-                                    ? (root.hero-on-dark ? #30D158 : #248A3D)
-                                    : (root.hero-on-dark ? #FFFFFF3D : #00000028);
-                                st-row := HorizontalLayout {
-                                    padding-left: 8px;
-                                    padding-right: 8px;
-                                    spacing: 5px;
-                                    alignment: center;
-                                    if root.status == "连载中": VerticalLayout {
-                                        alignment: center;
-                                        Rectangle {
-                                            width: 6px;
-                                            height: 6px;
-                                            border-radius: 2px;
-                                            background: root.hero-on-dark ? #30D158 : #248A3D;
-                                        }
-                                    }
-                                    Text {
-                                        text: root.status;
-                                        color: root.status == "连载中"
-                                            ? (root.hero-on-dark ? #32D74B : #248A3D)
-                                            : (root.hero-on-dark ? #FFFFFF : #1D1D1F);
+                            if root.duration != "": Text {
+                                text: root.duration;
+                                color: root.hero-on-dark ? #E5E5EA : #3A3A3C;
+                                font-size: 14px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+
+                            if root.official-rating != "": VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 23px;
+                                    width: or-lbl.preferred-width + 12px;
+                                    border-radius: 6px;
+                                    background: root.hero-on-dark ? #12151ED4 : #FFFFFFEB;
+                                    border-width: 1px;
+                                    border-color: root.hero-on-dark ? #FFFFFF3D : #00000028;
+                                    or-lbl := Text {
+                                        text: root.official-rating;
+                                        color: root.hero-on-dark ? #FFFFFF : #1D1D1F;
                                         font-size: 11px;
-                                        font-weight: 600;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
                                         vertical-alignment: center;
                                     }
                                 }
                             }
-                        }
 
-                        if root.item-type == "Series" && root.seasons.length > 0: Text {
-                            text: "共 " + root.seasons.length + " 季";
-                            color: root.hero-on-dark ? #E5E5EA : #3A3A3C;
-                            font-size: 14px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
+                            if root.status != "": VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 23px;
+                                    width: st-row.preferred-width;
+                                    border-radius: 6px;
+                                    background: root.status == "连载中"
+                                        ? (root.hero-on-dark ? #112A19E6 : #EBF9EFEF)
+                                        : (root.hero-on-dark ? #12151ED4 : #FFFFFFEB);
+                                    border-width: 1px;
+                                    border-color: root.status == "连载中"
+                                        ? (root.hero-on-dark ? #30D158 : #248A3D)
+                                        : (root.hero-on-dark ? #FFFFFF3D : #00000028);
+                                    st-row := HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        spacing: 5px;
+                                        alignment: center;
+                                        if root.status == "连载中": VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                width: 6px;
+                                                height: 6px;
+                                                border-radius: 2px;
+                                                background: root.hero-on-dark ? #30D158 : #248A3D;
+                                            }
+                                        }
+                                        Text {
+                                            text: root.status;
+                                            color: root.status == "连载中"
+                                                ? (root.hero-on-dark ? #32D74B : #248A3D)
+                                                : (root.hero-on-dark ? #FFFFFF : #1D1D1F);
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
 
-                        if root.rating != "": HorizontalLayout {
-                            spacing: 4px;
-                            alignment: start;
-                            Text {
-                                text: "★";
-                                color: root.hero-on-dark ? #F0C66E : #A67312;
+                            if root.item-type == "Series" && root.seasons.length > 0: Text {
+                                text: "共 " + root.seasons.length + " 季";
+                                color: root.hero-on-dark ? #E5E5EA : #3A3A3C;
                                 font-size: 14px;
-                                font-weight: 700;
+                                font-weight: 600;
                                 vertical-alignment: center;
                             }
-                            Text {
-                                text: root.rating;
-                                color: root.hero-on-dark ? #FFFFFF : #1D1D1F;
-                                font-size: 14px;
-                                font-weight: 700;
-                                vertical-alignment: center;
+
+                            if root.rating != "": HorizontalLayout {
+                                spacing: 4px;
+                                alignment: start;
+                                Text {
+                                    text: "★";
+                                    color: root.hero-on-dark ? #F0C66E : #A67312;
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: root.rating;
+                                    color: root.hero-on-dark ? #FFFFFF : #1D1D1F;
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
                             }
                         }
                     }
@@ -1266,6 +1296,7 @@ export component DetailPage inherits Rectangle {
                                 root.play-main();
                             }
                             toggle-menu => {
+                                root.open-selector = "";
                                 root.play-menu-open = !root.play-menu-open;
                             }
                         }
@@ -1424,43 +1455,83 @@ export component DetailPage inherits Rectangle {
                                 spacing: 8px;
                                 alignment: start;
 
-                                if root.lines.length > 1: InlineSelectChip {
+                                if root.lines.length > 1: chip-line := InlineSelectChip {
                                     prefix: "线路";
                                     value: root.active-line-label;
                                     open: root.open-selector == "line";
                                     max-chip-width: 190px;
                                     clicked => {
-                                        root.open-selector = root.open-selector == "line" ? "" : "line";
+                                        root.play-menu-open = false;
+                                        if root.open-selector == "line" {
+                                            root.open-selector = "";
+                                        } else {
+                                            root.dropdown-x = chip-line.absolute-position.x - root.absolute-position.x;
+                                            root.dropdown-y = chip-line.absolute-position.y - root.absolute-position.y + chip-line.height + 6px;
+                                            root.dropdown-min-w = max(240px, chip-line.width);
+                                            root.dropdown-scroll-y = 0px;
+                                            root.active-dropdown-kind = "line";
+                                            root.open-selector = "line";
+                                        }
                                     }
                                 }
 
-                                if root.media-versions.length > 1: InlineSelectChip {
+                                if root.media-versions.length > 1: chip-version := InlineSelectChip {
                                     prefix: "版本";
                                     value: root.active-version-label;
                                     open: root.open-selector == "version";
                                     max-chip-width: 240px;
                                     clicked => {
-                                        root.open-selector = root.open-selector == "version" ? "" : "version";
+                                        root.play-menu-open = false;
+                                        if root.open-selector == "version" {
+                                            root.open-selector = "";
+                                        } else {
+                                            root.dropdown-x = chip-version.absolute-position.x - root.absolute-position.x;
+                                            root.dropdown-y = chip-version.absolute-position.y - root.absolute-position.y + chip-version.height + 6px;
+                                            root.dropdown-min-w = max(280px, chip-version.width);
+                                            root.dropdown-scroll-y = 0px;
+                                            root.active-dropdown-kind = "version";
+                                            root.open-selector = "version";
+                                        }
                                     }
                                 }
 
-                                if root.audio-choices.length > 0: InlineSelectChip {
+                                if root.audio-choices.length > 0: chip-audio := InlineSelectChip {
                                     prefix: "音频";
                                     value: root.active-audio-label;
                                     open: root.open-selector == "audio";
                                     max-chip-width: 230px;
                                     clicked => {
-                                        root.open-selector = root.open-selector == "audio" ? "" : "audio";
+                                        root.play-menu-open = false;
+                                        if root.open-selector == "audio" {
+                                            root.open-selector = "";
+                                        } else {
+                                            root.dropdown-x = chip-audio.absolute-position.x - root.absolute-position.x;
+                                            root.dropdown-y = chip-audio.absolute-position.y - root.absolute-position.y + chip-audio.height + 6px;
+                                            root.dropdown-min-w = max(270px, chip-audio.width);
+                                            root.dropdown-scroll-y = 0px;
+                                            root.active-dropdown-kind = "audio";
+                                            root.open-selector = "audio";
+                                        }
                                     }
                                 }
 
-                                if root.subtitle-choices.length > 0: InlineSelectChip {
+                                if root.subtitle-choices.length > 0: chip-sub := InlineSelectChip {
                                     prefix: "字幕";
                                     value: root.active-sub-label;
                                     open: root.open-selector == "sub";
                                     max-chip-width: 230px;
                                     clicked => {
-                                        root.open-selector = root.open-selector == "sub" ? "" : "sub";
+                                        root.play-menu-open = false;
+                                        if root.open-selector == "sub" {
+                                            root.open-selector = "";
+                                        } else {
+                                            root.dropdown-x = chip-sub.absolute-position.x - root.absolute-position.x;
+                                            root.dropdown-y = chip-sub.absolute-position.y - root.absolute-position.y + chip-sub.height + 6px;
+                                            root.dropdown-min-w = max(270px, chip-sub.width);
+                                            root.dropdown-scroll-y = 0px;
+                                            root.active-dropdown-kind = "sub";
+                                            root.open-selector = "sub";
+                                        }
                                     }
                                 }
                             }
@@ -1472,124 +1543,77 @@ export component DetailPage inherits Rectangle {
                             font-size: 12px;
                             wrap: word-wrap;
                         }
-
-                        if root.open-selector == "line" && root.lines.length > 1: Flickable {
-                            height: 32px;
-                            interactive: true;
-                            content-height: 32px;
-                            content-width: line-opts.preferred-width;
-                            line-opts := HorizontalLayout {
-                                spacing: 6px;
-                                alignment: start;
-                                for ln in root.lines: RectChoiceChip {
-                                    label: ln.label;
-                                    active: ln.active;
-                                    clicked => {
-                                        root.select-line(ln.id);
-                                        root.open-selector = "";
-                                    }
-                                }
-                            }
-                        }
-
-                        if root.open-selector == "version" && root.media-versions.length > 1: Flickable {
-                            height: 32px;
-                            interactive: true;
-                            content-height: 32px;
-                            content-width: ver-opts.preferred-width;
-                            ver-opts := HorizontalLayout {
-                                spacing: 6px;
-                                alignment: start;
-                                for mv in root.media-versions: RectChoiceChip {
-                                    label: mv.label;
-                                    active: mv.active;
-                                    clicked => {
-                                        root.select-version(mv.id);
-                                        root.open-selector = "";
-                                    }
-                                }
-                            }
-                        }
-
-                        if root.open-selector == "audio" && root.audio-choices.length > 0: Flickable {
-                            height: 32px;
-                            interactive: true;
-                            content-height: 32px;
-                            content-width: aud-opts.preferred-width;
-                            aud-opts := HorizontalLayout {
-                                spacing: 6px;
-                                alignment: start;
-                                for a in root.audio-choices: RectChoiceChip {
-                                    label: a.label;
-                                    active: a.active;
-                                    clicked => {
-                                        root.select-audio(a.id);
-                                        root.open-selector = "";
-                                    }
-                                }
-                            }
-                        }
-
-                        if root.open-selector == "sub" && root.subtitle-choices.length > 0: Flickable {
-                            height: 32px;
-                            interactive: true;
-                            content-height: 32px;
-                            content-width: sub-opts.preferred-width;
-                            sub-opts := HorizontalLayout {
-                                spacing: 6px;
-                                alignment: start;
-                                for s in root.subtitle-choices: RectChoiceChip {
-                                    label: s.label;
-                                    active: s.active;
-                                    clicked => {
-                                        root.select-subtitle(s.id);
-                                        root.open-selector = "";
-                                    }
-                                }
-                            }
-                        }
                     }
 
-                    // 6) 标语（若有）+ 剧情简介（干净呈现，不重复堆叠演职员信息）
-                    if root.tagline != "" || root.overview != "": VerticalLayout {
-                        spacing: 7px;
-                        padding-top: 2px;
+                    // 6) 标语（若有）+ 剧情简介（高对比半透磨砂阅读卡，深浅模式下无论剧照明暗都清晰锐利）
+                    if root.tagline != "" || root.overview != "": Rectangle {
+                        width: max(320px, root.width - 340px);
+                        height: ov-card-col.preferred-height;
+                        border-radius: 10px;
+                        background: Theme.dark ? #0D0E13DC : #FFFFFFEE;
+                        border-width: 1px;
+                        border-color: Theme.dark ? #FFFFFF22 : #0000001C;
 
-                        if root.tagline != "": Text {
-                            text: root.tagline;
-                            color: Theme.text;
-                            font-size: 14.5px;
-                            font-weight: 600;
-                            wrap: word-wrap;
-                        }
+                        ov-card-col := VerticalLayout {
+                            padding-left: 15px;
+                            padding-right: 15px;
+                            padding-top: 12px;
+                            padding-bottom: 12px;
+                            spacing: 7px;
 
-                        if root.overview != "": VerticalLayout {
-                            spacing: 5px;
-                            Text {
-                                text: root.overview;
-                                color: Theme.text-secondary;
-                                font-size: 14px;
+                            if root.tagline != "": Text {
+                                text: root.tagline;
+                                color: Theme.dark ? #FFFFFF : #111113;
+                                font-size: 14.5px;
+                                font-weight: 700;
                                 wrap: word-wrap;
-                                max-height: root.overview-expanded ? 2400px : 88px;
-                                overflow: elide;
                             }
 
-                            if root.overview-long: HorizontalLayout {
-                                alignment: start;
-                                Rectangle {
-                                    width: exp-lbl.preferred-width;
-                                    height: 22px;
-                                    background: transparent;
-                                    exp-lbl := Text {
-                                        text: root.overview-expanded ? "收起简介" : "展开全部";
-                                        color: exp-ta.has-hover ? Theme.text : Theme.text-muted;
-                                        font-size: 12.5px;
-                                        font-weight: 600;
-                                        vertical-alignment: center;
+                            if root.overview != "": VerticalLayout {
+                                spacing: 6px;
+                                property <length> collapsed-h: 66px;
+                                property <length> measure-w: max(290px, root.width - 370px);
+                                property <bool> overflows: overview-txt.preferred-height > (self.collapsed-h + 3px);
+
+                                overview-box := Rectangle {
+                                    width: parent.measure-w;
+                                    clip: true;
+                                    height: (!parent.overflows || root.overview-expanded)
+                                        ? overview-txt.preferred-height
+                                        : parent.collapsed-h;
+                                    animate height { duration: Theme.dur-med; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+                                    overview-txt := Text {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: parent.width;
+                                        text: root.overview;
+                                        color: Theme.dark ? #F2F2F7 : #1D1D1F;
+                                        font-size: 14px;
+                                        font-weight: 400;
+                                        wrap: word-wrap;
                                     }
-                                    exp-ta := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => { root.overview-expanded = !root.overview-expanded; }
+                                }
+
+                                if self.overflows: HorizontalLayout {
+                                    alignment: start;
+                                    Rectangle {
+                                        width: exp-lbl.preferred-width;
+                                        height: 22px;
+                                        background: transparent;
+                                        exp-lbl := Text {
+                                            text: root.overview-expanded ? "收起简介" : "展开全部";
+                                            color: exp-ta.has-hover
+                                                ? Theme.gold
+                                                : (Theme.dark ? #FFFFFFCC : #1D1D1FCC);
+                                            font-size: 12.5px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                        exp-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.overview-expanded = !root.overview-expanded; }
+                                        }
                                     }
                                 }
                             }
@@ -2186,6 +2210,267 @@ export component DetailPage inherits Rectangle {
                                 enabled: root.dl-selected-count > 0;
                                 mouse-cursor: root.dl-selected-count > 0 ? pointer : default;
                                 clicked => { root.dl-confirm-selected(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── 4) 线路 / 版本 / 音频 / 字幕 按钮正下方滑出下拉选择列表（滚轮仅作用于列表自身，绝不联动详情页） ──
+    if root.open-selector != "": TouchArea {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        clicked => { root.open-selector = ""; }
+        scroll-event(ev) => {
+            root.open-selector = "";
+            reject
+        }
+    }
+
+    sel-dropdown := Rectangle {
+        property <length> panel-w: clamp(root.dropdown-min-w, 250px, min(420px, root.width - 32px));
+        property <length> open-h: min(286px, max(54px, sel-list-col.preferred-height + 14px));
+        property <length> target-h: root.open-selector == "" ? 0px : self.open-h;
+
+        visible: root.open-selector != "" || self.height > 1px;
+        x: clamp(root.dropdown-x, 16px, max(16px, root.width - self.panel-w - 16px));
+        y: clamp(root.dropdown-y, Theme.topbar-h + 8px, max(Theme.topbar-h + 8px, root.height - self.open-h - 16px));
+        width: self.panel-w;
+        height: self.target-h;
+        opacity: root.open-selector != "" ? 1.0 : 0.0;
+        border-radius: 10px;
+        background: Theme.dark ? #14151AF5 : #FFFFFFFA;
+        border-width: 1px;
+        border-color: Theme.dark ? #FFFFFF2C : #00000024;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: Theme.dark ? #000000C8 : #00000030;
+        clip: true;
+
+        animate height { duration: 300ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+        animate opacity { duration: 220ms; }
+
+        SmoothScroll {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            consume-scroll: true;
+            content-y <=> root.dropdown-scroll-y;
+            content-width: self.width;
+            content-height: sel-list-col.preferred-height;
+
+            sel-list-col := VerticalLayout {
+                width: parent.width;
+                padding-left: 7px;
+                padding-right: 12px;
+                padding-top: 7px;
+                padding-bottom: 7px;
+                spacing: 4px;
+
+                if root.active-dropdown-kind == "line": VerticalLayout {
+                    spacing: 4px;
+                    for ln in root.lines: Rectangle {
+                        min-height: 38px;
+                        border-radius: 7px;
+                        background: ln.active
+                            ? Theme.accent-soft
+                            : (ln-ta.has-hover ? Theme.surface-hover : transparent);
+                        border-width: ln.active ? 1px : 0px;
+                        border-color: Theme.accent-border;
+                        animate background { duration: Theme.dur-fast; }
+
+                        HorizontalLayout {
+                            padding-left: 11px;
+                            padding-right: 11px;
+                            padding-top: 8px;
+                            padding-bottom: 8px;
+                            spacing: 8px;
+                            alignment: space-between;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: ln.label;
+                                color: ln.active ? Theme.text : Theme.text-secondary;
+                                font-size: 12.5px;
+                                font-weight: ln.active ? 700 : 500;
+                                wrap: word-wrap;
+                                vertical-alignment: center;
+                            }
+
+                            if ln.active: VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    source: @image-url("../icons/check.svg");
+                                    width: 13px;
+                                    height: 13px;
+                                    colorize: Theme.accent;
+                                }
+                            }
+                        }
+
+                        ln-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.select-line(ln.id);
+                                root.open-selector = "";
+                            }
+                        }
+                    }
+                }
+
+                if root.active-dropdown-kind == "version": VerticalLayout {
+                    spacing: 4px;
+                    for mv in root.media-versions: Rectangle {
+                        min-height: 38px;
+                        border-radius: 7px;
+                        background: mv.active
+                            ? Theme.accent-soft
+                            : (mv-ta.has-hover ? Theme.surface-hover : transparent);
+                        border-width: mv.active ? 1px : 0px;
+                        border-color: Theme.accent-border;
+                        animate background { duration: Theme.dur-fast; }
+
+                        HorizontalLayout {
+                            padding-left: 11px;
+                            padding-right: 11px;
+                            padding-top: 8px;
+                            padding-bottom: 8px;
+                            spacing: 8px;
+                            alignment: space-between;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: mv.label;
+                                color: mv.active ? Theme.text : Theme.text-secondary;
+                                font-size: 12.5px;
+                                font-weight: mv.active ? 700 : 500;
+                                wrap: word-wrap;
+                                vertical-alignment: center;
+                            }
+
+                            if mv.active: VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    source: @image-url("../icons/check.svg");
+                                    width: 13px;
+                                    height: 13px;
+                                    colorize: Theme.accent;
+                                }
+                            }
+                        }
+
+                        mv-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.select-version(mv.id);
+                                root.open-selector = "";
+                            }
+                        }
+                    }
+                }
+
+                if root.active-dropdown-kind == "audio": VerticalLayout {
+                    spacing: 4px;
+                    for a in root.audio-choices: Rectangle {
+                        min-height: 38px;
+                        border-radius: 7px;
+                        background: a.active
+                            ? Theme.accent-soft
+                            : (aud-ta.has-hover ? Theme.surface-hover : transparent);
+                        border-width: a.active ? 1px : 0px;
+                        border-color: Theme.accent-border;
+                        animate background { duration: Theme.dur-fast; }
+
+                        HorizontalLayout {
+                            padding-left: 11px;
+                            padding-right: 11px;
+                            padding-top: 8px;
+                            padding-bottom: 8px;
+                            spacing: 8px;
+                            alignment: space-between;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: a.label;
+                                color: a.active ? Theme.text : Theme.text-secondary;
+                                font-size: 12.5px;
+                                font-weight: a.active ? 700 : 500;
+                                wrap: word-wrap;
+                                vertical-alignment: center;
+                            }
+
+                            if a.active: VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    source: @image-url("../icons/check.svg");
+                                    width: 13px;
+                                    height: 13px;
+                                    colorize: Theme.accent;
+                                }
+                            }
+                        }
+
+                        aud-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.select-audio(a.id);
+                                root.open-selector = "";
+                            }
+                        }
+                    }
+                }
+
+                if root.active-dropdown-kind == "sub": VerticalLayout {
+                    spacing: 4px;
+                    for s in root.subtitle-choices: Rectangle {
+                        min-height: 38px;
+                        border-radius: 7px;
+                        background: s.active
+                            ? Theme.accent-soft
+                            : (sub-ta.has-hover ? Theme.surface-hover : transparent);
+                        border-width: s.active ? 1px : 0px;
+                        border-color: Theme.accent-border;
+                        animate background { duration: Theme.dur-fast; }
+
+                        HorizontalLayout {
+                            padding-left: 11px;
+                            padding-right: 11px;
+                            padding-top: 8px;
+                            padding-bottom: 8px;
+                            spacing: 8px;
+                            alignment: space-between;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: s.label;
+                                color: s.active ? Theme.text : Theme.text-secondary;
+                                font-size: 12.5px;
+                                font-weight: s.active ? 700 : 500;
+                                wrap: word-wrap;
+                                vertical-alignment: center;
+                            }
+
+                            if s.active: VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    source: @image-url("../icons/check.svg");
+                                    width: 13px;
+                                    height: 13px;
+                                    colorize: Theme.accent;
+                                }
+                            }
+                        }
+
+                        sub-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.select-subtitle(s.id);
+                                root.open-selector = "";
                             }
                         }
                     }
