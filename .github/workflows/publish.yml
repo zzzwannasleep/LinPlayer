@@ -130,3 +130,12 @@ jobs:
             --yes \
             --repo "${{ github.repository }}" \
             --cleanup-tag
+
+      - name: Notify Telegram channel
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHANNEL_ID: ${{ secrets.TG_CHANNEL_ID }}
+          RELEASE_TAG: v${{ steps.resolve.outputs.version }}
+          ASSETS_DIR: /tmp/assets
+          NOTES_FILE: /tmp/notes.md
+        run: python3 scripts/notify-telegram.py
