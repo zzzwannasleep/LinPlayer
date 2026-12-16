@@ -1,95 +1,128 @@
 package xyz.linplayer.app.ui.pages
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import xyz.linplayer.app.MainActivity
 import xyz.linplayer.app.core.CoreException
 import xyz.linplayer.app.data.LocalApp
-import xyz.linplayer.app.data.obj
-import xyz.linplayer.app.data.str
+import xyz.linplayer.app.data.ToastKind
 import xyz.linplayer.app.data.arr
 import xyz.linplayer.app.data.bool
+import xyz.linplayer.app.data.obj
+import xyz.linplayer.app.data.str
 import xyz.linplayer.app.ui.components.BtnKind
 import xyz.linplayer.app.ui.components.Dim2
+import xyz.linplayer.app.ui.components.Dim3
 import xyz.linplayer.app.ui.components.H1
 import xyz.linplayer.app.ui.components.LpButton
 import xyz.linplayer.app.ui.components.LpDialog
 import xyz.linplayer.app.ui.components.LpField
+import xyz.linplayer.app.ui.components.LpPill
 import xyz.linplayer.app.ui.components.LpScaffold
-import xyz.linplayer.app.ui.components.Panel
+import xyz.linplayer.app.ui.components.PrimaryButton
+import xyz.linplayer.app.ui.components.pressable
+import xyz.linplayer.app.ui.theme.LocalMotionScale
+import xyz.linplayer.app.ui.theme.Lp
+import xyz.linplayer.app.ui.theme.LpDuration
+import xyz.linplayer.app.ui.theme.LpR as R
+import xyz.linplayer.app.ui.theme.LpSpring
 import xyz.linplayer.app.ui.theme.Sp
+import xyz.linplayer.app.ui.theme.lpTween
 
 /**
- * 首登闸口 / 添加服务器(U1.2)。
- *
- * **同一页的两种版式**:首登 = 全屏居中卡片(无返回);添加 = 从服务器页推入(有返回)。
- * 两套的话新增一种源就要改两处,漏掉的那处就是「某个入口加不了这种源」。
- *
- * Emby 表单写在这一处;插件提供的服务器类型(D131 D423)按 `source.formSchema` 渲染,
- * 只有装了数据源插件时才出现那排类型片。
+ * 首登闸口 / 添加服务器（Monochrome Gallery）：
+ * - 无边框 `s1` 输入框，顶部弹簧分段切换（手动输入 / 批量导入），全宽主按钮 `PrimaryButton`。
+ * - 完整保留 Emby 登录、测试连接、批量解析导入（`account.batchParse` / `account.batchAddServers`）、
+ *   插件表单（`source.formSchema`）与真机自检入口。
  */
 @Composable
 fun GatePage(onDone: suspend () -> Unit, embedded: Boolean = false) {
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
+    val ctx = LocalContext.current
 
+    // 0 = 手动输入, 1 = 批量导入
+    var mode by remember { mutableIntStateOf(0) }
+
+    // 手动输入状态
     var server by remember { mutableStateOf("") }
     var user by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
     var hint by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    /* 「测试连接」的结果走**弹窗**不走 hint(用户 2026-09-11)。
-       hint 那行小字在按钮上面,而这一屏三个输入框一弹键盘就把它顶出屏幕 ——
-       用户看到的是「点了没反应」。弹窗要点一下才消失,跑不掉。 */
     var report by remember { mutableStateOf<Pair<String, String>?>(null) }
     var selfCheckLogin by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
+
+    // 批量导入状态
+    var batchText by remember { mutableStateOf("") }
+    var batchUser by remember { mutableStateOf("") }
+    var batchPass by remember { mutableStateOf("") }
+    var parsedBlocks by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
+    var batchHint by remember { mutableStateOf<String?>(null) }
+    var batchBusy by remember { mutableStateOf(false) }
+
+    // 插件服务器类型
     var pluginForms by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
-    /** null = Emby;否则是选中的插件服务器类型。 */
     var kind by remember { mutableStateOf<JsonObject?>(null) }
-    val pluginValues = remember { androidx.compose.runtime.mutableStateMapOf<String, String>() }
-    /* 多行字段的「从文件读入」:插件读不到本地文件(宿主不给它 file://),
-       所以导入一份 vod.json / m3u 只能是壳把文件读出来填进输入框。
-       ★ launcher 只起**一个**,要填哪个框放 state 里 —— 在 forEach 里按条件起
-         launcher 会随字段表变动而增减,那是组合期的忌讳。 */
+    val pluginValues = remember { mutableStateMapOf<String, String>() }
     var fileTarget by remember { mutableStateOf<String?>(null) }
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    val pickFile = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
-    ) { uri ->
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val k = fileTarget
         if (uri != null && k != null) {
             val text = runCatching {
                 ctx.contentResolver.openInputStream(uri)!!.use { i ->
-                    // 配置文件都是几十 KB 的量级;真选中一个几百兆的,填进输入框只会把界面卡死。
-                    // 多读一个字节:读满了就说明它比上限还大(readNBytes 要 API 33,这里 minSdk 24)
                     val cap = 4 * 1024 * 1024
                     val buf = ByteArray(cap + 1)
                     var n = 0
@@ -101,23 +134,24 @@ fun GatePage(onDone: suspend () -> Unit, embedded: Boolean = false) {
                     if (n > cap) null else String(buf, 0, n)
                 }
             }.getOrNull()
-            if (text == null) app.toast("这个文件读不出来,或者太大了", xyz.linplayer.app.data.ToastKind.Error)
+            if (text == null) app.toast("这个文件读不出来，或者太大了", ToastKind.Error)
             else pluginValues[k] = text
         }
     }
     var flow by remember { mutableStateOf<Map<String, String>?>(null) }
+
     LaunchedEffect(Unit) {
-        pluginForms = runCatching { app.call("source.formSchema") }.getOrNull().arr().mapNotNull { it.obj() }.filter { it.str("kind") == "plugin" }
+        pluginForms = runCatching { app.call("source.formSchema") }.getOrNull()
+            .arr().mapNotNull { it.obj() }.filter { it.str("kind") == "plugin" }
     }
 
-    // 打开就把光标放进第一个要填的框:这一屏只有一件事可做,
-    // 还要用户先点一下输入框,那一下点击是白让人做的
-    LaunchedEffect(Unit) { focus.requestFocus() }
-
-    // 真机自检:`am start ... -e lp_login "<地址>|<用户>|<密码>"` 直接填好并点登录
     LaunchedEffect(Unit) {
-        val sc = xyz.linplayer.app.MainActivity.SelfCheck.login ?: return@LaunchedEffect
-        xyz.linplayer.app.MainActivity.SelfCheck.login = null
+        runCatching { focus.requestFocus() }
+    }
+
+    LaunchedEffect(Unit) {
+        val sc = MainActivity.SelfCheck.login ?: return@LaunchedEffect
+        MainActivity.SelfCheck.login = null
         val parts = sc.split("|")
         server = parts.getOrElse(0) { "" }
         user = parts.getOrElse(1) { "" }
@@ -125,126 +159,376 @@ fun GatePage(onDone: suspend () -> Unit, embedded: Boolean = false) {
         selfCheckLogin = true
     }
 
-    fun run(block: suspend () -> Unit) {
+    fun runManual(block: suspend () -> Unit) {
         busy = true
         scope.launch {
-            try { block() } catch (e: CoreException) {
-                // 登录失败**原样显示核心层的 msg**,不要换成「网络不通」
+            try {
+                block()
+            } catch (e: CoreException) {
                 hint = e.advice
             } catch (e: Throwable) {
                 hint = e.message
-            } finally { busy = false }
+            } finally {
+                busy = false
+            }
         }
     }
 
-    // 自检填完就点登录。分两个 effect 是因为要等 server/user/pass 真的写进 state
     LaunchedEffect(selfCheckLogin) {
         if (!selfCheckLogin) return@LaunchedEffect
         selfCheckLogin = false
         busy = true
         try {
-            app.call("emby.login", JsonObject(mapOf(
-                "server" to JsonPrimitive(withScheme(server)),
-                "username" to JsonPrimitive(user),
-                "password" to JsonPrimitive(pass),
-                "device_id" to JsonPrimitive(app.deviceId()),
-            )))
+            app.call(
+                "emby.login",
+                JsonObject(
+                    mapOf(
+                        "server" to JsonPrimitive(withScheme(server)),
+                        "username" to JsonPrimitive(user),
+                        "password" to JsonPrimitive(pass),
+                        "device_id" to JsonPrimitive(app.deviceId()),
+                    )
+                ),
+            )
             onDone()
         } catch (e: Throwable) {
             hint = (e as? CoreException)?.advice ?: e.message
-        } finally { busy = false }
+        } finally {
+            busy = false
+        }
     }
 
     val body = @Composable {
         Column(Modifier.fillMaxWidth().imePadding()) {
             H1("连接到你的媒体服务器")
-            if (pluginForms.isNotEmpty()) {
-                Spacer(Modifier.height(Sp.x10))
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Sp.x6)) {
-                    xyz.linplayer.app.ui.components.ToneChip("Emby", on = kind == null) { kind = null }
-                    pluginForms.forEach { f -> xyz.linplayer.app.ui.components.ToneChip(f.str("label") ?: "", on = kind == f) { kind = f; pluginValues.clear() } }
-                }
-            }
             Spacer(Modifier.height(Sp.x6))
-            val pk = kind
-            if (pk != null) {
-                Dim2("由插件「${pk.str("plugin_name") ?: ""}」提供。")
-                Spacer(Modifier.height(Sp.x20))
-                pk["fields"].arr().mapNotNull { it.obj() }.forEach { f ->
-                    val key = f.str("key") ?: return@forEach
-                    LpField(pluginValues[key] ?: "", { pluginValues[key] = it }, f.str("placeholder") ?: "", label = f.str("label"),
-                        password = f.str("type") == "password", lines = if (f.bool("multiline")) 5 else 1)
-                    if (f.bool("multiline")) {
-                        Spacer(Modifier.height(Sp.x6))
-                        LpButton("从文件读入", { fileTarget = key; pickFile.launch(arrayOf("*/*")) }, kind = BtnKind.Ghost)
+            Dim2(
+                if (mode == 0) "填写服务器地址与账号即可登录，也可以先测试连通性。"
+                else "粘贴分享文本或线路清单，自动解析并逐条测通导入。"
+            )
+            Spacer(Modifier.height(Sp.x20))
+
+            // 手动输入 / 批量导入 弹簧分段切换
+            SpringSegmentedToggle(
+                options = listOf("手动输入", "批量导入"),
+                selectedIndex = mode,
+                onSelect = {
+                    mode = it
+                    hint = null
+                    batchHint = null
+                },
+            )
+
+            Spacer(Modifier.height(Sp.x20))
+
+            val contentAnim = lpTween<Float>(LpDuration.fast)
+            AnimatedContent(
+                targetState = mode,
+                transitionSpec = { fadeIn(contentAnim) togetherWith fadeOut(contentAnim) },
+                label = "gateMode",
+            ) { currentMode ->
+                if (currentMode == 0) {
+                    Column(Modifier.fillMaxWidth()) {
+                        if (pluginForms.isNotEmpty()) {
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+                            ) {
+                                LpPill("Emby", selected = kind == null, onClick = { kind = null })
+                                pluginForms.forEach { f ->
+                                    LpPill(
+                                        text = f.str("label") ?: "",
+                                        selected = kind == f,
+                                        onClick = { kind = f; pluginValues.clear() },
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(Sp.x16))
+                        }
+
+                        val pk = kind
+                        if (pk != null) {
+                            Dim3("由插件「${pk.str("plugin_name") ?: ""}」提供")
+                            Spacer(Modifier.height(Sp.x12))
+                            pk["fields"].arr().mapNotNull { it.obj() }.forEach { f ->
+                                val key = f.str("key") ?: return@forEach
+                                LpField(
+                                    value = pluginValues[key] ?: "",
+                                    onChange = { pluginValues[key] = it },
+                                    placeholder = f.str("placeholder") ?: "",
+                                    label = f.str("label"),
+                                    password = f.str("type") == "password",
+                                    lines = if (f.bool("multiline")) 5 else 1,
+                                )
+                                if (f.bool("multiline")) {
+                                    Spacer(Modifier.height(Sp.x6))
+                                    LpButton(
+                                        "从文件读入",
+                                        { fileTarget = key; pickFile.launch(arrayOf("*/*")) },
+                                        kind = BtnKind.Ghost,
+                                    )
+                                }
+                                Spacer(Modifier.height(Sp.x12))
+                            }
+                            hint?.let {
+                                Dim2(it)
+                                Spacer(Modifier.height(Sp.x12))
+                            }
+                            PrimaryButton(
+                                text = "添加",
+                                onClick = { keyboard?.hide(); flow = pluginValues.toMap() },
+                                m = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            LpField(
+                                value = server,
+                                onChange = { server = it },
+                                placeholder = "https://example.com:8096",
+                                m = Modifier.focusRequester(focus),
+                                label = "服务器地址",
+                            )
+                            Spacer(Modifier.height(Sp.x12))
+                            LpField(
+                                value = user,
+                                onChange = { user = it },
+                                placeholder = "用户名",
+                                label = "用户名",
+                            )
+                            Spacer(Modifier.height(Sp.x12))
+                            LpField(
+                                value = pass,
+                                onChange = { pass = it },
+                                placeholder = "密码",
+                                password = true,
+                                label = "密码",
+                            )
+                            hint?.let {
+                                Spacer(Modifier.height(Sp.x12))
+                                Text(it, color = Lp.colors.fg2, style = Lp.type.meta)
+                            }
+                            Spacer(Modifier.height(Sp.x20))
+                            PrimaryButton(
+                                text = "登录",
+                                onClick = {
+                                    keyboard?.hide()
+                                    runManual {
+                                        app.call(
+                                            "emby.login",
+                                            JsonObject(
+                                                mapOf(
+                                                    "server" to JsonPrimitive(withScheme(server)),
+                                                    "username" to JsonPrimitive(user),
+                                                    "password" to JsonPrimitive(pass),
+                                                    "device_id" to JsonPrimitive(app.deviceId()),
+                                                )
+                                            ),
+                                        )
+                                        onDone()
+                                    }
+                                },
+                                m = Modifier.fillMaxWidth(),
+                                loading = busy,
+                            )
+                            Spacer(Modifier.height(Sp.x10))
+                            LpButton(
+                                text = "测试连接",
+                                onClick = {
+                                    keyboard?.hide()
+                                    busy = true
+                                    scope.launch {
+                                        try {
+                                            val d = app.call(
+                                                "account.testConnection",
+                                                JsonObject(
+                                                    mapOf(
+                                                        "server" to JsonPrimitive(withScheme(server)),
+                                                        "username" to JsonPrimitive(user),
+                                                        "password" to JsonPrimitive(pass),
+                                                    )
+                                                ),
+                                            ).obj()
+                                            val who = d.str("user_name").orEmpty()
+                                            val head = "${d.str("name").orEmpty()} · 版本 ${d.str("version").orEmpty()}"
+                                            val tail = if (who.isNotEmpty()) "已用「$who」登录成功。"
+                                            else "（没填账号，只验了地址通不通）"
+                                            hint = "连上了：$head $tail"
+                                            report = "连接成功" to (head + "\n" + tail)
+                                        } catch (e: CoreException) {
+                                            hint = e.advice
+                                            report = "连不上" to e.advice
+                                        } catch (e: Throwable) {
+                                            hint = e.message
+                                            report = "连不上" to (e.message ?: "不知道为什么")
+                                        } finally {
+                                            busy = false
+                                        }
+                                    }
+                                },
+                                m = Modifier.fillMaxWidth(),
+                                kind = BtnKind.Secondary,
+                                loading = busy,
+                            )
+                        }
                     }
-                    Spacer(Modifier.height(Sp.x12))
+                } else {
+                    // 批量导入模式
+                    Column(Modifier.fillMaxWidth()) {
+                        LpField(
+                            value = batchText,
+                            onChange = {
+                                batchText = it
+                                parsedBlocks = emptyList()
+                                batchHint = null
+                            },
+                            placeholder = "粘贴包含服务器地址、线路与账号的分享文本…",
+                            label = "分享文本",
+                            lines = 5,
+                        )
+                        Spacer(Modifier.height(Sp.x12))
+                        Row(horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
+                            LpField(
+                                value = batchUser,
+                                onChange = { batchUser = it },
+                                placeholder = "默认用户名（可选）",
+                                m = Modifier.weight(1f),
+                                label = "备用用户名",
+                            )
+                            LpField(
+                                value = batchPass,
+                                onChange = { batchPass = it },
+                                placeholder = "默认密码（可选）",
+                                m = Modifier.weight(1f),
+                                password = true,
+                                label = "备用密码",
+                            )
+                        }
+                        if (parsedBlocks.isNotEmpty()) {
+                            Spacer(Modifier.height(Sp.x12))
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(R.md))
+                                    .background(Lp.colors.s1)
+                                    .padding(Sp.x12),
+                                verticalArrangement = Arrangement.spacedBy(Sp.x4),
+                            ) {
+                                Text(
+                                    text = "已识别 ${parsedBlocks.size} 组服务器配置",
+                                    color = Lp.colors.ok,
+                                    style = Lp.type.metaNum.copy(fontWeight = FontWeight.Medium),
+                                )
+                                parsedBlocks.take(4).forEachIndexed { idx, b ->
+                                    val lineCnt = b["lines"].arr().size
+                                    val u = b.str("username")?.takeIf { it.isNotBlank() } ?: batchUser.ifBlank { "未指定用户" }
+                                    Text(
+                                        text = "${idx + 1}. $u · $lineCnt 条线路",
+                                        color = Lp.colors.fg2,
+                                        style = Lp.type.metaNum,
+                                    )
+                                }
+                                if (parsedBlocks.size > 4) {
+                                    Dim3("另有 ${parsedBlocks.size - 4} 组…")
+                                }
+                            }
+                        }
+                        batchHint?.let {
+                            Spacer(Modifier.height(Sp.x12))
+                            Text(it, color = Lp.colors.fg2, style = Lp.type.meta)
+                        }
+                        Spacer(Modifier.height(Sp.x20))
+                        PrimaryButton(
+                            text = if (batchBusy) "正在导入…" else "批量导入",
+                            onClick = {
+                                keyboard?.hide()
+                                val rawText = batchText.trim()
+                                if (rawText.isEmpty()) {
+                                    batchHint = "请先粘贴服务器分享文本。"
+                                    return@PrimaryButton
+                                }
+                                batchBusy = true
+                                batchHint = null
+                                scope.launch {
+                                    try {
+                                        val blocks = parsedBlocks.ifEmpty {
+                                            app.call("account.batchParse", args("text" to rawText))
+                                                .arr().mapNotNull { it.obj() }
+                                        }
+                                        if (blocks.isEmpty()) {
+                                            batchHint = "未能从文本中识别出有效的服务器线路。"
+                                            return@launch
+                                        }
+                                        parsedBlocks = blocks
+                                        val res = app.call(
+                                            "account.batchAddServers",
+                                            JsonObject(
+                                                mapOf(
+                                                    "blocks" to JsonArray(blocks),
+                                                    "fallback_username" to JsonPrimitive(batchUser.trim()),
+                                                    "fallback_password" to JsonPrimitive(batchPass),
+                                                )
+                                            ),
+                                        ).arr().mapNotNull { it.obj() }
+                                        val okCnt = res.count { !it.str("server_id").isNullOrEmpty() }
+                                        val failLines = res.mapNotNull { r ->
+                                            val err = r.str("error") ?: return@mapNotNull null
+                                            val nm = r.str("name") ?: "服务器"
+                                            "$nm：$err"
+                                        }
+                                        if (okCnt > 0) {
+                                            app.toast("成功导入 $okCnt 台服务器", ToastKind.Ok)
+                                            if (failLines.isNotEmpty()) {
+                                                report = "部分导入完成（成功 $okCnt 台）" to failLines.joinToString("\n")
+                                            }
+                                            onDone()
+                                        } else {
+                                            val msg = failLines.joinToString("\n").ifEmpty { "所有服务器均无法连接" }
+                                            batchHint = msg
+                                            report = "导入失败" to msg
+                                        }
+                                    } catch (e: CoreException) {
+                                        batchHint = e.advice
+                                    } catch (e: Throwable) {
+                                        batchHint = e.message
+                                    } finally {
+                                        batchBusy = false
+                                    }
+                                }
+                            },
+                            m = Modifier.fillMaxWidth(),
+                            loading = batchBusy,
+                        )
+                        Spacer(Modifier.height(Sp.x10))
+                        LpButton(
+                            text = "预解析核对",
+                            onClick = {
+                                keyboard?.hide()
+                                val rawText = batchText.trim()
+                                if (rawText.isEmpty()) {
+                                    batchHint = "请先粘贴服务器分享文本。"
+                                    return@LpButton
+                                }
+                                batchBusy = true
+                                batchHint = null
+                                scope.launch {
+                                    try {
+                                        val blocks = app.call("account.batchParse", args("text" to rawText))
+                                            .arr().mapNotNull { it.obj() }
+                                        parsedBlocks = blocks
+                                        if (blocks.isEmpty()) {
+                                            batchHint = "未能识别出服务器线路，请检查格式。"
+                                        }
+                                    } catch (e: Throwable) {
+                                        batchHint = (e as? CoreException)?.advice ?: e.message
+                                    } finally {
+                                        batchBusy = false
+                                    }
+                                }
+                            },
+                            m = Modifier.fillMaxWidth(),
+                            kind = BtnKind.Secondary,
+                            loading = batchBusy,
+                        )
+                    }
                 }
-                hint?.let { Dim2(it); Spacer(Modifier.height(Sp.x12)) }
-                LpButton("添加", { keyboard?.hide(); flow = pluginValues.toMap() }, Modifier.fillMaxWidth())
-                return@Column
-            }
-            Dim2("填服务器地址和账号即可。先点「测试连接」可以确认地址对不对。")
-            Spacer(Modifier.height(Sp.x20))
-
-            LpField(server, { server = it }, "你的服务器地址", Modifier.focusRequester(focus),
-                label = "服务器地址")
-            Spacer(Modifier.height(Sp.x12))
-            LpField(user, { user = it }, "用户名", label = "用户名")
-            Spacer(Modifier.height(Sp.x12))
-            LpField(pass, { pass = it }, "密码", password = true, label = "密码")
-            /* ☠ 提示放在按钮**上面**。放下面的话键盘一弹就把它盖住了 ——
-               实测「地址填错 → 登录失败」那一屏,用户看到的是「点了没反应」,
-               而错误明明已经写出来了,只是在屏幕外。 */
-            hint?.let {
-                Spacer(Modifier.height(Sp.x12))
-                Dim2(it)
-            }
-            Spacer(Modifier.height(Sp.x20))
-
-            Row(horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
-                LpButton("登录", {
-                    keyboard?.hide()
-                    run {
-                        app.call("emby.login", JsonObject(mapOf(
-                            "server" to JsonPrimitive(withScheme(server)),
-                            "username" to JsonPrimitive(user),
-                            "password" to JsonPrimitive(pass),
-                            // 设备 id 必须**持久**:每次换一个会把服务器的设备列表刷满,
-                            // 续播会话也对不上
-                            "device_id" to JsonPrimitive(app.deviceId()),
-                        )))
-                        onDone()
-                    }
-                }, Modifier.weight(1f), loading = busy)
-                /* 填了账号就**真登一次**。只探 /System/Info/Public 的话,
-                   地址对而密码错的服务器照样报「连上了」,
-                   用户点「登录」才发现不行 —— 两句话自相矛盾。 */
-                LpButton("测试连接", {
-                    keyboard?.hide()
-                    busy = true
-                    scope.launch {
-                        try {
-                            val d = app.call("account.testConnection", JsonObject(mapOf(
-                                "server" to JsonPrimitive(withScheme(server)),
-                                "username" to JsonPrimitive(user),
-                                "password" to JsonPrimitive(pass),
-                            ))).obj()
-                            val who = d.str("user_name").orEmpty()
-                            val head = "${d.str("name").orEmpty()} · 版本 ${d.str("version").orEmpty()}"
-                            val tail = if (who.isNotEmpty()) "已用「$who」登录成功。"
-                            else "(没填账号,只验了地址通不通)"
-                            hint = "连上了:$head $tail"
-                            report = "连接成功" to (head + "\n" + tail)
-                        } catch (e: CoreException) {
-                            hint = e.advice
-                            report = "连不上" to e.advice
-                        } catch (e: Throwable) {
-                            hint = e.message
-                            report = "连不上" to (e.message ?: "不知道为什么")
-                        } finally { busy = false }
-                    }
-                }, kind = BtnKind.Secondary, loading = busy)
             }
         }
     }
@@ -261,36 +545,90 @@ fun GatePage(onDone: suspend () -> Unit, embedded: Boolean = false) {
         LpDialog({ report = null }, title) {
             Dim2(text)
             Spacer(Modifier.height(Sp.x16))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                LpButton("知道了", { report = null })
-            }
+            PrimaryButton("知道了", { report = null }, Modifier.fillMaxWidth())
         }
     }
 
     if (embedded) {
         LpScaffold(title = "添加服务器", onBack = { scope.launch { onDone() } }) { pad ->
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                .padding(pad).padding(Sp.x16)) { body() }
+            Column(
+                Modifier.fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(pad)
+                    .padding(horizontal = Sp.x20, vertical = Sp.x16)
+            ) { body() }
         }
     } else {
         LpScaffold { pad ->
-            Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(pad),
-                contentAlignment = Alignment.Center) {
-                Panel(Modifier.padding(Sp.x16)) {
-                    Column(Modifier.padding(Sp.x20)) { body() }
-                }
+            Box(
+                Modifier.fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(pad)
+                    .padding(horizontal = Sp.x20, vertical = Sp.x26),
+                contentAlignment = Alignment.Center,
+            ) {
+                body()
             }
         }
     }
 }
 
 /**
- * 地址补全:用户没写 `http://` 时补一个。
- *
- * 不补的表现是 Go 的 URL 解析报「first path segment in URL cannot contain colon」——
- * 一句纯英文技术话。补在 UI 侧不动核心层的 NormServer(那是从黄金实现逐字移植的,
- * 动了会破坏差分对账基准)。
- * ★ **默认补 http 不是 https**:补错协议只会连不上,而补 https 到一台只有 http 的
- * 服务器上,报的是看不懂的 TLS 错。
+ * 弹簧分段切换器（`LpSpring.snappy()`，`graphicsLayer` 零重组位移，遵循 `LocalMotionScale`）。
  */
-
+@Composable
+private fun SpringSegmentedToggle(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    m: Modifier = Modifier,
+) {
+    val c = Lp.colors
+    val motionScale = LocalMotionScale.current
+    val spec = if (motionScale <= 0f) tween<Float>(0) else LpSpring.snappy()
+    val progress by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = spec,
+        label = "segToggle",
+    )
+    BoxWithConstraints(
+        m.fillMaxWidth()
+            .height(44.dp)
+            .clip(RoundedCornerShape(R.pill))
+            .background(c.s1)
+            .padding(4.dp)
+    ) {
+        val count = options.size.coerceAtLeast(1)
+        val segWidth = maxWidth / count
+        val segWidthPx = with(LocalDensity.current) { segWidth.toPx() }
+        Box(
+            Modifier
+                .width(segWidth)
+                .fillMaxHeight()
+                .graphicsLayer { translationX = progress * segWidthPx }
+                .clip(RoundedCornerShape(R.pill))
+                .background(c.primaryBg)
+        )
+        Row(Modifier.fillMaxSize()) {
+            options.forEachIndexed { idx, label ->
+                val selected = idx == selectedIndex
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(R.pill))
+                        .pressable({ if (!selected) onSelect(idx) }),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        color = if (selected) c.primaryFg else c.fg2,
+                        fontSize = 13.5.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}

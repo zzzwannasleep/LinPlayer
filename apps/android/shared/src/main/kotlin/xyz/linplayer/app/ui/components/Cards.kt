@@ -30,10 +30,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.semantics
@@ -45,12 +44,14 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImagePainter
 import coil3.compose.rememberAsyncImagePainter
 import xyz.linplayer.app.data.Item
+import xyz.linplayer.app.ui.theme.LpDuration
 import xyz.linplayer.app.ui.theme.LpEasing
 import xyz.linplayer.app.ui.theme.LpIcons
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpR as R
 import xyz.linplayer.app.ui.theme.Sp
-import xyz.linplayer.app.ui.theme.T
+import xyz.linplayer.app.ui.theme.lpTween
+import xyz.linplayer.app.ui.theme.tnum
 
 /**
  * 网络图。
@@ -82,7 +83,7 @@ fun NetImage(
         val ready = state is AsyncImagePainter.State.Success
         val alpha by animateFloatAsState(
             if (ready) 1f else 0f,
-            androidx.compose.animation.core.tween(T.T5, easing = LpEasing.standard),
+            lpTween(LpDuration.med, LpEasing.standard),
             label = "imgIn",
         )
         if (!ready) Skeleton(Modifier.fillMaxSize(), corner)
@@ -118,39 +119,54 @@ fun MediaCard(
     onLongPress: (() -> Unit)? = null,
 ) {
     val c = Lp.colors
-    val haptic = LocalHapticFeedback.current
     var menuOpen by remember { mutableStateOf(false) }
     val width = if (thumb) ThumbW else PosterW
+    val corner = if (thumb) R.md else R.sm
+    val longAction: (() -> Unit)? = when {
+        menu != null -> { { menuOpen = true } }
+        onLongPress != null -> onLongPress
+        else -> null
+    }
 
     // 整卡读成一条:TalkBack 逐个念「图片」「标题」「年份」是噪音
     Column(m.width(width).semantics(mergeDescendants = true) { }) {
         Box {
             Box(
-                Modifier.fillMaxWidth().aspectRatio(if (thumb) 16f / 9f else 2f / 3f)
-                    .combinedClickable(
-                        onClick = onOpen,
-                        onLongClick = when {
-                            menu != null -> {
-                                { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menuOpen = true }
-                            }
-                            onLongPress != null -> {
-                                { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onLongPress() }
-                            }
-                            else -> null
-                        },
-                    )
+                Modifier.fillMaxWidth()
+                    .aspectRatio(if (thumb) 16f / 9f else 2f / 3f)
+                    .pressable(onClick = onOpen, onLongClick = longAction)
+                    .clip(RoundedCornerShape(corner))
             ) {
-                NetImage(imageUrl, item.name, Modifier.fillMaxSize())
+                NetImage(imageUrl, item.name, Modifier.fillMaxSize(), corner = corner)
 
-                // 角标:剧集 → 未看集数,全看完 → 打勾;电影 → 评分。**角标要小**,它压在封面上
+                // 角标:剧集 → 未看集数,全看完 → 打勾;电影 → 评分（克制语义色）
                 Badge(item, Modifier.align(Alignment.TopEnd).padding(Sp.x6))
 
-                // 播放进度:仅在有进度时出现
-                if (item.progress > 0f) Box(
-                    Modifier.align(Alignment.BottomStart).fillMaxWidth().height(2.dp)
-                        .background(c.line2)
-                ) {
-                    Box(Modifier.fillMaxWidth(item.progress).fillMaxSize().background(c.acc))
+                // 播放进度:底部柔和暗幕 + 纯白细进度条
+                if (item.progress > 0f) {
+                    Box(
+                        Modifier.align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(28.dp)
+                            .background(
+                                Brush.verticalGradient(listOf(Color.Transparent, Color(0xB3000000)))
+                            )
+                    )
+                    Box(
+                        Modifier.align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .padding(horizontal = Sp.x8, vertical = Sp.x8)
+                            .height(2.5.dp)
+                            .clip(RoundedCornerShape(R.pill))
+                            .background(Color(0x40FFFFFF))
+                    ) {
+                        Box(
+                            Modifier.fillMaxWidth(item.progress.coerceIn(0f, 1f))
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(R.pill))
+                                .background(Color.White)
+                        )
+                    }
                 }
             }
             if (menu != null) CardMenu(menuOpen, { menuOpen = false }, menu)
@@ -168,22 +184,63 @@ fun MediaCard(
     }
 }
 
+/** 16:9 横版卡便捷封装（继续观看 / 剧集预览）。 */
+@Composable
+fun WideCard(
+    item: Item,
+    imageUrl: String?,
+    onOpen: () -> Unit,
+    m: Modifier = Modifier,
+    menu: List<CardAction>? = null,
+    showCaption: Boolean = true,
+    onLongPress: (() -> Unit)? = null,
+) = MediaCard(
+    item = item,
+    imageUrl = imageUrl,
+    onOpen = onOpen,
+    m = m,
+    thumb = true,
+    menu = menu,
+    showCaption = showCaption,
+    onLongPress = onLongPress,
+)
+
 @Composable
 private fun Badge(item: Item, m: Modifier) {
     val c = Lp.colors
     when {
         item.isSeries && item.unplayed > 0 -> Box(
-            m.clip(RoundedCornerShape(R.pill)).background(Color(0xFF2C7BE5)).padding(horizontal = 6.dp, vertical = 1.dp),
-        ) { Text(item.unplayed.toString(), color = Color.White, fontSize = 10.sp) }
+            m.clip(RoundedCornerShape(R.pill))
+                .background(Color(0xCC000000))
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+        ) {
+            Text(
+                item.unplayed.toString(),
+                color = Color.White,
+                style = androidx.compose.ui.text.TextStyle(
+                    fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
+                ).tnum(),
+            )
+        }
 
         item.played -> Box(
             m.size(18.dp).clip(RoundedCornerShape(R.pill)).background(c.ok),
             contentAlignment = Alignment.Center,
-        ) { Icon(LpIcons.check, "已看完", Modifier.size(11.dp), tint = Color(0xFF062418)) }
+        ) { Icon(LpIcons.check, "已看完", Modifier.size(11.dp), tint = Color.White) }
 
         !item.isSeries && item.rating != null -> Box(
-            m.clip(RoundedCornerShape(R.pill)).background(c.chip).padding(horizontal = 6.dp, vertical = 1.dp),
-        ) { Text(String.format("%.1f", item.rating), color = c.fg, fontSize = 10.sp) }
+            m.clip(RoundedCornerShape(R.pill))
+                .background(Color(0xCC000000))
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+        ) {
+            Text(
+                String.format("%.1f", item.rating),
+                color = c.gold,
+                style = androidx.compose.ui.text.TextStyle(
+                    fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
+                ).tnum(),
+            )
+        }
     }
 }
 
@@ -270,7 +327,10 @@ fun LpRowSkeleton(title: String? = null, thumb: Boolean = false, m: Modifier = M
         ) {
             repeat(4) {
                 Column(Modifier.width(if (thumb) ThumbW else PosterW)) {
-                    Skeleton(Modifier.fillMaxWidth().aspectRatio(if (thumb) 16f / 9f else 2f / 3f))
+                    Skeleton(
+                        Modifier.fillMaxWidth().aspectRatio(if (thumb) 16f / 9f else 2f / 3f),
+                        corner = if (thumb) R.md else R.sm,
+                    )
                     Spacer(Modifier.height(Sp.x8))
                     SkeletonLine(78.dp)
                 }
@@ -279,7 +339,7 @@ fun LpRowSkeleton(title: String? = null, thumb: Boolean = false, m: Modifier = M
     }
 }
 
-/** 轨道标题。**和详情页的章节标题同一个手法**(左边一条琥珀竖条)—— 一页的手法整站要跟上。 */
+/** 轨道标题（极简画廊无装饰竖条）。 */
 @Composable
 private fun RowHeader(title: String, onMore: (() -> Unit)?) {
     SectionTitle(title, trailing = if (onMore == null) null else ({

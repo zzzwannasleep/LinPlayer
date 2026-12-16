@@ -28,8 +28,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import xyz.linplayer.app.data.Item
 import xyz.linplayer.app.data.LocalApp
@@ -39,44 +39,48 @@ import xyz.linplayer.app.data.long
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
 import xyz.linplayer.app.ui.Route
-import xyz.linplayer.app.ui.components.LongShotTarget
-import xyz.linplayer.app.ui.components.Dim3
 import xyz.linplayer.app.ui.components.EmptyState
+import xyz.linplayer.app.ui.components.Hairline
+import xyz.linplayer.app.ui.components.LocalTabReselect
+import xyz.linplayer.app.ui.components.LongShotTarget
 import xyz.linplayer.app.ui.components.LpIconButton
 import xyz.linplayer.app.ui.components.LpRow
 import xyz.linplayer.app.ui.components.LpRowSkeleton
 import xyz.linplayer.app.ui.components.LpScaffold
 import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.components.rememberScrolled
-import xyz.linplayer.app.ui.theme.LpIcons
 import xyz.linplayer.app.ui.theme.Lp
+import xyz.linplayer.app.ui.theme.LpIcons
 import xyz.linplayer.app.ui.theme.LpR as R
 import xyz.linplayer.app.ui.theme.Sp
 
 /**
  * 聚合视界(U1.8)· 底栏第二个 Tab。
- *
- * ☠ **流式**(SPEC §5.7):每台服务器各自回各自渲染。**收到 `partial` 就画,不许攒齐再画** ——
- * 最慢的那台不该拖住最快的那台。
+ * 极简画廊风：纯黑/纯白底面 + 无边框 s1 快捷入口 + 按服务器分组的规模与继续观看轨道。
  */
 @Composable
 fun AggregatePage(nav: NavController) {
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
+    val scrolled = rememberScrolled(list)
+    val reselect = LocalTabReselect.current
     // 截长屏认的就是这个滚动容器(设置里开了才画按钮,见 LongShot)
     LongShotTarget(list)
 
+    // 再次点击「聚合视界」Tab（索引 1）平滑回顶
+    LaunchedEffect(reselect) {
+        reselect?.collect { idx ->
+            if (idx == 1) list.animateScrollToItem(0)
+        }
+    }
 
     // 一台服务器一组:规模统计 + 继续观看
     var groups by xyz.linplayer.app.data.keepState<List<Overview>>("agg.groups") { emptyList() }
     var done by xyz.linplayer.app.data.keepState("agg.done") { false }
     var reload by remember { mutableStateOf(0) }
 
-    /* ☠ `emby.aggregateOverview` **不是流式的**,它一次性返回整张表。
-       这里原来给它挂了 onPartial 回调,又按 server / name / items 三个
-       **核心层根本不发**的字段名去取 —— 结果 groups 恒空,页面永远画
-       「添加更多服务器才有聚合」。真实字段是 server_name / counts / resume。
+    /* ☠ `emby.aggregateOverview` 一次性返回整张表。真实字段是 server_name / counts / resume。
        同一类错(响应字段名对不上)由 scripts/check-android-fields.py 守着。 */
     LaunchedEffect(reload) {
         if (reload == 0 && groups.isNotEmpty()) return@LaunchedEffect
@@ -86,54 +90,99 @@ fun AggregatePage(nav: NavController) {
         done = true
     }
 
-    LpScaffold("聚合视界", scrolled = rememberScrolled(list), actions = {
-        LpIconButton(LpIcons.search, "搜索") { nav.navigate(Route.Search()) }
-        LpIconButton(LpIcons.refresh, "刷新") { reload++ }
-    }) { pad ->
+    LpScaffold(
+        title = if (scrolled) "聚合视界" else null,
+        scrolled = scrolled,
+        actions = {
+            LpIconButton(LpIcons.search, "搜索") { nav.navigate(Route.Search()) }
+            LpIconButton(LpIcons.server, "服务器") { nav.navigate(Route.Servers) }
+            LpIconButton(LpIcons.refresh, "刷新") { reload++ }
+        },
+    ) { pad ->
         LazyColumn(Modifier.fillMaxSize(), list, contentPadding = pad) {
-            item("shortcuts") { Shortcuts(nav) }
-
-            if (groups.isEmpty() && !done) item("skel") {
-                LpRowSkeleton(); LpRowSkeleton()
+            item("header") {
+                AggregateHeader(serverCount = groups.size)
+            }
+            item("shortcuts") {
+                Shortcuts(nav)
             }
 
-            groups.forEach { g ->
-                item("head-${g.serverId}") { ServerHead(g) }
-                g.error?.let { err -> item("err-${g.serverId}") {
-                    Text("现在连不上:$err", color = Lp.colors.fg2, fontSize = 12.sp,
-                        modifier = Modifier.padding(horizontal = Sp.x16))
-                } }
-                if (g.resume.isNotEmpty()) item("resume-${g.serverId}") {
-                    LpRow("继续观看", g.resume, { app.imageUrl(it.id, "Primary", 220) },
-                        { nav.navigate(Route.Detail(it.id, it.type)) }, thumb = true,
-                        menu = { cardActions(app, scope, it) })
+            if (groups.isEmpty() && !done) {
+                item("skel") {
+                    LpRowSkeleton(thumb = true)
+                    Spacer(Modifier.height(Sp.x8))
+                    LpRowSkeleton(thumb = true)
                 }
             }
 
-            // ★ 单台服务器**照样能用**【用户定 2026-09-06】:聚合视界不是「多服专属」,
-            //   它是「跨源总览 + 快捷入口」。空态只在真的一台服都没有时出现。
-            if (done && groups.isEmpty()) item("empty") {
-                EmptyState(
-                    "还没有添加服务器", "添加一台服务器之后,这里会显示它的规模和继续观看。",
-                    LpIcons.globe, actionLabel = "去添加服务器",
-                    onAction = { nav.navigate(Route.AddServer) },
-                )
+            groups.forEachIndexed { idx, g ->
+                if (idx > 0) {
+                    item("sep-${g.serverId}") {
+                        Hairline(Modifier.padding(start = Sp.x16, end = Sp.x16, top = Sp.x16))
+                    }
+                }
+                item("head-${g.serverId}") { ServerHead(g) }
+                g.error?.let { err ->
+                    item("err-${g.serverId}") {
+                        ServerErrorNote(err)
+                    }
+                }
+                if (g.resume.isNotEmpty()) {
+                    item("resume-${g.serverId}") {
+                        LpRow(
+                            title = "继续观看",
+                            items = g.resume,
+                            imageUrl = { app.imageUrl(it.id, "Primary", 220) },
+                            onOpen = { nav.navigate(Route.Detail(it.id, it.type)) },
+                            thumb = true,
+                            menu = { cardActions(app, scope, it) },
+                        )
+                    }
+                }
+            }
+
+            // ★ 单台服务器照样能用:聚合视界是「跨源总览 + 快捷入口」。空态只在真的一台服都没有时出现。
+            if (done && groups.isEmpty()) {
+                item("empty") {
+                    EmptyState(
+                        "还没有添加服务器",
+                        "添加一台服务器之后,这里会显示它的规模和继续观看。",
+                        LpIcons.globe,
+                        actionLabel = "去添加服务器",
+                        onAction = { nav.navigate(Route.AddServer) },
+                    )
+                }
             }
             item("tail") { Spacer(Modifier.height(Sp.x26)) }
         }
     }
 }
 
-/** 一行快捷入口。收藏 2026-09-12 提去底栏了,腾出来的位置给服务器。 */
+@Composable
+private fun AggregateHeader(serverCount: Int) {
+    val c = Lp.colors
+    Column(
+        Modifier.fillMaxWidth()
+            .padding(start = Sp.x16, end = Sp.x16, top = Sp.x4, bottom = Sp.x8),
+    ) {
+        Text("聚合视界", color = c.fg, style = Lp.type.display)
+        if (serverCount > 0) {
+            Spacer(Modifier.height(Sp.x4))
+            Text("已聚合 $serverCount 个媒体源", color = c.fg3, style = Lp.type.metaNum)
+        }
+    }
+}
+
+/** 紧凑 4 列纯色 `s1` 快捷入口：收藏 / 下载 / 榜单 / 日历。 */
 @Composable
 private fun Shortcuts(nav: NavController) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = Sp.x16, vertical = Sp.x12),
+        Modifier.fillMaxWidth().padding(horizontal = Sp.x16, vertical = Sp.x10),
         horizontalArrangement = Arrangement.spacedBy(Sp.x8),
     ) {
-        Shortcut("服务器", LpIcons.server, Modifier.weight(1f)) { nav.navigate(Route.Servers) }
+        Shortcut("收藏", LpIcons.heart, Modifier.weight(1f)) { nav.navigate(Route.Favorites) }
         Shortcut("下载", LpIcons.download, Modifier.weight(1f)) { nav.navigate(Route.Downloads) }
-        Shortcut("排行榜", LpIcons.trophy, Modifier.weight(1f)) { nav.navigate(Route.Ranking) }
+        Shortcut("榜单", LpIcons.trophy, Modifier.weight(1f)) { nav.navigate(Route.Ranking) }
         Shortcut("日历", LpIcons.calendar, Modifier.weight(1f)) { nav.navigate(Route.Calendar) }
     }
 }
@@ -142,12 +191,21 @@ private fun Shortcuts(nav: NavController) {
 private fun Shortcut(label: String, icon: ImageVector, m: Modifier, onClick: () -> Unit) {
     val c = Lp.colors
     Column(
-        m.clip(RoundedCornerShape(R.md)).background(c.s1).pressable(onClick).padding(vertical = Sp.x12),
+        m.clip(RoundedCornerShape(R.md))
+            .background(c.s1)
+            .pressable(onClick)
+            .padding(vertical = Sp.x12, horizontal = Sp.x6),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Icon(icon, null, Modifier.size(20.dp), tint = c.acc)
+        Icon(icon, null, Modifier.size(20.dp), tint = c.fg)
         Spacer(Modifier.height(Sp.x6))
-        Text(label, color = c.fg2, fontSize = 11.sp)
+        Text(
+            label,
+            color = c.fg2,
+            style = Lp.type.meta,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -185,21 +243,62 @@ private data class Overview(
 @Composable
 private fun ServerHead(g: Overview) {
     val c = Lp.colors
+    val dotColor = when {
+        g.error != null -> c.bad
+        g.active -> c.ok
+        else -> c.fg3
+    }
+    val stats = listOfNotNull(
+        g.movie.takeIf { it > 0 }?.let { "电影 $it" },
+        g.series.takeIf { it > 0 }?.let { "剧集 $it" },
+        g.episode.takeIf { it > 0 }?.let { "分集 $it" },
+    ).joinToString(" · ")
+
     Row(
-        Modifier.fillMaxWidth().padding(start = Sp.x16, end = Sp.x16, top = Sp.x20, bottom = Sp.x6),
+        Modifier.fillMaxWidth()
+            .padding(start = Sp.x16, end = Sp.x16, top = Sp.x16, bottom = Sp.x4),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 当前生效的那台点一个圆点。**不写地址**【用户定】——地址只是内部键
-        if (g.active) Box(Modifier.size(6.dp).clip(RoundedCornerShape(R.pill)).background(c.acc))
-        if (g.active) Spacer(Modifier.width(Sp.x6))
-        Text(g.serverName, color = c.fg, fontSize = 16.sp,
-            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
-        Spacer(Modifier.width(Sp.x10))
-        // 规模统计:0 的那一项整个不画,不写「电影 0」
-        Dim3(listOfNotNull(
-            g.movie.takeIf { it > 0 }?.let { "电影 $it" },
-            g.series.takeIf { it > 0 }?.let { "剧集 $it" },
-            g.episode.takeIf { it > 0 }?.let { "分集 $it" },
-        ).joinToString("  ·  "))
+        // 状态点（不写地址，地址只是内部键）
+        Box(Modifier.size(6.dp).clip(RoundedCornerShape(R.pill)).background(dotColor))
+        Spacer(Modifier.width(Sp.x8))
+        Text(
+            g.serverName,
+            color = c.fg,
+            style = Lp.type.section,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (stats.isNotEmpty()) {
+            Spacer(Modifier.width(Sp.x10))
+            Text(
+                stats,
+                color = c.fg3,
+                style = Lp.type.metaNum,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ServerErrorNote(err: String) {
+    val c = Lp.colors
+    Box(
+        Modifier.fillMaxWidth()
+            .padding(horizontal = Sp.x16, vertical = Sp.x6)
+            .clip(RoundedCornerShape(R.sm))
+            .background(c.badDim)
+            .padding(horizontal = Sp.x12, vertical = Sp.x8),
+    ) {
+        Text(
+            "暂时无法连接：$err",
+            color = c.bad,
+            style = Lp.type.meta,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

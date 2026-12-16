@@ -26,51 +26,102 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * 设计 token(UI_MOBILE.md §1)。**刻度是枚举不是区间** ——
- * 要用第五种圆角,先改 UI_MOBILE.md §1.3 那张表,别就地写新值。
+ * 三端统一「纯黑 / 纯白画廊」设计令牌（对齐 PC `windows-slint/ui/tokens.slint` 与 TV `TvTheme.kt`）。
+ * 纯中性黑白灰阶 + 高对比主操作 + 克制语义色（香槟金 / 翡翠绿 / 绯红）。
  */
 @Immutable
 data class LpColors(
-    val bg: Color, val s1: Color, val s2: Color, val s3: Color,
-    val line: Color, val line2: Color,
-    val fg: Color, val fg2: Color, val fg3: Color,
-    val acc: Color, val accDim: Color, val accFg: Color,
-    val ok: Color, val warn: Color, val bad: Color,
+    val bg: Color,
+    val s1: Color,
+    val s2: Color,
+    val s3: Color,
+    val line: Color,
+    val line2: Color,
+    val fg: Color,
+    val fg2: Color,
+    val fg3: Color,
+    val acc: Color,
+    val accDim: Color,
+    val accFg: Color,
+    val ok: Color,
+    val warn: Color,
+    val bad: Color,
     val scrim: Color,
-    /** 叠在画面上的玻璃底。**写死色号必须带 alpha** —— 不透明的一律进上面那些 token */
+    /** 叠在画面上的玻璃底（必须带 alpha）。 */
     val chip: Color,
     val isDark: Boolean,
-)
+    val bgElevated: Color = if (isDark) Color(0xFF0A0A0A) else Color(0xFFF5F5F7),
+    val glass: Color = if (isDark) Color(0xE0101012) else Color(0xE6FFFFFF),
+    val gold: Color = if (isDark) Color(0xFFD9AE5F) else Color(0xFFA67312),
+    val goldDim: Color = if (isDark) Color(0x22D9AE5F) else Color(0x18A67312),
+    val okDim: Color = if (isDark) Color(0x2230D158) else Color(0x18248A3D),
+    val badDim: Color = if (isDark) Color(0x22FF453A) else Color(0x18D70015),
+) {
+    /** 高对比发丝线别名（与 PC / 规范对齐）。 */
+    val lineHi: Color get() = line2
+    /** 主按钮 / 主操作背景（跟随默认无彩色高对比或用户/插件自定义强调色）。 */
+    val primaryBg: Color get() = acc
+    /** 主按钮 / 主操作前景文字。 */
+    val primaryFg: Color get() = accFg
+    /** 强调色别名。 */
+    val accent: Color get() = acc
+    /** 强调色上前景别名。 */
+    val onAccent: Color get() = accFg
+}
 
-/*
- * 调色板照 docs 的手机端草稿(Draft 04「去边界」)。
- *
- * ★ **s1/s2/s3 和 line 全是半透明白**,不是不透明色号。
- *   草稿的核心手法是「分层替代描边」—— 卡片靠一层更亮的膜浮起来,
- *   不靠一圈 1px 边框框住。写成不透明色号的话,叠在取色底上就成了一块死灰补丁。
- */
-/* 主题 token 是 `var`:插件主题在**第一次组合之前**改它一次(重启生效,D69),
-   之后再没人写 —— 做成状态反而要求全站跟着重组,而那一次重组什么也换不了。 */
+/* 主题 token 是 `var`:插件主题在**第一次组合之前**改它一次(重启生效,D69)。 */
 internal var DarkColors = LpColors(
-    bg = Color(0xFF100E14),
-    s1 = Color(0x0EFFFFFF), s2 = Color(0x1AFFFFFF), s3 = Color(0x26FFFFFF),
-    line = Color(0x12FFFFFF), line2 = Color(0x24FFFFFF),
-    fg = Color(0xFFF3EFF8), fg2 = Color(0xFF9B93AE), fg3 = Color(0xFF6E6880),
-    // 强调色是**琥珀**不是蓝:草稿里评分、进度、选中态、主按钮渐变都吃它
-    acc = Color(0xFFF5A524), accDim = Color(0x2EF5A524), accFg = Color(0xFF20160A),
-    ok = Color(0xFF5CD6A0), warn = Color(0xFFF5A524), bad = Color(0xFFFF6B5E),
-    scrim = Color(0xB3100E14), chip = Color(0x8C1A1720), isDark = true,
+    bg = Color(0xFF000000),
+    bgElevated = Color(0xFF0A0A0A),
+    s1 = Color(0xFF141414),
+    s2 = Color(0xFF1F1F22),
+    s3 = Color(0xFF2A2A2E),
+    glass = Color(0xE0101012),
+    line = Color(0x14FFFFFF),
+    line2 = Color(0x24FFFFFF),
+    fg = Color(0xFFF5F5F7),
+    fg2 = Color(0xFFA1A1A6),
+    fg3 = Color(0xFF6E6E73),
+    acc = Color(0xFFFFFFFF),
+    accDim = Color(0x1FFFFFFF),
+    accFg = Color(0xFF000000),
+    gold = Color(0xFFD9AE5F),
+    goldDim = Color(0x22D9AE5F),
+    ok = Color(0xFF30D158),
+    okDim = Color(0x2230D158),
+    warn = Color(0xFFD9AE5F),
+    bad = Color(0xFFFF453A),
+    badDim = Color(0x22FF453A),
+    scrim = Color(0xCC000000),
+    chip = Color(0xD9141414),
+    isDark = true,
 )
 
-// 浅色:同一套语义翻个面。**琥珀在白底上要压暗**,#F5A524 放浅底上是看不清的
 internal var LightColors = LpColors(
-    bg = Color(0xFFFAF7FC),
-    s1 = Color(0x0B000000), s2 = Color(0x13000000), s3 = Color(0x1E000000),
-    line = Color(0x0F000000), line2 = Color(0x1F000000),
-    fg = Color(0xFF1A1622), fg2 = Color(0xFF6B6478), fg3 = Color(0xFF9A93A8),
-    acc = Color(0xFF8A5A00), accDim = Color(0x1F8A5A00), accFg = Color(0xFFFFFBF2),
-    ok = Color(0xFF1F7A55), warn = Color(0xFF8A5A00), bad = Color(0xFFC7554E),
-    scrim = Color(0xB3FAF7FC), chip = Color(0xC7FFFFFF), isDark = false,
+    bg = Color(0xFFFFFFFF),
+    bgElevated = Color(0xFFF5F5F7),
+    s1 = Color(0xFFF5F5F7),
+    s2 = Color(0xFFEBEBF0),
+    s3 = Color(0xFFE2E2E7),
+    glass = Color(0xE6FFFFFF),
+    line = Color(0x14000000),
+    line2 = Color(0x24000000),
+    fg = Color(0xFF1D1D1F),
+    fg2 = Color(0xFF515154),
+    fg3 = Color(0xFF86868B),
+    acc = Color(0xFF1D1D1F),
+    accDim = Color(0x14000000),
+    accFg = Color(0xFFFFFFFF),
+    gold = Color(0xFFA67312),
+    goldDim = Color(0x18A67312),
+    ok = Color(0xFF248A3D),
+    okDim = Color(0x18248A3D),
+    warn = Color(0xFFA67312),
+    bad = Color(0xFFD70015),
+    badDim = Color(0x18D70015),
+    scrim = Color(0xB3FFFFFF),
+    chip = Color(0xD9FFFFFF),
+    isDark = false,
 )
 
 /** 间距刻度。**允许的值只有这些** */
@@ -87,24 +138,37 @@ object Sp {
     }
 }
 
-/** 圆角刻度。8=小件 · 12=卡片 · 18=弹窗面板 · 999=胶囊 */
+/** 五档圆角刻度（对齐 PC）：xs 6dp · sm 10dp · md 14dp · lg 18dp · pill 999dp。 */
 object LpR {
-    val none = 0.dp; var sm = 8.dp; var md = 12.dp; val lg = 18.dp; var pill = 999.dp
+    val none = 0.dp
+    var xs = 6.dp
+    var sm = 10.dp
+    var md = 14.dp
+    var lg = 18.dp
+    var pill = 999.dp
+
+    /** 随用户圆角缩放（`radiusScale`）统一缩放。 */
+    fun scale(k: Float) {
+        xs = (6f * k).dp
+        sm = (10f * k).dp
+        md = (14f * k).dp
+        lg = (18f * k).dp
+    }
 }
 
 /** 固定尺寸。超过 48 的偏移不许写字面数字,抽成这里的具名常量 */
 object Dim {
     val topBar = 52.dp
-    val tabBar = 58.dp
+    val tabBar = 56.dp
     val tap = 48.dp
-    val hairline = 1.dp
+    val hairline = 0.5.dp
     /* 草稿里那几块「铺到屏幕顶」的图。它们不是间距,是**版面高度**,
        所以抽成具名常量 —— 改了 Hero 高度而没改让位高度的话,底下第一条轨会被压住。 */
     val coverLib = 212.dp    // 媒体库库头(草稿 02)
     val coverDetail = 236.dp // 剧/影详情页背景图(草稿 03)
 
-    /** 底栏总高:三个 Tab + 手势条。**内容从它下面穿过去**,所以列表要按它留白。 */
-    val tabClearance = 76.dp
+    /** 贴底通栏底栏高度（不含系统手势条，contentInsets 会叠加 navigationBars）。 */
+    val tabClearance = 56.dp
 }
 
 /**
@@ -128,14 +192,30 @@ val LocalLpColors = staticCompositionLocalOf { DarkColors }
  */
 val LocalMotionScale: ProvidableCompositionLocal<Float> = compositionLocalOf { 1f }
 
+/** 五档精简字阶 + 等宽数字（`tnum`）辅助，用于播放时长、倍速、评分、倒计时。 */
+object LpType {
+    val display = TextStyle(fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold)
+    val title = TextStyle(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold)
+    val section = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
+    val body = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Normal)
+    val meta = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Normal)
+
+    val titleNum = title.copy(fontFeatureSettings = "tnum")
+    val bodyNum = body.copy(fontFeatureSettings = "tnum")
+    val metaNum = meta.copy(fontFeatureSettings = "tnum")
+}
+
+/** 为任意 TextStyle 启用等宽数字（`tabular-nums`）。 */
+fun TextStyle.tnum(): TextStyle = copy(fontFeatureSettings = "tnum")
+
 private fun lpTypography(f: FontFamily?) = Typography(
-    displayLarge = TextStyle(fontSize = 28.sp, fontWeight = FontWeight.Bold, fontFamily = f),
-    titleLarge = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.Bold, fontFamily = f),
-    titleMedium = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFamily = f),
-    bodyLarge = TextStyle(fontSize = 14.sp, lineHeight = 21.sp, fontFamily = f),
-    bodyMedium = TextStyle(fontSize = 13.sp, fontFamily = f),
-    labelLarge = TextStyle(fontSize = 12.sp, fontFamily = f),
-    labelSmall = TextStyle(fontSize = 11.sp, fontFamily = f),
+    displayLarge = LpType.display.copy(fontFamily = f),
+    titleLarge = LpType.title.copy(fontFamily = f),
+    titleMedium = LpType.section.copy(fontFamily = f),
+    bodyLarge = LpType.body.copy(fontFamily = f),
+    bodyMedium = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, fontFamily = f),
+    labelLarge = LpType.meta.copy(fontFamily = f),
+    labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 14.sp, fontFamily = f),
 )
 
 /**
@@ -158,6 +238,11 @@ private fun userFontFamily(): FontFamily? {
     }
 }
 
+private fun Color.isLightColor(): Boolean {
+    val luma = 0.2126f * red + 0.7152f * green + 0.0722f * blue
+    return luma > 0.55f
+}
+
 /**
  * 主题三态:跟随系统 / 强制深色 / 强制浅色。
  *
@@ -167,10 +252,19 @@ private fun userFontFamily(): FontFamily? {
 @Composable
 fun LpTheme(
     darkOverride: Boolean? = null,
+    accentOverride: Color? = null,
     content: @Composable () -> Unit,
 ) {
     val dark = darkOverride ?: isSystemInDarkTheme()
-    val c = if (dark) DarkColors else LightColors
+    val base = if (dark) DarkColors else LightColors
+    val c = remember(base, accentOverride) {
+        if (accentOverride == null) base
+        else base.copy(
+            acc = accentOverride,
+            accDim = accentOverride.copy(alpha = if (base.isDark) 0.18f else 0.14f),
+            accFg = if (accentOverride.isLightColor()) Color(0xFF000000) else Color(0xFFFFFFFF),
+        )
+    }
     val ctx = LocalContext.current
     val motion = remember(ctx) { animatorScale(ctx) }
 
@@ -210,6 +304,7 @@ private fun animatorScale(ctx: android.content.Context): Float = runCatching {
 object Lp {
     val colors: LpColors
         @Composable get() = LocalLpColors.current
+    val type: LpType = LpType
 }
 
 @Suppress("unused")

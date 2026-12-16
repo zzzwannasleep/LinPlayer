@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -62,13 +63,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import xyz.linplayer.app.ui.theme.Dim
+import xyz.linplayer.app.ui.theme.LpDuration
 import xyz.linplayer.app.ui.theme.LpEasing
 import xyz.linplayer.app.ui.theme.LpIcons
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpR as R
+import xyz.linplayer.app.ui.theme.LpType
 import xyz.linplayer.app.ui.theme.Sp
 import xyz.linplayer.app.ui.theme.T
 import xyz.linplayer.app.ui.theme.lpTween
+import xyz.linplayer.app.ui.theme.pressFeedback
+import xyz.linplayer.app.ui.theme.tnum
 
 /*
  * 共用组件词汇(UI_MOBILE.md §4.2)。**页面只能用它拼,不许各页自造一套**
@@ -78,31 +83,19 @@ import xyz.linplayer.app.ui.theme.lpTween
 // ---------------------------------------------------------------- 按下反馈
 
 /**
- * 按下 `scale .97`(UI_MOBILE.md §2.2)。
- *
- * 按下**即刻**缩到位、松手用弹簧回弹:硬切两头的写法在手上像卡了一下,
- * 而两头都做动画会让点击反馈慢半拍(用户 2026-09-07:「按钮不要做成静态的」)。
- * 用 `graphicsLayer` 的 lambda 版:只在 draw 阶段读值,不触发重组(§2.3 第 3 条)。
+ * 按下反馈（`scale 0.97f` + 轻微 `alpha 0.90f`，松手走 `LpSpring.snappy()`）。
+ * 基于 `graphicsLayer` lambda，仅在 draw 阶段读值，不触发重组，并遵循 `LocalMotionScale`。
  */
 @Composable
 fun Modifier.pressable(onClick: () -> Unit, enabled: Boolean = true): Modifier {
     val src = remember { MutableInteractionSource() }
-    val pressed by src.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        if (pressed) 0.96f else 1f,
-        if (pressed) tween(0) else spring(dampingRatio = 0.42f, stiffness = 520f),
-        label = "press",
-    )
     return this
-        .graphicsLayer { scaleX = scale; scaleY = scale }
+        .pressFeedback(src, pressedScale = 0.97f, pressedAlpha = 0.90f)
         .clickable(interactionSource = src, indication = null, enabled = enabled, onClick = onClick)
 }
 
 /**
- * 带长按的 [pressable]。
- *
- * ★ 长按**必须震一下**:长按没有任何反馈的话,用户按到一半就松手了,
- *   以为这台机器不支持 —— 而这正是「长按用另一个内核」那条路唯一的入口。
+ * 带长按的 [pressable]。长按触发触觉反馈。
  */
 @Composable
 fun Modifier.pressable(
@@ -111,15 +104,9 @@ fun Modifier.pressable(
     enabled: Boolean = true,
 ): Modifier {
     val src = remember { MutableInteractionSource() }
-    val pressed by src.collectIsPressedAsState()
     val haptic = LocalHapticFeedback.current
-    val scale by animateFloatAsState(
-        if (pressed) 0.96f else 1f,
-        if (pressed) tween(0) else spring(dampingRatio = 0.42f, stiffness = 520f),
-        label = "press",
-    )
     return this
-        .graphicsLayer { scaleX = scale; scaleY = scale }
+        .pressFeedback(src, pressedScale = 0.97f, pressedAlpha = 0.90f)
         .combinedClickable(
             interactionSource = src, indication = null, enabled = enabled,
             onLongClick = onLongClick?.let {
@@ -130,44 +117,37 @@ fun Modifier.pressable(
 }
 
 /**
- * 一颗按钮的皮:上亮下暗的膜 + 顶沿高光 + 一圈发丝边。
- *
- * 这三层叠出来的是「有厚度的玻璃片」而不是一块色板 ——
- * 全站按钮共用它,各处自己刷 `background(色)` 的写法早晚会长出第二套(用户 2026-09-07)。
- * [base] 是主色;给 `Color.Transparent` 就只剩玻璃本身。
+ * 极简画廊按钮底面：去硬描边与装饰性高光渐变，靠纯净表面明度层级呈现。
+ * 仅在透明玻璃态（`base == Color.Transparent`）保留极细发丝线。
  */
 @Composable
-fun Modifier.buttonSkin(base: Color, corner: androidx.compose.ui.unit.Dp = R.sm): Modifier {
-    val dark = Lp.colors.isDark
+fun Modifier.buttonSkin(base: Color, corner: androidx.compose.ui.unit.Dp = R.pill): Modifier {
     val shape = RoundedCornerShape(corner)
-    val sheen = Color.White.copy(alpha = if (dark) .16f else .40f)
-    val shade = Color.Black.copy(alpha = if (dark) .18f else .06f)
-    val edge = Color.White.copy(alpha = if (dark) .18f else .34f)
-    return this
-        .clip(shape)
-        .background(base)
-        .background(Brush.verticalGradient(listOf(sheen, Color.Transparent, shade)))
-        .border(Dim.hairline, edge, shape)
+    return if (base == Color.Transparent) {
+        this.clip(shape).border(Dim.hairline, Lp.colors.line, shape)
+    } else {
+        this.clip(shape).background(base)
+    }
 }
 
 // ---------------------------------------------------------------- 文字
 
 @Composable fun H1(t: String, m: Modifier = Modifier) =
-    Text(t, m, color = Lp.colors.fg, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+    Text(t, m, color = Lp.colors.fg, style = LpType.title)
 
 @Composable fun H2(t: String, m: Modifier = Modifier) =
-    Text(t, m, color = Lp.colors.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+    Text(t, m, color = Lp.colors.fg, style = LpType.section)
 
 @Composable fun Body(t: String, m: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE) =
-    Text(t, m, color = Lp.colors.fg, fontSize = 14.sp, lineHeight = 21.sp,
+    Text(t, m, color = Lp.colors.fg, style = LpType.body,
         maxLines = maxLines, overflow = TextOverflow.Ellipsis)
 
 @Composable fun Dim2(t: String, m: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE) =
-    Text(t, m, color = Lp.colors.fg2, fontSize = 13.sp, lineHeight = 19.sp,
+    Text(t, m, color = Lp.colors.fg2, fontSize = 13.sp, lineHeight = 18.sp,
         maxLines = maxLines, overflow = TextOverflow.Ellipsis)
 
 @Composable fun Dim3(t: String, m: Modifier = Modifier, maxLines: Int = 1) =
-    Text(t, m, color = Lp.colors.fg3, fontSize = 12.sp,
+    Text(t, m, color = Lp.colors.fg3, style = LpType.meta,
         maxLines = maxLines, overflow = TextOverflow.Ellipsis)
 
 // ---------------------------------------------------------------- 图标按钮
@@ -229,22 +209,24 @@ fun LpButton(
 ) {
     val c = Lp.colors
     val bg = when (kind) {
-        BtnKind.Primary -> c.acc
+        BtnKind.Primary -> c.primaryBg
         BtnKind.Secondary -> c.s2
         BtnKind.Danger -> c.bad
         BtnKind.Ghost -> Color.Transparent
     }
-    // Ghost 是「看起来不像按钮」的那一档,给它上玻璃就不是 Ghost 了
-    val skin = if (kind == BtnKind.Ghost) Modifier else Modifier.buttonSkin(bg)
     val fg = when (kind) {
-        BtnKind.Primary, BtnKind.Danger -> c.accFg
-        else -> c.fg
+        BtnKind.Primary -> c.primaryFg
+        BtnKind.Danger -> Color.White
+        BtnKind.Secondary -> c.fg
+        BtnKind.Ghost -> c.fg2
     }
     val on = enabled && !loading
+    val shape = RoundedCornerShape(R.pill)
     Box(
         m.heightIn(min = Dim.tap)
-            .graphicsLayer { alpha = if (on) 1f else 0.45f }
-            .then(skin)
+            .graphicsLayer { alpha = if (on) 1f else 0.42f }
+            .clip(shape)
+            .background(bg)
             .pressable(onClick, onLongClick, on)
             .padding(horizontal = Sp.x20, vertical = Sp.x12),
         contentAlignment = Alignment.Center,
@@ -255,9 +237,64 @@ fun LpButton(
         ) {
             if (icon != null) Icon(icon, null, Modifier.size(18.dp), tint = fg)
             if (text.isNotEmpty() || loading) Text(
-                if (loading) "…" else text, color = fg, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                if (loading) "…" else text,
+                color = fg,
+                fontSize = 14.sp,
+                fontWeight = if (kind == BtnKind.Primary || kind == BtnKind.Danger) FontWeight.SemiBold else FontWeight.Medium,
             )
         }
+    }
+}
+
+/** 主操作按钮便捷封装（Monochrome Gallery 高对比胶囊）。 */
+@Composable
+fun PrimaryButton(
+    text: String,
+    onClick: () -> Unit,
+    m: Modifier = Modifier,
+    enabled: Boolean = true,
+    loading: Boolean = false,
+    icon: ImageVector? = null,
+    onLongClick: (() -> Unit)? = null,
+) = LpButton(
+    text = text,
+    onClick = onClick,
+    m = m,
+    kind = BtnKind.Primary,
+    enabled = enabled,
+    loading = loading,
+    icon = icon,
+    onLongClick = onLongClick,
+)
+
+/** 无边框药丸筛选 / 切换标签：选中为高对比实底，未选中为 `s1` 轻表面。 */
+@Composable
+fun LpPill(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    m: Modifier = Modifier,
+    icon: ImageVector? = null,
+) {
+    val c = Lp.colors
+    val bg = if (selected) c.primaryBg else c.s1
+    val fg = if (selected) c.primaryFg else c.fg2
+    Row(
+        m.clip(RoundedCornerShape(R.pill))
+            .background(bg)
+            .pressable(onClick)
+            .padding(horizontal = Sp.x16, vertical = Sp.x8),
+        horizontalArrangement = Arrangement.spacedBy(Sp.x6),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) Icon(icon, null, Modifier.size(15.dp), tint = fg)
+        Text(
+            text = text,
+            color = fg,
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+        )
     }
 }
 
@@ -294,11 +331,17 @@ fun LpField(
                 androidx.compose.ui.text.input.PasswordVisualTransformation() else
                 androidx.compose.ui.text.input.VisualTransformation.None,
             colors = TextFieldDefaults.colors(
-                focusedContainerColor = c.s1, unfocusedContainerColor = c.s1,
+                focusedContainerColor = c.s1,
+                unfocusedContainerColor = c.s1,
+                disabledContainerColor = c.s1,
                 errorContainerColor = c.s1,
-                focusedTextColor = c.fg, unfocusedTextColor = c.fg,
-                focusedIndicatorColor = c.acc, unfocusedIndicatorColor = c.line,
-                cursorColor = c.acc,
+                focusedTextColor = c.fg,
+                unfocusedTextColor = c.fg,
+                focusedIndicatorColor = c.lineHi,
+                unfocusedIndicatorColor = Color.Transparent,
+                disabledIndicatorColor = Color.Transparent,
+                errorIndicatorColor = c.bad,
+                cursorColor = c.fg,
             ),
             modifier = Modifier.fillMaxWidth(),
         )
@@ -355,7 +398,13 @@ fun LpCell(
         when {
             switch != null -> Switch(
                 checked = switch, onCheckedChange = onSwitch,
-                colors = SwitchDefaults.colors(checkedTrackColor = c.acc, checkedThumbColor = c.accFg),
+                colors = SwitchDefaults.colors(
+                    checkedTrackColor = c.ok,
+                    checkedThumbColor = Color.White,
+                    uncheckedTrackColor = c.s3,
+                    uncheckedThumbColor = c.fg2,
+                    uncheckedBorderColor = Color.Transparent,
+                ),
                 modifier = Modifier.padding(start = Sp.x8),
             )
             arrow -> Icon(LpIcons.chevR, null, Modifier.padding(start = Sp.x6).size(18.dp), tint = c.fg3)
@@ -381,19 +430,27 @@ fun SegRow(
         RowHead(label, sub, icon)
         Spacer(Modifier.height(Sp.x8))
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(R.sm)).background(c.s2).padding(Sp.x2),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(R.sm)).background(c.s1).padding(Sp.x2),
             horizontalArrangement = Arrangement.spacedBy(Sp.x2),
         ) {
             options.forEach { o ->
                 val on = o == current
                 Box(
                     Modifier.weight(1f).heightIn(min = 36.dp)
-                        .clip(RoundedCornerShape(R.sm - 2.dp))
-                        .background(if (on) c.acc else Color.Transparent)
+                        .clip(RoundedCornerShape((R.sm - 2.dp).coerceAtLeast(R.xs)))
+                        .background(if (on) c.primaryBg else Color.Transparent)
                         .pressable({ if (!on) onPick(o) })
                         .padding(vertical = Sp.x8),
                     contentAlignment = Alignment.Center,
-                ) { Text(o, color = if (on) c.accFg else c.fg2, fontSize = 13.sp, maxLines = 1) }
+                ) {
+                    Text(
+                        o,
+                        color = if (on) c.primaryFg else c.fg2,
+                        fontSize = 13.sp,
+                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }
@@ -427,7 +484,7 @@ fun StepperRow(
                     // 浮点步长(0.25)直接加会攒出 1.7500000000000002,固定小数位收掉
                     onChange(kotlin.math.round((value - step).coerceIn(min, max) * 10000) / 10000)
                 })
-            Text(fmt(value), color = c.fg, fontSize = 14.sp, modifier = Modifier.width(56.dp),
+            Text(fmt(value), color = c.fg, style = LpType.bodyNum, modifier = Modifier.width(56.dp),
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             LpIconButton(LpIcons.plus, "增加", size = 18,
                 tint = if (value >= max) c.fg3 else c.fg, onClick = {
@@ -453,7 +510,7 @@ fun SliderRow(
     Column(m.fillMaxWidth().padding(horizontal = Sp.x16, vertical = Sp.x10)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) { RowHead(label, sub, null) }
-            Dim3(fmt(live))
+            Text(fmt(live), color = c.fg3, style = LpType.metaNum)
         }
         Slider(
             value = live, onValueChange = { live = it }, onValueChangeFinished = { onCommit(live) },
@@ -491,28 +548,56 @@ fun OptRow(
     Row(
         m.fillMaxWidth().heightIn(min = Dim.tap)
             .clip(RoundedCornerShape(R.sm))
-            .background(if (selected) c.accDim else Color.Transparent)
+            .background(if (selected) c.s2 else Color.Transparent)
             .pressable(onClick)
             .padding(horizontal = Sp.x12, vertical = Sp.x10),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(label, color = if (selected) c.acc else c.fg, fontSize = 14.sp, maxLines = 2,
-                overflow = TextOverflow.Ellipsis)
+            Text(
+                label,
+                color = if (selected) c.fg else c.fg2,
+                fontSize = 14.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
             if (sub != null) Dim3(sub, Modifier.padding(top = Sp.x2))
         }
         if (badge != null) LpTag(badge)
-        if (selected) Icon(LpIcons.check, null, Modifier.padding(start = Sp.x8).size(18.dp), tint = c.acc)
+        if (selected) Icon(LpIcons.check, null, Modifier.padding(start = Sp.x8).size(18.dp), tint = c.fg)
     }
 }
 
 @Composable
-fun LpTag(text: String, m: Modifier = Modifier, danger: Boolean = false) {
+fun LpTag(
+    text: String,
+    m: Modifier = Modifier,
+    danger: Boolean = false,
+    gold: Boolean = false,
+    ok: Boolean = false,
+) {
     val c = Lp.colors
+    val bg = when {
+        danger -> c.badDim
+        gold -> c.goldDim
+        ok -> c.okDim
+        else -> c.s2
+    }
+    val fg = when {
+        danger -> c.bad
+        gold -> c.gold
+        ok -> c.ok
+        else -> c.fg2
+    }
     Text(
-        text, m.clip(RoundedCornerShape(R.sm)).background(if (danger) c.bad.copy(alpha = .18f) else c.accDim)
+        text,
+        m.clip(RoundedCornerShape(R.xs)).background(bg)
             .padding(horizontal = Sp.x8, vertical = Sp.x2),
-        color = if (danger) c.bad else c.acc, fontSize = 11.sp, maxLines = 1,
+        color = fg,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
     )
 }
 
@@ -652,9 +737,68 @@ fun LpDialog(onDismiss: () -> Unit, title: String? = null, content: @Composable 
                     // ★ 吞掉点击:不吞的话点面板里的空白也会走到上面那层的 onDismiss
                     .clickable(interactionSource = remember { MutableInteractionSource() },
                         indication = null, onClick = {})
-                    .glass(R.lg, solid = 1.25f)
+                    .clip(RoundedCornerShape(R.lg))
+                    .background(c.s1)
+                    .border(Dim.hairline, c.line, RoundedCornerShape(R.lg))
                     .padding(Sp.x20),
             ) {
+                if (title != null) {
+                    H2(title)
+                    Spacer(Modifier.height(Sp.x12))
+                }
+                content()
+            }
+        }
+    }
+}
+
+/**
+ * 极简画廊底部抽屉容器：`bgElevated` 顶圆角 `R.lg` + 轻拖拽条，无外描边，内置导航栏安全区。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LpSheet(
+    onDismiss: () -> Unit,
+    title: String? = null,
+    content: @Composable () -> Unit,
+) {
+    val c = Lp.colors
+    val sheetShape = RoundedCornerShape(topStart = R.lg, topEnd = R.lg)
+    BasicAlertDialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(
+            usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
+        ),
+    ) {
+        Box(
+            Modifier.fillMaxSize()
+                .background(Color.Black.copy(alpha = if (c.isDark) 0.72f else 0.45f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            Column(
+                Modifier.fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    )
+                    .clip(sheetShape)
+                    .background(c.bgElevated)
+                    .navigationBarsPadding()
+                    .padding(horizontal = Sp.x20, vertical = Sp.x12),
+            ) {
+                Box(
+                    Modifier.align(Alignment.CenterHorizontally)
+                        .padding(bottom = Sp.x12)
+                        .size(width = 36.dp, height = 4.dp)
+                        .clip(RoundedCornerShape(R.pill))
+                        .background(c.line2),
+                )
                 if (title != null) {
                     H2(title)
                     Spacer(Modifier.height(Sp.x12))
@@ -701,11 +845,11 @@ fun LpMenu(
         Column(
             Modifier
                 .graphicsLayer { scaleX = sc; scaleY = sc; alpha = op; transformOrigin = origin }
-                // 菜单收窄一档【用户 2026-09-07:「又大又丑」】—— 它是几条一两个字的动作,
-                // 撑到 184dp 宽、每行 48dp 高就成了一块盖住半张卡的板
                 .widthIn(min = 148.dp, max = 260.dp)
                 .heightIn(max = 420.dp)
-                .glass(R.md, solid = 1.7f)
+                .clip(RoundedCornerShape(R.md))
+                .background(Lp.colors.s2)
+                .border(Dim.hairline, Lp.colors.line, RoundedCornerShape(R.md))
                 .verticalScroll(androidx.compose.foundation.rememberScrollState())
                 .padding(vertical = Sp.x6),
             content = content,
@@ -756,7 +900,9 @@ fun Hairline(m: Modifier = Modifier) =
  */
 @Composable
 fun Panel(m: Modifier = Modifier, solid: Float = 1f, content: @Composable () -> Unit) {
-    Column(m.fillMaxWidth().glass(R.md, solid)) { content() }
+    val c = Lp.colors
+    val bg = if (solid > 1.2f) c.s2 else c.s1
+    Column(m.fillMaxWidth().clip(RoundedCornerShape(R.md)).background(bg)) { content() }
 }
 
 /** 三态渲染的收口:一个区块自己管自己的 Loading / Ok / Fail。 */

@@ -1,12 +1,15 @@
 package xyz.linplayer.app
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -24,18 +28,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import xyz.linplayer.app.data.AppState
 import xyz.linplayer.app.data.LocalApp
 import xyz.linplayer.app.data.ToastKind
 import xyz.linplayer.app.ui.Route
+import xyz.linplayer.app.ui.components.LocalTabReselect
 import xyz.linplayer.app.ui.components.LpRowSkeleton
 import xyz.linplayer.app.ui.components.LongShotButton
 import xyz.linplayer.app.ui.components.LpTabBar
@@ -60,11 +69,16 @@ import xyz.linplayer.app.ui.pages.SettingsSubPage
 import xyz.linplayer.app.ui.player.PlayerPage
 import xyz.linplayer.app.data.str
 import xyz.linplayer.app.ui.switchTab
+import xyz.linplayer.app.ui.theme.Dim
+import xyz.linplayer.app.ui.theme.LocalAnimatedVisibilityScope
+import xyz.linplayer.app.ui.theme.LocalMotionScale
+import xyz.linplayer.app.ui.theme.LocalSharedTransitionScope
+import xyz.linplayer.app.ui.theme.LpDuration
 import xyz.linplayer.app.ui.theme.LpEasing
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpR as R
 import xyz.linplayer.app.ui.theme.Sp
-import xyz.linplayer.app.ui.theme.T
+import xyz.linplayer.app.ui.theme.lpDuration
 
 /**
  * 手机形态的根。启动时序(SPEC §8.0)的第 4~6 步在这里。
@@ -111,6 +125,7 @@ private fun BootSkeleton() {
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun MainShell() {
     val app = LocalApp.current
@@ -182,86 +197,112 @@ private fun MainShell() {
         }
     }
 
-    /* ☠ 底栏从「Column 里占一格」改成「Box 上叠一层」。
-       占一格的话内容区被切短,底栏上面永远是一条硬边;叠一层之后轨道从它下面穿过去,
-       滚动时是渐渐化掉 —— 这是草稿 01 第 4 条要的效果。
-       代价是每个列表都得自己留白,所以底栏高度走 LocalTabClearance 下发。 */
-    androidx.compose.runtime.CompositionLocalProvider(
-        xyz.linplayer.app.ui.components.LocalTabClearance provides
-            if (tab >= 0) xyz.linplayer.app.ui.theme.Dim.tabClearance else 0.dp
-    ) {
-    xyz.linplayer.app.ui.plugin.LoadTakeovers()
-    Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize()) {
-            NavHost(
-                navController = nav,
-                startDestination = Route.Home,
-                // 页面转场:新页从右滑入 + 淡入。**Tab 之间只淡入不位移**(平级没有方向)
-                enterTransition = {
-                    slideInHorizontally(tweenI(T.T7, LpEasing.emphasized)) { it / 8 } +
-                        fadeIn(tween(T.T7))
-                },
-                exitTransition = { fadeOut(tween(T.T4)) },
-                popEnterTransition = { fadeIn(tween(T.T4)) },
-                popExitTransition = {
-                    slideOutHorizontally(tweenI(T.T7, LpEasing.emphasized)) { it / 6 } +
-                        fadeOut(tween(T.T5))
-                },
-            ) {
-                // 当前是插件数据源:首页换成数据源首页(D167),Emby 那一套它一样都没有
-                composable<Route.Home> { xyz.linplayer.app.ui.plugin.Takeover("home") {
-                    val src by app.activeSource.collectAsStateWithLifecycle()
-                    src?.let { xyz.linplayer.app.ui.pages.SourceHomePage(nav, it.id, it.name) } ?: HomePage(nav)
-                } }
-                composable<Route.Aggregate> { xyz.linplayer.app.ui.plugin.Takeover("aggregate") { AggregatePage(nav) } }
-                composable<Route.Servers> { xyz.linplayer.app.ui.plugin.Takeover("servers") { ServersPage(nav) } }
-                composable<Route.Library> { xyz.linplayer.app.ui.plugin.Takeover("library") { LibraryPage(nav, it) } }
-                composable<Route.Detail> { xyz.linplayer.app.ui.plugin.Takeover("detail") { DetailPage(nav, it) } }
-                composable<Route.Search> { xyz.linplayer.app.ui.plugin.Takeover("search") { SearchPage(nav, it) } }
-                composable<Route.Favorites> { xyz.linplayer.app.ui.plugin.Takeover("favorites") {
-                    val src by app.activeSource.collectAsStateWithLifecycle()
-                    if (src != null) xyz.linplayer.app.ui.pages.SourceFavoritesPage(nav) else FavoritesPage(nav)
-                } }
-                composable<Route.History> { xyz.linplayer.app.ui.plugin.Takeover("history") { xyz.linplayer.app.ui.pages.HistoryPage(nav) } }
-                composable<Route.Facet> { FacetPage(nav, it) }
-                composable<Route.Lines> { LinesPage(nav, it) }
-                composable<Route.Browse> { xyz.linplayer.app.ui.plugin.Takeover("browse") { BrowsePage(nav) } }
-                composable<Route.Downloads> { xyz.linplayer.app.ui.plugin.Takeover("downloads") { DownloadsPage(nav) } }
-                composable<Route.Plugins> { PluginsPage(nav, it) }
-                composable<Route.PluginDetail> { xyz.linplayer.app.ui.pages.PluginDetailPage(nav, it) }
-                composable<Route.PluginPage> { xyz.linplayer.app.ui.pages.PluginHostPage(nav, it) }
-                composable<Route.Extensions> { xyz.linplayer.app.ui.pages.ExtensionsPage(nav) }
-                composable<Route.SourceCategory> { xyz.linplayer.app.ui.pages.SourceCategoryPage(nav, it) }
-                composable<Route.SourceDetail> { xyz.linplayer.app.ui.pages.SourceDetailPage(nav, it) }
-                composable<Route.SourceFavorites> { xyz.linplayer.app.ui.pages.SourceFavoritesPage(nav) }
-                composable<Route.Ranking> { xyz.linplayer.app.ui.plugin.Takeover("ranking") { RankingPage(nav) } }
-                composable<Route.Calendar> { xyz.linplayer.app.ui.plugin.Takeover("calendar") { CalendarPage(nav) } }
-                composable<Route.Settings> { xyz.linplayer.app.ui.plugin.Takeover("settings") { SettingsPage(nav) } }
-                composable<Route.SettingsSub> { SettingsSubPage(nav, it) }
-                /* ☠ 加完服务器**必须重取一次会话**。只 popBackStack 的话:
-                   `emby.login` 已经在核心层把活动服务器换成了新加的这台,
-                   而 UI 手里那份 session 还是老的 —— 于是「当前是哪台」这件事
-                   界面和核心层各说各话,退出重进(boot 一次)才对得上
-                   (用户 2026-09-12:「显示目前服务器是新添加的结果还是原来的服务器,
-                   退出重进才正常」)。 */
-                composable<Route.AddServer> {
-                    GatePage(onDone = { app.refreshSession(); nav.popBackStack() }, embedded = true)
-                }
-                composable<Route.Player> { PlayerPage(nav, it) }
-            }
-        }
-        /* 播放页是全屏页,没有底栏。
-           ☠ 截长屏时底栏必须让开:长图是一片片切出来拼的,底栏留着的话
-             它会**在每一片里各印一条**,一路排下来像出了什么故障。 */
-        if (tab >= 0 && !xyz.linplayer.app.ui.components.LongShot.capturing.value) {
-            Box(Modifier.align(Alignment.BottomCenter)) {
-                LpTabBar(tab) {
-                    nav.switchTab(when (it) { 0 -> Route.Home; 1 -> Route.Aggregate; else -> Route.Favorites })
-                }
-            }
-        }
-        LongShotButton(Modifier.align(Alignment.BottomEnd))
+    val tabReselect = remember { MutableSharedFlow<Int>(extraBufferCapacity = 1) }
+    val motionScale = LocalMotionScale.current
+    val durFast = (LpDuration.fast * motionScale).toInt().coerceAtLeast(0)
+    val durMed = (LpDuration.med * motionScale).toInt().coerceAtLeast(0)
+
+    fun isTopTabRoute(r: String?): Boolean {
+        val s = r.orEmpty()
+        return s.endsWith("Home") || s.endsWith("Aggregate") || s.endsWith("Favorites")
     }
+
+    CompositionLocalProvider(
+        xyz.linplayer.app.ui.components.LocalTabClearance provides
+            if (tab >= 0) Dim.tabClearance else 0.dp,
+        LocalTabReselect provides tabReselect,
+    ) {
+        xyz.linplayer.app.ui.plugin.LoadTakeovers()
+        SharedTransitionLayout {
+            CompositionLocalProvider(LocalSharedTransitionScope provides this) {
+                Box(Modifier.fillMaxSize()) {
+                    Box(Modifier.fillMaxSize()) {
+                        NavHost(
+                            navController = nav,
+                            startDestination = Route.Home,
+                            // Tab 之间纯淡入淡出（无方向跳跃）；二级页平滑位移 + 淡入
+                            enterTransition = {
+                                if (isTopTabRoute(initialState.destination.route) &&
+                                    isTopTabRoute(targetState.destination.route)
+                                ) {
+                                    fadeIn(tween(durFast))
+                                } else {
+                                    slideInHorizontally(tweenI(durMed, LpEasing.emphasizedDecelerate)) { it / 10 } +
+                                        fadeIn(tween(durMed))
+                                }
+                            },
+                            exitTransition = { fadeOut(tween(durFast)) },
+                            popEnterTransition = { fadeIn(tween(durFast)) },
+                            popExitTransition = {
+                                slideOutHorizontally(tweenI(durMed, LpEasing.emphasizedAccelerate)) { it / 8 } +
+                                    fadeOut(tween(durFast))
+                            },
+                        ) {
+                            // 当前是插件数据源:首页换成数据源首页(D167),Emby 那一套它一样都没有
+                            lpScreen<Route.Home> {
+                                xyz.linplayer.app.ui.plugin.Takeover("home") {
+                                    val src by app.activeSource.collectAsStateWithLifecycle()
+                                    src?.let { xyz.linplayer.app.ui.pages.SourceHomePage(nav, it.id, it.name) } ?: HomePage(nav)
+                                }
+                            }
+                            lpScreen<Route.Aggregate> { xyz.linplayer.app.ui.plugin.Takeover("aggregate") { AggregatePage(nav) } }
+                            lpScreen<Route.Servers> { xyz.linplayer.app.ui.plugin.Takeover("servers") { ServersPage(nav) } }
+                            lpScreen<Route.Library> { xyz.linplayer.app.ui.plugin.Takeover("library") { LibraryPage(nav, it) } }
+                            lpScreen<Route.Detail> { xyz.linplayer.app.ui.plugin.Takeover("detail") { DetailPage(nav, it) } }
+                            lpScreen<Route.Search> { xyz.linplayer.app.ui.plugin.Takeover("search") { SearchPage(nav, it) } }
+                            lpScreen<Route.Favorites> {
+                                xyz.linplayer.app.ui.plugin.Takeover("favorites") {
+                                    val src by app.activeSource.collectAsStateWithLifecycle()
+                                    if (src != null) xyz.linplayer.app.ui.pages.SourceFavoritesPage(nav) else FavoritesPage(nav)
+                                }
+                            }
+                            lpScreen<Route.History> { xyz.linplayer.app.ui.plugin.Takeover("history") { xyz.linplayer.app.ui.pages.HistoryPage(nav) } }
+                            lpScreen<Route.Facet> { FacetPage(nav, it) }
+                            lpScreen<Route.Lines> { LinesPage(nav, it) }
+                            lpScreen<Route.Browse> { xyz.linplayer.app.ui.plugin.Takeover("browse") { BrowsePage(nav) } }
+                            lpScreen<Route.Downloads> { xyz.linplayer.app.ui.plugin.Takeover("downloads") { DownloadsPage(nav) } }
+                            lpScreen<Route.Plugins> { PluginsPage(nav, it) }
+                            lpScreen<Route.PluginDetail> { xyz.linplayer.app.ui.pages.PluginDetailPage(nav, it) }
+                            lpScreen<Route.PluginPage> { xyz.linplayer.app.ui.pages.PluginHostPage(nav, it) }
+                            lpScreen<Route.Extensions> { xyz.linplayer.app.ui.pages.ExtensionsPage(nav) }
+                            lpScreen<Route.SourceCategory> { xyz.linplayer.app.ui.pages.SourceCategoryPage(nav, it) }
+                            lpScreen<Route.SourceDetail> { xyz.linplayer.app.ui.pages.SourceDetailPage(nav, it) }
+                            lpScreen<Route.SourceFavorites> { xyz.linplayer.app.ui.pages.SourceFavoritesPage(nav) }
+                            lpScreen<Route.Ranking> { xyz.linplayer.app.ui.plugin.Takeover("ranking") { RankingPage(nav) } }
+                            lpScreen<Route.Calendar> { xyz.linplayer.app.ui.plugin.Takeover("calendar") { CalendarPage(nav) } }
+                            lpScreen<Route.Settings> { xyz.linplayer.app.ui.plugin.Takeover("settings") { SettingsPage(nav) } }
+                            lpScreen<Route.SettingsSub> { SettingsSubPage(nav, it) }
+                            lpScreen<Route.AddServer> {
+                                GatePage(onDone = { app.refreshSession(); nav.popBackStack() }, embedded = true)
+                            }
+                            lpScreen<Route.Player> { PlayerPage(nav, it) }
+                        }
+                    }
+                    /* 播放页是全屏页,没有底栏。截长屏时底栏必须让开。 */
+                    if (tab >= 0 && !xyz.linplayer.app.ui.components.LongShot.capturing.value) {
+                        Box(Modifier.align(Alignment.BottomCenter)) {
+                            LpTabBar(
+                                current = tab,
+                                onReselect = { tabReselect.tryEmit(it) },
+                            ) {
+                                nav.switchTab(when (it) { 0 -> Route.Home; 1 -> Route.Aggregate; else -> Route.Favorites })
+                            }
+                        }
+                    }
+                    LongShotButton(Modifier.align(Alignment.BottomEnd))
+                }
+            }
+        }
+    }
+}
+
+private inline fun <reified T : Any> NavGraphBuilder.lpScreen(
+    noinline content: @Composable (NavBackStackEntry) -> Unit,
+) {
+    composable<T> { entry ->
+        CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+            content(entry)
+        }
     }
 }
 
@@ -291,20 +332,25 @@ private fun ToastHost() {
         }
     }
 
-    Box(Modifier.fillMaxSize().padding(bottom = 128.dp), contentAlignment = Alignment.BottomCenter) {
+    val durMed = lpDuration(LpDuration.med)
+    val durFast = lpDuration(LpDuration.fast)
+    Box(Modifier.fillMaxSize().padding(bottom = 112.dp), contentAlignment = Alignment.BottomCenter) {
         AnimatedVisibility(
             visible = cur != null,
-            enter = slideInVertically(tweenI(T.T5, LpEasing.emphasizedDecelerate)) { it / 3 } + fadeIn(tween(T.T5)),
-            exit = fadeOut(tween(T.T4)),
+            enter = slideInVertically(tweenI(durMed, LpEasing.emphasizedDecelerate)) { it / 3 } + fadeIn(tween(durMed)),
+            exit = fadeOut(tween(durFast)),
         ) {
             val t = cur
+            val isErr = t?.kind == ToastKind.Error
+            val shape = RoundedCornerShape(R.pill)
             Text(
                 t?.text.orEmpty(),
                 Modifier.padding(horizontal = Sp.x26)
-                    .clip(RoundedCornerShape(R.sm))
-                    .background(if (t?.kind == ToastKind.Error) c.bad else c.s3)
-                    .padding(horizontal = Sp.x16, vertical = Sp.x12),
-                color = if (t?.kind == ToastKind.Error) c.accFg else c.fg,
+                    .clip(shape)
+                    .background(if (isErr) c.bad else c.s2)
+                    .then(if (isErr) Modifier else Modifier.border(Dim.hairline, c.line, shape))
+                    .padding(horizontal = Sp.x20, vertical = Sp.x10),
+                color = if (isErr) Color.White else c.fg,
                 fontSize = 13.sp,
             )
         }

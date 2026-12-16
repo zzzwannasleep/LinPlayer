@@ -35,7 +35,9 @@ import androidx.compose.ui.unit.sp
 import xyz.linplayer.app.ui.theme.Dim
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpR as R
+import xyz.linplayer.app.ui.theme.LpType
 import xyz.linplayer.app.ui.theme.Sp
+import xyz.linplayer.app.ui.theme.tnum
 
 /*
  * 「去边界」工具箱(草稿 Draft 04)。
@@ -133,30 +135,17 @@ fun Modifier.glass(
 ): Modifier {
     val c = Lp.colors
     val shape = RoundedCornerShape(corner)
-    fun a(v: Float) = (v * solid).coerceIn(0f, 1f)
-    val film = if (c.isDark)
-        listOf(Color.White.copy(alpha = a(.085f)), Color.White.copy(alpha = a(.040f)))
-    else
-        listOf(Color.White.copy(alpha = a(.78f)), Color.White.copy(alpha = a(.58f)))
-    val spec = Color.White.copy(alpha = a(if (c.isDark) .22f else .92f))
-    val edge = if (c.isDark)
-        listOf(Color.White.copy(alpha = a(.16f)), Color.White.copy(alpha = a(.045f)))
-    else
-        listOf(Color.Black.copy(alpha = a(.10f)), Color.Black.copy(alpha = a(.045f)))
+    val base = if (solid > 1.2f) c.s2 else c.glass
     return this
         .clip(shape)
-        .background(Brush.verticalGradient(film))                                   // ①
-        .background(Brush.verticalGradient(0f to spec, 0.015f to Color.Transparent,
-            1f to Color.Transparent))                                               // ②
-        .border(Dim.hairline, Brush.verticalGradient(edge), shape)                   // ③
+        .background(base)
+        .border(Dim.hairline, c.line, shape)
 }
 
 // ---------------------------------------------------------------- 分层替代描边
 
 /**
- * 一块浮起来的面。**没有 border** —— 靠一层更亮的膜 + 顶沿一道内发丝线分层。
- *
- * 和 [Panel] 的分工:那个是设置页的表单分组(该有框);这个是内容页的卡。
+ * 一块浮起来的面。**没有 border** —— 纯粹依靠 `s1` / `s2` 表面层级明度差分层。
  */
 @Composable
 fun Layer(
@@ -169,18 +158,12 @@ fun Layer(
     Box(
         m.clip(RoundedCornerShape(corner))
             .background(if (strong) c.s2 else c.s1)
-            // 顶沿一道内发丝:光从上面来,这一道就是「它比底下高一点」的全部证据
-            .background(
-                Brush.verticalGradient(
-                    0f to c.line, 0.02f to Color.Transparent, 1f to Color.Transparent
-                )
-            )
     ) { content() }
 }
 
 // ---------------------------------------------------------------- 版式零件
 
-/** 章节标题:左边一条 3dp 琥珀竖条。**首页轨道标题用同一个** —— 一页的手法整站要跟上。 */
+/** 极简画廊章节标题：去掉装饰性竖条，使用纯净 `Section` 字阶（16sp SemiBold）+ 可选右侧动作。 */
 @Composable
 fun SectionTitle(
     text: String,
@@ -192,19 +175,27 @@ fun SectionTitle(
         m.fillMaxWidth().padding(start = Sp.x16, end = Sp.x8, top = Sp.x16, bottom = Sp.x10),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier.size(3.dp, 15.dp).clip(RoundedCornerShape(R.pill)).background(
-                Brush.verticalGradient(listOf(c.acc, c.acc.copy(alpha = .3f)))
-            )
+        Text(
+            text = text,
+            color = c.fg,
+            style = LpType.section,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
-        Spacer(Modifier.width(Sp.x8))
-        Text(text, color = c.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         if (trailing != null) {
             Spacer(Modifier.weight(1f))
             trailing()
         }
     }
 }
+
+/** [SectionTitle] 别名，供新页面统一语义调用。 */
+@Composable
+fun SectionHeader(
+    title: String,
+    m: Modifier = Modifier,
+    trailing: @Composable (() -> Unit)? = null,
+) = SectionTitle(text = title, m = m, trailing = trailing)
 
 /** 眉标:小字 + 字距。三级标题的第一级(草稿 03/04 的 kicker)。 */
 @Composable
@@ -214,7 +205,7 @@ fun Kicker(text: String, m: Modifier = Modifier, color: Color? = null) =
         fontWeight = FontWeight.SemiBold, letterSpacing = 1.4.sp, maxLines = 1,
     )
 
-/** 无边框 chip。**未选中是一层填充,不是一个空心框** —— 一排空心框是方寸感最重的地方。 */
+/** 无边框 chip。未选中为 `s1` 填充，选中为高对比 `primaryBg`。 */
 @Composable
 fun ToneChip(
     label: String,
@@ -227,17 +218,16 @@ fun ToneChip(
     Text(
         label,
         m.clip(RoundedCornerShape(R.pill))
-            .background(if (on) c.acc else c.s2)
+            .background(if (on) c.primaryBg else c.s1)
             .pressable(onClick, onLongClick)
             .padding(horizontal = Sp.x16, vertical = Sp.x8),
-        color = if (on) c.accFg else c.fg2, fontSize = 13.sp, maxLines = 1,
+        color = if (on) c.primaryFg else c.fg2, fontSize = 13.sp, maxLines = 1,
         fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
     )
 }
 
 /**
- * 主按钮:整页**唯一一处渐变**。
- * ★ 卡片和背景一律不铺渐变 —— 满页渐变会立刻变廉价。
+ * 主按钮：Monochrome Gallery 纯色高对比药丸（去装饰性渐变）。
  */
 @Composable
 fun PrimaryAction(
@@ -251,18 +241,18 @@ fun PrimaryAction(
     Row(
         m.fillMaxWidth().heightIn(min = Dim.tap)
             .clip(RoundedCornerShape(R.pill))
-            .background(Brush.horizontalGradient(listOf(c.acc, Color(0xFFFFC145), c.acc)))
+            .background(c.primaryBg)
             .pressable(onClick, onLongClick)
             .padding(horizontal = Sp.x20, vertical = Sp.x12),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
-            Icon(icon, null, Modifier.size(17.dp), tint = c.accFg)
+            Icon(icon, null, Modifier.size(17.dp), tint = c.primaryFg)
             Spacer(Modifier.width(Sp.x8))
         }
         Text(
-            text, color = c.accFg, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+            text, color = c.primaryFg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
     }
@@ -270,7 +260,6 @@ fun PrimaryAction(
 
 /**
  * 图标动作:一颗圆钮 + 一行字。
- * ★ **没有「分享」**【用户定 2026-09-06】—— 我们本来就分享不了,那颗按钮是纯装饰。
  */
 @Composable
 fun IconAction(
@@ -288,19 +277,16 @@ fun IconAction(
     ) {
         Box(
             Modifier.size(38.dp).clip(RoundedCornerShape(R.pill))
-                .background(if (on) c.accDim else c.s1),
+                .background(if (on) c.s2 else c.s1),
             contentAlignment = Alignment.Center,
-        ) { Icon(icon, null, Modifier.size(19.dp), tint = if (on) c.acc else c.fg2) }
+        ) { Icon(icon, null, Modifier.size(19.dp), tint = if (on) c.fg else c.fg2) }
         Spacer(Modifier.height(Sp.x6))
-        Text(label, color = if (on) c.acc else c.fg3, fontSize = 11.sp, maxLines = 1)
+        Text(label, color = if (on) c.fg else c.fg3, fontSize = 11.sp, maxLines = 1)
     }
 }
 
 /**
- * 浮在图上的毛玻璃圆钮。**顶栏不占一行** —— 它整个飘在 Hero 上。
- *
- * ★ 尺寸 44dp【用户定 2026-09-07:「顶部的三个按钮都太小了」】。
- *   36dp 已经低于安卓的 48dp 命中区建议,而它还浮在一张大图上 —— 视觉上更小。
+ * 浮在图上的克制毛玻璃圆钮（44dp 命中区）。
  */
 @Composable
 fun GlassIcon(
@@ -309,19 +295,19 @@ fun GlassIcon(
     m: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    // 上一版是一块 34% 的纯黑饼。换成和面板同一块玻璃:亮画面上不再糊成一坨,
-    // 暗画面上也还认得出是个按钮(用户 2026-09-07:「扁平化太严重」)
+    val shape = RoundedCornerShape(R.pill)
     Box(
         m.size(44.dp)
-            .buttonSkin(Color.Black.copy(alpha = .30f), R.pill)
+            .clip(shape)
+            .background(Color(0x8A000000))
+            .border(Dim.hairline, Color(0x24FFFFFF), shape)
             .pressable(onClick),
         contentAlignment = Alignment.Center,
-    ) { Icon(icon, desc, Modifier.size(22.dp), tint = Color.White) }
+    ) { Icon(icon, desc, Modifier.size(21.dp), tint = Color.White) }
 }
 
 /**
- * 一行数据(评分 / 年份 / 集数 / 时长),中间发丝竖线。
- * **不是用「·」串起来的一行灰字** —— 那是上一稿最明显的塌陷点。
+ * 一行数据(评分 / 年份 / 集数 / 时长),中间发丝竖线,数字启用等宽 `tnum`。
  */
 @Composable
 fun DataStrip(cells: List<Pair<String, String>>, m: Modifier = Modifier) {
@@ -330,12 +316,16 @@ fun DataStrip(cells: List<Pair<String, String>>, m: Modifier = Modifier) {
     Row(m.padding(horizontal = Sp.x16), verticalAlignment = Alignment.CenterVertically) {
         cells.forEachIndexed { i, (value, label) ->
             if (i > 0) Box(
-                Modifier.padding(horizontal = Sp.x12).size(1.dp, 22.dp).background(c.line2)
+                Modifier.padding(horizontal = Sp.x12).size(Dim.hairline, 22.dp).background(c.line2)
             )
             Column {
                 Text(
-                    value, color = if (i == 0) c.acc else c.fg,
-                    fontSize = if (i == 0) 21.sp else 17.sp, fontWeight = FontWeight.Bold,
+                    value,
+                    color = if (i == 0) c.gold else c.fg,
+                    style = LpType.title.copy(
+                        fontSize = if (i == 0) 20.sp else 16.sp,
+                        fontWeight = FontWeight.Bold,
+                    ).tnum(),
                 )
                 Text(label, color = c.fg3, fontSize = 10.5.sp, letterSpacing = 0.6.sp)
             }

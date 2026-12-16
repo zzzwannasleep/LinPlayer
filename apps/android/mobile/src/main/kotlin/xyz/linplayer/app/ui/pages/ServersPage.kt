@@ -1,23 +1,31 @@
 package xyz.linplayer.app.ui.pages
 
-import android.graphics.BitmapFactory
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -29,108 +37,103 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
 import androidx.navigation.toRoute
+import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import xyz.linplayer.app.data.bool
 import xyz.linplayer.app.data.Account
 import xyz.linplayer.app.data.LocalApp
 import xyz.linplayer.app.data.ToastKind
 import xyz.linplayer.app.data.arr
+import xyz.linplayer.app.data.bool
 import xyz.linplayer.app.data.dbl
 import xyz.linplayer.app.data.long
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
+import xyz.linplayer.app.data.strList
 import xyz.linplayer.app.ui.Route
-import xyz.linplayer.app.ui.components.LongShotTarget
-import xyz.linplayer.app.ui.components.BtnKind
 import xyz.linplayer.app.ui.components.Body
+import xyz.linplayer.app.ui.components.BtnKind
+import xyz.linplayer.app.ui.components.Dim2
 import xyz.linplayer.app.ui.components.Dim3
 import xyz.linplayer.app.ui.components.EmptyState
 import xyz.linplayer.app.ui.components.Hairline
+import xyz.linplayer.app.ui.components.LongShotTarget
 import xyz.linplayer.app.ui.components.LpButton
 import xyz.linplayer.app.ui.components.LpDialog
 import xyz.linplayer.app.ui.components.LpField
 import xyz.linplayer.app.ui.components.LpIconButton
-import xyz.linplayer.app.ui.components.LpMenu
-import xyz.linplayer.app.ui.components.LpMenuItem
 import xyz.linplayer.app.ui.components.LpScaffold
-import xyz.linplayer.app.ui.components.Panel
+import xyz.linplayer.app.ui.components.LpSheet
+import xyz.linplayer.app.ui.components.LpTag
+import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.components.rememberScrolled
-import xyz.linplayer.app.ui.theme.LpIcons
+import xyz.linplayer.app.ui.theme.Dim
 import xyz.linplayer.app.ui.theme.Lp
+import xyz.linplayer.app.ui.theme.LpIcons
 import xyz.linplayer.app.ui.theme.LpR as R
 import xyz.linplayer.app.ui.theme.Sp
-import xyz.linplayer.app.ui.components.Dim2
-import xyz.linplayer.app.data.strList
-import coil3.compose.AsyncImage
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.clickable
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.compose.rememberLauncherForActivityResult
+import xyz.linplayer.app.ui.theme.pressFeedback
+import xyz.linplayer.app.ui.theme.tnum
 
 /**
- * 服务器管理(U1.9b)· 底栏第三个 Tab。
- *
- * ★ **点 = 切到这台,长按 = 操作菜单**【用户定 2026-09-06】。原来两者都弹菜单 ——
- *   于是这一页最高频的动作(换一台看)要两步,而最低频的(删)只要一步。
- * ★ 状态点 = 连通健康,不是「选中」(选中看「当前」角标)。
- *   `down`(探过确实不通)与 `unknown`(还没探过)**同色不同义** ——
- *   手机没有悬停,所以**直接把文字写在卡片上**。
- * ★ 服务器图标走 `account.icon`:它自己会依次试用户头像和几条官方静态图标地址。
+ * 服务器管理（Monochrome Gallery）：
+ * - 横向矩形无边框卡片（`s1`，激活态 `s2` + `ok` 状态点），仅展示服务器图标、名称与当前线路摘要。
+ * - 不展示服务器 URL / 线路地址，不展示数据源/扩展分区。
+ * - 单击切换当前服务器，长按弹出无边框 `LpSheet` 操作菜单（线路管理 / 编辑服务器 / 编辑图标 / 允许聚合 / 删除服务器）。
  */
 @Composable
 fun ServersPage(nav: NavController) {
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
-    // 截长屏认的就是这个滚动容器(设置里开了才画按钮,见 LongShot)
     LongShotTarget(list)
 
     val haptic = LocalHapticFeedback.current
 
     var accounts by remember { mutableStateOf<List<Account>>(emptyList()) }
+    var lineSummary by remember { mutableStateOf<Map<String, Pair<String, Int>>>(emptyMap()) }
     var status by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var menuFor by remember { mutableStateOf<Account?>(null) }
+    var sheetFor by remember { mutableStateOf<Account?>(null) }
     var editFor by remember { mutableStateOf<Account?>(null) }
     var iconFor by remember { mutableStateOf<Account?>(null) }
     var confirmDelete by remember { mutableStateOf<Account?>(null) }
-    var hostFor by remember { mutableStateOf<Account?>(null) }
-    /* 用户手动开合过的订阅分组(true=开)。没记录的按默认走。
-       ☠ 记的是**用户的选择**,不是「当前该不该开」。原来只有一个「开着的」名单,
-       而「在用的源所在的组」被无条件当成开 —— 那一组的折叠按钮点了毫无反应
-       (用户 2026-09-21 报障,三个壳同一个写法,一起改)。 */
-    val groupOpen = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
     var reload by remember { mutableStateOf(0) }
 
     LaunchedEffect(reload) {
-        accounts = Account.list(runCatching { app.call("account.listAccounts") }.getOrNull())
-        /* 连通状态**异步**探测:未探时是「未检测」不是「不通」。
-           ☠ 这里原来挂的是 `onPartial`,而**整个核心层只有一处在发 partial**
-           (core/system),这条命令一次都不发 —— 回调永远不触发,那几个状态点
-           从上线起就是空的。而且它读的 `server_id` / `state` 也不存在:
-           真实字段是 server / ok / ms / error。同一类错(聚合页、搜索页)已经栽过两次。 */
+        val raw = runCatching { app.call("account.listAccounts") }.getOrNull()
+        accounts = Account.list(raw).filter { it.plugin == null }
+        lineSummary = raw.arr().mapNotNull { e ->
+            val o = e.obj() ?: return@mapNotNull null
+            if (o["plugin"] != null && o["plugin"].obj() != null) return@mapNotNull null
+            val id = o.str("id") ?: o.str("server") ?: return@mapNotNull null
+            val rawLines = o["lines"].arr().mapNotNull { it.obj() }
+            if (rawLines.isEmpty()) {
+                id to ("主线路" to 1)
+            } else {
+                val activeIdx = (o.long("active_line")?.toInt() ?: 0).coerceIn(0, rawLines.lastIndex)
+                val activeName = rawLines[activeIdx].str("name")?.takeIf { it.isNotBlank() }
+                    ?: "线路 ${activeIdx + 1}"
+                id to (activeName to rawLines.size)
+            }
+        }.toMap()
         launch {
             val probed = runCatching { app.call("account.probeAccounts") }.getOrNull().arr()
             status = status + probed.mapNotNull { e ->
@@ -145,7 +148,11 @@ fun ServersPage(nav: NavController) {
     val switchTo: (Account) -> Unit = { a ->
         scope.launch {
             runCatching { app.call("account.setActiveServer", args("server_id" to a.id)) }
-                .onSuccess { app.refreshSession(); reload++; app.toast("已切到「${a.name}」", ToastKind.Ok) }
+                .onSuccess {
+                    app.refreshSession()
+                    reload++
+                    app.toast("已切到「${a.name}」", ToastKind.Ok)
+                }
                 .onFailure { app.report(it) }
         }
     }
@@ -153,101 +160,127 @@ fun ServersPage(nav: NavController) {
     val setAggregate: (Account) -> Unit = { a ->
         scope.launch {
             runCatching { app.call("source.setAggregate", args("server_id" to a.id, "allow" to !a.aggregate)) }
-                .onSuccess { reload++ }.onFailure { app.report(it) }
+                .onSuccess { reload++ }
+                .onFailure { app.report(it) }
         }
     }
 
-    LpScaffold("服务器", scrolled = rememberScrolled(list), actions = {
-        LpIconButton(LpIcons.plus, "添加服务器") { nav.navigate(Route.AddServer) }
-        LpIconButton(LpIcons.settings, "设置") { nav.navigate(Route.Settings) }
-    }) { pad ->
+    LpScaffold(
+        title = "服务器",
+        scrolled = rememberScrolled(list),
+        actions = {
+            LpIconButton(LpIcons.plus, "添加服务器") { nav.navigate(Route.AddServer) }
+            LpIconButton(LpIcons.settings, "设置") { nav.navigate(Route.Settings) }
+        },
+    ) { pad ->
         if (accounts.isEmpty()) {
-            EmptyState("还没有添加服务器", "添加一台 Emby 服务器就能开始看了。", LpIcons.server,
-                "添加服务器", onAction = { nav.navigate(Route.AddServer) })
+            EmptyState(
+                title = "还没有添加服务器",
+                desc = "添加一台媒体服务器就能开始浏览和播放。",
+                icon = LpIcons.server,
+                actionLabel = "添加服务器",
+                onAction = { nav.navigate(Route.AddServer) },
+            )
             return@LpScaffold
         }
-        LazyColumn(Modifier.fillMaxSize(), list, contentPadding = pad) {
-            items(accounts.filter { it.plugin == null }, key = { it.id }) { a ->
-                Box {
-                    var at by remember(a.id) { mutableStateOf(IntOffset.Zero) }
-                    val inset = with(LocalDensity.current) {
-                        IntOffset(Sp.x16.roundToPx(), Sp.x6.roundToPx())
-                    }
-                    ServerCard(
-                        a, status[a.id], a.isActive,
-                        onTap = { if (!a.isActive) switchTo(a) },
-                        onLong = { p ->
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            at = IntOffset(p.x.toInt() + inset.x, p.y.toInt() + inset.y)
-                            menuFor = a
-                        },
-                    )
-                    /* ☠ 这里原来是 M3 的 `DropdownMenu` —— 方盘、平淡的 fade、
-                       和这一套玻璃面完全两回事(用户 2026-09-07 原话「太丑了」)。
-                       换成全站共用的 [LpMenu]:同一块玻璃,**从手指落点**长出来。 */
-                    LpMenu(menuFor?.id == a.id, { menuFor = null }, Alignment.TopStart, at) {
-                        if (!a.isActive) LpMenuItem("设为当前", { menuFor = null; switchTo(a) })
-                        LpMenuItem("编辑", { menuFor = null; editFor = a })
-                        LpMenuItem("编辑图标", { menuFor = null; iconFor = a })
-                        LpMenuItem("服务器线路",
-                            { menuFor = null; nav.navigate(Route.Lines(a.id, a.name)) })
-                        LpMenuItem(if (a.aggregate) "✓ 允许聚合" else "允许聚合", { menuFor = null; setAggregate(a) })
-                        LpMenuItem("删除", { menuFor = null; confirmDelete = a }, danger = true)
-                    }
-                }
-            }
-            // 插件数据源:一个订阅一组,默认折叠;在用的那组**默认**展开(SPEC 8.7 D383),点过就听用户的
-            accounts.filter { it.plugin != null }.groupBy { it.plugin.str("group") ?: "" }.forEach { (group, rows) ->
-                val gname = rows.first().plugin.str("group_name")?.takeIf { it.isNotEmpty() } ?: rows.first().plugin.str("plugin_id") ?: ""
-                val open = groupOpen[group] ?: rows.any { it.isActive }
-                item("g:$group") {
-                    SourceGroupHeader(gname, rows.size, open, rows.first().plugin.str("plugin_id") ?: "", group,
-                        onToggle = { groupOpen[group] = !open }) { reload++ }
-                }
-                if (open) items(rows, key = { it.id }) { a ->
-                    Box {
-                        val why = a.plugin.str("unavailable").orEmpty()
-                        ServerCard(a.copy(remark = if (why.isNotEmpty()) why else if (a.plugin.bool("last_failed")) "上次打开失败" else null),
-                            if (a.plugin.bool("last_failed")) "down" else null, a.isActive,
-                            onTap = { if (why.isNotEmpty()) app.toast(why) else if (!a.isActive) switchTo(a) },
-                            onLong = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menuFor = a })
-                        LpMenu(menuFor?.id == a.id, { menuFor = null }, Alignment.TopStart, IntOffset.Zero) {
-                            if (!a.isActive && why.isEmpty()) LpMenuItem("设为当前", { menuFor = null; switchTo(a) })
-                            LpMenuItem(if (a.aggregate) "✓ 允许聚合" else "允许聚合", { menuFor = null; setAggregate(a) })
-                            LpMenuItem("修改地址(host)", { menuFor = null; hostFor = a })
-                            LpMenuItem("删除这个源", { menuFor = null; confirmDelete = a }, danger = true)
-                        }
-                    }
-                }
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            state = list,
+            contentPadding = PaddingValues(
+                start = Sp.x16,
+                top = Sp.x10,
+                end = Sp.x16,
+                bottom = pad.calculateBottomPadding() + Sp.x16,
+            ),
+            verticalArrangement = Arrangement.spacedBy(Sp.x10),
+        ) {
+            items(accounts, key = { it.id }) { a ->
+                val (lineName, lineCount) = lineSummary[a.id] ?: ("主线路" to 1)
+                ServerCard(
+                    account = a,
+                    lineSubtitle = "$lineName · $lineCount 条线路",
+                    health = status[a.id],
+                    active = a.isActive,
+                    onTap = { if (!a.isActive) switchTo(a) },
+                    onLongPress = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        sheetFor = a
+                    },
+                )
             }
             item("hint") {
-                Dim3("点一下切换服务器,长按弹出操作菜单。",
-                    Modifier.padding(horizontal = Sp.x26, vertical = Sp.x12))
+                Dim3(
+                    "轻点切换服务器，长按管理线路与编辑",
+                    Modifier.padding(horizontal = Sp.x6, vertical = Sp.x6),
+                )
             }
-            item("tail") { Spacer(Modifier.height(Sp.x26)) }
+        }
+    }
+
+    // 长按操作抽屉（无边框 LpSheet）
+    sheetFor?.let { a ->
+        val (lineName, lineCount) = lineSummary[a.id] ?: ("主线路" to 1)
+        LpSheet(onDismiss = { sheetFor = null }, title = a.name) {
+            Text(
+                text = "$lineName · $lineCount 条线路",
+                color = Lp.colors.fg3,
+                style = Lp.type.metaNum,
+                modifier = Modifier.padding(bottom = Sp.x12),
+            )
+            Column(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(R.md))
+                    .background(Lp.colors.s1)
+            ) {
+                if (!a.isActive) {
+                    SheetActionRow("设为当前服务器", LpIcons.check) {
+                        sheetFor = null
+                        switchTo(a)
+                    }
+                    SheetHairline()
+                }
+                SheetActionRow("线路管理", LpIcons.line, trailing = "$lineCount 条") {
+                    sheetFor = null
+                    nav.navigate(Route.Lines(a.id, a.name))
+                }
+                SheetHairline()
+                SheetActionRow("编辑服务器", LpIcons.pencil) {
+                    sheetFor = null
+                    editFor = a
+                }
+                SheetHairline()
+                SheetActionRow("编辑图标", LpIcons.image) {
+                    sheetFor = null
+                    iconFor = a
+                }
+                SheetHairline()
+                SheetActionRow(
+                    label = "允许聚合搜索",
+                    icon = LpIcons.globe,
+                    checked = a.aggregate,
+                ) {
+                    sheetFor = null
+                    setAggregate(a)
+                }
+            }
+            Spacer(Modifier.height(Sp.x10))
+            Column(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(R.md))
+                    .background(Lp.colors.s1)
+            ) {
+                SheetActionRow("删除服务器", LpIcons.trash, danger = true) {
+                    sheetFor = null
+                    confirmDelete = a
+                }
+            }
+            Spacer(Modifier.height(Sp.x8))
         }
     }
 
     editFor?.let { a -> EditDialog(a, { editFor = null }) { reload++ } }
-    hostFor?.let { a ->
-        var host by remember(a.id) { mutableStateOf(a.plugin.str("host_override").orEmpty()) }
-        LpDialog({ hostFor = null }, "修改地址") {
-            Dim3("站点换了域名时填新地址,插件请求会改用它。留空 = 用配置里的地址。", maxLines = 3)
-            Spacer(Modifier.height(Sp.x10))
-            LpField(host, { host = it }, "新地址")
-            Spacer(Modifier.height(Sp.x16))
-            LpButton("保存", {
-                scope.launch {
-                    runCatching { app.call("source.setHost", args("server_id" to a.id, "host" to host.trim())) }
-                        .onSuccess { app.toast("已保存") }.onFailure { app.report(it) }
-                    hostFor = null
-                }
-            })
-        }
-    }
     iconFor?.let { a -> IconDialog(a, { iconFor = null }) { iconCache.remove(a.id); reload++ } }
 
-    // 不可逆的删除是**需要二次确认的三类之一**(UI_MOBILE.md §6.2)
     confirmDelete?.let { a ->
         LpDialog({ confirmDelete = null }, "删除「${a.name}」?") {
             Body("这台服务器的账号、备注、图标和线路都会一起删掉。已下载的文件不受影响。")
@@ -267,80 +300,168 @@ fun ServersPage(nav: NavController) {
     }
 }
 
-/**
- * 服务器图标。
- *
- * ★ `account.icon` 回的是 **data URI**,不是可以直接丢给 Coil 的 http 地址 ——
- *   所以这里自己 base64 解一次再解码成位图。
- * ★ 取不到是**常态**(没头像、没 touchicon、离线),回落成那颗琥珀图标,一个字都不报。
- * ★ 结果按 serverId 缓存在 composition 之外:这一页每次重组都发一次请求的话,
- *   探测和列表刷新会把它打成一串重复网络请求。
- */
-
-
 @Composable
 private fun ServerCard(
-    a: Account,
-    state: String?,
+    account: Account,
+    lineSubtitle: String,
+    health: String?,
     active: Boolean,
     onTap: () -> Unit,
-    /** 长按。参数是**手指落点**(卡片自己的坐标系,像素),菜单要从那里长出来。 */
-    onLong: (androidx.compose.ui.geometry.Offset) -> Unit,
+    onLongPress: () -> Unit,
 ) {
     val c = Lp.colors
-    val icon = rememberServerIcon(a.id)
-    // ★ 服务器卡**不要太透**【用户定 2026-09-06】—— 玻璃调实一点,别让底下的东西透上来
-    Panel(Modifier.padding(horizontal = Sp.x16, vertical = Sp.x6), solid = 1.4f) {
-        Row(
-            /* ☠ 手势挂在**这一层**而不是外面那个 Box:坐标要和卡片对齐,
-               菜单才会从手指底下长出来(用户 2026-09-07:「不是我手指点哪里
-               就从哪里出现的」)。这一层比外层 Box 少了 Panel 的那圈外边距,
-               所以调用方要把它补回去 —— 补偿量在 [CardInset]。 */
-            Modifier.fillMaxWidth()
-                .pointerInput(Unit) {
-                    detectTapGestures(onTap = { onTap() }, onLongPress = { onLong(it) })
-                }
-                .padding(Sp.x16),
-            verticalAlignment = Alignment.CenterVertically,
+    val icon = rememberServerIcon(account.id)
+    val interaction = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(R.md)
+    val cardBg = if (active) c.s2 else c.s1
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .pressFeedback(interaction, pressedScale = 0.98f, pressedAlpha = 0.92f)
+            .clip(shape)
+            .background(cardBg)
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onTap,
+                onLongClick = onLongPress,
+            )
+            .padding(horizontal = Sp.x16, vertical = Sp.x16),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // 仅服务器图标（无封面图）
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(R.sm))
+                .background(if (icon != null) Color.Transparent else if (active) c.s3 else c.s2),
+            contentAlignment = Alignment.Center,
         ) {
-            /* ☠ **图标底下不许垫底色**【用户定 2026-09-07】。服务器图标基本都是
-               带透明通道的 PNG,垫一块琥珀色进去等于给每台服务器套一个不是它的方框;
-               而且 `Crop` 会把非方形的图标切掉两边。透明底 + `Fit`,原样显示。 */
-            Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
-                if (icon != null) Image(icon, null, Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Fit)
-                else Icon(LpIcons.server, null, Modifier.size(22.dp), tint = c.acc)
+            if (icon != null) {
+                Image(
+                    bitmap = icon,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit,
+                )
+            } else {
+                Icon(
+                    imageVector = serverKindIcon(account.kind),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                    tint = if (active) c.fg else c.fg2,
+                )
             }
-            Spacer(Modifier.padding(horizontal = Sp.x6))
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Body(a.name, maxLines = 1)
-                    if (active) {
-                        Spacer(Modifier.padding(horizontal = Sp.x4))
-                        Text("当前", Modifier.clip(RoundedCornerShape(R.sm))
-                            .background(c.accDim).padding(horizontal = 6.dp, vertical = 1.dp),
-                            color = c.acc, fontSize = 10.sp)
-                    }
+        }
+        Spacer(Modifier.width(Sp.x12))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = account.name,
+                    color = c.fg,
+                    style = Lp.type.body.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (active) {
+                    Spacer(Modifier.width(Sp.x8))
+                    Box(
+                        Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(c.ok)
+                    )
                 }
-                /* ★ 副行只写**备注**【用户定 2026-09-07】。原来这里写的是连通状态,
-                   而「未检测」是探测还没回来的中间态 —— 它说的是我们自己的进度,
-                   不是用户想知道的事。状态由右边那颗点表示,够了。 */
-                a.remark?.takeIf { it.isNotBlank() }?.let { Dim3(it, Modifier.padding(top = Sp.x2)) }
             }
-            Box(Modifier.size(8.dp).clip(RoundedCornerShape(R.pill)).background(
-                when (state) { "up" -> c.ok; "down" -> c.bad; else -> c.line2 }
-            ))
+            Spacer(Modifier.height(Sp.x2))
+            Text(
+                text = lineSubtitle,
+                color = c.fg3,
+                style = Lp.type.metaNum,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(Sp.x12))
+        if (active) {
+            Icon(
+                imageVector = LpIcons.check,
+                contentDescription = "当前服务器",
+                modifier = Modifier.size(18.dp),
+                tint = c.ok,
+            )
+        } else if (health == "down") {
+            Box(
+                Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(c.bad)
+            )
         }
     }
 }
 
+private fun serverKindIcon(kind: String?): ImageVector = when (kind?.lowercase()) {
+    "local", "webdav", "smb" -> LpIcons.folder
+    "uhd" -> LpIcons.cloud
+    else -> LpIcons.server
+}
+
+@Composable
+private fun SheetActionRow(
+    label: String,
+    icon: ImageVector,
+    trailing: String? = null,
+    checked: Boolean = false,
+    danger: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val c = Lp.colors
+    val fg = if (danger) c.bad else c.fg
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .pressable(onClick)
+            .padding(horizontal = Sp.x16),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, Modifier.size(19.dp), tint = if (danger) c.bad else c.fg2)
+        Spacer(Modifier.width(Sp.x12))
+        Text(
+            text = label,
+            color = fg,
+            style = Lp.type.body,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (trailing != null) {
+            Text(
+                text = trailing,
+                color = c.fg3,
+                style = Lp.type.metaNum,
+                modifier = Modifier.padding(end = Sp.x6),
+            )
+        }
+        if (checked) {
+            Icon(LpIcons.check, null, Modifier.size(18.dp), tint = c.ok)
+        } else if (!danger && trailing != null) {
+            Icon(LpIcons.chevR, null, Modifier.size(16.dp), tint = c.fg3)
+        }
+    }
+}
+
+@Composable
+private fun SheetHairline() {
+    Hairline(Modifier.padding(start = Sp.x48))
+}
+
 /**
- * 编辑弹窗。字段顺序【用户定】:服务器名称 / 账号 / 密码 / 备注。
- *
- * ☠ **没有地址行** —— 「服务器地址是『服务器线路』里面填写的」。
- * ☠ **改账号 / 密码必须走 `emby.relogin`(真登一次换 token),不是 `emby.login`。**
- * 后者是 Upsert 语义;只改字段不重登 = token 还是旧用户的,
- * 表现为「显示新账号、媒体库还是旧账号的」,而且不报错。
+ * 编辑弹窗。字段顺序:服务器名称 / 账号 / 密码 / 备注。
+ * 改账号 / 密码必须走 `emby.relogin`(真登一次换 token),不是 `emby.login`。
  */
 @Composable
 private fun EditDialog(a: Account, onClose: () -> Unit, onSaved: () -> Unit) {
@@ -367,12 +488,15 @@ private fun EditDialog(a: Account, onClose: () -> Unit, onSaved: () -> Unit) {
                 busy = true
                 scope.launch {
                     runCatching {
-                        app.call("account.updateAccount",
-                            args("server_id" to a.id, "name" to name, "remark" to remark))
-                        // 账号 / 密码变了才 relogin,而且必须**在 updateAccount 之后**
+                        app.call(
+                            "account.updateAccount",
+                            args("server_id" to a.id, "name" to name, "remark" to remark),
+                        )
                         if (pass.isNotBlank() || user != a.userName.orEmpty()) {
-                            app.call("emby.relogin",
-                                args("server_id" to a.id, "username" to user, "password" to pass))
+                            app.call(
+                                "emby.relogin",
+                                args("server_id" to a.id, "username" to user, "password" to pass),
+                            )
                         }
                     }.onSuccess { onSaved(); app.refreshSession(); onClose() }
                         .onFailure { app.report(it) }
@@ -383,175 +507,413 @@ private fun EditDialog(a: Account, onClose: () -> Unit, onSaved: () -> Unit) {
     }
 }
 
-/** 一条线路。`synthetic` = 账号根本没有线路表,这一行是补出来的主线,不能改名。 */
+/** 一条线路。`synthetic` = 账号根本没有线路表,这一行是补出来的主线。 */
 private data class Line(
-    val index: Int, val url: String, val name: String,
-    val active: Boolean, val synthetic: Boolean = false,
+    val index: Int,
+    val url: String,
+    val name: String,
+    val active: Boolean,
+    val synthetic: Boolean = false,
 )
 
+private sealed interface LatencyState {
+    data object Idle : LatencyState
+    data object Probing : LatencyState
+    data class Ok(val ms: Long) : LatencyState
+    data object Failed : LatencyState
+}
+
 /**
- * 服务器线路(U1.9b)。
- *
- * ★ **要显示具体地址**【用户 2026-09-06 改口:之前定的是「任何地方不展示线路地址」】。
- *   只写「线路一 / 线路二 / 生效中」的时候,用户根本认不出哪条是哪条 ——
- *   两条名字一样的线路在界面上是同一行。
- * ★ **长按改名** —— 核心层只有整表替换(`account.setLines`),所以改一条名字
- *   要把整张表原样送回去。★ 它按 **url** 找回生效线路,所以改名不会把当前线路切走。
- * ★ 「同步线路」和「测延迟」是**两个按钮两回事**。
- * ★ 服主没部署同步服务是常态,**404 不能当错误弹**。
+ * 服务器线路管理（二级页，从服务器长按菜单进入）。
+ * - 无边框 `s1` 分组列表 + 0.5dp 内缩发丝线
+ * - 三态延迟徽章（ok <200ms / gold 200~599ms / bad >=600ms 或超时，使用 `tnum`）
+ * - 支持一键测全部延迟、同步线路、添加 / 编辑 / 删除线路
  */
 @Composable
 fun LinesPage(nav: NavController, entry: NavBackStackEntry) {
     val route = entry.toRoute<Route.Lines>()
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val listState = rememberLazyListState()
 
     var lines by remember { mutableStateOf<List<Line>>(emptyList()) }
-    var latency by remember { mutableStateOf<Map<String, Long?>>(emptyMap()) }
-    var renaming by remember { mutableStateOf<Line?>(null) }
+    var latency by remember { mutableStateOf<Map<String, LatencyState>>(emptyMap()) }
+    var probingAll by remember { mutableStateOf(false) }
+    var syncing by remember { mutableStateOf(false) }
+    var sheetFor by remember { mutableStateOf<Line?>(null) }
+    var editingLine by remember { mutableStateOf<Line?>(null) }
+    var addingLine by remember { mutableStateOf(false) }
     var reload by remember { mutableStateOf(0) }
 
-    /* ☠ 线路表**从账号里读,不从 probeLines 读**:`LineProbe` 只发 index / ms / url,
-       没有 name 也没有 active。照那两个不存在的字段取值 = 线路名恒「线路 N」、
-       当前线路永远标不出来 —— 上一版就是这样。探测那条命令只负责延迟。 */
     LaunchedEffect(reload) {
         val acc = runCatching { app.call("account.listAccounts") }.getOrNull()
-            .arr().firstOrNull { it.obj().str("server") == route.serverId }.obj()
+            .arr().firstOrNull {
+                val o = it.obj()
+                o.str("id") == route.serverId || o.str("server") == route.serverId
+            }.obj()
         val activeIndex = acc.long("active_line")?.toInt() ?: 0
         lines = acc?.get("lines").arr().mapIndexedNotNull { i, e ->
             val o = e.obj() ?: return@mapIndexedNotNull null
             val url = o.str("url") ?: return@mapIndexedNotNull null
-            Line(i, url, o.str("name")?.takeIf { it.isNotBlank() } ?: "线路 ${i + 1}",
-                i == activeIndex)
+            Line(
+                index = i,
+                url = url,
+                name = o.str("name")?.takeIf { it.isNotBlank() } ?: "线路 ${i + 1}",
+                active = i == activeIndex,
+            )
         }
-        // 线路表为空 = 单线路形态,补出一行可见主线(它不在表里,所以不能改名)
         if (lines.isEmpty()) {
-            lines = listOf(Line(0, route.serverId, "主线路", true, synthetic = true))
+            val fallbackUrl = acc.str("server") ?: route.serverId
+            lines = listOf(Line(0, fallbackUrl, "主线路", true, synthetic = true))
         }
     }
 
-    suspend fun saveNames(updated: List<Line>) {
-        val payload = JsonObject(mapOf(
-            "server_id" to JsonPrimitive(route.serverId),
-            "lines" to JsonArray(updated.map {
-                JsonObject(mapOf(
-                    "name" to JsonPrimitive(it.name),
-                    "url" to JsonPrimitive(it.url),
-                ))
-            }),
-        ))
+    suspend fun saveLines(updated: List<Line>) {
+        val payload = JsonObject(
+            mapOf(
+                "server_id" to JsonPrimitive(route.serverId),
+                "lines" to JsonArray(
+                    updated.map {
+                        JsonObject(
+                            mapOf(
+                                "name" to JsonPrimitive(it.name),
+                                "url" to JsonPrimitive(it.url),
+                            )
+                        )
+                    }
+                ),
+            )
+        )
         app.call("account.setLines", payload)
     }
 
-    LpScaffold(route.name, subtitle = "服务器线路", onBack = { nav.popBackStack() }, scrolled = true) { pad ->
-        Column(Modifier.fillMaxSize().padding(pad)) {
-            Row(Modifier.padding(Sp.x16), horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
-                LpButton("同步线路", {
-                    scope.launch {
-                        runCatching { app.call("account.syncLines", args("server_id" to route.serverId)) }
-                            .onSuccess { reload++; app.toast("线路已同步", ToastKind.Ok) }
-                            // 404 是常态:服主没部署同步服务。不当错误弹
-                            .onFailure { e ->
-                                val code = (e as? xyz.linplayer.app.core.CoreException)?.code
-                                if (code == "E_NOTFOUND") app.toast("这台服务器没有提供线路同步")
-                                else app.report(e)
-                            }
-                    }
-                }, kind = BtnKind.Secondary)
-                LpButton("测延迟", {
-                    scope.launch {
-                        lines.forEach { l ->
-                            latency = latency + (l.url to null)
-                            val r = runCatching {
-                                app.call("account.probeLine",
-                                    args("server_id" to route.serverId, "index" to l.index))
-                            }.getOrNull()
-                            latency = latency + (l.url to (r.obj().dbl("ms")?.toLong()))
-                        }
-                    }
-                }, kind = BtnKind.Secondary)
-            }
-            Panel(Modifier.padding(horizontal = Sp.x16)) {
+    fun probeAll() {
+        if (probingAll) return
+        probingAll = true
+        scope.launch {
+            try {
+                lines.forEach { l -> latency = latency + (l.url to LatencyState.Probing) }
                 lines.forEach { l ->
-                    if (l.index > 0) Hairline()
-                    LineRow(
-                        l,
-                        // 三态:未探(空)/ 探过不通(「—」,**不装成 0 ms**)/ 毫秒数
-                        ms = latency[l.url]?.let { "$it ms" } ?: if (l.url in latency) "—" else "",
-                        onTap = {
-                            scope.launch {
-                                runCatching {
-                                    app.call("account.setActiveLine",
-                                        args("server_id" to route.serverId, "index" to l.index))
-                                }.onSuccess { reload++; app.refreshSession() }
-                                    .onFailure { app.report(it) }
-                            }
-                        },
-                        onLong = { if (!l.synthetic) renaming = l },
-                    )
+                    val r = runCatching {
+                        app.call("account.probeLine", args("server_id" to route.serverId, "index" to l.index))
+                    }.getOrNull()
+                    val ms = r.obj().dbl("ms")?.toLong()
+                    latency = latency + (l.url to if (ms != null) LatencyState.Ok(ms) else LatencyState.Failed)
                 }
+            } finally {
+                probingAll = false
             }
-            Dim3("点一下切到这条线路,长按改名。",
-                Modifier.padding(horizontal = Sp.x26, vertical = Sp.x12))
         }
     }
 
-    renaming?.let { l ->
-        var name by remember(l.index) { mutableStateOf(l.name) }
-        LpDialog({ renaming = null }, "线路改名") {
-            LpField(name, { name = it }, "给这条线路起个名字", label = "名称")
-            Spacer(Modifier.height(Sp.x16))
-            Row(horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
-                LpButton("取消", { renaming = null }, Modifier.weight(1f), BtnKind.Secondary)
-                LpButton("保存", {
-                    scope.launch {
-                        runCatching {
-                            saveNames(lines.map { if (it.index == l.index) it.copy(name = name) else it })
-                        }.onSuccess { renaming = null; reload++ }.onFailure { app.report(it) }
-                    }
-                }, Modifier.weight(1f))
+    LpScaffold(
+        title = route.name,
+        subtitle = "线路管理",
+        onBack = { nav.popBackStack() },
+        scrolled = rememberScrolled(listState),
+        actions = {
+            LpIconButton(LpIcons.plus, "添加线路") { addingLine = true }
+        },
+    ) { pad ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            state = listState,
+            contentPadding = PaddingValues(
+                start = Sp.x16,
+                top = Sp.x12,
+                end = Sp.x16,
+                bottom = pad.calculateBottomPadding() + Sp.x16,
+            ),
+        ) {
+            item("actions") {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = Sp.x16),
+                    horizontalArrangement = Arrangement.spacedBy(Sp.x10),
+                ) {
+                    LpButton(
+                        text = if (probingAll) "测速中…" else "测试全部延迟",
+                        onClick = { probeAll() },
+                        m = Modifier.weight(1f),
+                        kind = BtnKind.Secondary,
+                        loading = probingAll,
+                        icon = LpIcons.line,
+                    )
+                    LpButton(
+                        text = "同步线路",
+                        onClick = {
+                            if (syncing) return@LpButton
+                            syncing = true
+                            scope.launch {
+                                runCatching {
+                                    app.call("account.syncLines", args("server_id" to route.serverId))
+                                }.onSuccess {
+                                    reload++
+                                    app.toast("线路已同步", ToastKind.Ok)
+                                }.onFailure { e ->
+                                    val code = (e as? xyz.linplayer.app.core.CoreException)?.code
+                                    if (code == "E_NOTFOUND") app.toast("这台服务器没有提供线路同步")
+                                    else app.report(e)
+                                }
+                                syncing = false
+                            }
+                        },
+                        m = Modifier.weight(1f),
+                        kind = BtnKind.Secondary,
+                        loading = syncing,
+                        icon = LpIcons.sync,
+                    )
+                }
             }
+
+            item("list") {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(R.md))
+                        .background(Lp.colors.s1)
+                ) {
+                    lines.forEachIndexed { idx, l ->
+                        if (idx > 0) Hairline(Modifier.padding(start = Sp.x16))
+                        LineRow(
+                            line = l,
+                            latency = latency[l.url] ?: LatencyState.Idle,
+                            onTap = {
+                                if (l.active) return@LineRow
+                                scope.launch {
+                                    runCatching {
+                                        app.call(
+                                            "account.setActiveLine",
+                                            args("server_id" to route.serverId, "index" to l.index),
+                                        )
+                                    }.onSuccess {
+                                        reload++
+                                        app.refreshSession()
+                                        app.toast("已切到「${l.name}」", ToastKind.Ok)
+                                    }.onFailure { app.report(it) }
+                                }
+                            },
+                            onLongPress = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                sheetFor = l
+                            },
+                        )
+                    }
+                }
+            }
+
+            item("hint") {
+                Dim3(
+                    "轻点切换生效线路，长按编辑或删除线路",
+                    Modifier.padding(horizontal = Sp.x6, vertical = Sp.x12),
+                )
+            }
+        }
+    }
+
+    sheetFor?.let { l ->
+        LpSheet(onDismiss = { sheetFor = null }, title = l.name) {
+            Column(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(R.md))
+                    .background(Lp.colors.s1)
+            ) {
+                SheetActionRow("编辑线路", LpIcons.pencil) {
+                    sheetFor = null
+                    editingLine = l
+                }
+                if (!l.synthetic && lines.size > 1) {
+                    SheetHairline()
+                    SheetActionRow("删除线路", LpIcons.trash, danger = true) {
+                        sheetFor = null
+                        scope.launch {
+                            runCatching {
+                                saveLines(lines.filterNot { it.index == l.index })
+                            }.onSuccess {
+                                reload++
+                                app.refreshSession()
+                                app.toast("线路已删除", ToastKind.Ok)
+                            }.onFailure { app.report(it) }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(Sp.x8))
+        }
+    }
+
+    editingLine?.let { l ->
+        LineEditorDialog(
+            title = "编辑线路",
+            initName = l.name,
+            initUrl = l.url,
+            onClose = { editingLine = null },
+            onSave = { newName, newUrl ->
+                scope.launch {
+                    runCatching {
+                        val updated = lines.map {
+                            if (it.index == l.index) it.copy(
+                                name = newName.ifBlank { it.name },
+                                url = withScheme(newUrl),
+                            ) else it
+                        }
+                        saveLines(updated)
+                    }.onSuccess {
+                        editingLine = null
+                        reload++
+                        app.refreshSession()
+                    }.onFailure { app.report(it) }
+                }
+            },
+        )
+    }
+
+    if (addingLine) {
+        LineEditorDialog(
+            title = "添加线路",
+            initName = "",
+            initUrl = "",
+            onClose = { addingLine = false },
+            onSave = { newName, newUrl ->
+                val url = withScheme(newUrl)
+                if (url.isBlank()) return@LineEditorDialog
+                scope.launch {
+                    runCatching {
+                        val base = lines.map { it.copy(synthetic = false) }
+                        val name = newName.ifBlank { "线路 ${base.size + 1}" }
+                        saveLines(base + Line(base.size, url, name, active = false))
+                    }.onSuccess {
+                        addingLine = false
+                        reload++
+                        app.toast("线路已添加", ToastKind.Ok)
+                    }.onFailure { app.report(it) }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun LineRow(
+    line: Line,
+    latency: LatencyState,
+    onTap: () -> Unit,
+    onLongPress: () -> Unit,
+) {
+    val c = Lp.colors
+    val interaction = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(if (line.active) c.s2 else Color.Transparent)
+            .pressFeedback(interaction, pressedScale = 0.985f, pressedAlpha = 0.92f)
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onTap,
+                onLongClick = onLongPress,
+            )
+            .padding(horizontal = Sp.x16, vertical = Sp.x12),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(if (line.active) c.ok else c.line2)
+        )
+        Spacer(Modifier.width(Sp.x12))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = line.name,
+                    color = c.fg,
+                    style = Lp.type.body.copy(fontWeight = if (line.active) FontWeight.SemiBold else FontWeight.Normal),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (line.active) {
+                    Spacer(Modifier.width(Sp.x8))
+                    LpTag("生效中", ok = true)
+                }
+            }
+            Text(
+                text = line.url,
+                color = c.fg3,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.MiddleEllipsis,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.padding(top = Sp.x2),
+            )
+        }
+        Spacer(Modifier.width(Sp.x10))
+        LatencyBadge(latency)
+    }
+}
+
+@Composable
+private fun LatencyBadge(state: LatencyState) {
+    val c = Lp.colors
+    when (state) {
+        LatencyState.Idle -> Unit
+        LatencyState.Probing -> Text(
+            text = "…",
+            color = c.fg3,
+            style = Lp.type.metaNum,
+        )
+        LatencyState.Failed -> Text(
+            text = "超时",
+            color = c.bad,
+            style = Lp.type.metaNum.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+            modifier = Modifier
+                .clip(RoundedCornerShape(R.xs))
+                .background(c.badDim)
+                .padding(horizontal = Sp.x8, vertical = Sp.x2),
+        )
+        is LatencyState.Ok -> {
+            val (bg, fg) = when {
+                state.ms < 200L -> c.okDim to c.ok
+                state.ms < 600L -> c.goldDim to c.gold
+                else -> c.badDim to c.bad
+            }
+            Text(
+                text = "${state.ms} ms",
+                color = fg,
+                style = Lp.type.metaNum.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(R.xs))
+                    .background(bg)
+                    .padding(horizontal = Sp.x8, vertical = Sp.x2),
+            )
         }
     }
 }
 
-/** 线路一行:名字 + **真实地址** + 延迟。地址用等宽小字,一行放不下就掐中间。 */
 @Composable
-private fun LineRow(l: Line, ms: String, onTap: () -> Unit, onLong: () -> Unit) {
-    val c = Lp.colors
-    Row(
-        Modifier.fillMaxWidth().combinedClickable(onClick = onTap, onLongClick = onLong)
-            .padding(horizontal = Sp.x16, vertical = Sp.x12),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Body(l.name, maxLines = 1)
-                if (l.active) {
-                    Spacer(Modifier.padding(horizontal = Sp.x4))
-                    Text("生效中", Modifier.clip(RoundedCornerShape(R.sm))
-                        .background(c.accDim).padding(horizontal = 6.dp, vertical = 1.dp),
-                        color = c.acc, fontSize = 10.sp)
-                }
-            }
-            Text(
-                l.url, color = c.fg3, fontSize = 11.5.sp, maxLines = 1,
-                overflow = TextOverflow.MiddleEllipsis,
-                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                modifier = Modifier.padding(top = Sp.x2),
-            )
+private fun LineEditorDialog(
+    title: String,
+    initName: String,
+    initUrl: String,
+    onClose: () -> Unit,
+    onSave: (String, String) -> Unit,
+) {
+    var name by remember { mutableStateOf(initName) }
+    var url by remember { mutableStateOf(initUrl) }
+    LpDialog(onClose, title) {
+        LpField(name, { name = it }, "例如：主线路 / 备用线路", label = "线路名称")
+        Spacer(Modifier.height(Sp.x10))
+        LpField(url, { url = it }, "https://example.com:8096", label = "线路地址")
+        Spacer(Modifier.height(Sp.x16))
+        Row(horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
+            LpButton("取消", onClose, Modifier.weight(1f), BtnKind.Secondary)
+            LpButton("保存", { if (url.isNotBlank()) onSave(name.trim(), url.trim()) }, Modifier.weight(1f))
         }
-        if (ms.isNotEmpty()) Dim3(ms, Modifier.padding(start = Sp.x8))
     }
 }
 
 /**
- * 编辑服务器图标
- * 【用户定 2026-09-12:「服务器编辑的弹窗增加编辑图标功能,支持本地添加、网络源添加,
- * 同时允许用户自己添加网络源」】。安卓端此前**一个图标入口都没有**。
- *
- * ★ 内置源的地址**不显示** —— 它走编译期注入,摆到界面上等于把它抄进用户的截图里。
- *   只报条数,和「这个构建没配源」分得开就够了。
+ * 编辑服务器图标：支持本地图片与网络图标源。
  */
 @Composable
 private fun IconDialog(a: Account, onClose: () -> Unit, onChanged: () -> Unit) {
@@ -568,15 +930,13 @@ private fun IconDialog(a: Account, onClose: () -> Unit, onChanged: () -> Unit) {
     }
     LaunchedEffect(Unit) { load(false) }
 
-    /* 本地图片走 SAF。**类型过滤放到最宽**:实测各家文件管理器给图片的 MIME
-       五花八门,只收图片类型的表现是「选择器里一张图都看不见」——
-       一个打不开的入口。是不是真图片由核心层那一步判。
-       ★ 注释里别写「斜杠星」那个通配:Kotlin 的块注释**会嵌套**,
-         它会当场再开一层,把后面整个文件吞掉(本轮实测踩过)。 */
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         val path = copyToCache(ctx, uri)
-        if (path == null) { app.toast("这张图读不出来", ToastKind.Error); return@rememberLauncherForActivityResult }
+        if (path == null) {
+            app.toast("这张图读不出来", ToastKind.Error)
+            return@rememberLauncherForActivityResult
+        }
         scope.launch {
             runCatching {
                 app.call("account.setAccountIconFile", args("server_id" to a.id, "file_path" to path))
@@ -587,8 +947,6 @@ private fun IconDialog(a: Account, onClose: () -> Unit, onChanged: () -> Unit) {
 
     suspend fun use(url: String) {
         runCatching {
-            // 先清缓存再写地址:不清的话旧图标还在缓存里,选了新的也不换 ——
-            // 表现是「点了没反应」,而配置其实已经改了
             app.call("account.clearAccountIcon", args("server_id" to a.id))
             app.call("account.updateAccount", args("server_id" to a.id, "icon_url" to url))
         }.onSuccess { onChanged(); app.toast("图标已换", ToastKind.Ok); onClose() }
@@ -617,12 +975,12 @@ private fun IconDialog(a: Account, onClose: () -> Unit, onChanged: () -> Unit) {
         Spacer(Modifier.height(Sp.x10))
         when {
             lib == null -> Dim2("正在取图标库…")
-            // 「这个构建没配源」和「拉取失败」要分开说:前者点一百次刷新也没用
             items.isEmpty() && builtin == 0L && sources.isEmpty() ->
-                Dim2("还没有任何图标源。可以在下面加一个,或者直接选本地图片。")
+                Dim2("还没有任何图标源。可以在下面加一个，或者直接选本地图片。")
             items.isEmpty() -> Dim2("没有匹配的图标。")
             else -> LazyVerticalGrid(
-                GridCells.Adaptive(72.dp), Modifier.heightIn(max = 260.dp),
+                GridCells.Adaptive(72.dp),
+                Modifier.heightIn(max = 260.dp),
                 horizontalArrangement = Arrangement.spacedBy(Sp.x8),
                 verticalArrangement = Arrangement.spacedBy(Sp.x8),
             ) {
@@ -630,7 +988,8 @@ private fun IconDialog(a: Account, onClose: () -> Unit, onChanged: () -> Unit) {
                     val e = items[i]
                     val url = e.str("url").orEmpty()
                     AsyncImage(
-                        model = url, contentDescription = e.str("name"),
+                        model = url,
+                        contentDescription = e.str("name"),
                         modifier = Modifier.size(64.dp).clickable { scope.launch { use(url) } },
                         contentScale = ContentScale.Fit,
                     )
@@ -638,8 +997,10 @@ private fun IconDialog(a: Account, onClose: () -> Unit, onChanged: () -> Unit) {
             }
         }
         Spacer(Modifier.height(Sp.x12))
-        Dim3(if (builtin > 0) "内置图标源 $builtin 个(地址随构建走,不在这儿显示)"
-             else "这个构建没有内置图标源。")
+        Dim3(
+            if (builtin > 0) "内置图标源 $builtin 个（地址随构建走，不在这儿显示）"
+            else "这个构建没有内置图标源。"
+        )
         sources.forEach { u ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Dim3(u, Modifier.weight(1f))
@@ -656,8 +1017,6 @@ private fun IconDialog(a: Account, onClose: () -> Unit, onChanged: () -> Unit) {
             LpButton("添加源", {
                 val u = newSrc.trim()
                 if (!u.startsWith("http")) {
-                    // 本地路径填进来的话核心层那趟 GET 只会报「不支持的协议」,
-                    // 在这儿说清楚比让人去翻日志强
                     app.toast("网络源要以 http:// 或 https:// 开头", ToastKind.Error)
                 } else {
                     busy = true
@@ -673,78 +1032,19 @@ private fun IconDialog(a: Account, onClose: () -> Unit, onChanged: () -> Unit) {
     }
 }
 
-/** 整表送回去。核心层会顺手把缓存清掉,所以调用方紧跟着要重拉一次。 */
 private suspend fun saveSources(app: xyz.linplayer.app.data.AppState, list: List<String>) {
     runCatching {
         app.call("prefs.setIconSources", args("sources" to jsonArrayOf(list)))
     }.onFailure { app.report(it) }
 }
 
-/**
- * SAF 给的是 `content://`,而核心层要的是一条**真路径**。复制到私有目录再交过去。
- *
- * 旧的不留:每换一次留一份的话,私有目录里会攒一堆图。
- */
 private fun copyToCache(ctx: android.content.Context, uri: android.net.Uri): String? = runCatching {
     ctx.cacheDir.listFiles { f -> f.name.startsWith("srv-icon-") }?.forEach { it.delete() }
     val dst = java.io.File(ctx.cacheDir, "srv-icon-" + System.currentTimeMillis())
     ctx.contentResolver.openInputStream(uri)!!.use { i -> dst.outputStream().use { o -> i.copyTo(o) } }
-    if (dst.length() == 0L) { dst.delete(); return null }
+    if (dst.length() == 0L) {
+        dst.delete()
+        return null
+    }
     dst.absolutePath
 }.getOrNull()
-
-/** 订阅分组的头:点一下折叠 / 展开,长按出分组菜单(检测这一组、删除整个订阅、插件声明的菜单)。 */
-@Composable
-private fun SourceGroupHeader(name: String, count: Int, open: Boolean, pluginId: String, group: String,
-                              onToggle: () -> Unit, changed: () -> Unit) {
-    val app = LocalApp.current
-    val scope = rememberCoroutineScope()
-    var menu by remember { mutableStateOf(false) }
-    var pluginMenus by remember { mutableStateOf<List<kotlinx.serialization.json.JsonObject>>(emptyList()) }
-    var askDelete by remember { mutableStateOf(false) }
-    LaunchedEffect(menu) {
-        if (menu && pluginMenus.isEmpty()) pluginMenus = runCatching { app.call("source.serverMenus", args("plugin_id" to pluginId)) }
-            .getOrNull().arr().mapNotNull { it.obj() }
-    }
-    Box {
-        Row(Modifier.fillMaxWidth().pointerInput(Unit) { detectTapGestures(onTap = { onToggle() }, onLongPress = { menu = true }) }
-            .padding(horizontal = Sp.x26, vertical = Sp.x12), verticalAlignment = Alignment.CenterVertically) {
-            Body("${if (open) "▾" else "▸"}  $name($count)", Modifier.weight(1f), maxLines = 1)
-        }
-        LpMenu(menu, { menu = false }, Alignment.TopStart, IntOffset.Zero) {
-            LpMenuItem("检测这一组的源", {
-                menu = false
-                scope.launch {
-                    app.toast("正在检测…")
-                    runCatching { app.call("source.checkAll", args("group" to group)) }.onSuccess { r ->
-                        val all = r.arr().mapNotNull { it.obj() }
-                        val bad = all.count { !it.bool("ok") }
-                        app.toast(if (bad == 0) "${all.size} 个源都能用" else "${all.size} 个源里 $bad 个打不开,已标红")
-                        changed()
-                    }.onFailure { app.report(it) }
-                }
-            })
-            pluginMenus.forEach { m ->
-                LpMenuItem(m.str("title") ?: "", {
-                    menu = false
-                    scope.launch {
-                        runCatching { app.call("source.runCommand", j("plugin_id" to pluginId, "command" to m.str("command"), "args" to mapOf("group" to group))) }
-                            .onSuccess { app.toast("完成"); changed() }.onFailure { app.report(it) }
-                    }
-                })
-            }
-            LpMenuItem("删除整个订阅", { menu = false; askDelete = true }, danger = true)
-        }
-    }
-    if (askDelete) LpDialog({ askDelete = false }, "删除「$name」?") {
-        Body("这一组的源都会移除,收藏和观看记录保留。")
-        Spacer(Modifier.height(Sp.x16))
-        Row(horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
-            LpButton("取消", { askDelete = false }, Modifier.weight(1f), BtnKind.Secondary)
-            LpButton("删除", {
-                askDelete = false
-                scope.launch { runCatching { app.call("source.removeGroup", args("group" to group)) }.onSuccess { app.refreshSession(); changed() }.onFailure { app.report(it) } }
-            }, Modifier.weight(1f), BtnKind.Danger)
-        }
-    }
-}
