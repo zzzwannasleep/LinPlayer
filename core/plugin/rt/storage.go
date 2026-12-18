@@ -27,11 +27,13 @@ import (
 
 // kvStore 每插件一张表:读直接返回,写入内存立即生效,后台批量落盘。
 type kvStore struct {
-	mu    sync.Mutex
-	path  string
-	m     map[string]json.RawMessage
-	dirty bool
-	t     *time.Timer
+	mu      sync.Mutex
+	flushMu sync.Mutex
+	path    string
+	m       map[string]json.RawMessage
+	dirty   bool
+	closed  bool
+	t       *time.Timer
 }
 
 func openKV(dir string) (*kvStore, error) {
@@ -66,7 +68,7 @@ func (s *kvStore) Set(k string, v json.RawMessage) {
 		s.m[k] = v
 	}
 	s.dirty = true
-	if s.t == nil {
+	if !s.closed && s.t == nil {
 		s.t = time.AfterFunc(500*time.Millisecond, s.flush)
 	}
 }
@@ -97,8 +99,13 @@ func (s *kvStore) All() map[string]json.RawMessage {
 }
 
 func (s *kvStore) flush() {
+	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
 	s.mu.Lock()
-	s.t = nil
+	if s.t != nil {
+		s.t.Stop()
+		s.t = nil
+	}
 	if !s.dirty {
 		s.mu.Unlock()
 		return
@@ -109,6 +116,18 @@ func (s *kvStore) flush() {
 	if err == nil {
 		_ = writeFileAtomic(s.path, b)
 	}
+}
+
+// Close 停止后台落盘定时器并同步完成最后一次落盘，确保返回后不再写盘。
+func (s *kvStore) Close() {
+	s.mu.Lock()
+	s.closed = true
+	if s.t != nil {
+		s.t.Stop()
+		s.t = nil
+	}
+	s.mu.Unlock()
+	s.flush()
 }
 
 func writeFileAtomic(p string, b []byte) error {

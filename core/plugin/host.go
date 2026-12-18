@@ -28,17 +28,21 @@ const (
 
 // Host 插件宿主(进程级单例,见 Default)。
 type Host struct {
-	mu       sync.Mutex
-	st       stateFile
-	loaded   map[string]*loaded
-	loading  map[string]*sync.WaitGroup
-	errs     map[string][]time.Time
-	dev      map[string]*devPlugin
-	platform string
-	version  string
-	safeMode bool
-	started  bool
-	boot     boot
+	mu          sync.Mutex
+	st          stateFile
+	loaded      map[string]*loaded
+	loading     map[string]*sync.WaitGroup
+	errs        map[string][]time.Time
+	dev         map[string]*devPlugin
+	platform    string
+	version     string
+	safeMode    bool
+	started     bool
+	boot        boot
+	quit        chan struct{}
+	stopOnce    sync.Once
+	stableTimer *time.Timer
+	wg          sync.WaitGroup
 
 	// SourceHost 数据源相关回调(core/sourcecmd 注入,避免导入环)。
 	SourceHost func(pluginID string) rt.Host
@@ -83,7 +87,13 @@ func ResetForTest() *Host {
 }
 
 func newHost() *Host {
-	return &Host{loaded: map[string]*loaded{}, loading: map[string]*sync.WaitGroup{}, errs: map[string][]time.Time{}, dev: map[string]*devPlugin{}}
+	return &Host{
+		loaded:  map[string]*loaded{},
+		loading: map[string]*sync.WaitGroup{},
+		errs:    map[string][]time.Time{},
+		dev:     map[string]*devPlugin{},
+		quit:    make(chan struct{}),
+	}
 }
 
 // Start 启动:读状态 → 连崩判定 → 应用待重启的改动 → 并行加载 startup 插件。只做一次。
@@ -134,8 +144,18 @@ func (h *Host) Start(platform, version string) {
 	for _, id := range startup {
 		go func(id string) { _, _ = h.get(id, "startup") }(id)
 	}
-	time.AfterFunc(stableAfter, h.markStable)
-	go h.watchdog()
+	h.mu.Lock()
+	select {
+	case <-h.quit:
+	default:
+		h.stableTimer = time.AfterFunc(stableAfter, h.markStable)
+		h.wg.Add(1)
+		go func() {
+			defer h.wg.Done()
+			h.watchdog()
+		}()
+	}
+	h.mu.Unlock()
 }
 
 // removeLegacy 旧插件系统留在磁盘上的数据静默删掉(D324 SPEC 13.6)。
@@ -153,8 +173,18 @@ func removeLegacy() bool {
 
 // markStable 稳定运行 30 秒:清启动标记与连崩计数。
 func (h *Host) markStable() {
+	select {
+	case <-h.quit:
+		return
+	default:
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	select {
+	case <-h.quit:
+		return
+	default:
+	}
 	h.boot = boot{}
 	_ = writeJSON(bootFilePath(), h.boot)
 }
@@ -383,7 +413,12 @@ func (h *Host) unload(id string) {
 
 // Shutdown 退出时卸下全部运行时(KV 落盘)。
 func (h *Host) Shutdown() {
+	h.stopOnce.Do(func() { close(h.quit) })
 	h.mu.Lock()
+	if h.stableTimer != nil {
+		h.stableTimer.Stop()
+		h.stableTimer = nil
+	}
 	ids := make([]string, 0, len(h.loaded))
 	for id := range h.loaded {
 		ids = append(ids, id)
@@ -392,6 +427,7 @@ func (h *Host) Shutdown() {
 		d.stop()
 	}
 	h.mu.Unlock()
+	h.wg.Wait()
 	for _, id := range ids {
 		h.unload(id)
 	}
@@ -508,7 +544,12 @@ func (h *Host) heapLimit() int64 {
 func (h *Host) watchdog() {
 	t := time.NewTicker(5 * time.Second)
 	defer t.Stop()
-	for range t.C {
+	for {
+		select {
+		case <-h.quit:
+			return
+		case <-t.C:
+		}
 		h.recycleIdle()
 		if heapBytes() < h.heapLimit() {
 			continue

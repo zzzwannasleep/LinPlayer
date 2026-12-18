@@ -462,7 +462,7 @@ func (r *Runtime) Close() {
 	for _, f := range r.disposes {
 		f()
 	}
-	r.kv.flush()
+	r.kv.Close()
 	r.mu.Lock()
 	pending := make([]*call, 0, len(r.calls))
 	for c := range r.calls {
