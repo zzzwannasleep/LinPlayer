@@ -66,7 +66,8 @@ android {
 
     packaging {
         jniLibs {
-            useLegacyPackaging = false
+            // 开启 .so 压缩减小 APK 下载体积
+            useLegacyPackaging = true
         }
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}")
     }

@@ -65,7 +65,8 @@ android {
 
     packaging {
         jniLibs {
-            useLegacyPackaging = false
+            // 开启 .so 压缩减小 APK 下载体积；所有 arm64 .so 均已 16KB ELF 对齐，兼容 Android 15+
+            useLegacyPackaging = true
         }
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}")
     }

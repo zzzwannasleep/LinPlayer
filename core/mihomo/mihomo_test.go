@@ -1,3 +1,5 @@
+//go:build !no_mihomo
+
 package mihomo
 
 import (

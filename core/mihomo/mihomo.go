@@ -1,3 +1,5 @@
+//go:build !no_mihomo
+
 // Package mihomo 将官方 MetaCubeX/mihomo 内核直接内嵌在 LinPlayer 核心层进程内运行。
 //
 // 相比起外部二进制子进程：

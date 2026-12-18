@@ -109,18 +109,34 @@ for abi in "${ABIS[@]}"; do
     export CGO_ENABLED=1 GOOS=android GOARCH="$GOARCH"
     export CC="$TOOLBIN/$TRIPLE$MIN_API-clang"
     export CXX="$TOOLBIN/$TRIPLE$MIN_API-clang++"
-    export CGO_CFLAGS="-I$ROOT/third_party/libmpv"
+    # Windows Git Bash 下 NDK clang 不认 MSYS /d/... 路径，转为 D:/...
+    HOST_ROOT="$ROOT"
+    HOST_MPVDIR="$MPVDIR"
+    if command -v cygpath >/dev/null 2>&1; then
+      HOST_ROOT="$(cygpath -m "$ROOT")"
+      HOST_MPVDIR="$(cygpath -m "$MPVDIR")"
+    fi
+    export CGO_CFLAGS="-I$HOST_ROOT/third_party/libmpv"
     # -lavcodec:av_jni_set_java_vm 在 ffmpeg 自己的库里(自编 libmpv 的 ffmpeg 是动态库);
     # 单体 libmpv(x86_64 模拟器用的那份,ffmpeg 静态链在里面)没有 libavcodec.so,符号由 libmpv 自己导出
     AVCODEC="-lavcodec"; [ -f "$MPVDIR/libavcodec.so" ] || AVCODEC=""
-    export CGO_LDFLAGS="-L$MPVDIR $AVCODEC -landroid -llog"
-    go build -buildmode=c-shared -ldflags "-s -w $SEAL $VER_FLAG" -o "$OUT/liblpcore.so" ./ffi
+    # arm64-v8a 强制 16KB ELF LOAD 页对齐（Android 15+ 16KB 设备要求）
+    PAGE_ALIGN=""
+    [ "$abi" = "arm64-v8a" ] && PAGE_ALIGN="-Wl,-z,max-page-size=16384"
+    export CGO_LDFLAGS="-L$HOST_MPVDIR $AVCODEC -landroid -llog $PAGE_ALIGN"
+    BUILD_TAGS=()
+    if [ "${LP_NO_MIHOMO:-0}" = "1" ]; then
+      BUILD_TAGS=(-tags no_mihomo)
+      echo "  (未编入 Mihomo 内核: -tags no_mihomo)"
+    fi
+    go build -buildmode=c-shared "${BUILD_TAGS[@]}" -ldflags "-s -w $SEAL $VER_FLAG" -o "$OUT/liblpcore.so" ./ffi
   )
 
-  "$TOOLBIN/llvm-strip" --strip-unneeded "$OUT/liblpcore.so"
   # libmpv 和它依赖的 ffmpeg / libc++_shared 全要进 APK;先清掉旧的,免得上一版的 so 混进包里
   find "$OUT" -maxdepth 1 -name '*.so' ! -name 'liblpcore.so' -delete
   cp -f "$MPVDIR"/*.so "$OUT"/
+  # 全部 .so 统一 strip（libmpv-android 预编译包里的 ffmpeg / libc++_shared 带着 ~80MB DWARF 调试段）
+  "$TOOLBIN/llvm-strip" --strip-unneeded "$OUT"/*.so
 
   # 判据:ELF 机器类型对得上 + 五个导出符号都在。
   # 少了任何一个,APK 照样打得出来,装上去才 UnsatisfiedLinkError。

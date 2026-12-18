@@ -38,7 +38,12 @@ ok()  { echo "  ✓ $1"; }
 
 echo "== 1. native =="
 bash scripts/fetch-libmpv-android.sh "${ABIS[@]}" >/dev/null || { bad "libmpv 拉不到"; exit 1; }
-bash scripts/build-core-android.sh "${ABIS[@]}" >/dev/null || { bad "核心层编不出来"; exit 1; }
+# 只有 TV 端需要内置 Mihomo 内核；手机端通过 no_mihomo 剥离，节省 ~43MB 未压缩体积
+if [ "$IS_TV" = 1 ]; then
+  bash scripts/build-core-android.sh "${ABIS[@]}" >/dev/null || { bad "核心层编不出来"; exit 1; }
+else
+  LP_NO_MIHOMO=1 bash scripts/build-core-android.sh "${ABIS[@]}" >/dev/null || { bad "核心层编不出来"; exit 1; }
+fi
 ok "liblpcore.so + libmpv.so × ${#ABIS[@]}"
 
 MOD="mobile"
@@ -78,10 +83,10 @@ for abi in "${ABIS[@]}"; do
     bad "$base 里没有 APK Sig Block 42(v2/v3 签名缺失)"
   fi
 
-  # .so 必须已 strip（TV 端内置 Mihomo 内核 + 完整 libmpv/ffmpeg，uncompressed APK 上限放宽至 220 MB）
+  # 全部 .so 已 strip 且 APK 启用 jniLibs 压缩（手机端不含 Mihomo 约 25-35MB，TV 端含 Mihomo 约 40-55MB）
   sz=$(( $(stat -c %s "$OUT/$base") / 1024 / 1024 ))
   echo "  体积 ${sz} MB"
-  [ "$sz" -le 220 ] || bad "$base ${sz}MB 超预算(先看 .so 有没有 strip)"
+  [ "$sz" -le 80 ] || bad "$base ${sz}MB 超预算(先看 .so 有没有 strip 或是否误关闭了压缩)"
 done
 [ "$found" = 1 ] || bad "release 目录里一个 APK 都没有"
 
