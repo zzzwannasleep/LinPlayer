@@ -67,6 +67,7 @@ jobs:
           VER="${{ steps.resolve.outputs.version }}"
           EXPECTED=(
             "LinPlayer-Windows-Native-v$VER.zip"
+            "LinPlayer-Mobile-arm64-v8a-v$VER.apk"
             "LinPlayer-TV-armeabi-v7a-v$VER.apk"
           )
           MISSING=0

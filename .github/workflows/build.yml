@@ -1,4 +1,4 @@
-# 构建 · Go 核心层 + Windows 原生外壳 (Rust + Slint) + Android TV (Kotlin + Compose)
+# 构建 · Go 核心层 + Windows 原生外壳 (Rust + Slint) + Android Mobile (Kotlin + Compose) + Android TV (Kotlin + Compose)
 name: Build
 
 on:
@@ -199,6 +199,100 @@ jobs:
           path: release/*.zip
           if-no-files-found: error
 
+  build-mobile:
+    name: Build Android Mobile (arm64-v8a)
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.0'
+          cache: true
+          cache-dependency-path: core/go.sum
+
+      - name: Cache Gradle (Android Mobile)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-mobile-${{ runner.os }}-${{ hashFiles('apps/android/**/*.gradle*', 'apps/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-mobile-${{ runner.os }}-
+
+      - name: Write Android keystore
+        if: env.HAS_KEYSTORE == 'true'
+        shell: bash
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KS_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "$KS" | base64 -d > "$GITHUB_WORKSPACE/apps/android/lp.jks"
+          {
+            echo "storeFile=lp.jks"
+            echo "storePassword=$KS_PASS"
+            echo "keyAlias=$KS_ALIAS"
+            echo "keyPassword=$KS_KEY_PASS"
+          } > "$GITHUB_WORKSPACE/apps/android/keystore.properties"
+
+      - name: Mobile unit tests (JVM)
+        shell: bash
+        run: |
+          cd apps/android
+          ./gradlew --no-daemon :mobile:testDebugUnitTest
+
+      # 编译期凭据全表见 docs/go-migration/BUILD-SECRETS.md；由 scripts/check-workflows.sh 守门。
+      - name: Pack Android Mobile
+        shell: bash
+        env:
+          LP_VERSION: ${{ needs.version.outputs.version }}
+          DANDANPLAY_APP_ID: ${{ secrets.DANDANPLAY_APP_ID }}
+          DANDANPLAY_APP_SECRET: ${{ secrets.DANDANPLAY_APP_SECRET }}
+          LP_SYNC_PROXY_BASE: ${{ secrets.LP_SYNC_PROXY_BASE }}
+          LP_SYNC_PROXY_KEY: ${{ secrets.LP_SYNC_PROXY_KEY }}
+          LP_ICON_LIBRARY_SOURCES: ${{ secrets.LP_ICON_LIBRARY_SOURCES }}
+          LP_CF_TEST_URL: ${{ secrets.LP_CF_TEST_URL }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          LP_BANGUMI_REDIRECT_URI: ${{ secrets.LP_BANGUMI_REDIRECT_URI }}
+          LP_AFDIAN_SPONSOR_URL: ${{ secrets.LP_AFDIAN_SPONSOR_URL }}
+          LP_PLUGIN_MARKET_URL: ${{ secrets.LP_PLUGIN_MARKET_URL }}
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+        run: bash scripts/pack-android.sh arm64-v8a
+
+      - name: Rename and verify Mobile APK
+        shell: bash
+        run: |
+          SRC="build/android/app-arm64-v8a-release.apk"
+          DST="build/android/LinPlayer-Mobile-arm64-v8a-v${{ needs.version.outputs.version }}.apk"
+          if [ ! -f "$SRC" ]; then
+            echo "缺少手机安装包: $SRC"
+            ls -la build/android/ || true
+            exit 1
+          fi
+          mv -f "$SRC" "$DST"
+          ls -lh "$DST"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LinPlayer-android-mobile
+          path: build/android/LinPlayer-Mobile-*.apk
+          if-no-files-found: error
+
   build-tv:
     name: Build Android TV (armeabi-v7a)
     needs: version
@@ -297,7 +391,7 @@ jobs:
 
   create-prerelease:
     name: Create Pre-release
-    needs: [version, build-windows, build-tv]
+    needs: [version, build-windows, build-mobile, build-tv]
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
