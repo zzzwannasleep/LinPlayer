@@ -162,17 +162,22 @@ func (q *queue) pop(timeoutMs int32) *Event {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	if timeoutMs >= 0 {
+	if timeoutMs == 0 {
+		// 非阻塞快速路径：直接取队头，不创建 timer 也不等待
+	} else if timeoutMs > 0 {
 		// Cond 没有带超时的 Wait,用一个定时器唤醒。
-		// ponytail: 每次 pop 起一个 timer。超时路径只在 UI 空闲时走,不是热路。
+		// ★ 必须用锁保护的 timedOut 标志而不是事后算 time.Now().Before(deadline):
+		//   若 AfterFunc 在 deadline 之前几微秒先触发，Before(deadline) 仍为 true，
+		//   会再次进入 Wait() 且再无定时器唤醒，导致永久死锁。
+		timedOut := false
 		t := time.AfterFunc(time.Duration(timeoutMs)*time.Millisecond, func() {
 			q.mu.Lock()
+			timedOut = true
 			q.notEmpty.Broadcast()
 			q.mu.Unlock()
 		})
 		defer t.Stop()
-		deadline := time.Now().Add(time.Duration(timeoutMs) * time.Millisecond)
-		for q.l.Len() == 0 && !q.closed && time.Now().Before(deadline) {
+		for q.l.Len() == 0 && !q.closed && !timedOut {
 			q.notEmpty.Wait()
 		}
 	} else {
