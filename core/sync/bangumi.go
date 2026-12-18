@@ -23,7 +23,11 @@ import (
 // bangumiRedirectURI OAuth 回调地址。
 //
 // ★ 它落在**我们自己的中转**上,所以和代理地址一样是编译期注入的,源码里不留。
-var bangumiRedirectURI string
+var (
+	bangumiRedirectURI string
+	// bangumiRefreshMu 串行化 Bangumi OAuth 令牌刷新，防止多协程同时消费同一个 refresh_token。
+	bangumiRefreshMu sync.Mutex
+)
 
 // BangumiRedirectURI 默认回调地址。空 = 这个构建没配(授权码流不可用,个人令牌流照常)。
 func BangumiRedirectURI() string { return strings.TrimSpace(bangumiRedirectURI) }
@@ -107,6 +111,7 @@ func BangumiRefresh(ctx context.Context, a *Account) *Account {
 }
 
 // BangumiEnsureValid 确保令牌有效。
+// 带单飞互斥锁与二次检查，防止并发请求重复刷新。
 func BangumiEnsureValid(ctx context.Context, a *Account) *Account {
 	if a == nil {
 		return nil
@@ -114,11 +119,72 @@ func BangumiEnsureValid(ctx context.Context, a *Account) *Account {
 	if !a.IsExpired(NowMs()) {
 		return a
 	}
-	fresh := BangumiRefresh(ctx, a)
+	bangumiRefreshMu.Lock()
+	defer bangumiRefreshMu.Unlock()
+	cur := Load("bangumi")
+	if cur != nil && !cur.IsExpired(NowMs()) {
+		return cur
+	}
+	base := a
+	if cur != nil && cur.RefreshToken != nil && *cur.RefreshToken != "" {
+		base = cur
+	}
+	fresh := BangumiRefresh(ctx, base)
 	if fresh != nil {
 		_ = Save("bangumi", fresh)
 	}
 	return fresh
+}
+
+// BangumiForceRefresh 上游返回 401 时的强制刷新兜底（仅对带 refresh_token 的 OAuth 账号生效）。
+func BangumiForceRefresh(ctx context.Context, failed *Account) *Account {
+	if failed == nil {
+		return nil
+	}
+	bangumiRefreshMu.Lock()
+	defer bangumiRefreshMu.Unlock()
+	cur := Load("bangumi")
+	if cur != nil && cur.AccessToken != "" && cur.AccessToken != failed.AccessToken && !cur.IsExpired(NowMs()) {
+		return cur
+	}
+	base := failed
+	if cur != nil && cur.RefreshToken != nil && *cur.RefreshToken != "" {
+		base = cur
+	}
+	if base.RefreshToken == nil || *base.RefreshToken == "" {
+		return nil
+	}
+	fresh := BangumiRefresh(ctx, base)
+	if fresh != nil {
+		_ = Save("bangumi", fresh)
+	}
+	return fresh
+}
+
+// bangumiUserKey 返回用于 GET /v0/users/{username}/collections 的用户标识（优先数字 UserID）。
+// ★ Bangumi v0 的读收藏接口不支持字面量 `-`（传 `-` 会 404），仅写接口支持 `-`。
+func bangumiUserKey(ctx context.Context, a *Account) string {
+	if a == nil {
+		return ""
+	}
+	if a.UserID != nil && *a.UserID != "" {
+		return *a.UserID
+	}
+	name, uid := bangumiProfile(ctx, a.AccessToken)
+	if uid != "" {
+		u := uid
+		a.UserID = &u
+		if name != "" && (a.Username == nil || *a.Username == "") {
+			n := name
+			a.Username = &n
+		}
+		_ = Save("bangumi", a)
+		return uid
+	}
+	if a.Username != nil && *a.Username != "" {
+		return *a.Username
+	}
+	return ""
 }
 
 func bangumiAccountFromToken(ctx context.Context, tok map[string]any, fallback *Account) *Account {
@@ -138,7 +204,10 @@ func bangumiAccountFromToken(ctx context.Context, tok map[string]any, fallback *
 	} else if fallback != nil {
 		a.ExpiresAt = fallback.ExpiresAt
 	}
-	if name, uid := bangumiProfile(ctx, access); name != "" || uid != "" {
+	// 已有用户信息时刷新令牌直接复用，避免每次刷新额外打一次 /v0/me。
+	if fallback != nil && fallback.UserID != nil && *fallback.UserID != "" {
+		a.Username, a.UserID = fallback.Username, fallback.UserID
+	} else if name, uid := bangumiProfile(ctx, access); name != "" || uid != "" {
 		if name != "" {
 			a.Username = &name
 		}
@@ -322,9 +391,20 @@ func BangumiCalendar(ctx context.Context, a *Account, onlyMine bool) []CalendarE
 		if valid == nil {
 			return out
 		}
-		u := BangumiAPIOfficial + "/v0/users/-/collections?subject_type=2&type=3&limit=50"
-		if b, code, err := httpx.GetJSON(ctx, httpx.Client(), u,
-			http.Header{"Authorization": {"Bearer " + valid.AccessToken}}); err == nil && code == 200 {
+		ukey := bangumiUserKey(ctx, valid)
+		if ukey == "" {
+			return out
+		}
+		u := fmt.Sprintf("%s/v0/users/%s/collections?subject_type=2&type=3&limit=50", BangumiAPIOfficial, url.PathEscape(ukey))
+		b, code, err := httpx.GetJSON(ctx, httpx.Client(), u,
+			http.Header{"Authorization": {"Bearer " + valid.AccessToken}})
+		if err == nil && code == 401 {
+			if fresh := BangumiForceRefresh(ctx, valid); fresh != nil {
+				b, code, err = httpx.GetJSON(ctx, httpx.Client(), u,
+					http.Header{"Authorization": {"Bearer " + fresh.AccessToken}})
+			}
+		}
+		if err == nil && code == 200 {
 			var j struct {
 				Data []struct {
 					SubjectID int64 `json:"subject_id"`

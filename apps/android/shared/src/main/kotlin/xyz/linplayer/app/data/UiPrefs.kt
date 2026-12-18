@@ -24,7 +24,6 @@ object UiPrefs {
     const val K_SHOT_LOGO = "shot_logo"
     const val K_SHOT_TIME_POS = "shot_time_pos"
     const val K_SHOT_LOGO_POS = "shot_logo_pos"
-    private const val K_LONG_SHOT = "long_shot"
 
     /** `system` / `dark` / `light`。 */
     val theme = mutableStateOf("system")
@@ -60,13 +59,6 @@ object UiPrefs {
     val shotLogo = mutableStateOf(false)
     val shotTimePos = mutableStateOf("br")
     val shotLogoPos = mutableStateOf("tl")
-
-    /**
-     * 可滚动的页面上显示「截长屏」按钮【用户 2026-09-10:「方便截图演示」】。
-     *
-     * ★ 默认关:它是给演示用的,常驻一颗浮标会挡住内容右下角。
-     */
-    val longShot = mutableStateOf(false)
 
     /*
      * TV 播放手感(UI_TV.md §7.13「播放」分类后四项)。核心层没有消费点:
@@ -114,7 +106,6 @@ object UiPrefs {
         shotLogo.value = sp.getBoolean(K_SHOT_LOGO, false)
         shotTimePos.value = sp.getString(K_SHOT_TIME_POS, "br") ?: "br"
         shotLogoPos.value = sp.getString(K_SHOT_LOGO_POS, "tl") ?: "tl"
-        longShot.value = sp.getBoolean(K_LONG_SHOT, false)
         tvSeekStep.value = sp.getInt("tv_seek_step", 10)
         tvHoldSpeed.value = sp.getFloat("tv_hold_speed", 3f).toDouble()
         tvAutoNext.value = sp.getBoolean("tv_auto_next", true)
@@ -126,11 +117,6 @@ object UiPrefs {
     fun setShotFlag(ctx: Context, key: String, v: Boolean) {
         (if (key == K_SHOT_TIME) shotTime else shotLogo).value = v
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(key, v).apply()
-    }
-
-    fun setLongShot(ctx: Context, v: Boolean) {
-        longShot.value = v
-        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(K_LONG_SHOT, v).apply()
     }
 
     fun setShotPos(ctx: Context, key: String, v: String) {

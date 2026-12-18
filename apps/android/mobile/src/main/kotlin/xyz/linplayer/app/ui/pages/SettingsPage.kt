@@ -1,8 +1,12 @@
 package xyz.linplayer.app.ui.pages
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,7 +40,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -72,9 +75,7 @@ import xyz.linplayer.app.ui.Route
 import xyz.linplayer.app.ui.components.BtnKind
 import xyz.linplayer.app.ui.components.Dim2
 import xyz.linplayer.app.ui.components.Dim3
-import xyz.linplayer.app.ui.components.EmptyState
 import xyz.linplayer.app.ui.components.Hairline
-import xyz.linplayer.app.ui.components.LongShotTarget
 import xyz.linplayer.app.ui.components.LpButton
 import xyz.linplayer.app.ui.components.LpDialog
 import xyz.linplayer.app.ui.components.LpField
@@ -85,34 +86,34 @@ import xyz.linplayer.app.ui.components.LpSheet
 import xyz.linplayer.app.ui.components.OptRow
 import xyz.linplayer.app.ui.components.PrimaryButton
 import xyz.linplayer.app.ui.components.StepperRow
+import xyz.linplayer.app.ui.components.lpGlass
 import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.components.rememberScrolled
 import xyz.linplayer.app.ui.plugin.PhonePluginSections
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpIcons
-import xyz.linplayer.app.ui.theme.LpR as R
+import xyz.linplayer.app.ui.theme.LpRadius
 import xyz.linplayer.app.ui.theme.Sp
 
 // ---------------------------------------------------------------- Monochrome Gallery 设置基础件
 
 @Composable
-private fun SettingsGroup(m: Modifier = Modifier, content: @Composable () -> Unit) {
+internal fun SettingsGroup(m: Modifier = Modifier, content: @Composable () -> Unit) {
     Column(
         m.fillMaxWidth()
-            .clip(RoundedCornerShape(R.md))
-            .background(Lp.colors.s1)
+            .lpGlass(shape = RoundedCornerShape(LpRadius.panel), alpha = 0.78f, border = true)
     ) {
         content()
     }
 }
 
 @Composable
-private fun InsetHairline(inset: Dp = Sp.x16) {
+internal fun InsetHairline(inset: Dp = Sp.x16) {
     Hairline(Modifier.padding(start = inset))
 }
 
 @Composable
-private fun GroupLabel(t: String) {
+internal fun GroupLabel(t: String) {
     Text(
         text = t,
         color = Lp.colors.fg3,
@@ -122,16 +123,17 @@ private fun GroupLabel(t: String) {
 }
 
 /**
- * 紧凑 52dp 设置行：主标签（Body / fg）+ 次要说明或右侧数值（Meta / fg2-fg3）+ 开关/右箭头。
+ * 紧凑 52dp 设置行：主标签（Body / fg）+ 次要说明或右侧摘要（Meta / fg2-fg3）+ 开关/右箭头。
  */
 @Composable
-private fun SettingsRow(
+internal fun SettingsRow(
     label: String,
     m: Modifier = Modifier,
     icon: ImageVector? = null,
     sub: String? = null,
     value: String? = null,
     numericValue: Boolean = false,
+    valueColor: Color? = null,
     switch: Boolean? = null,
     arrow: Boolean = switch == null,
     danger: Boolean = false,
@@ -139,7 +141,6 @@ private fun SettingsRow(
     onClick: (() -> Unit)? = null,
 ) {
     val c = Lp.colors
-    val clickable = onClick != null
     val showArrow = if (switch != null) false else arrow
     Row(
         m.fillMaxWidth()
@@ -174,7 +175,7 @@ private fun SettingsRow(
         if (value != null) {
             Text(
                 text = value,
-                color = c.fg2,
+                color = valueColor ?: c.fg2,
                 style = if (numericValue) Lp.type.metaNum else Lp.type.meta,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -206,7 +207,7 @@ private fun SettingsRow(
 
 /** 通用多选项底部抽屉（即点即生效）。 */
 @Composable
-private fun OptionPickerSheet(
+internal fun OptionPickerSheet(
     title: String,
     options: List<String>,
     current: String,
@@ -231,19 +232,71 @@ private fun OptionPickerSheet(
     }
 }
 
-// ---------------------------------------------------------------- 设置一级页
+// ---------------------------------------------------------------- 设置一级页（4 组 · 7 项精简分类）
 
 @Composable
 fun SettingsPage(nav: NavController) {
     val list = rememberLazyListState()
     val app = LocalApp.current
+    val caps by app.caps.collectAsStateWithLifecycle()
+
     var pluginEntries by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
+    var pluginCount by remember { mutableStateOf<Int?>(null) }
+    var danmakuCount by remember { mutableStateOf<Int?>(null) }
+    var cacheLabel by remember { mutableStateOf<String?>(null) }
+    var syncSummary by remember { mutableStateOf<String?>(null) }
+    var updateVer by remember { mutableStateOf<String?>(null) }
+
     LaunchedEffect(Unit) {
-        pluginEntries = runCatching { app.call("plugin.sidebar") }.getOrNull().arr()
-            .mapNotNull { it.obj() }
-            .filter { !it.str("page").isNullOrEmpty() }
+        launch {
+            pluginEntries = runCatching { app.call("plugin.sidebar") }.getOrNull().arr()
+                .mapNotNull { it.obj() }
+                .filter { !it.str("page").isNullOrEmpty() }
+        }
+        launch {
+            pluginCount = runCatching { app.call("plugin.list") }.getOrNull().obj()
+                ?.get("plugins").arr().size
+        }
+        launch {
+            danmakuCount = runCatching { app.call("danmaku.getDanmakuConfig") }.getOrNull().arr()
+                .mapNotNull { it.obj() }.count { !it.bool("official") }
+        }
+        launch {
+            val bytes = runCatching { app.call("system.cacheSize") }.getOrNull().obj().long("bytes")
+            cacheLabel = bytes?.let { "%.1f MB".format(it / 1024.0 / 1024.0) }
+        }
+        launch {
+            val tr = runCatching { app.call("sync.traktAccount") }.getOrNull().obj()
+            val bg = runCatching { app.call("sync.bangumiAccount") }.getOrNull().obj()
+            val connected = buildList {
+                if (tr != null && tr.isNotEmpty()) add("Trakt")
+                if (bg != null && bg.isNotEmpty()) add("Bangumi")
+            }
+            syncSummary = if (connected.isEmpty()) "未连接" else connected.joinToString(" · ")
+        }
+        launch {
+            val r = runCatching { app.call("system.checkUpdate") }.getOrNull().obj()
+            if (r.bool("has_update")) {
+                updateVer = r?.get("update").obj().str("version")
+            }
+        }
     }
-    LongShotTarget(list)
+
+    val engineLabel = if (UiPrefs.engine.value == "exo") "ExoPlayer" else "mpv"
+    val themeLabel = when (UiPrefs.theme.value) {
+        "dark" -> "深色"
+        "light" -> "浅色"
+        else -> "跟随系统"
+    }
+    val shotSummary = buildList {
+        if (UiPrefs.shotTime.value) add("时间")
+        if (UiPrefs.shotLogo.value) add("艺术字")
+    }.joinToString(" · ").ifEmpty { "默认" }
+    val danmakuSummary = when (val n = danmakuCount) {
+        null -> null
+        0 -> "官方源"
+        else -> "$n 个自建源"
+    }
 
     LpScaffold("设置", onBack = { nav.popBackStack() }, scrolled = rememberScrolled(list)) { pad ->
         LazyColumn(
@@ -251,121 +304,139 @@ fun SettingsPage(nav: NavController) {
             state = list,
             contentPadding = PaddingValues(bottom = pad.calculateBottomPadding() + Sp.x26),
         ) {
-            item("g1") { GroupLabel("通用") }
-            item("p1") {
+            item("g-watch") { GroupLabel("观看体验") }
+            item("p-watch") {
                 SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
-                    SettingsRow("外观", icon = LpIcons.image, arrow = true) {
-                        nav.navigate(Route.SettingsSub("appearance"))
-                    }
+                    SettingsRow(
+                        label = "播放",
+                        icon = LpIcons.play,
+                        value = engineLabel,
+                        arrow = true,
+                        onClick = { nav.navigate(Route.SettingsSub("player")) },
+                    )
                     InsetHairline(Sp.x48)
-                    SettingsRow("播放器", icon = LpIcons.play, arrow = true) {
-                        nav.navigate(Route.SettingsSub("player"))
-                    }
+                    SettingsRow(
+                        label = "弹幕",
+                        icon = LpIcons.danmaku,
+                        value = danmakuSummary,
+                        arrow = true,
+                        onClick = { nav.navigate(Route.SettingsSub("danmaku")) },
+                    )
                     InsetHairline(Sp.x48)
-                    SettingsRow("mpv 配置", icon = LpIcons.file, arrow = true) {
-                        nav.navigate(Route.SettingsSub("mpvconf"))
-                    }
-                    InsetHairline(Sp.x48)
-                    SettingsRow("弹幕", icon = LpIcons.danmaku, arrow = true) {
-                        nav.navigate(Route.SettingsSub("danmaku"))
-                    }
-                    InsetHairline(Sp.x48)
-                    SettingsRow("截屏", icon = LpIcons.camera, arrow = true) {
-                        nav.navigate(Route.SettingsSub("shot"))
-                    }
+                    SettingsRow(
+                        label = "截屏",
+                        icon = LpIcons.camera,
+                        value = shotSummary,
+                        arrow = true,
+                        onClick = { nav.navigate(Route.SettingsSub("shot")) },
+                    )
                 }
             }
-            item("g2") { GroupLabel("网络") }
-            item("p2") {
+
+            item("g-personal") { GroupLabel("外观与同步") }
+            item("p-personal") {
                 SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
-                    SettingsRow("多线程加载", icon = LpIcons.cloud, arrow = true) {
-                        nav.navigate(Route.SettingsSub("prefetch"))
-                    }
+                    SettingsRow(
+                        label = "外观",
+                        icon = LpIcons.sun,
+                        value = themeLabel,
+                        arrow = true,
+                        onClick = { nav.navigate(Route.SettingsSub("appearance")) },
+                    )
+                    InsetHairline(Sp.x48)
+                    SettingsRow(
+                        label = "同步与内容",
+                        icon = LpIcons.sync,
+                        value = syncSummary,
+                        arrow = true,
+                        onClick = { nav.navigate(Route.SettingsSub("sync")) },
+                    )
                 }
             }
-            if (pluginEntries.isNotEmpty()) {
-                item("g-pe") { GroupLabel("插件页面") }
-                item("p-pe") {
-                    SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
-                        pluginEntries.forEachIndexed { i, e ->
-                            if (i > 0) InsetHairline(Sp.x48)
-                            val eid = e.str("id").orEmpty()
-                            val pluginId = eid.substringBeforeLast(':', eid)
-                            val page = e.str("page").orEmpty()
-                            val title = e.str("title")?.takeIf { t -> t.isNotEmpty() } ?: page
-                            SettingsRow(title, icon = LpIcons.plugin, arrow = true) {
-                                nav.navigate(Route.PluginPage(pluginId, page, title))
-                            }
-                        }
-                    }
-                }
-            }
-            item("g4") { GroupLabel("其它") }
-            item("p4") {
+
+            item("g-ext") { GroupLabel("扩展") }
+            item("p-ext") {
                 SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
-                    SettingsRow("已屏蔽的内容", icon = LpIcons.lock, arrow = true) {
-                        nav.navigate(Route.SettingsSub("blocked"))
-                    }
-                    InsetHairline(Sp.x48)
-                    SettingsRow("备份与还原", icon = LpIcons.folder, arrow = true) {
-                        nav.navigate(Route.SettingsSub("backup"))
-                    }
-                    InsetHairline(Sp.x48)
-                    SettingsRow("Trakt / Bangumi 账号", icon = LpIcons.version, arrow = true) {
-                        nav.navigate(Route.SettingsSub("sync"))
-                    }
-                    InsetHairline(Sp.x48)
-                    SettingsRow("插件", icon = LpIcons.plugin, arrow = true) {
-                        nav.navigate(Route.Plugins())
-                    }
-                    InsetHairline(Sp.x48)
-                    SettingsRow("扩展组件", icon = LpIcons.plugin, arrow = true) {
-                        nav.navigate(Route.Extensions)
-                    }
-                    InsetHairline(Sp.x48)
-                    SettingsRow("文件浏览", icon = LpIcons.folder, arrow = true) {
-                        nav.navigate(Route.Browse)
-                    }
-                    InsetHairline(Sp.x48)
-                    SettingsRow("存储与数据目录", icon = LpIcons.file, arrow = true) {
-                        nav.navigate(Route.SettingsSub("storage"))
-                    }
-                    InsetHairline(Sp.x48)
-                    SettingsRow("更新", icon = LpIcons.version, arrow = true) {
-                        nav.navigate(Route.SettingsSub("update"))
-                    }
-                    InsetHairline(Sp.x48)
-                    SettingsRow("关于", icon = LpIcons.info, arrow = true) {
-                        nav.navigate(Route.SettingsSub("about"))
+                    SettingsRow(
+                        label = "插件",
+                        icon = LpIcons.plugin,
+                        value = pluginCount?.let { "$it 个" },
+                        numericValue = true,
+                        arrow = true,
+                        onClick = { nav.navigate(Route.Plugins()) },
+                    )
+                    pluginEntries.forEach { e ->
+                        InsetHairline(Sp.x48)
+                        val eid = e.str("id").orEmpty()
+                        val pluginId = eid.substringBeforeLast(':', eid)
+                        val page = e.str("page").orEmpty()
+                        val title = e.str("title")?.takeIf { t -> t.isNotEmpty() } ?: page
+                        SettingsRow(
+                            label = title,
+                            icon = LpIcons.plugin,
+                            arrow = true,
+                            onClick = { nav.navigate(Route.PluginPage(pluginId, page, title)) },
+                        )
                     }
                 }
             }
+
+            item("g-data") { GroupLabel("数据与关于") }
+            item("p-data") {
+                SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
+                    SettingsRow(
+                        label = "数据与存储",
+                        icon = LpIcons.folder,
+                        value = cacheLabel,
+                        numericValue = true,
+                        arrow = true,
+                        onClick = { nav.navigate(Route.SettingsSub("storage")) },
+                    )
+                    InsetHairline(Sp.x48)
+                    SettingsRow(
+                        label = "关于与更新",
+                        icon = LpIcons.info,
+                        value = updateVer?.let { "有新版 $it" } ?: caps.version,
+                        numericValue = updateVer == null,
+                        valueColor = if (updateVer != null) Lp.colors.ok else null,
+                        arrow = true,
+                        onClick = { nav.navigate(Route.SettingsSub("about")) },
+                    )
+                }
+            }
+
             item("plugins-sections") { PhonePluginSections("settings") }
         }
     }
 }
 
-// ---------------------------------------------------------------- 设置二级页
+// ---------------------------------------------------------------- 设置二级页（兼容旧路由分组）
+
+internal fun canonicalSettingsGroup(raw: String): String = when (raw) {
+    "player", "mpvconf", "prefetch" -> "player"
+    "danmaku" -> "danmaku"
+    "shot" -> "shot"
+    "appearance" -> "appearance"
+    "sync", "blocked" -> "sync"
+    "storage", "backup" -> "storage"
+    "about", "update" -> "about"
+    else -> "about"
+}
 
 @Composable
 fun SettingsSubPage(nav: NavController, entry: NavBackStackEntry) {
     val route = entry.toRoute<Route.SettingsSub>()
+    val group = canonicalSettingsGroup(route.group)
     val list = rememberLazyListState()
-    LongShotTarget(list)
 
-    val title = when (route.group) {
-        "appearance" -> "外观"
-        "player" -> "播放器"
-        "shot" -> "截屏"
-        "mpvconf" -> "mpv 配置"
+    val title = when (group) {
+        "player" -> "播放"
         "danmaku" -> "弹幕"
-        "backup" -> "备份与还原"
-        "prefetch" -> "多线程加载"
-        "blocked" -> "已屏蔽的内容"
-        "storage" -> "存储与数据目录"
-        "sync" -> "Trakt / Bangumi 账号"
-        "update" -> "更新"
-        else -> "关于"
+        "shot" -> "截屏"
+        "appearance" -> "外观"
+        "sync" -> "同步与内容"
+        "storage" -> "数据与存储"
+        else -> "关于与更新"
     }
 
     LpScaffold(
@@ -380,22 +451,17 @@ fun SettingsSubPage(nav: NavController, entry: NavBackStackEntry) {
             contentPadding = PaddingValues(bottom = pad.calculateBottomPadding() + Sp.x26),
         ) {
             item("body") {
-                when (route.group) {
-                    "appearance" -> AppearancePanel()
+                when (group) {
                     "player" -> PlayerPrefsPanel()
-                    "shot" -> ShotPanel()
-                    "mpvconf" -> MpvConfPanel()
                     "danmaku" -> DanmakuSettingsPanel()
-                    "backup" -> BackupPanel()
-                    "prefetch" -> PrefetchPanel()
-                    "blocked" -> BlockedPanel()
-                    "storage" -> StoragePanel()
-                    "sync" -> SyncAccountsPanel()
-                    "update" -> UpdatePanel()
-                    else -> AboutPanel()
+                    "shot" -> ShotPanel()
+                    "appearance" -> AppearancePanel()
+                    "sync" -> SyncAndContentPanel()
+                    "storage" -> StorageAndBackupPanel()
+                    else -> AboutAndUpdatePanel()
                 }
             }
-            val anchor = when (route.group) {
+            val anchor = when (group) {
                 "appearance" -> "settings.appearance"
                 "player" -> "settings.playback"
                 "danmaku" -> "settings.danmaku"
@@ -434,36 +500,43 @@ private fun AppearancePanel() {
         }
     }
 
-    SettingsGroup(Modifier.padding(Sp.x16)) {
-        SettingsRow(
-            label = "颜色模式",
-            sub = "仅影响当前设备，切换即时生效",
-            value = theme,
-            arrow = true,
-            onClick = { pickTheme = true },
-        )
-        InsetHairline()
-        SettingsRow(
-            label = "界面字体",
-            sub = if (font.isBlank()) "导入 .ttf / .otf 替换全局字体" else font.substringAfterLast('/'),
-            value = if (font.isBlank()) "系统默认" else "自定义",
-            arrow = true,
-            onClick = { pick.launch(arrayOf("*/*")) },
-        )
-        InsetHairline()
-        ThemePickerCell()
-        InsetHairline()
-        WallpaperPickerCell()
-        if (font.isNotBlank()) {
-            InsetHairline()
+    Column {
+        GroupLabel("主题与壁纸")
+        SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
             SettingsRow(
-                label = "恢复默认字体",
-                arrow = false,
-                onClick = {
-                    UiPrefs.setFont(ctx, "")
-                    clearFonts(ctx)
-                },
+                label = "颜色模式",
+                sub = "仅影响当前设备，切换即时生效",
+                value = theme,
+                arrow = true,
+                onClick = { pickTheme = true },
             )
+            InsetHairline()
+            ThemePickerCell()
+            InsetHairline()
+            WallpaperPickerCell()
+        }
+
+        GroupLabel("字体")
+        SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
+            SettingsRow(
+                label = "界面字体",
+                sub = if (font.isBlank()) "导入 .ttf / .otf 替换全局字体" else font.substringAfterLast('/'),
+                value = if (font.isBlank()) "系统默认" else "自定义",
+                arrow = true,
+                onClick = { pick.launch(arrayOf("*/*")) },
+            )
+            if (font.isNotBlank()) {
+                InsetHairline()
+                SettingsRow(
+                    label = "恢复默认字体",
+                    arrow = false,
+                    danger = true,
+                    onClick = {
+                        UiPrefs.setFont(ctx, "")
+                        clearFonts(ctx)
+                    },
+                )
+            }
         }
     }
 
@@ -502,19 +575,49 @@ private fun clearFonts(ctx: android.content.Context) {
     ctx.filesDir.listFiles { f -> f.name.startsWith("ui-font-") }?.forEach { it.delete() }
 }
 
-// ---------------------------------------------------------------- 播放器
+// ---------------------------------------------------------------- 播放（内核解码 + 跳过片头尾 + 网络加载 + mpv 配置）
 
 @Composable
 private fun PlayerPrefsPanel() {
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
+    val session by app.session.collectAsStateWithLifecycle()
+
+    // 播放偏好
     var prefs by remember { mutableStateOf<JsonObject?>(null) }
     var pickEngine by remember { mutableStateOf(false) }
     var pickHwdec by remember { mutableStateOf(false) }
 
+    // 网络加载（多线程预取）
+    var prefetchLoaded by remember { mutableStateOf(false) }
+    var prefetchServers by remember { mutableStateOf<List<String>>(emptyList()) }
+    var prefetchLines by remember { mutableStateOf<List<String>>(emptyList()) }
+    var activeLineUrl by remember { mutableStateOf<String?>(null) }
+    var activeLineEnabled by remember { mutableStateOf(false) }
+    var prefetchThreads by remember { mutableStateOf(2.0) }
+    var prefetchCacheBytes by remember { mutableStateOf(256L shl 20) }
+
+    // mpv.conf
+    var mpvConf by remember { mutableStateOf<JsonObject?>(null) }
+
     LaunchedEffect(Unit) {
-        prefs = runCatching { app.call("player.getPlaybackPrefs") }.getOrNull().obj()
+        launch { prefs = runCatching { app.call("player.getPlaybackPrefs") }.getOrNull().obj() }
+        launch {
+            val o = runCatching { app.call("prefs.getPrefetchSettings") }.getOrNull().obj()
+            prefetchServers = o.strList("servers")
+            prefetchLines = o.strList("lines")
+            val activeLine = o?.get("all_lines").arr()
+                .mapNotNull { it.obj() }
+                .firstOrNull { it.bool("active") }
+            activeLineUrl = activeLine?.str("line_url")?.takeIf { it.isNotBlank() }
+            activeLineEnabled = activeLine?.bool("enabled") ?: false
+            prefetchThreads = (o.long("threads") ?: 2L).toDouble()
+            val cb = o.long("cache_bytes") ?: 0L
+            if (cb > 0L) prefetchCacheBytes = cb
+            prefetchLoaded = true
+        }
+        launch { mpvConf = runCatching { app.call("player.getMpvConf") }.getOrNull().obj() }
     }
 
     fun flip(key: String, v: Boolean) {
@@ -537,12 +640,57 @@ private fun PlayerPrefsPanel() {
         }
     }
 
+    suspend fun pushPrefetch(
+        newServers: List<String>,
+        newLines: List<String>,
+        newThreads: Int,
+        sendLines: Boolean,
+    ) {
+        val body = buildMap<String, kotlinx.serialization.json.JsonElement> {
+            put("servers", JsonArray(newServers.map { JsonPrimitive(it) }))
+            if (sendLines) {
+                put("lines", JsonArray(newLines.map { JsonPrimitive(it) }))
+            }
+            put("threads", JsonPrimitive(newThreads))
+            put("cache_bytes", JsonPrimitive(prefetchCacheBytes.coerceAtLeast(64L shl 20)))
+        }
+        app.call("prefs.setPrefetchSettings", JsonObject(mapOf("settings" to JsonObject(body))))
+    }
+
+    suspend fun pushMpvConf(body: String) {
+        runCatching { app.call("player.setMpvConf", args("text" to body)) }
+            .onSuccess { r -> mpvConf = r.obj() }
+            .onFailure { app.report(it) }
+    }
+
+    val pickMpvFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val body = withContext(Dispatchers.IO) {
+                runCatching {
+                    ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+                }.getOrNull()
+            }
+            if (body == null || body.size > (256 shl 10)) {
+                app.toast("这个文件读不了，或者根本不是配置文件", ToastKind.Error)
+                return@launch
+            }
+            pushMpvConf(String(body, Charsets.UTF_8))
+            app.toast("已导入，重启应用后生效", ToastKind.Ok)
+        }
+    }
+
     val shortEngine = if (UiPrefs.engine.value == "exo") "ExoPlayer" else "mpv"
     val longEngine = if (shortEngine == "mpv") "ExoPlayer" else "mpv"
     val hwdecLabel = if (prefs.str("hwdec") == "no") "关闭" else "自动"
+    val curServer = session?.server
+    val prefetchOn = if (activeLineUrl != null) activeLineEnabled else (curServer != null && curServer in prefetchServers)
+    val mpvText = mpvConf.str("text").orEmpty()
+    val mpvActive = mpvConf.bool("active")
 
     Column {
-        SettingsGroup(Modifier.padding(horizontal = Sp.x16, vertical = Sp.x12)) {
+        GroupLabel("内核与解码")
+        SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
             SettingsRow(
                 label = "播放键短按内核",
                 sub = "长按播放键自动使用 $longEngine",
@@ -566,6 +714,7 @@ private fun PlayerPrefsPanel() {
                 onSwitch = { flip("dolby_auto_sw", it) },
             )
         }
+
         GroupLabel("跳过片头片尾")
         SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
             SettingsRow(
@@ -586,6 +735,102 @@ private fun PlayerPrefsPanel() {
                 switch = prefs.bool("skip_auto"),
                 onSwitch = { flip("skip_auto", it) },
             )
+        }
+
+        GroupLabel("网络加载")
+        SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
+            SettingsRow(
+                label = "对当前服务器开启多线程加载",
+                sub = "收益取决于服务端是否允许并发连接",
+                switch = prefetchOn,
+                onSwitch = { v ->
+                    if (!prefetchLoaded) return@SettingsRow
+                    val srv = curServer
+                    val line = activeLineUrl
+                    if (srv == null && line == null) return@SettingsRow
+                    val oldServers = prefetchServers
+                    val oldLines = prefetchLines
+                    val oldEnabled = activeLineEnabled
+                    val nextServers = if (srv != null) {
+                        if (v) (prefetchServers + srv).distinct() else prefetchServers - srv
+                    } else prefetchServers
+                    val touchLines = line != null && (prefetchLines.isNotEmpty() || !v)
+                    val nextLines = if (touchLines) {
+                        if (v) (prefetchLines + line).distinct() else prefetchLines - line
+                    } else prefetchLines
+                    prefetchServers = nextServers
+                    prefetchLines = nextLines
+                    activeLineEnabled = v
+                    scope.launch {
+                        runCatching {
+                            pushPrefetch(nextServers, nextLines, prefetchThreads.toInt(), sendLines = touchLines)
+                        }.onFailure {
+                            prefetchServers = oldServers
+                            prefetchLines = oldLines
+                            activeLineEnabled = oldEnabled
+                            app.report(it)
+                        }
+                    }
+                },
+            )
+            InsetHairline()
+            StepperRow(
+                "并发连接数",
+                prefetchThreads,
+                2.0,
+                4.0,
+                1.0,
+                { v ->
+                    if (!prefetchLoaded) return@StepperRow
+                    val before = prefetchThreads
+                    prefetchThreads = v
+                    scope.launch {
+                        runCatching {
+                            pushPrefetch(prefetchServers, prefetchLines, v.toInt(), sendLines = prefetchLines.isNotEmpty())
+                        }.onFailure { prefetchThreads = before; app.report(it) }
+                    }
+                },
+                sub = "支持 2~4，越界核心层会拒绝并回滚",
+                fmt = { it.toInt().toString() },
+            )
+        }
+
+        GroupLabel("高级 · mpv 配置")
+        SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
+            SettingsRow(
+                label = "当前配置",
+                value = if (mpvActive) "${mpvText.lineSequence().count()} 行" else "未导入",
+                numericValue = mpvActive,
+                arrow = false,
+            )
+            InsetHairline()
+            SettingsRow(
+                label = "导入 mpv.conf",
+                sub = "仅对 mpv 内核有效，重启应用后生效",
+                arrow = true,
+                onClick = { pickMpvFile.launch(arrayOf("*/*")) },
+            )
+            if (mpvActive) {
+                InsetHairline()
+                SettingsRow(
+                    label = "清除配置",
+                    sub = "恢复出厂默认参数，重启应用后生效",
+                    arrow = false,
+                    danger = true,
+                    onClick = { scope.launch { pushMpvConf("") } },
+                )
+            }
+        }
+        if (mpvActive && mpvText.isNotBlank()) {
+            Spacer(Modifier.height(Sp.x10))
+            SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
+                Text(
+                    mpvText.lineSequence().take(20).joinToString("\n"),
+                    Modifier.padding(Sp.x12),
+                    color = Lp.colors.fg2,
+                    fontSize = 12.sp,
+                )
+            }
         }
     }
 
@@ -611,103 +856,6 @@ private fun PlayerPrefsPanel() {
 
 private fun patch(o: JsonObject?, key: String, v: JsonPrimitive): JsonObject =
     JsonObject((o ?: JsonObject(emptyMap())).toMutableMap().apply { put(key, v) })
-
-// ---------------------------------------------------------------- 备份与还原
-
-@Composable
-private fun BackupPanel() {
-    val app = LocalApp.current
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var withAccounts by remember { mutableStateOf(true) }
-    var withSettings by remember { mutableStateOf(true) }
-    var note by remember { mutableStateOf<String?>(null) }
-
-    val save = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/octet-stream")
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            runCatching {
-                val r = app.call(
-                    "prefs.backupExport",
-                    args("accounts" to withAccounts, "settings" to withSettings),
-                ).obj()
-                val text = r.str("content") ?: error("核心层没有给出内容")
-                withContext(Dispatchers.IO) {
-                    ctx.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
-                }
-                note = "已导出 ${r.long("bytes") ?: 0} 字节。" + (r.str("warning") ?: "")
-            }.onSuccess { app.toast("备份已导出", ToastKind.Ok) }.onFailure { app.report(it) }
-        }
-    }
-
-    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            runCatching {
-                val text = withContext(Dispatchers.IO) {
-                    ctx.contentResolver.openInputStream(uri)?.use {
-                        String(
-                            it.readBytes().let { b ->
-                                if (b.size > 4 * 1024 * 1024) error("这个文件太大，不像备份文件") else b
-                            }
-                        )
-                    }
-                } ?: error("读不出这个文件")
-                val pv = app.call("prefs.backupPreview", args("content" to text)).obj()
-                val r = app.call(
-                    "prefs.backupImport",
-                    args("content" to text, "accounts" to withAccounts, "settings" to withSettings),
-                ).obj()
-                note = "这份备份来自 ${pv.str("from") ?: "?"}；还原 ${r.long("imported") ?: 0} 台，" +
-                    "现在共 ${r.long("total") ?: 0} 台。" +
-                    if (r.bool("settings_restored")) "软件设置已还原，重启后全部生效。"
-                    else "这份备份里没有软件设置。"
-            }.onSuccess { app.toast("已还原", ToastKind.Ok) }.onFailure { app.report(it) }
-        }
-    }
-
-    Column(Modifier.padding(Sp.x16)) {
-        SettingsGroup {
-            SettingsRow(
-                label = "包含服务器地址与账号密码",
-                switch = withAccounts,
-                onSwitch = { withAccounts = it },
-            )
-            InsetHairline()
-            SettingsRow(
-                label = "包含软件设置",
-                switch = withSettings,
-                onSwitch = { withSettings = it },
-            )
-            InsetHairline()
-            SettingsRow(
-                label = "导出到文件",
-                sub = "PC 端可直接读取同一份备份文件",
-                arrow = true,
-                onClick = { save.launch("LinPlayer-备份-" + System.currentTimeMillis() + ".lpbak") },
-            )
-            InsetHairline()
-            SettingsRow(
-                label = "从文件还原",
-                sub = "合并导入，原有服务器保留",
-                arrow = true,
-                onClick = { open.launch(arrayOf("*/*")) },
-            )
-        }
-        Spacer(Modifier.height(Sp.x10))
-        Dim3(
-            "包含账号的备份文件带有服务器登录凭据（仅做混淆），请勿公开分享。",
-            Modifier.padding(horizontal = Sp.x4),
-            maxLines = 3,
-        )
-        note?.let {
-            Spacer(Modifier.height(Sp.x10))
-            Dim2(it, Modifier.padding(horizontal = Sp.x4))
-        }
-    }
-}
 
 // ---------------------------------------------------------------- 弹幕
 
@@ -765,7 +913,8 @@ private fun DanmakuSettingsPanel() {
     }
 
     Column {
-        SettingsGroup(Modifier.padding(horizontal = Sp.x16, vertical = Sp.x12)) {
+        GroupLabel("官方源")
+        SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
             SettingsRow(
                 label = "弹弹Play 官方源",
                 value = if (official.bool("enabled")) "可用" else "不可用",
@@ -920,90 +1069,6 @@ private fun BlockwordsDialog(init: String, onClose: () -> Unit, onSave: (List<St
     }
 }
 
-// ---------------------------------------------------------------- mpv 配置
-
-@Composable
-private fun MpvConfPanel() {
-    val app = LocalApp.current
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var conf by remember { mutableStateOf<JsonObject?>(null) }
-    var reload by remember { mutableStateOf(0) }
-    LaunchedEffect(reload) {
-        conf = runCatching { app.call("player.getMpvConf") }.getOrNull().obj()
-    }
-    val text = conf.str("text").orEmpty()
-    val active = conf.bool("active")
-
-    suspend fun push(body: String) {
-        runCatching { app.call("player.setMpvConf", args("text" to body)) }
-            .onSuccess { r -> conf = r.obj() }
-            .onFailure { app.report(it) }
-    }
-
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val body = withContext(Dispatchers.IO) {
-                runCatching {
-                    ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
-                }.getOrNull()
-            }
-            if (body == null || body.size > (256 shl 10)) {
-                app.toast("这个文件读不了，或者根本不是配置文件", ToastKind.Error)
-                return@launch
-            }
-            push(String(body, Charsets.UTF_8))
-            app.toast("已导入，下次起播生效", ToastKind.Ok)
-        }
-    }
-
-    Column(Modifier.padding(Sp.x16)) {
-        SettingsGroup {
-            SettingsRow(
-                label = "当前配置",
-                value = if (active) "${text.lineSequence().count()} 行" else "未导入",
-                numericValue = active,
-                arrow = false,
-            )
-            InsetHairline()
-            SettingsRow(
-                label = "导入 mpv.conf",
-                sub = "选择文本文件，导入后会整份覆盖",
-                arrow = true,
-                onClick = { pick.launch(arrayOf("*/*")) },
-            )
-            if (active) {
-                InsetHairline()
-                SettingsRow(
-                    label = "清除配置",
-                    sub = "恢复出厂默认参数",
-                    arrow = false,
-                    danger = true,
-                    onClick = { scope.launch { push("") } },
-                )
-            }
-        }
-        Spacer(Modifier.height(Sp.x10))
-        Dim3(
-            "仅对 mpv 内核有效，改动需重新进入播放页生效。",
-            Modifier.padding(horizontal = Sp.x4),
-            maxLines = 2,
-        )
-        if (active && text.isNotBlank()) {
-            Spacer(Modifier.height(Sp.x12))
-            SettingsGroup {
-                Text(
-                    text.lineSequence().take(20).joinToString("\n"),
-                    Modifier.padding(Sp.x12),
-                    color = Lp.colors.fg2,
-                    fontSize = 12.sp,
-                )
-            }
-        }
-    }
-}
-
 // ---------------------------------------------------------------- 截屏
 
 @Composable
@@ -1013,14 +1078,9 @@ private fun ShotPanel() {
     var pickTimeCorner by remember { mutableStateOf(false) }
     var pickLogoCorner by remember { mutableStateOf(false) }
 
-    Column(Modifier.padding(Sp.x16)) {
-        SettingsGroup {
-            SettingsRow(
-                label = "保存位置",
-                sub = "Pictures/LinPlayer（Android 9 及以下落到应用目录）",
-                arrow = false,
-            )
-            InsetHairline()
+    Column {
+        GroupLabel("水印叠加")
+        SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
             SettingsRow(
                 label = "叠加系统时间",
                 switch = p.shotTime.value,
@@ -1051,12 +1111,14 @@ private fun ShotPanel() {
                     onClick = { pickLogoCorner = true },
                 )
             }
-            InsetHairline()
+        }
+
+        GroupLabel("保存")
+        SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
             SettingsRow(
-                label = "截长屏按钮",
-                sub = "可滚动页面右下角显示长截图按钮",
-                switch = p.longShot.value,
-                onSwitch = { v -> p.setLongShot(ctx, v) },
+                label = "保存位置",
+                sub = "Pictures/LinPlayer（Android 9 及以下落到应用目录）",
+                arrow = false,
             )
         }
     }
@@ -1097,124 +1159,270 @@ internal fun cornerCode(label: String) = when (label) {
     else -> "tl"
 }
 
-// ---------------------------------------------------------------- 多线程加载
+// ---------------------------------------------------------------- 同步与内容（Trakt / Bangumi + 已屏蔽）
 
 @Composable
-private fun PrefetchPanel() {
+private fun SyncAndContentPanel() {
     val app = LocalApp.current
+    val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val session by app.session.collectAsStateWithLifecycle()
-    var servers by remember { mutableStateOf<List<String>>(emptyList()) }
-    var threads by remember { mutableStateOf(2.0) }
-    var cacheBytes by remember { mutableStateOf(0L) }
-
-    suspend fun push(newServers: List<String>, newThreads: Int) {
-        val payload = JsonObject(
-            mapOf(
-                "settings" to JsonObject(
-                    mapOf(
-                        "servers" to JsonArray(newServers.map { JsonPrimitive(it) }),
-                        "threads" to JsonPrimitive(newThreads),
-                        "cache_bytes" to JsonPrimitive(cacheBytes),
-                    )
-                )
-            )
-        )
-        app.call("prefs.setPrefetchSettings", payload)
-    }
-
-    LaunchedEffect(Unit) {
-        val o = runCatching { app.call("prefs.getPrefetchSettings") }.getOrNull().obj()
-        servers = o.strList("servers")
-        threads = (o.long("threads") ?: 2L).toDouble()
-        cacheBytes = o.long("cache_bytes") ?: 0L
-    }
-
-    val cur = session?.server
-    val on = cur != null && cur in servers
-    SettingsGroup(Modifier.padding(Sp.x16)) {
-        SettingsRow(
-            label = "对当前服务器开启",
-            sub = "收益取决于服务端是否允许并发连接",
-            switch = on,
-            onSwitch = { v ->
-                val srv = cur ?: return@SettingsRow
-                val before = servers
-                servers = if (v) servers + srv else servers - srv
-                scope.launch {
-                    runCatching { push(servers, threads.toInt()) }
-                        .onFailure { servers = before; app.report(it) }
-                }
-            },
-        )
-        InsetHairline()
-        StepperRow(
-            "并发连接数",
-            threads,
-            2.0,
-            4.0,
-            1.0,
-            { v ->
-                val before = threads
-                threads = v
-                scope.launch {
-                    runCatching { push(servers, v.toInt()) }
-                        .onFailure { threads = before; app.report(it) }
-                }
-            },
-            sub = "支持 2~4，越界核心层会拒绝并回滚",
-            fmt = { it.toInt().toString() },
-        )
-    }
-}
-
-// ---------------------------------------------------------------- 已屏蔽
-
-@Composable
-private fun BlockedPanel() {
-    val app = LocalApp.current
-    val scope = rememberCoroutineScope()
-    var items by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var trakt by remember { mutableStateOf<JsonObject?>(null) }
+    var bangumi by remember { mutableStateOf<JsonObject?>(null) }
     var loaded by remember { mutableStateOf(false) }
     var reload by remember { mutableStateOf(0) }
+    var device by remember { mutableStateOf<JsonObject?>(null) }
+    var bgmUrl by remember { mutableStateOf("") }
+    var bgmToken by remember { mutableStateOf("") }
+
+    var blockedItems by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var blockedLoaded by remember { mutableStateOf(false) }
+    var blockedReload by remember { mutableStateOf(0) }
+
     LaunchedEffect(reload) {
-        items = runCatching { app.call("emby.blockedList") }.getOrNull().arr().mapNotNull {
-            val o = it.obj() ?: return@mapNotNull null
-            (o.str("id") ?: return@mapNotNull null) to (o.str("name") ?: "(没有名字)")
+        loaded = false
+        launch { trakt = runCatching { app.call("sync.traktAccount") }.getOrNull().obj() }
+        launch { bangumi = runCatching { app.call("sync.bangumiAccount") }.getOrNull().obj() }
+        launch {
+            bgmUrl = runCatching { app.call("sync.bangumiAuthorizeUrl") }.getOrNull().let {
+                (it as? JsonPrimitive)?.content ?: it.obj().str("url")
+            } ?: ""
         }
         loaded = true
     }
-    if (loaded && items.isEmpty()) {
-        EmptyState("没有屏蔽过任何内容", "在封面上长按可以屏蔽单个条目或整个媒体库。")
-    } else {
-        SettingsGroup(Modifier.padding(Sp.x16)) {
-            items.forEachIndexed { i, (id, name) ->
-                if (i > 0) InsetHairline()
-                SettingsRow(
-                    label = name,
-                    value = "解除",
-                    arrow = false,
-                    onClick = {
-                        scope.launch {
-                            runCatching {
-                                app.call("emby.setBlocked", args("id" to id, "name" to name, "blocked" to false))
-                            }.onSuccess { reload++ }.onFailure { app.report(it) }
+
+    LaunchedEffect(blockedReload) {
+        blockedItems = runCatching { app.call("emby.blockedList") }.getOrNull().arr().mapNotNull {
+            val o = it.obj() ?: return@mapNotNull null
+            (o.str("id") ?: return@mapNotNull null) to (o.str("name") ?: "(没有名字)")
+        }
+        blockedLoaded = true
+    }
+
+    LaunchedEffect(device) {
+        val d = device ?: return@LaunchedEffect
+        var interval = (d.long("interval") ?: 5L) * 1000
+        while (true) {
+            delay(interval)
+            val r = runCatching {
+                app.call("sync.traktPoll", args("device_code" to (d.str("device_code") ?: "")))
+            }.getOrNull().obj()
+            when (r.str("state")) {
+                "pending" -> Unit
+                "slowDown" -> interval += 5000
+                "authorized" -> {
+                    device = null
+                    reload++
+                    app.toast("Trakt 已连接", ToastKind.Ok)
+                    return@LaunchedEffect
+                }
+                "expired" -> {
+                    device = null
+                    app.toast("设备码过期了，再点一次连接", ToastKind.Error)
+                    return@LaunchedEffect
+                }
+                "denied" -> {
+                    device = null
+                    app.toast("在手机上被拒绝了", ToastKind.Error)
+                    return@LaunchedEffect
+                }
+                else -> {
+                    device = null
+                    app.toast("Trakt 连接失败", ToastKind.Error)
+                    return@LaunchedEffect
+                }
+            }
+        }
+    }
+
+    Column {
+        GroupLabel("追剧账号同步")
+        SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
+            val tr = trakt
+            if (!loaded) {
+                SettingsRow("Trakt", value = "查询中…", arrow = false)
+            } else if (tr != null && tr.isNotEmpty()) {
+                SettingsRow("Trakt", value = tr.str("username") ?: "已连接", arrow = false)
+                InsetHairline()
+                SettingsRow("断开 Trakt", arrow = false, danger = true) {
+                    scope.launch {
+                        runCatching { app.call("sync.traktLogout") }
+                            .onSuccess { reload++ }.onFailure { app.report(it) }
+                    }
+                }
+            } else {
+                SettingsRow("连接 Trakt", sub = "获取设备码并在浏览器授权", arrow = true) {
+                    scope.launch {
+                        runCatching { app.call("sync.traktDeviceCode") }
+                            .onSuccess { device = it.obj() }.onFailure { app.report(it) }
+                    }
+                }
+                device?.let { d ->
+                    val verifyUrl = d.str("verification_url").orEmpty()
+                    val code = d.str("user_code").orEmpty()
+                    InsetHairline()
+                    Column(Modifier.padding(Sp.x16)) {
+                        Dim2("在浏览器中打开 $verifyUrl 并输入设备码：")
+                        Spacer(Modifier.height(Sp.x6))
+                        Text(
+                            text = code,
+                            color = Lp.colors.fg,
+                            style = Lp.type.titleNum,
+                        )
+                        Spacer(Modifier.height(Sp.x12))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(Sp.x10),
+                        ) {
+                            LpButton(
+                                text = "复制设备码",
+                                onClick = {
+                                    copyToClipboard(ctx, "Trakt 设备码", code)
+                                    app.toast("设备码已复制", ToastKind.Ok)
+                                },
+                                m = Modifier.weight(1f),
+                                kind = BtnKind.Secondary,
+                            )
+                            PrimaryButton(
+                                text = "打开授权页",
+                                onClick = {
+                                    copyToClipboard(ctx, "Trakt 设备码", code)
+                                    if (openBrowserUrl(ctx, verifyUrl)) {
+                                        app.toast("设备码已复制，请在浏览器粘贴授权", ToastKind.Ok)
+                                    } else {
+                                        app.toast("未找到浏览器，已复制设备码", ToastKind.Info)
+                                    }
+                                },
+                                m = Modifier.weight(1f),
+                            )
                         }
-                    },
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(Sp.x10))
+        SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
+            val bg = bangumi
+            if (!loaded) {
+                SettingsRow("Bangumi", value = "查询中…", arrow = false)
+            } else if (bg != null && bg.isNotEmpty()) {
+                SettingsRow("Bangumi", value = bg.str("username") ?: "已连接", arrow = false)
+                InsetHairline()
+                SettingsRow("断开 Bangumi", arrow = false, danger = true) {
+                    scope.launch {
+                        runCatching { app.call("sync.bangumiLogout") }
+                            .onSuccess { reload++ }.onFailure { app.report(it) }
+                    }
+                }
+            } else {
+                Column(Modifier.padding(Sp.x16)) {
+                    if (bgmUrl.isNotBlank()) {
+                        Dim3("打开 Bangumi 授权页登录，把拿到的 Access Token 粘贴到下方。", maxLines = 3)
+                        Spacer(Modifier.height(Sp.x10))
+                        LpButton(
+                            text = "打开 Bangumi 授权页",
+                            onClick = {
+                                if (!openBrowserUrl(ctx, bgmUrl)) {
+                                    copyToClipboard(ctx, "Bangumi 授权链接", bgmUrl)
+                                    app.toast("未找到浏览器，授权链接已复制", ToastKind.Info)
+                                }
+                            },
+                            m = Modifier.fillMaxWidth(),
+                            kind = BtnKind.Secondary,
+                        )
+                        Spacer(Modifier.height(Sp.x12))
+                    }
+                    LpField(bgmToken, { bgmToken = it }, "Access Token")
+                    Spacer(Modifier.height(Sp.x12))
+                    PrimaryButton("连接 Bangumi", {
+                        val tok = bgmToken.trim()
+                        if (tok.isBlank()) return@PrimaryButton
+                        scope.launch {
+                            runCatching { app.call("sync.bangumiLoginToken", args("token" to tok)) }
+                                .onSuccess {
+                                    bgmToken = ""
+                                    reload++
+                                    app.toast("Bangumi 已连接", ToastKind.Ok)
+                                }
+                                .onFailure { app.report(it) }
+                        }
+                    }, Modifier.fillMaxWidth())
+                }
+            }
+        }
+        Dim3(
+            "连接后，配合「Trakt / Bangumi 同步」插件可自动记录进度；追剧日历也共用此账号。",
+            Modifier.padding(horizontal = Sp.x20, vertical = Sp.x8),
+            maxLines = 3,
+        )
+
+        GroupLabel("已屏蔽的内容")
+        SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
+            if (!blockedLoaded) {
+                SettingsRow("读取中…", arrow = false)
+            } else if (blockedItems.isEmpty()) {
+                SettingsRow(
+                    label = "暂未屏蔽任何内容",
+                    sub = "在封面上长按可屏蔽单个条目或整个媒体库",
+                    arrow = false,
                 )
+            } else {
+                blockedItems.forEachIndexed { i, (id, name) ->
+                    if (i > 0) InsetHairline()
+                    SettingsRow(
+                        label = name,
+                        value = "解除",
+                        arrow = false,
+                        onClick = {
+                            scope.launch {
+                                runCatching {
+                                    app.call(
+                                        "emby.setBlocked",
+                                        args("id" to id, "name" to name, "blocked" to false),
+                                    )
+                                }.onSuccess { blockedReload++ }.onFailure { app.report(it) }
+                            }
+                        },
+                    )
+                }
             }
         }
     }
 }
 
-// ---------------------------------------------------------------- 存储与日志
+private fun copyToClipboard(ctx: Context, label: String, text: String) {
+    if (text.isEmpty()) return
+    runCatching {
+        ctx.getSystemService(ClipboardManager::class.java)
+            ?.setPrimaryClip(ClipData.newPlainText(label, text))
+    }
+}
+
+private fun openBrowserUrl(ctx: Context, url: String): Boolean {
+    val target = url.trim()
+    if (target.isEmpty()) return false
+    return runCatching {
+        ctx.startActivity(
+            Intent(Intent.ACTION_VIEW, Uri.parse(target))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }.isSuccess
+}
+
+// ---------------------------------------------------------------- 数据与存储（缓存 + 备份与还原 + 日志与目录）
 
 @Composable
-private fun StoragePanel() {
+private fun StorageAndBackupPanel() {
     val app = LocalApp.current
+    val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+
     var paths by remember { mutableStateOf<String?>(null) }
     var size by remember { mutableStateOf<String?>(null) }
+
+    var withAccounts by remember { mutableStateOf(true) }
+    var withSettings by remember { mutableStateOf(true) }
+    var backupNote by remember { mutableStateOf<String?>(null) }
+
     LaunchedEffect(Unit) {
         launch { paths = runCatching { app.call("system.dataPaths") }.getOrNull().obj().str("root") }
         launch {
@@ -1222,8 +1430,53 @@ private fun StoragePanel() {
                 .long("bytes")?.let { "%.1f MB".format(it / 1024.0 / 1024.0) }
         }
     }
-    val ctx = LocalContext.current
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+
+    val saveBackup = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            runCatching {
+                val r = app.call(
+                    "prefs.backupExport",
+                    args("accounts" to withAccounts, "settings" to withSettings),
+                ).obj()
+                val text = r.str("content") ?: error("核心层没有给出内容")
+                withContext(Dispatchers.IO) {
+                    ctx.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
+                }
+                backupNote = "已导出 ${r.long("bytes") ?: 0} 字节。" + (r.str("warning") ?: "")
+            }.onSuccess { app.toast("备份已导出", ToastKind.Ok) }.onFailure { app.report(it) }
+        }
+    }
+
+    val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            runCatching {
+                val text = withContext(Dispatchers.IO) {
+                    ctx.contentResolver.openInputStream(uri)?.use {
+                        String(
+                            it.readBytes().let { b ->
+                                if (b.size > 4 * 1024 * 1024) error("这个文件太大，不像备份文件") else b
+                            }
+                        )
+                    }
+                } ?: error("读不出这个文件")
+                val pv = app.call("prefs.backupPreview", args("content" to text)).obj()
+                val r = app.call(
+                    "prefs.backupImport",
+                    args("content" to text, "accounts" to withAccounts, "settings" to withSettings),
+                ).obj()
+                backupNote = "这份备份来自 ${pv.str("from") ?: "?"}；还原 ${r.long("imported") ?: 0} 台，" +
+                    "现在共 ${r.long("total") ?: 0} 台。" +
+                    if (r.bool("settings_restored")) "软件设置已还原，重启后全部生效。"
+                    else "这份备份里没有软件设置。"
+            }.onSuccess { app.toast("已还原", ToastKind.Ok) }.onFailure { app.report(it) }
+        }
+    }
+
+    val saveLog = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             runCatching {
@@ -1237,19 +1490,6 @@ private fun StoragePanel() {
     }
 
     Column {
-        SettingsGroup(Modifier.padding(horizontal = Sp.x16, vertical = Sp.x12)) {
-            SettingsRow("数据目录", sub = paths ?: "读取中…", arrow = false)
-            InsetHairline()
-            SettingsRow("日志目录", sub = Logs.dirPath.ifEmpty { "未初始化" }, arrow = false)
-            InsetHairline()
-            SettingsRow("导出日志", sub = "包含诊断信息与 logcat", arrow = true) {
-                save.launch("linplayer-" + System.currentTimeMillis() + ".log")
-            }
-            InsetHairline()
-            SettingsRow("发送日志给开发者", sub = "自动抹除服务器地址、账号与令牌", arrow = true) {
-                scope.launch { Report.feedback(ctx, app) }
-            }
-        }
         GroupLabel("缓存")
         SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
             SettingsRow("缓存占用", value = size ?: "…", numericValue = true, arrow = false)
@@ -1262,21 +1502,91 @@ private fun StoragePanel() {
                 }
             }
         }
+
+        GroupLabel("备份与还原")
+        SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
+            SettingsRow(
+                label = "包含服务器地址与账号密码",
+                switch = withAccounts,
+                onSwitch = { withAccounts = it },
+            )
+            InsetHairline()
+            SettingsRow(
+                label = "包含软件设置",
+                switch = withSettings,
+                onSwitch = { withSettings = it },
+            )
+            InsetHairline()
+            SettingsRow(
+                label = "导出到文件",
+                sub = "PC 端可直接读取同一份备份文件",
+                arrow = true,
+                onClick = { saveBackup.launch("LinPlayer-备份-" + System.currentTimeMillis() + ".lpbak") },
+            )
+            InsetHairline()
+            SettingsRow(
+                label = "从文件还原",
+                sub = "合并导入，原有服务器保留",
+                arrow = true,
+                onClick = { openBackup.launch(arrayOf("*/*")) },
+            )
+        }
+        Dim3(
+            "包含账号的备份文件带有服务器登录凭据（仅做混淆），请勿公开分享。",
+            Modifier.padding(horizontal = Sp.x20, vertical = Sp.x8),
+            maxLines = 3,
+        )
+        backupNote?.let {
+            Dim2(it, Modifier.padding(horizontal = Sp.x20, vertical = Sp.x4))
+        }
+
+        GroupLabel("诊断与目录")
+        SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
+            SettingsRow("导出日志", sub = "包含诊断信息与 logcat", arrow = true) {
+                saveLog.launch("linplayer-" + System.currentTimeMillis() + ".log")
+            }
+            InsetHairline()
+            SettingsRow("发送日志给开发者", sub = "自动抹除服务器地址、账号与令牌", arrow = true) {
+                scope.launch { Report.feedback(ctx, app) }
+            }
+            InsetHairline()
+            SettingsRow("数据目录", sub = paths ?: "读取中…", arrow = false)
+            InsetHairline()
+            SettingsRow("日志目录", sub = Logs.dirPath.ifEmpty { "未初始化" }, arrow = false)
+        }
     }
 }
 
-// ---------------------------------------------------------------- 关于与更新弹窗
+// ---------------------------------------------------------------- 关于与更新（合并原更新设置与关于）
 
 private val UpdateNotesMaxHeight = 320.dp
 
+internal val CHANNEL_LABELS = listOf("正式版", "预览版")
+
+internal fun channelLabel(code: String) = if (code == "prerelease") "预览版" else "正式版"
+
+internal fun channelCode(label: String) = if (label == "预览版") "prerelease" else "stable"
+
+internal fun proxyLabel(url: String) =
+    url.substringAfter("://").trimEnd('/').ifEmpty { "直连" }
+
 @Composable
-private fun AboutPanel() {
+private fun AboutAndUpdatePanel() {
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
     val caps by app.caps.collectAsStateWithLifecycle()
+
     var newest by remember { mutableStateOf<JsonObject?>(null) }
     var checked by remember { mutableStateOf(false) }
     var offer by remember { mutableStateOf<JsonObject?>(null) }
+
+    var channel by remember { mutableStateOf("stable") }
+    var auto by remember { mutableStateOf(false) }
+    var proxy by remember { mutableStateOf("") }
+    var proxies by remember { mutableStateOf<List<String>>(emptyList()) }
+    var version by remember { mutableStateOf("") }
+    var pickChannel by remember { mutableStateOf(false) }
+    var editingProxy by remember { mutableStateOf(false) }
 
     suspend fun check(): JsonObject? {
         val r = runCatching { app.call("system.checkUpdate") }.getOrNull().obj()
@@ -1284,26 +1594,102 @@ private fun AboutPanel() {
         newest = if (r.bool("has_update")) r?.get("update").obj() else null
         return newest
     }
-    LaunchedEffect(Unit) { check() }
 
-    SettingsGroup(Modifier.padding(Sp.x16)) {
-        SettingsRow("版本", value = caps.version, numericValue = true, arrow = false)
-        InsetHairline()
-        SettingsRow(
-            label = "检查更新",
-            value = newest.str("version")?.let { "有新版 $it" } ?: if (checked) "已是最新" else "…",
-            sub = newest?.let { "轻点查看说明并下载安装" },
-            arrow = true,
-            onClick = {
-                scope.launch {
-                    val u = check()
-                    if (u == null) app.toast("已经是最新版本（${caps.version}）") else offer = u
-                }
-            },
-        )
+    LaunchedEffect(Unit) {
+        launch { check() }
+        launch {
+            val o = runCatching { app.call("prefs.getUpdateSettings") }.getOrNull().obj()
+            channel = o.str("channel") ?: "stable"
+            auto = o.bool("auto_check")
+            proxy = o.str("proxy") ?: ""
+            proxies = o.strList("proxies")
+            version = o.str("current_version") ?: ""
+        }
+    }
+
+    fun pushUpdatePrefs(ch: String, on: Boolean, px: String) {
+        val undo = Triple(channel, auto, proxy)
+        channel = ch; auto = on; proxy = px
+        scope.launch {
+            runCatching {
+                app.call(
+                    "prefs.setUpdateSettings",
+                    args("channel" to ch, "auto_check" to on, "proxy" to px),
+                )
+            }.onFailure {
+                channel = undo.first; auto = undo.second; proxy = undo.third
+                app.report(it)
+            }
+        }
+    }
+
+    val displayVersion = version.ifEmpty { caps.version }
+
+    Column {
+        GroupLabel("版本")
+        SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
+            SettingsRow("当前版本", value = displayVersion, numericValue = true, arrow = false)
+            InsetHairline()
+            SettingsRow(
+                label = "检查更新",
+                value = newest.str("version")?.let { "有新版 $it" } ?: if (checked) "已是最新" else "检查中…",
+                valueColor = if (newest != null) Lp.colors.ok else null,
+                sub = newest?.let { "轻点查看更新说明并下载安装" },
+                arrow = true,
+                onClick = {
+                    scope.launch {
+                        val u = check()
+                        if (u == null) app.toast("已经是最新版本（$displayVersion）") else offer = u
+                    }
+                },
+            )
+        }
+
+        GroupLabel("更新设置")
+        SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
+            SettingsRow(
+                label = "更新渠道",
+                sub = "预览版更新频率较高",
+                value = channelLabel(channel),
+                arrow = true,
+                onClick = { pickChannel = true },
+            )
+            InsetHairline()
+            SettingsRow(
+                label = "启动时自动检查更新",
+                sub = "默认关闭",
+                switch = auto,
+                onSwitch = { v -> pushUpdatePrefs(channel, v, proxy) },
+            )
+            InsetHairline()
+            SettingsRow(
+                label = "GitHub 代理",
+                value = proxyLabel(proxy),
+                sub = "查版本与下载安装包时使用",
+                arrow = true,
+                onClick = { editingProxy = true },
+            )
+        }
     }
 
     UpdateFlow(offer) { offer = null }
+
+    if (pickChannel) {
+        OptionPickerSheet(
+            title = "更新渠道",
+            options = CHANNEL_LABELS,
+            current = channelLabel(channel),
+            onDismiss = { pickChannel = false },
+            onPick = { v -> pushUpdatePrefs(channelCode(v), auto, proxy) },
+        )
+    }
+
+    if (editingProxy) {
+        ProxySheet(proxy, proxies, { editingProxy = false }) { px ->
+            editingProxy = false
+            pushUpdatePrefs(channel, auto, px)
+        }
+    }
 }
 
 @Composable
@@ -1366,104 +1752,6 @@ internal fun UpdateFlow(u: JsonObject?, onClose: () -> Unit) {
     }
 }
 
-// ---------------------------------------------------------------- 更新设置
-
-internal val CHANNEL_LABELS = listOf("正式版", "预览版")
-
-internal fun channelLabel(code: String) = if (code == "prerelease") "预览版" else "正式版"
-
-internal fun channelCode(label: String) = if (label == "预览版") "prerelease" else "stable"
-
-internal fun proxyLabel(url: String) =
-    url.substringAfter("://").trimEnd('/').ifEmpty { "直连" }
-
-@Composable
-private fun UpdatePanel() {
-    val app = LocalApp.current
-    val scope = rememberCoroutineScope()
-    var channel by remember { mutableStateOf("stable") }
-    var auto by remember { mutableStateOf(false) }
-    var proxy by remember { mutableStateOf("") }
-    var proxies by remember { mutableStateOf<List<String>>(emptyList()) }
-    var version by remember { mutableStateOf("") }
-    var pickChannel by remember { mutableStateOf(false) }
-    var editingProxy by remember { mutableStateOf(false) }
-
-    LaunchedEffect(Unit) {
-        val o = runCatching { app.call("prefs.getUpdateSettings") }.getOrNull().obj()
-        channel = o.str("channel") ?: "stable"
-        auto = o.bool("auto_check")
-        proxy = o.str("proxy") ?: ""
-        proxies = o.strList("proxies")
-        version = o.str("current_version") ?: ""
-    }
-
-    fun push(ch: String, on: Boolean, px: String) {
-        val undo = Triple(channel, auto, proxy)
-        channel = ch; auto = on; proxy = px
-        scope.launch {
-            runCatching {
-                app.call(
-                    "prefs.setUpdateSettings",
-                    args("channel" to ch, "auto_check" to on, "proxy" to px),
-                )
-            }.onFailure {
-                channel = undo.first; auto = undo.second; proxy = undo.third
-                app.report(it)
-            }
-        }
-    }
-
-    SettingsGroup(Modifier.padding(Sp.x16)) {
-        SettingsRow(
-            label = "更新渠道",
-            sub = "预览版更新频率较高",
-            value = channelLabel(channel),
-            arrow = true,
-            onClick = { pickChannel = true },
-        )
-        InsetHairline()
-        SettingsRow(
-            label = "启动时自动检查更新",
-            sub = "默认关闭",
-            switch = auto,
-            onSwitch = { v -> push(channel, v, proxy) },
-        )
-        InsetHairline()
-        SettingsRow(
-            label = "GitHub 代理",
-            value = proxyLabel(proxy),
-            sub = "查版本与下载安装包时使用",
-            arrow = true,
-            onClick = { editingProxy = true },
-        )
-        InsetHairline()
-        SettingsRow(
-            label = "当前版本",
-            value = version.ifEmpty { "…" },
-            numericValue = true,
-            arrow = false,
-        )
-    }
-
-    if (pickChannel) {
-        OptionPickerSheet(
-            title = "更新渠道",
-            options = CHANNEL_LABELS,
-            current = channelLabel(channel),
-            onDismiss = { pickChannel = false },
-            onPick = { v -> push(channelCode(v), auto, proxy) },
-        )
-    }
-
-    if (editingProxy) {
-        ProxySheet(proxy, proxies, { editingProxy = false }) { px ->
-            editingProxy = false
-            push(channel, auto, px)
-        }
-    }
-}
-
 @Composable
 private fun ProxySheet(
     init: String,
@@ -1494,148 +1782,5 @@ private fun ProxySheet(
             PrimaryButton("保存", { onSave(draft.trim()) }, Modifier.weight(1f))
         }
         Spacer(Modifier.height(Sp.x8))
-    }
-}
-
-// ---------------------------------------------------------------- Trakt / Bangumi 账号
-
-@Composable
-private fun SyncAccountsPanel() {
-    val app = LocalApp.current
-    val scope = rememberCoroutineScope()
-    var trakt by remember { mutableStateOf<JsonObject?>(null) }
-    var bangumi by remember { mutableStateOf<JsonObject?>(null) }
-    var loaded by remember { mutableStateOf(false) }
-    var reload by remember { mutableStateOf(0) }
-    var device by remember { mutableStateOf<JsonObject?>(null) }
-    var bgmUrl by remember { mutableStateOf("") }
-    var bgmToken by remember { mutableStateOf("") }
-
-    LaunchedEffect(reload) {
-        loaded = false
-        launch { trakt = runCatching { app.call("sync.traktAccount") }.getOrNull().obj() }
-        launch { bangumi = runCatching { app.call("sync.bangumiAccount") }.getOrNull().obj() }
-        launch {
-            bgmUrl = runCatching { app.call("sync.bangumiAuthorizeUrl") }.getOrNull().let {
-                (it as? JsonPrimitive)?.content ?: it.obj().str("url")
-            } ?: ""
-        }
-        loaded = true
-    }
-
-    LaunchedEffect(device) {
-        val d = device ?: return@LaunchedEffect
-        var interval = (d.long("interval") ?: 5L) * 1000
-        while (true) {
-            delay(interval)
-            val r = runCatching {
-                app.call("sync.traktPoll", args("device_code" to (d.str("device_code") ?: "")))
-            }.getOrNull().obj()
-            when (r.str("state")) {
-                "pending" -> Unit
-                "slowDown" -> interval += 5000
-                "authorized" -> {
-                    device = null
-                    reload++
-                    app.toast("Trakt 已连接", ToastKind.Ok)
-                    return@LaunchedEffect
-                }
-                "expired" -> {
-                    device = null
-                    app.toast("设备码过期了，再点一次连接", ToastKind.Error)
-                    return@LaunchedEffect
-                }
-                "denied" -> {
-                    device = null
-                    app.toast("在手机上被拒绝了", ToastKind.Error)
-                    return@LaunchedEffect
-                }
-                else -> {
-                    device = null
-                    app.toast("Trakt 连接失败", ToastKind.Error)
-                    return@LaunchedEffect
-                }
-            }
-        }
-    }
-
-    Column(Modifier.padding(Sp.x16)) {
-        Dim3(
-            "连接后，配合「Trakt / Bangumi 同步」插件可自动记录进度；追剧日历也共用此账号。",
-            maxLines = 3,
-        )
-        Spacer(Modifier.height(Sp.x12))
-        SettingsGroup {
-            val tr = trakt
-            if (!loaded) {
-                SettingsRow("Trakt", value = "查询中…", arrow = false)
-            } else if (tr != null && tr.isNotEmpty()) {
-                SettingsRow("Trakt", value = tr.str("username") ?: "已连接", arrow = false)
-                InsetHairline()
-                SettingsRow("断开 Trakt", arrow = false, danger = true) {
-                    scope.launch {
-                        runCatching { app.call("sync.traktLogout") }
-                            .onSuccess { reload++ }.onFailure { app.report(it) }
-                    }
-                }
-            } else {
-                SettingsRow("连接 Trakt", sub = "获取设备码并在浏览器授权", arrow = true) {
-                    scope.launch {
-                        runCatching { app.call("sync.traktDeviceCode") }
-                            .onSuccess { device = it.obj() }.onFailure { app.report(it) }
-                    }
-                }
-                device?.let { d ->
-                    InsetHairline()
-                    Column(Modifier.padding(Sp.x16)) {
-                        Dim2("打开 ${d.str("verification_url") ?: ""}")
-                        Spacer(Modifier.height(Sp.x6))
-                        Text(
-                            text = d.str("user_code") ?: "",
-                            color = Lp.colors.fg,
-                            style = Lp.type.titleNum,
-                        )
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(Sp.x12))
-        SettingsGroup {
-            val bg = bangumi
-            if (!loaded) {
-                SettingsRow("Bangumi", value = "查询中…", arrow = false)
-            } else if (bg != null && bg.isNotEmpty()) {
-                SettingsRow("Bangumi", value = bg.str("username") ?: "已连接", arrow = false)
-                InsetHairline()
-                SettingsRow("断开 Bangumi", arrow = false, danger = true) {
-                    scope.launch {
-                        runCatching { app.call("sync.bangumiLogout") }
-                            .onSuccess { reload++ }.onFailure { app.report(it) }
-                    }
-                }
-            } else {
-                Column(Modifier.padding(Sp.x16)) {
-                    if (bgmUrl.isNotBlank()) {
-                        Dim3("打开 $bgmUrl 授权，把拿到的 Access Token 粘贴到下方。", maxLines = 4)
-                        Spacer(Modifier.height(Sp.x10))
-                    }
-                    LpField(bgmToken, { bgmToken = it }, "Access Token")
-                    Spacer(Modifier.height(Sp.x12))
-                    PrimaryButton("连接 Bangumi", {
-                        val tok = bgmToken.trim()
-                        if (tok.isBlank()) return@PrimaryButton
-                        scope.launch {
-                            runCatching { app.call("sync.bangumiLoginToken", args("token" to tok)) }
-                                .onSuccess {
-                                    bgmToken = ""
-                                    reload++
-                                    app.toast("Bangumi 已连接", ToastKind.Ok)
-                                }
-                                .onFailure { app.report(it) }
-                        }
-                    }, Modifier.fillMaxWidth())
-                }
-            }
-        }
     }
 }

@@ -1,7 +1,7 @@
 // POST /api/trakt/device
 // 申请 Trakt 设备码。只需 client_id（非机密），但放到代理可让客户端完全不持有凭据。
 export async function onRequestPost({ env }) {
-  const upstream = await fetch('https://api.trakt.tv/oauth/device/code', {
+  const upstream = await fetch('https://auth.trakt.tv/oauth/device/code', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

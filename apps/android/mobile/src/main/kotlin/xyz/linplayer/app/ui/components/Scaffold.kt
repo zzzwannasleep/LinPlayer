@@ -2,11 +2,12 @@ package xyz.linplayer.app.ui.components
 
 import android.os.Build
 import android.view.HapticFeedbackConstants
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -30,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -37,8 +39,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,12 +52,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.Flow
 import xyz.linplayer.app.ui.theme.Dim
+import xyz.linplayer.app.ui.theme.LocalMotionScale
 import xyz.linplayer.app.ui.theme.LpDuration
 import xyz.linplayer.app.ui.theme.LpEasing
 import xyz.linplayer.app.ui.theme.LpIcons
 import xyz.linplayer.app.ui.theme.LpSpring
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpR as R
+import xyz.linplayer.app.ui.theme.LpRadius
 import xyz.linplayer.app.ui.theme.Sp
 import xyz.linplayer.app.ui.theme.lpTween
 
@@ -66,6 +73,9 @@ val LocalTabClearance = compositionLocalOf { 0.dp }
 
 /** 点击当前激活 Tab 时广播该 Tab 索引（0/1/2），供各首页/聚合/收藏页监听回顶。 */
 val LocalTabReselect = compositionLocalOf<Flow<Int>?> { null }
+
+/** 首页等滚动页驱动底栏/悬浮顶栏渐显渐隐的共享可见性状态。 */
+val LocalChromeVisible = compositionLocalOf<MutableState<Boolean>?> { null }
 
 /**
  * 每一页的外壳。
@@ -107,21 +117,47 @@ fun LpScaffold(
 @Composable
 fun LpImmersive(
     m: Modifier = Modifier,
+    scrolled: Boolean = false,
     bar: @Composable RowScope.() -> Unit = {},
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val c = Lp.colors
+    val glassAlpha by animateFloatAsState(
+        if (scrolled) 1f else 0f,
+        lpTween(LpDuration.med, LpEasing.standard),
+        label = "immBarA",
+    )
     Box(m.fillMaxSize().background(xyz.linplayer.app.ui.plugin.pageBg(c.bg))) {
         content(contentInsets())
-        Column(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().translucentBarBg(glassAlpha)) {
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
             Row(
                 Modifier.fillMaxWidth().height(Dim.topBar).padding(horizontal = Sp.x12),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(Sp.x8),
             ) { bar() }
+            if (glassAlpha > 0.01f) {
+                Box(
+                    Modifier.fillMaxWidth()
+                        .height(Dim.hairline)
+                        .graphicsLayer { alpha = glassAlpha }
+                        .background(c.line2),
+                )
+            }
         }
     }
+}
+
+/** 顶栏渐变半透明玻璃底（随 `fraction` 0f..1f 平滑过渡，避免突然出现色块）。 */
+@Composable
+private fun Modifier.translucentBarBg(fraction: Float): Modifier {
+    if (fraction <= 0.01f) return this
+    val c = Lp.colors
+    val top = if (c.isDark) Color(0xFF1B1B1F).copy(alpha = 0.84f * fraction)
+    else Color(0xFFFFFFFF).copy(alpha = 0.90f * fraction)
+    val bottom = if (c.isDark) Color(0xFF0B0B0D).copy(alpha = 0.88f * fraction)
+    else Color(0xFFF3F3F6).copy(alpha = 0.86f * fraction)
+    return this.background(Brush.verticalGradient(listOf(top, bottom)))
 }
 
 /** 内容区该留的白:系统导航条 + 底栏。 */
@@ -140,12 +176,12 @@ fun LpTopBar(
     actions: @Composable () -> Unit = {},
 ) {
     val c = Lp.colors
-    val bg by animateColorAsState(
-        if (scrolled) c.bgElevated.copy(alpha = 0.96f) else Color.Transparent,
-        lpTween(LpDuration.fast, LpEasing.standard),
+    val glassAlpha by animateFloatAsState(
+        if (scrolled) 1f else 0f,
+        lpTween(LpDuration.med, LpEasing.standard),
         label = "tbBg",
     )
-    Column(Modifier.fillMaxWidth().background(bg)) {
+    Column(Modifier.fillMaxWidth().translucentBarBg(glassAlpha)) {
         Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
         Row(
             Modifier.fillMaxWidth().height(Dim.topBar).padding(horizontal = Sp.x4),
@@ -168,8 +204,13 @@ fun LpTopBar(
             }
             actions()
         }
-        if (scrolled) {
-            Box(Modifier.fillMaxWidth().height(Dim.hairline).background(c.line))
+        if (glassAlpha > 0.01f) {
+            Box(
+                Modifier.fillMaxWidth()
+                    .height(Dim.hairline)
+                    .graphicsLayer { alpha = glassAlpha }
+                    .background(c.line2),
+            )
         }
     }
 }
@@ -206,6 +247,12 @@ fun LpTabBar(
 ) {
     val c = Lp.colors
     val view = LocalView.current
+    val motionScale = LocalMotionScale.current
+    val indicatorPos by animateFloatAsState(
+        targetValue = current.coerceIn(0, 2).toFloat(),
+        animationSpec = if (motionScale <= 0f) tween(0) else LpSpring.snappy(),
+        label = "tabIndicator",
+    )
     fun select(idx: Int) {
         val code = if (Build.VERSION.SDK_INT >= 34) {
             HapticFeedbackConstants.SEGMENT_TICK
@@ -217,38 +264,54 @@ fun LpTabBar(
     }
     Column(
         Modifier.fillMaxWidth()
-            .background(c.bgElevated.copy(alpha = 0.96f))
+            .lpGlass(shape = RectangleShape, alpha = 0.84f, border = false)
             .navigationBarsPadding()
     ) {
-        Box(Modifier.fillMaxWidth().height(Dim.hairline).background(c.line))
-        Row(
-            Modifier.fillMaxWidth().height(Dim.tabBar),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Tab(
-                label = "首页",
-                icon = if (current == 0) LpIcons.homeOn else LpIcons.home,
-                on = current == 0,
-                m = Modifier.weight(1f),
-                badge = badge("home"),
-                onClick = { select(0) },
+        Box(Modifier.fillMaxWidth().height(Dim.hairline).background(c.line2))
+        BoxWithConstraints(Modifier.fillMaxWidth().height(Dim.tabBar)) {
+            val density = LocalDensity.current
+            val indicatorW = 24.dp
+            val tabWidthPx = with(density) { (maxWidth / 3f).toPx() }
+            val indicatorWPx = with(density) { indicatorW.toPx() }
+            Box(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .graphicsLayer {
+                        translationX = indicatorPos * tabWidthPx + (tabWidthPx - indicatorWPx) / 2f
+                    }
+                    .size(width = indicatorW, height = 2.dp)
+                    .clip(RoundedCornerShape(LpRadius.pill))
+                    .background(c.acc),
             )
-            Tab(
-                label = "聚合视界",
-                icon = LpIcons.globe,
-                on = current == 1,
-                m = Modifier.weight(1f),
-                badge = badge("aggregate"),
-                onClick = { select(1) },
-            )
-            Tab(
-                label = "收藏",
-                icon = if (current == 2) LpIcons.heartOn else LpIcons.heart,
-                on = current == 2,
-                m = Modifier.weight(1f),
-                badge = badge("favorites"),
-                onClick = { select(2) },
-            )
+            Row(
+                Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Tab(
+                    label = "首页",
+                    icon = if (current == 0) LpIcons.homeOn else LpIcons.home,
+                    on = current == 0,
+                    m = Modifier.weight(1f),
+                    badge = badge("home"),
+                    onClick = { select(0) },
+                )
+                Tab(
+                    label = "聚合视界",
+                    icon = LpIcons.globe,
+                    on = current == 1,
+                    m = Modifier.weight(1f),
+                    badge = badge("aggregate"),
+                    onClick = { select(1) },
+                )
+                Tab(
+                    label = "收藏",
+                    icon = if (current == 2) LpIcons.heartOn else LpIcons.heart,
+                    on = current == 2,
+                    m = Modifier.weight(1f),
+                    badge = badge("favorites"),
+                    onClick = { select(2) },
+                )
+            }
         }
     }
 }
@@ -263,9 +326,10 @@ private fun Tab(
     onClick: () -> Unit,
 ) {
     val c = Lp.colors
+    val motionScale = LocalMotionScale.current
     val iconScale by animateFloatAsState(
         if (on) 1.06f else 1f,
-        LpSpring.snappy(),
+        if (motionScale <= 0f) tween(0) else LpSpring.snappy(),
         label = "tabScale",
     )
     Column(
@@ -285,7 +349,7 @@ private fun Tab(
             if (badge != null) Text(
                 badge, color = Color.White, fontSize = 10.sp,
                 modifier = Modifier.align(Alignment.TopEnd).offset(x = 12.dp, y = (-6).dp)
-                    .clip(RoundedCornerShape(R.pill)).background(c.bad)
+                    .clip(RoundedCornerShape(LpRadius.pill)).background(c.bad)
                     .padding(horizontal = 5.dp, vertical = 1.dp),
             )
         }

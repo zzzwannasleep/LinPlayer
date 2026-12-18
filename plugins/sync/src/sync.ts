@@ -91,7 +91,10 @@ export async function statusOf(item: any): Promise<{ trakt?: string; bangumi?: s
   const ext = (item && item.externalIds) || {}
   if (ext.imdb || ext.tmdb) {
     try {
-      const r: any = await trakt.request('GET', '/sync/playback/episodes')
+      const playbackPath = item.kind === 'movie'
+        ? '/sync/playback/movies?limit=100'
+        : '/sync/playback/episodes?limit=100'
+      const r: any = await trakt.request('GET', playbackPath)
       if (Array.isArray(r)) {
         const hit = r.find((x: any) => sameIds(x, ext))
         out.trakt = hit ? '看到 ' + Math.round(hit.progress || 0) + '%' : '还没看过'

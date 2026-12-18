@@ -46,28 +46,50 @@
       var code = params.get('code');
       var error = params.get('error');
       var box = document.getElementById('content');
+      box.textContent = '';
+      function p(text, cls, style) {
+        var el = document.createElement('p');
+        el.textContent = text;
+        if (cls) el.className = cls;
+        if (style) el.setAttribute('style', style);
+        return el;
+      }
       if (error) {
-        box.innerHTML = '<p class="err">授权失败：' + error + '</p><p>请返回 App 重试。</p>';
+        box.appendChild(p('授权失败：' + error, 'err'));
+        box.appendChild(p('请返回 App 重试。'));
         return;
       }
       if (!code) {
-        box.innerHTML = '<p class="err">未检测到授权码。</p><p>请从 App 内重新发起授权。</p>';
+        box.appendChild(p('未检测到授权码。', 'err'));
+        box.appendChild(p('请从 App 内重新发起授权。'));
         return;
       }
       var deepLink = 'linplayer://sync-bangumi?code=' + encodeURIComponent(code);
-      box.innerHTML =
-        '<p>点下面的按钮回到 LinPlayer 自动完成连接：</p>' +
-        '<a class="btn" id="open" href="' + deepLink + '">打开 LinPlayer</a>' +
-        '<p style="margin-top:20px;font-size:12px">没有自动跳转？复制授权码回 App 手动粘贴：</p>' +
-        '<div class="code" id="code">' + code + '</div>' +
-        '<button id="copy" class="ghost" style="background:#2a2e37">复制授权码</button>';
+      box.appendChild(p('点下面的按钮回到 LinPlayer 自动完成连接：'));
+      var link = document.createElement('a');
+      link.className = 'btn';
+      link.id = 'open';
+      link.href = deepLink;
+      link.textContent = '打开 LinPlayer';
+      box.appendChild(link);
+      box.appendChild(p('没有自动跳转？复制授权码回 App 手动粘贴：', '', 'margin-top:20px;font-size:12px'));
+      var codeEl = document.createElement('div');
+      codeEl.className = 'code';
+      codeEl.id = 'code';
+      codeEl.textContent = code;
+      box.appendChild(codeEl);
+      var copyBtn = document.createElement('button');
+      copyBtn.id = 'copy';
+      copyBtn.className = 'ghost';
+      copyBtn.style.background = '#2a2e37';
+      copyBtn.textContent = '复制授权码';
+      copyBtn.addEventListener('click', function () {
+        navigator.clipboard && navigator.clipboard.writeText(code);
+        copyBtn.textContent = '已复制 ✓';
+      });
+      box.appendChild(copyBtn);
       // 移动端多数会直接尝试唤起 App；桌面若已注册 linplayer 协议同样可唤起。
       try { window.location.href = deepLink; } catch (e) {}
-      document.getElementById('copy').addEventListener('click', function () {
-        var t = document.getElementById('code').textContent;
-        navigator.clipboard && navigator.clipboard.writeText(t);
-        this.textContent = '已复制 ✓';
-      });
     })();
   </script>
 </body>

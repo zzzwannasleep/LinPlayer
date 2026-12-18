@@ -130,12 +130,19 @@ type CalendarItemsResult struct {
 }
 
 type PersonCard struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	TMDBID   *int64 `json:"tmdb_id,omitempty"`
-	IMDBID   string `json:"imdb_id,omitempty"`
-	ImageURL string `json:"image_url,omitempty"`
-	Favorite bool   `json:"favorite"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	TMDBID       *int64 `json:"tmdb_id,omitempty"`
+	IMDBID       string `json:"imdb_id,omitempty"`
+	ImageURL     string `json:"image_url,omitempty"`
+	Biography    string `json:"biography,omitempty"`
+	Overview     string `json:"overview,omitempty"`
+	Birthday     string `json:"birthday,omitempty"`
+	DeathDay     string `json:"deathday,omitempty"`
+	BirthPlace   string `json:"birth_place,omitempty"`
+	PlaceOfBirth string `json:"place_of_birth,omitempty"`
+	KnownFor     string `json:"known_for_department,omitempty"`
+	Favorite     bool   `json:"favorite"`
 }
 
 type Credit struct {

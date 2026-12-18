@@ -2,9 +2,12 @@ package xyz.linplayer.app.ui.pages
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -22,7 +25,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -35,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,7 +82,6 @@ import xyz.linplayer.app.ui.components.Dim2
 import xyz.linplayer.app.ui.components.Dim3
 import xyz.linplayer.app.ui.components.EmptyState
 import xyz.linplayer.app.ui.components.Hairline
-import xyz.linplayer.app.ui.components.LongShotTarget
 import xyz.linplayer.app.ui.components.LpButton
 import xyz.linplayer.app.ui.components.LpDialog
 import xyz.linplayer.app.ui.components.LpField
@@ -83,30 +89,34 @@ import xyz.linplayer.app.ui.components.LpIconButton
 import xyz.linplayer.app.ui.components.LpScaffold
 import xyz.linplayer.app.ui.components.LpSheet
 import xyz.linplayer.app.ui.components.LpTag
+import xyz.linplayer.app.ui.components.lpGlass
 import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.components.rememberScrolled
 import xyz.linplayer.app.ui.theme.Dim
 import xyz.linplayer.app.ui.theme.Lp
+import xyz.linplayer.app.ui.theme.LpDuration
 import xyz.linplayer.app.ui.theme.LpIcons
-import xyz.linplayer.app.ui.theme.LpR as R
+import xyz.linplayer.app.ui.theme.LpRadius
 import xyz.linplayer.app.ui.theme.Sp
-import xyz.linplayer.app.ui.theme.pressFeedback
+import xyz.linplayer.app.ui.theme.lpPressScale
+import xyz.linplayer.app.ui.theme.lpTween
 import xyz.linplayer.app.ui.theme.tnum
 
 /**
  * 服务器管理（Monochrome Gallery）：
- * - 横向矩形无边框卡片（`s1`，激活态 `s2` + `ok` 状态点），仅展示服务器图标、名称与当前线路摘要。
- * - 不展示服务器 URL / 线路地址，不展示数据源/扩展分区。
- * - 单击切换当前服务器，长按弹出无边框 `LpSheet` 操作菜单（线路管理 / 编辑服务器 / 编辑图标 / 允许聚合 / 删除服务器）。
+ * - 支持条形列表 / 2 列矩形卡片切换，半透明玻璃材质（`lpGlass`），统一 `LpRadius.card` 圆角与弹簧微反馈。
+ * - 仅展示服务器图标、名称、线路数与当前生效线路摘要，不展示服务器 URL / 线路地址。
+ * - 单击切换当前服务器，长按弹出半透明 `LpSheet` 操作菜单（线路管理 / 编辑服务器 / 编辑图标 / 允许聚合 / 删除服务器）。
  */
 @Composable
 fun ServersPage(nav: NavController) {
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
-    LongShotTarget(list)
+    val grid = rememberLazyGridState()
 
     val haptic = LocalHapticFeedback.current
+    var gridMode by rememberSaveable { mutableStateOf(false) }
 
     var accounts by remember { mutableStateOf<List<Account>>(emptyList()) }
     var lineSummary by remember { mutableStateOf<Map<String, Pair<String, Int>>>(emptyMap()) }
@@ -165,10 +175,18 @@ fun ServersPage(nav: NavController) {
         }
     }
 
+    val scrolled = if (gridMode) rememberScrolled(grid) else rememberScrolled(list)
+
     LpScaffold(
         title = "服务器",
-        scrolled = rememberScrolled(list),
+        scrolled = scrolled,
         actions = {
+            if (accounts.isNotEmpty()) {
+                LpIconButton(
+                    icon = if (gridMode) LpIcons.list else LpIcons.grid,
+                    desc = if (gridMode) "条形视图" else "矩形视图",
+                ) { gridMode = !gridMode }
+            }
             LpIconButton(LpIcons.plus, "添加服务器") { nav.navigate(Route.AddServer) }
             LpIconButton(LpIcons.settings, "设置") { nav.navigate(Route.Settings) }
         },
@@ -183,36 +201,81 @@ fun ServersPage(nav: NavController) {
             )
             return@LpScaffold
         }
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            state = list,
-            contentPadding = PaddingValues(
-                start = Sp.x16,
-                top = Sp.x10,
-                end = Sp.x16,
-                bottom = pad.calculateBottomPadding() + Sp.x16,
-            ),
-            verticalArrangement = Arrangement.spacedBy(Sp.x10),
-        ) {
-            items(accounts, key = { it.id }) { a ->
-                val (lineName, lineCount) = lineSummary[a.id] ?: ("主线路" to 1)
-                ServerCard(
-                    account = a,
-                    lineSubtitle = "$lineName · $lineCount 条线路",
-                    health = status[a.id],
-                    active = a.isActive,
-                    onTap = { if (!a.isActive) switchTo(a) },
-                    onLongPress = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        sheetFor = a
-                    },
-                )
-            }
-            item("hint") {
-                Dim3(
-                    "轻点切换服务器，长按管理线路与编辑",
-                    Modifier.padding(horizontal = Sp.x6, vertical = Sp.x6),
-                )
+        val modeAnim = lpTween<Float>(LpDuration.fast)
+        AnimatedContent(
+            targetState = gridMode,
+            transitionSpec = { fadeIn(modeAnim) togetherWith fadeOut(modeAnim) },
+            label = "serversLayoutMode",
+        ) { isGrid ->
+            if (isGrid) {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    modifier = Modifier.fillMaxSize(),
+                    state = grid,
+                    contentPadding = PaddingValues(
+                        start = Sp.x16,
+                        top = Sp.x10,
+                        end = Sp.x16,
+                        bottom = pad.calculateBottomPadding() + Sp.x16,
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(Sp.x10),
+                    verticalArrangement = Arrangement.spacedBy(Sp.x10),
+                ) {
+                    gridItems(accounts, key = { it.id }) { a ->
+                        val (lineName, lineCount) = lineSummary[a.id] ?: ("主线路" to 1)
+                        ServerGridCard(
+                            account = a,
+                            lineName = lineName,
+                            lineCount = lineCount,
+                            health = status[a.id],
+                            active = a.isActive,
+                            onTap = { if (!a.isActive) switchTo(a) },
+                            onLongPress = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                sheetFor = a
+                            },
+                        )
+                    }
+                    item("hint", span = { GridItemSpan(maxLineSpan) }) {
+                        Dim3(
+                            "轻点切换服务器，长按管理线路与编辑",
+                            Modifier.padding(horizontal = Sp.x6, vertical = Sp.x6),
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    state = list,
+                    contentPadding = PaddingValues(
+                        start = Sp.x16,
+                        top = Sp.x10,
+                        end = Sp.x16,
+                        bottom = pad.calculateBottomPadding() + Sp.x16,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(Sp.x10),
+                ) {
+                    items(accounts, key = { it.id }) { a ->
+                        val (lineName, lineCount) = lineSummary[a.id] ?: ("主线路" to 1)
+                        ServerCard(
+                            account = a,
+                            lineSubtitle = "$lineName · $lineCount 条线路",
+                            health = status[a.id],
+                            active = a.isActive,
+                            onTap = { if (!a.isActive) switchTo(a) },
+                            onLongPress = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                sheetFor = a
+                            },
+                        )
+                    }
+                    item("hint") {
+                        Dim3(
+                            "轻点切换服务器，长按管理线路与编辑",
+                            Modifier.padding(horizontal = Sp.x6, vertical = Sp.x6),
+                        )
+                    }
+                }
             }
         }
     }
@@ -229,8 +292,7 @@ fun ServersPage(nav: NavController) {
             )
             Column(
                 Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(R.md))
-                    .background(Lp.colors.s1)
+                    .lpGlass(shape = RoundedCornerShape(LpRadius.panel), alpha = 0.78f, border = true)
             ) {
                 if (!a.isActive) {
                     SheetActionRow("设为当前服务器", LpIcons.check) {
@@ -266,8 +328,7 @@ fun ServersPage(nav: NavController) {
             Spacer(Modifier.height(Sp.x10))
             Column(
                 Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(R.md))
-                    .background(Lp.colors.s1)
+                    .lpGlass(shape = RoundedCornerShape(LpRadius.panel), alpha = 0.78f, border = true)
             ) {
                 SheetActionRow("删除服务器", LpIcons.trash, danger = true) {
                     sheetFor = null
@@ -312,15 +373,13 @@ private fun ServerCard(
     val c = Lp.colors
     val icon = rememberServerIcon(account.id)
     val interaction = remember { MutableInteractionSource() }
-    val shape = RoundedCornerShape(R.md)
-    val cardBg = if (active) c.s2 else c.s1
+    val shape = RoundedCornerShape(LpRadius.card)
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .pressFeedback(interaction, pressedScale = 0.98f, pressedAlpha = 0.92f)
-            .clip(shape)
-            .background(cardBg)
+            .lpPressScale(interaction, pressedScale = 0.97f, pressedAlpha = 0.90f)
+            .lpGlass(shape = shape, alpha = if (active) 0.90f else 0.72f, border = true)
             .combinedClickable(
                 interactionSource = interaction,
                 indication = null,
@@ -334,7 +393,7 @@ private fun ServerCard(
         Box(
             modifier = Modifier
                 .size(40.dp)
-                .clip(RoundedCornerShape(R.sm))
+                .clip(RoundedCornerShape(LpRadius.card))
                 .background(if (icon != null) Color.Transparent else if (active) c.s3 else c.s2),
             contentAlignment = Alignment.Center,
         ) {
@@ -400,6 +459,108 @@ private fun ServerCard(
                     .background(c.bad)
             )
         }
+    }
+}
+
+@Composable
+private fun ServerGridCard(
+    account: Account,
+    lineName: String,
+    lineCount: Int,
+    health: String?,
+    active: Boolean,
+    onTap: () -> Unit,
+    onLongPress: () -> Unit,
+) {
+    val c = Lp.colors
+    val icon = rememberServerIcon(account.id)
+    val interaction = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(LpRadius.card)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .lpPressScale(interaction, pressedScale = 0.96f, pressedAlpha = 0.90f)
+            .lpGlass(shape = shape, alpha = if (active) 0.90f else 0.72f, border = true)
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onTap,
+                onLongClick = onLongPress,
+            )
+            .padding(Sp.x16),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(LpRadius.card))
+                    .background(if (icon != null) Color.Transparent else if (active) c.s3 else c.s2),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (icon != null) {
+                    Image(
+                        bitmap = icon,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Fit,
+                    )
+                } else {
+                    Icon(
+                        imageVector = serverKindIcon(account.kind),
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = if (active) c.fg else c.fg2,
+                    )
+                }
+            }
+            when {
+                active -> Icon(
+                    imageVector = LpIcons.check,
+                    contentDescription = "当前服务器",
+                    modifier = Modifier.size(18.dp),
+                    tint = c.ok,
+                )
+                health == "down" -> Box(
+                    Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(c.bad)
+                )
+            }
+        }
+        Spacer(Modifier.height(Sp.x12))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = account.name,
+                color = c.fg,
+                style = Lp.type.body.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (active) {
+                Spacer(Modifier.width(Sp.x6))
+                Box(
+                    Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(c.ok)
+                )
+            }
+        }
+        Spacer(Modifier.height(Sp.x4))
+        Text(
+            text = "$lineName · $lineCount 条线路",
+            color = c.fg3,
+            style = Lp.type.metaNum,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -669,8 +830,7 @@ fun LinesPage(nav: NavController, entry: NavBackStackEntry) {
             item("list") {
                 Column(
                     Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(R.md))
-                        .background(Lp.colors.s1)
+                        .lpGlass(shape = RoundedCornerShape(LpRadius.panel), alpha = 0.78f, border = true)
                 ) {
                     lines.forEachIndexed { idx, l ->
                         if (idx > 0) Hairline(Modifier.padding(start = Sp.x16))
@@ -714,8 +874,7 @@ fun LinesPage(nav: NavController, entry: NavBackStackEntry) {
         LpSheet(onDismiss = { sheetFor = null }, title = l.name) {
             Column(
                 Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(R.md))
-                    .background(Lp.colors.s1)
+                    .lpGlass(shape = RoundedCornerShape(LpRadius.panel), alpha = 0.78f, border = true)
             ) {
                 SheetActionRow("编辑线路", LpIcons.pencil) {
                     sheetFor = null
@@ -804,8 +963,8 @@ private fun LineRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(if (line.active) c.s2 else Color.Transparent)
-            .pressFeedback(interaction, pressedScale = 0.985f, pressedAlpha = 0.92f)
+            .background(if (line.active) c.s2.copy(alpha = 0.72f) else Color.Transparent)
+            .lpPressScale(interaction, pressedScale = 0.985f, pressedAlpha = 0.92f)
             .combinedClickable(
                 interactionSource = interaction,
                 indication = null,
@@ -867,7 +1026,7 @@ private fun LatencyBadge(state: LatencyState) {
             color = c.bad,
             style = Lp.type.metaNum.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
             modifier = Modifier
-                .clip(RoundedCornerShape(R.xs))
+                .clip(RoundedCornerShape(LpRadius.tag))
                 .background(c.badDim)
                 .padding(horizontal = Sp.x8, vertical = Sp.x2),
         )
@@ -882,7 +1041,7 @@ private fun LatencyBadge(state: LatencyState) {
                 color = fg,
                 style = Lp.type.metaNum.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
                 modifier = Modifier
-                    .clip(RoundedCornerShape(R.xs))
+                    .clip(RoundedCornerShape(LpRadius.tag))
                     .background(bg)
                     .padding(horizontal = Sp.x8, vertical = Sp.x2),
             )
@@ -987,12 +1146,20 @@ private fun IconDialog(a: Account, onClose: () -> Unit, onChanged: () -> Unit) {
                 items(items.size) { i ->
                     val e = items[i]
                     val url = e.str("url").orEmpty()
-                    AsyncImage(
-                        model = url,
-                        contentDescription = e.str("name"),
-                        modifier = Modifier.size(64.dp).clickable { scope.launch { use(url) } },
-                        contentScale = ContentScale.Fit,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .lpGlass(shape = RoundedCornerShape(LpRadius.card), alpha = 0.65f, border = true)
+                            .pressable({ scope.launch { use(url) } }),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AsyncImage(
+                            model = url,
+                            contentDescription = e.str("name"),
+                            modifier = Modifier.size(48.dp),
+                            contentScale = ContentScale.Fit,
+                        )
+                    }
                 }
             }
         }

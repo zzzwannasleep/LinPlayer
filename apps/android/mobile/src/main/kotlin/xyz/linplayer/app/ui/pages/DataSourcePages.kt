@@ -81,16 +81,18 @@ import xyz.linplayer.app.ui.components.H2
 import xyz.linplayer.app.ui.components.LpButton
 import xyz.linplayer.app.ui.components.LpDialog
 import xyz.linplayer.app.ui.components.LpField
+import xyz.linplayer.app.ui.components.LpGlassSurface
 import xyz.linplayer.app.ui.components.LpIconButton
 import xyz.linplayer.app.ui.components.LpScaffold
 import xyz.linplayer.app.ui.components.NetImage
 import xyz.linplayer.app.ui.components.OptRow
 import xyz.linplayer.app.ui.components.ToneChip
+import xyz.linplayer.app.ui.components.lpGlass
 import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.components.rememberScrolled
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpIcons
-import xyz.linplayer.app.ui.theme.LpR as R
+import xyz.linplayer.app.ui.theme.LpRadius
 import xyz.linplayer.app.ui.theme.Sp
 
 // ---------------------------------------------------------------- 统一结构(MediaItem / MediaDetail,见 plugin-sdk.d.ts)
@@ -104,11 +106,24 @@ internal fun SourceCard(item: JsonObject, onOpen: () -> Unit, m: Modifier = Modi
     val app = LocalApp.current
     val ratio = when (shape) { "landscape" -> 16f / 9f; "square" -> 1f; else -> 2f / 3f }
     Column(m.pressable(onOpen)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(ratio)) {
+        Box(
+            Modifier.fillMaxWidth()
+                .aspectRatio(ratio)
+                .clip(RoundedCornerShape(LpRadius.card))
+                .background(Lp.colors.s1),
+        ) {
             NetImage(app.proxiedImage(item.img("poster"), 330), item.str("title"), Modifier.fillMaxSize())
             val tag = badge ?: item.str("remarks")
-            if (!tag.isNullOrEmpty()) Text(tag, Modifier.align(Alignment.TopEnd).padding(Sp.x6).clip(RoundedCornerShape(R.sm))
-                .background(Lp.colors.scrim).padding(horizontal = Sp.x6, vertical = Sp.x2), color = Lp.colors.fg, fontSize = 10.sp, maxLines = 1)
+            if (!tag.isNullOrEmpty()) Text(
+                tag,
+                Modifier.align(Alignment.TopEnd)
+                    .padding(Sp.x6)
+                    .lpGlass(shape = RoundedCornerShape(LpRadius.tag), alpha = 0.78f, border = true)
+                    .padding(horizontal = Sp.x6, vertical = Sp.x2),
+                color = Lp.colors.fg,
+                fontSize = 10.sp,
+                maxLines = 1,
+            )
             if (progress in 0.0..1.0) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(progress.toFloat()).height(3.dp).background(Lp.colors.acc))
         }
         Body(item.str("title") ?: "", Modifier.padding(top = Sp.x6), maxLines = 1)
@@ -125,19 +140,26 @@ internal fun SourceError(serverId: String, e: Throwable, retry: () -> Unit, swit
     val err = remember(e) { srcErr(e) }
     var left by remember(e) { mutableIntStateOf(if (err.kind == "rateLimited") maxOf(err.retryAfter, 5) else 0) }
     LaunchedEffect(e) { while (left > 0) { delay(1000); left-- } }
-    Column(Modifier.fillMaxWidth().padding(Sp.x16), verticalArrangement = Arrangement.spacedBy(Sp.x10)) {
-        Dim2(err.advice)
-        Row(horizontalArrangement = Arrangement.spacedBy(Sp.x8)) {
-            when (err.kind) {
-                "rateLimited" -> LpButton(if (left > 0) "$left 秒后重试" else "重试", retry, enabled = left == 0, kind = BtnKind.Secondary)
-                "needVerify" -> LpButton("去验证", {
-                    val act = ctx as? Activity ?: return@LpButton
-                    scope.launch { if (err.verifyUrl.isNotEmpty() && WebShell.verify(act, app, err.verifyUrl, serverId)) retry() }
-                })
-                else -> LpButton("重试", retry, kind = BtnKind.Secondary)
+    LpGlassSurface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = Sp.x16, vertical = Sp.x8),
+        shape = RoundedCornerShape(LpRadius.panel),
+        alpha = 0.78f,
+        border = true,
+    ) {
+        Column(Modifier.fillMaxWidth().padding(Sp.x16), verticalArrangement = Arrangement.spacedBy(Sp.x10)) {
+            Dim2(err.advice)
+            Row(horizontalArrangement = Arrangement.spacedBy(Sp.x8)) {
+                when (err.kind) {
+                    "rateLimited" -> LpButton(if (left > 0) "$left 秒后重试" else "重试", retry, enabled = left == 0, kind = BtnKind.Secondary)
+                    "needVerify" -> LpButton("去验证", {
+                        val act = ctx as? Activity ?: return@LpButton
+                        scope.launch { if (err.verifyUrl.isNotEmpty() && WebShell.verify(act, app, err.verifyUrl, serverId)) retry() }
+                    })
+                    else -> LpButton("重试", retry, kind = BtnKind.Secondary)
+                }
+                if (switchSource != null && err.kind in listOf("siteDown", "parseFailed", "notFound", "timeout", ""))
+                    LpButton("换源", switchSource, kind = BtnKind.Secondary)
             }
-            if (switchSource != null && err.kind in listOf("siteDown", "parseFailed", "notFound", "timeout", ""))
-                LpButton("换源", switchSource, kind = BtnKind.Secondary)
         }
     }
 }
@@ -340,7 +362,11 @@ fun SourceDetailPage(nav: NavController, entry: NavBackStackEntry) {
                 val x = res.getOrNull()!!
                 item {
                     Row(Modifier.padding(Sp.x16), horizontalArrangement = Arrangement.spacedBy(Sp.x16)) {
-                        NetImage(app.proxiedImage(x.img("poster"), 330), x.str("title"), Modifier.width(120.dp).aspectRatio(2f / 3f))
+                        NetImage(
+                            app.proxiedImage(x.img("poster"), 330),
+                            x.str("title"),
+                            Modifier.width(120.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(LpRadius.card)),
+                        )
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Sp.x6)) {
                             H1(x.str("title") ?: "")
                             Dim3(listOf(x.yearText(), x.strList("countries").joinToString(" "), x.strList("genres").joinToString(" "), x.str("remarks") ?: "")
@@ -428,16 +454,23 @@ fun SwitchSourceDialog(nav: NavController, serverId: String, item: JsonObject, l
         Column(verticalArrangement = Arrangement.spacedBy(Sp.x2)) {
             if (!done) Dim3("找其它源…")
             else if (cands.isEmpty()) Dim2("别的源里都没找到这部片。可以给更多源打开「允许聚合」。")
-            LazyColumn(Modifier.height(360.dp)) {
-                items(cands) { c ->
-                    val layer = (c.long("layer") ?: 0L).toInt()
-                    val tier = when ((c.long("tier") ?: 0L).toInt()) { 0 -> "同一部"; 1 -> "可能是"; else -> "不像" }
-                    val (title, where) = when (layer) {
-                        1 -> (c.str("line_name") ?: "") to "同一部 · 另一条线路"
-                        3 -> (c["emby_item"].obj().str("name") ?: "") to "${c.str("server_name")} · $tier"
-                        else -> "${c["item"].obj().str("title") ?: ""} ${c["item"].obj().yearText()}".trim() to "${c.str("server_name")} · $tier · ${(c.dbl("ms") ?: 0.0).toInt()}ms"
+            LpGlassSurface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(LpRadius.card),
+                alpha = 0.68f,
+                border = true,
+            ) {
+                LazyColumn(Modifier.fillMaxWidth().height(360.dp)) {
+                    items(cands) { c ->
+                        val layer = (c.long("layer") ?: 0L).toInt()
+                        val tier = when ((c.long("tier") ?: 0L).toInt()) { 0 -> "同一部"; 1 -> "可能是"; else -> "不像" }
+                        val (title, where) = when (layer) {
+                            1 -> (c.str("line_name") ?: "") to "同一部 · 另一条线路"
+                            3 -> (c["emby_item"].obj().str("name") ?: "") to "${c.str("server_name")} · $tier"
+                            else -> "${c["item"].obj().str("title") ?: ""} ${c["item"].obj().yearText()}".trim() to "${c.str("server_name")} · $tier · ${(c.dbl("ms") ?: 0.0).toInt()}ms"
+                        }
+                        OptRow(title, { pick(c) }, sub = where)
                     }
-                    OptRow(title, { pick(c) }, sub = where)
                 }
             }
         }
@@ -578,9 +611,16 @@ private fun setDrafts(r: JsonObject?, picked: MutableMap<String, Boolean>, set: 
 private fun PickDialog(title: String, rows: List<Triple<String, String, String>>, picked: MutableMap<String, Boolean>, onCancel: () -> Unit, onOk: () -> Unit) {
     LpDialog(onCancel, title) {
         Column {
-            LazyColumn(Modifier.height(360.dp)) {
-                items(rows, key = { it.first }) { (id, name, why) ->
-                    OptRow(if (why.isNotEmpty()) "$name($why)" else name, { if (why.isEmpty()) picked[id] = picked[id] != true }, selected = picked[id] == true)
+            LpGlassSurface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(LpRadius.card),
+                alpha = 0.68f,
+                border = true,
+            ) {
+                LazyColumn(Modifier.fillMaxWidth().height(360.dp)) {
+                    items(rows, key = { it.first }) { (id, name, why) ->
+                        OptRow(if (why.isNotEmpty()) "$name($why)" else name, { if (why.isEmpty()) picked[id] = picked[id] != true }, selected = picked[id] == true)
+                    }
                 }
             }
             Spacer(Modifier.height(Sp.x8))

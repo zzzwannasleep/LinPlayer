@@ -130,8 +130,12 @@ type PersonDetail struct {
 	DeathDay *string `json:"death_day"`
 	// 出生地(ProductionLocations[0])。
 	BirthPlace *string `json:"birth_place"`
-	ImageURL   string  `json:"image_url,omitempty"`
-	Favorite   bool    `json:"favorite,omitempty"`
+	// 主要职业(如 演员 / 导演 / 编剧，TMDB 补齐时提供)。
+	KnownFor string `json:"known_for,omitempty"`
+	// TMDB 人物 ID(可选)。
+	TMDBID   string `json:"tmdb_id,omitempty"`
+	ImageURL string `json:"image_url,omitempty"`
+	Favorite bool   `json:"favorite,omitempty"`
 }
 
 // Person 演职员详情。
@@ -139,7 +143,7 @@ func (c *Client) Person(ctx context.Context, s *Session, personID string) (*Pers
 	if p := BackendForSession(s); p != nil {
 		return p.Person(ctx, s, personID)
 	}
-	u := fmt.Sprintf("%s/Users/%s/Items/%s?Fields=Overview,PremiereDate,EndDate,ProductionLocations",
+	u := fmt.Sprintf("%s/Users/%s/Items/%s?Fields=Overview,PremiereDate,EndDate,ProductionLocations,ProviderIds",
 		s.Server, url.PathEscape(s.UserID), url.PathEscape(personID))
 	b, err := c.getBytes(ctx, s, u)
 	if err != nil {
@@ -162,7 +166,16 @@ func (c *Client) Person(ctx context.Context, s *Session, personID string) (*Pers
 			birthPlace = &v
 		}
 	}
-	return &PersonDetail{
+	var tmdbID string
+	for k, v := range jmap(j, "ProviderIds") {
+		if strings.EqualFold(k, "Tmdb") {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				tmdbID = strings.TrimSpace(s)
+				break
+			}
+		}
+	}
+	pd := &PersonDetail{
 		ID:         id,
 		Name:       jstr(j, "Name"),
 		Overview:   jstr(j, "Overview"),
@@ -170,7 +183,10 @@ func (c *Client) Person(ctx context.Context, s *Session, personID string) (*Pers
 		Birthday:   jstrPtr(j, "PremiereDate"),
 		DeathDay:   jstrPtr(j, "EndDate"),
 		BirthPlace: birthPlace,
-	}, nil
+		TMDBID:     tmdbID,
+	}
+	EnrichPersonFromTMDB(ctx, pd, tmdbID)
+	return pd, nil
 }
 
 // PersonItems 某人参演的电影 / 剧集。

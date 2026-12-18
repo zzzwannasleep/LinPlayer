@@ -49,6 +49,7 @@ import xyz.linplayer.app.ui.theme.LpEasing
 import xyz.linplayer.app.ui.theme.LpIcons
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpR as R
+import xyz.linplayer.app.ui.theme.LpRadius
 import xyz.linplayer.app.ui.theme.Sp
 import xyz.linplayer.app.ui.theme.lpTween
 import xyz.linplayer.app.ui.theme.tnum
@@ -65,7 +66,7 @@ fun NetImage(
     url: String?,
     desc: String?,
     m: Modifier = Modifier,
-    corner: androidx.compose.ui.unit.Dp = R.md,
+    corner: androidx.compose.ui.unit.Dp = LpRadius.card,
     scale: ContentScale = ContentScale.Crop,
 ) {
     Box(m.clip(RoundedCornerShape(corner))) {
@@ -83,7 +84,7 @@ fun NetImage(
         val ready = state is AsyncImagePainter.State.Success
         val alpha by animateFloatAsState(
             if (ready) 1f else 0f,
-            lpTween(LpDuration.med, LpEasing.standard),
+            lpTween(LpDuration.med, LpEasing.standardDecelerate),
             label = "imgIn",
         )
         if (!ready) Skeleton(Modifier.fillMaxSize(), corner)
@@ -121,7 +122,7 @@ fun MediaCard(
     val c = Lp.colors
     var menuOpen by remember { mutableStateOf(false) }
     val width = if (thumb) ThumbW else PosterW
-    val corner = if (thumb) R.md else R.sm
+    val corner = LpRadius.card
     val longAction: (() -> Unit)? = when {
         menu != null -> { { menuOpen = true } }
         onLongPress != null -> onLongPress
@@ -208,10 +209,10 @@ fun WideCard(
 @Composable
 private fun Badge(item: Item, m: Modifier) {
     val c = Lp.colors
+    val tagShape = RoundedCornerShape(LpRadius.tag)
     when {
         item.isSeries && item.unplayed > 0 -> Box(
-            m.clip(RoundedCornerShape(R.pill))
-                .background(Color(0xCC000000))
+            m.lpGlass(shape = tagShape, alpha = 0.76f, border = true)
                 .padding(horizontal = 6.dp, vertical = 2.dp),
         ) {
             Text(
@@ -224,13 +225,12 @@ private fun Badge(item: Item, m: Modifier) {
         }
 
         item.played -> Box(
-            m.size(18.dp).clip(RoundedCornerShape(R.pill)).background(c.ok),
+            m.size(18.dp).clip(RoundedCornerShape(LpRadius.pill)).background(c.ok),
             contentAlignment = Alignment.Center,
         ) { Icon(LpIcons.check, "已看完", Modifier.size(11.dp), tint = Color.White) }
 
         !item.isSeries && item.rating != null -> Box(
-            m.clip(RoundedCornerShape(R.pill))
-                .background(Color(0xCC000000))
+            m.lpGlass(shape = tagShape, alpha = 0.76f, border = true)
                 .padding(horizontal = 6.dp, vertical = 2.dp),
         ) {
             Text(
@@ -329,7 +329,7 @@ fun LpRowSkeleton(title: String? = null, thumb: Boolean = false, m: Modifier = M
                 Column(Modifier.width(if (thumb) ThumbW else PosterW)) {
                     Skeleton(
                         Modifier.fillMaxWidth().aspectRatio(if (thumb) 16f / 9f else 2f / 3f),
-                        corner = if (thumb) R.md else R.sm,
+                        corner = LpRadius.card,
                     )
                     Spacer(Modifier.height(Sp.x8))
                     SkeletonLine(78.dp)

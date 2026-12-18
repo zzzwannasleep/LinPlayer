@@ -85,7 +85,7 @@ fun PersonPage(r: TvRoute.Person) {
 
     LaunchedEffect(r.personId, server, reload) {
         launch {
-            detail = app.block("emby.personDetail", args("person_id" to r.personId))
+            detail = app.block("emby.personDetail", args("person_id" to r.personId, "person_name" to r.name))
                 .map { it.obj() ?: JsonObject(emptyMap()) }
         }
         launch {
@@ -96,9 +96,10 @@ fun PersonPage(r: TvRoute.Person) {
 
     val d = detail.valueOrNull
     val displayName = d.str("name")?.takeIf { it.isNotBlank() } ?: r.name.ifBlank { "演职人员" }
+    val roleLabel = r.role.ifBlank { d.str("known_for").orEmpty() }
     val overview = d.str("overview")?.trim().orEmpty()
-    val avatarUrl = d.str("image_url")?.takeIf { it.isNotBlank() }?.let { app.proxiedImage(it, 320) }
-        ?: if (d?.bool("has_primary") == true) app.imageUrl(d.str("id")?.takeIf { it.isNotBlank() } ?: r.personId, "Primary", 320)
+    val avatarUrl = d.str("image_url")?.takeIf { it.isNotBlank() }?.let { app.proxiedImage(it, 360) }
+        ?: if (d?.bool("has_primary") == true) app.imageUrl(d.str("id")?.takeIf { it.isNotBlank() } ?: r.personId, "Primary", 360)
         else r.avatarUrl
 
     val allWorks = works.valueOrNull.orEmpty()
@@ -141,24 +142,24 @@ fun PersonPage(r: TvRoute.Person) {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(PersonGridCols),
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = TvDim.safeH, end = TvDim.safeH, top = 36.dp, bottom = 52.dp),
+                contentPadding = PaddingValues(start = TvDim.safeH, end = TvDim.safeH, top = 32.dp, bottom = 52.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalArrangement = Arrangement.spacedBy(TvSp.x20),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                // ── 人物档案头 ──
+                // ── 人物档案头（2:3 竖版圆角人像 + 职业/生卒/出生地/生平简介） ──
                 item(key = "head", span = { GridItemSpan(maxLineSpan) }) {
                     Row(
-                        Modifier.fillMaxWidth().padding(bottom = TvSp.x8),
+                        Modifier.fillMaxWidth().padding(bottom = TvSp.x4),
                         verticalAlignment = Alignment.Top,
                     ) {
                         val initial = displayName.trim().firstOrNull()?.uppercase() ?: "?"
                         Box(
                             Modifier
-                                .size(116.dp)
-                                .shadow(18.dp, TvR.pill)
-                                .clip(TvR.pill)
+                                .size(width = 128.dp, height = 192.dp)
+                                .shadow(18.dp, TvR.md)
+                                .clip(TvR.md)
                                 .background(Brush.linearGradient(listOf(Color(0xFF2B2B34), Color(0xFF15151A))))
-                                .border(1.5.dp, Color(0x33FFFFFF), TvR.pill),
+                                .border(1.dp, Color(0x33FFFFFF), TvR.md),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(initial, color = Color(0x99F5F5F7), fontSize = 36.sp, fontWeight = TvW.bold)
@@ -175,9 +176,9 @@ fun PersonPage(r: TvRoute.Person) {
                         Spacer(Modifier.width(28.dp))
 
                         Column(Modifier.weight(1f)) {
-                            if (r.role.isNotBlank()) {
+                            if (roleLabel.isNotBlank()) {
                                 Text(
-                                    text = r.role,
+                                    text = roleLabel,
                                     color = TvC.acc,
                                     fontSize = 12.sp,
                                     fontWeight = TvW.semi,
@@ -229,7 +230,7 @@ fun PersonPage(r: TvRoute.Person) {
                 item(key = "works.head", span = { GridItemSpan(maxLineSpan) }) {
                     Column {
                         Box(Modifier.fillMaxWidth().height(1.dp).background(TvC.line))
-                        Spacer(Modifier.height(20.dp))
+                        Spacer(Modifier.height(14.dp))
                         DetailSectionHeader(
                             title = "参演作品",
                             meta = when (works) {

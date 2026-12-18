@@ -16,6 +16,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -56,6 +57,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -68,6 +70,7 @@ import xyz.linplayer.app.ui.theme.LpEasing
 import xyz.linplayer.app.ui.theme.LpIcons
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpR as R
+import xyz.linplayer.app.ui.theme.LpRadius
 import xyz.linplayer.app.ui.theme.LpType
 import xyz.linplayer.app.ui.theme.Sp
 import xyz.linplayer.app.ui.theme.T
@@ -121,13 +124,60 @@ fun Modifier.pressable(
  * 仅在透明玻璃态（`base == Color.Transparent`）保留极细发丝线。
  */
 @Composable
-fun Modifier.buttonSkin(base: Color, corner: androidx.compose.ui.unit.Dp = R.pill): Modifier {
+fun Modifier.buttonSkin(base: Color, corner: androidx.compose.ui.unit.Dp = LpRadius.pill): Modifier {
     val shape = RoundedCornerShape(corner)
     return if (base == Color.Transparent) {
         this.clip(shape).border(Dim.hairline, Lp.colors.line, shape)
     } else {
         this.clip(shape).background(base)
     }
+}
+
+/**
+ * 全站统一半透明玻璃材质（MOBILE-UI-REDESIGN-SPEC §2.1）：
+ * 高通透暗色半透明渐变底色 + `0.5dp` 极细高光描边，保证内容透出感与前景文字清晰可读。
+ */
+@Composable
+fun Modifier.lpGlass(
+    shape: Shape = RoundedCornerShape(LpRadius.panel),
+    alpha: Float = 0.84f,
+    border: Boolean = true,
+): Modifier {
+    val c = Lp.colors
+    val topColor = if (c.isDark) {
+        Color(0xFF1B1B1F).copy(alpha = alpha)
+    } else {
+        Color(0xFFFFFFFF).copy(alpha = (alpha + 0.08f).coerceAtMost(0.96f))
+    }
+    val bottomColor = if (c.isDark) {
+        Color(0xFF0B0B0D).copy(alpha = (alpha + 0.06f).coerceAtMost(0.95f))
+    } else {
+        Color(0xFFF3F3F6).copy(alpha = alpha)
+    }
+    val borderBrush = if (c.isDark) {
+        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.06f)))
+    } else {
+        Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.12f), Color.Black.copy(alpha = 0.05f)))
+    }
+    return this
+        .clip(shape)
+        .background(Brush.verticalGradient(listOf(topColor, bottomColor)))
+        .then(if (border) Modifier.border(Dim.hairline, borderBrush, shape) else Modifier)
+}
+
+/** 半透明玻璃容器快捷封装。 */
+@Composable
+fun LpGlassSurface(
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(LpRadius.panel),
+    alpha: Float = 0.84f,
+    border: Boolean = true,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    Box(
+        modifier = modifier.lpGlass(shape = shape, alpha = alpha, border = border),
+        content = content,
+    )
 }
 
 // ---------------------------------------------------------------- 文字
@@ -221,7 +271,7 @@ fun LpButton(
         BtnKind.Ghost -> c.fg2
     }
     val on = enabled && !loading
-    val shape = RoundedCornerShape(R.pill)
+    val shape = RoundedCornerShape(LpRadius.pill)
     Box(
         m.heightIn(min = Dim.tap)
             .graphicsLayer { alpha = if (on) 1f else 0.42f }
@@ -267,7 +317,7 @@ fun PrimaryButton(
     onLongClick = onLongClick,
 )
 
-/** 无边框药丸筛选 / 切换标签：选中为高对比实底，未选中为 `s1` 轻表面。 */
+/** 无边框药丸筛选 / 切换标签：选中为高对比实底，未选中为半透明玻璃或 `s1` 轻表面。 */
 @Composable
 fun LpPill(
     text: String,
@@ -275,13 +325,18 @@ fun LpPill(
     onClick: () -> Unit,
     m: Modifier = Modifier,
     icon: ImageVector? = null,
+    translucent: Boolean = true,
 ) {
     val c = Lp.colors
-    val bg = if (selected) c.primaryBg else c.s1
+    val shape = RoundedCornerShape(LpRadius.pill)
     val fg = if (selected) c.primaryFg else c.fg2
+    val bgMod = when {
+        selected -> Modifier.clip(shape).background(c.primaryBg)
+        translucent -> Modifier.lpGlass(shape = shape, alpha = 0.72f, border = true)
+        else -> Modifier.clip(shape).background(c.s1)
+    }
     Row(
-        m.clip(RoundedCornerShape(R.pill))
-            .background(bg)
+        m.then(bgMod)
             .pressable(onClick)
             .padding(horizontal = Sp.x16, vertical = Sp.x8),
         horizontalArrangement = Arrangement.spacedBy(Sp.x6),
@@ -326,7 +381,7 @@ fun LpField(
             singleLine = lines <= 1,
             minLines = lines,
             isError = error != null,
-            shape = RoundedCornerShape(R.sm),
+            shape = RoundedCornerShape(LpRadius.card),
             visualTransformation = if (password)
                 androidx.compose.ui.text.input.PasswordVisualTransformation() else
                 androidx.compose.ui.text.input.VisualTransformation.None,
@@ -430,14 +485,14 @@ fun SegRow(
         RowHead(label, sub, icon)
         Spacer(Modifier.height(Sp.x8))
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(R.sm)).background(c.s1).padding(Sp.x2),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(LpRadius.card)).background(c.s1).padding(Sp.x2),
             horizontalArrangement = Arrangement.spacedBy(Sp.x2),
         ) {
             options.forEach { o ->
                 val on = o == current
                 Box(
                     Modifier.weight(1f).heightIn(min = 36.dp)
-                        .clip(RoundedCornerShape((R.sm - 2.dp).coerceAtLeast(R.xs)))
+                        .clip(RoundedCornerShape((LpRadius.card - 2.dp).coerceAtLeast(LpRadius.tag)))
                         .background(if (on) c.primaryBg else Color.Transparent)
                         .pressable({ if (!on) onPick(o) })
                         .padding(vertical = Sp.x8),
@@ -547,7 +602,7 @@ fun OptRow(
     val c = Lp.colors
     Row(
         m.fillMaxWidth().heightIn(min = Dim.tap)
-            .clip(RoundedCornerShape(R.sm))
+            .clip(RoundedCornerShape(LpRadius.card))
             .background(if (selected) c.s2 else Color.Transparent)
             .pressable(onClick)
             .padding(horizontal = Sp.x12, vertical = Sp.x10),
@@ -592,7 +647,7 @@ fun LpTag(
     }
     Text(
         text,
-        m.clip(RoundedCornerShape(R.xs)).background(bg)
+        m.clip(RoundedCornerShape(LpRadius.tag)).background(bg)
             .padding(horizontal = Sp.x8, vertical = Sp.x2),
         color = fg,
         fontSize = 11.sp,
@@ -608,7 +663,7 @@ fun LpTag(
  * 25 行自己写,不引 shimmer 库(UI_MOBILE.md §12)。
  */
 @Composable
-fun Skeleton(m: Modifier = Modifier, corner: androidx.compose.ui.unit.Dp = R.md) {
+fun Skeleton(m: Modifier = Modifier, corner: androidx.compose.ui.unit.Dp = LpRadius.card) {
     val c = Lp.colors
     val t = rememberInfiniteTransition(label = "skel")
     val x by t.animateFloat(
@@ -627,7 +682,7 @@ fun Skeleton(m: Modifier = Modifier, corner: androidx.compose.ui.unit.Dp = R.md)
 
 @Composable
 fun SkeletonLine(width: androidx.compose.ui.unit.Dp, m: Modifier = Modifier) =
-    Skeleton(m.width(width).height(12.dp), R.sm)
+    Skeleton(m.width(width).height(12.dp), LpRadius.tag)
 
 // ---------------------------------------------------------------- 空态
 
@@ -737,9 +792,7 @@ fun LpDialog(onDismiss: () -> Unit, title: String? = null, content: @Composable 
                     // ★ 吞掉点击:不吞的话点面板里的空白也会走到上面那层的 onDismiss
                     .clickable(interactionSource = remember { MutableInteractionSource() },
                         indication = null, onClick = {})
-                    .clip(RoundedCornerShape(R.lg))
-                    .background(c.s1)
-                    .border(Dim.hairline, c.line, RoundedCornerShape(R.lg))
+                    .lpGlass(shape = RoundedCornerShape(LpRadius.panel), alpha = 0.90f, border = true)
                     .padding(Sp.x20),
             ) {
                 if (title != null) {
@@ -763,7 +816,7 @@ fun LpSheet(
     content: @Composable () -> Unit,
 ) {
     val c = Lp.colors
-    val sheetShape = RoundedCornerShape(topStart = R.lg, topEnd = R.lg)
+    val sheetShape = RoundedCornerShape(topStart = LpRadius.panel, topEnd = LpRadius.panel)
     BasicAlertDialog(
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(
@@ -787,8 +840,7 @@ fun LpSheet(
                         indication = null,
                         onClick = {},
                     )
-                    .clip(sheetShape)
-                    .background(c.bgElevated)
+                    .lpGlass(shape = sheetShape, alpha = 0.88f, border = true)
                     .navigationBarsPadding()
                     .padding(horizontal = Sp.x20, vertical = Sp.x12),
             ) {
@@ -796,7 +848,7 @@ fun LpSheet(
                     Modifier.align(Alignment.CenterHorizontally)
                         .padding(bottom = Sp.x12)
                         .size(width = 36.dp, height = 4.dp)
-                        .clip(RoundedCornerShape(R.pill))
+                        .clip(RoundedCornerShape(LpRadius.pill))
                         .background(c.line2),
                 )
                 if (title != null) {
@@ -847,9 +899,7 @@ fun LpMenu(
                 .graphicsLayer { scaleX = sc; scaleY = sc; alpha = op; transformOrigin = origin }
                 .widthIn(min = 148.dp, max = 260.dp)
                 .heightIn(max = 420.dp)
-                .clip(RoundedCornerShape(R.md))
-                .background(Lp.colors.s2)
-                .border(Dim.hairline, Lp.colors.line, RoundedCornerShape(R.md))
+                .lpGlass(shape = RoundedCornerShape(LpRadius.panel), alpha = 0.86f, border = true)
                 .verticalScroll(androidx.compose.foundation.rememberScrollState())
                 .padding(vertical = Sp.x6),
             content = content,
@@ -902,7 +952,7 @@ fun Hairline(m: Modifier = Modifier) =
 fun Panel(m: Modifier = Modifier, solid: Float = 1f, content: @Composable () -> Unit) {
     val c = Lp.colors
     val bg = if (solid > 1.2f) c.s2 else c.s1
-    Column(m.fillMaxWidth().clip(RoundedCornerShape(R.md)).background(bg)) { content() }
+    Column(m.fillMaxWidth().clip(RoundedCornerShape(LpRadius.panel)).background(bg)) { content() }
 }
 
 /** 三态渲染的收口:一个区块自己管自己的 Loading / Ok / Fail。 */

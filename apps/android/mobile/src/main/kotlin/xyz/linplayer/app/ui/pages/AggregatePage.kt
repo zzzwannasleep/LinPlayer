@@ -42,16 +42,16 @@ import xyz.linplayer.app.ui.Route
 import xyz.linplayer.app.ui.components.EmptyState
 import xyz.linplayer.app.ui.components.Hairline
 import xyz.linplayer.app.ui.components.LocalTabReselect
-import xyz.linplayer.app.ui.components.LongShotTarget
 import xyz.linplayer.app.ui.components.LpIconButton
 import xyz.linplayer.app.ui.components.LpRow
 import xyz.linplayer.app.ui.components.LpRowSkeleton
 import xyz.linplayer.app.ui.components.LpScaffold
+import xyz.linplayer.app.ui.components.lpGlass
 import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.components.rememberScrolled
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpIcons
-import xyz.linplayer.app.ui.theme.LpR as R
+import xyz.linplayer.app.ui.theme.LpRadius
 import xyz.linplayer.app.ui.theme.Sp
 
 /**
@@ -65,8 +65,6 @@ fun AggregatePage(nav: NavController) {
     val list = rememberLazyListState()
     val scrolled = rememberScrolled(list)
     val reselect = LocalTabReselect.current
-    // 截长屏认的就是这个滚动容器(设置里开了才画按钮,见 LongShot)
-    LongShotTarget(list)
 
     // 再次点击「聚合视界」Tab（索引 1）平滑回顶
     LaunchedEffect(reselect) {
@@ -173,7 +171,7 @@ private fun AggregateHeader(serverCount: Int) {
     }
 }
 
-/** 紧凑 4 列纯色 `s1` 快捷入口：收藏 / 下载 / 榜单 / 日历。 */
+/** 紧凑 4 列半透明玻璃快捷入口：收藏 / 下载 / 榜单 / 日历。 */
 @Composable
 private fun Shortcuts(nav: NavController) {
     Row(
@@ -191,8 +189,7 @@ private fun Shortcuts(nav: NavController) {
 private fun Shortcut(label: String, icon: ImageVector, m: Modifier, onClick: () -> Unit) {
     val c = Lp.colors
     Column(
-        m.clip(RoundedCornerShape(R.md))
-            .background(c.s1)
+        m.lpGlass(shape = RoundedCornerShape(LpRadius.card), alpha = 0.78f, border = true)
             .pressable(onClick)
             .padding(vertical = Sp.x12, horizontal = Sp.x6),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -260,7 +257,7 @@ private fun ServerHead(g: Overview) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // 状态点（不写地址，地址只是内部键）
-        Box(Modifier.size(6.dp).clip(RoundedCornerShape(R.pill)).background(dotColor))
+        Box(Modifier.size(6.dp).clip(RoundedCornerShape(LpRadius.pill)).background(dotColor))
         Spacer(Modifier.width(Sp.x8))
         Text(
             g.serverName,
@@ -289,7 +286,7 @@ private fun ServerErrorNote(err: String) {
     Box(
         Modifier.fillMaxWidth()
             .padding(horizontal = Sp.x16, vertical = Sp.x6)
-            .clip(RoundedCornerShape(R.sm))
+            .clip(RoundedCornerShape(LpRadius.card))
             .background(c.badDim)
             .padding(horizontal = Sp.x12, vertical = Sp.x8),
     ) {

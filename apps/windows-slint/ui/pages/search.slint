@@ -22,10 +22,17 @@ export component SearchPage inherits Rectangle {
     // 独立人物详情模式(UI_PC.md §7.16)
     in property <bool> person-mode: false;
     in property <string> person-name: "";
+    in property <string> person-role: "";
     in property <string> person-meta: "";
     in property <string> person-bio: "";
     in property <image> person-photo;
     in property <bool> person-has-photo: false;
+    in property <bool> person-detail-loading: false;
+
+    private property <bool> person-bio-expanded: false;
+    changed person-name => {
+        root.person-bio-expanded = false;
+    }
 
     callback search(string, string);
     callback toggle-include-episodes(bool);
@@ -49,6 +56,7 @@ export component SearchPage inherits Rectangle {
         body := VerticalLayout {
             x: max(0px, (root.width - 1560px) / 2);
             width: min(root.width, 1560px);
+            alignment: start;
             padding-top: Theme.topbar-h + 24px;
             padding-left: 48px;
             padding-right: 48px;
@@ -56,10 +64,11 @@ export component SearchPage inherits Rectangle {
             spacing: 22px;
 
             // ═════════════════════════════════════════════════════════════
-            // 版式 A: 人物详情页(头像 + 简介 + 参演作品网格)
+            // 版式 A: 人物详情页(2:3 竖版人像 + 职业/生卒/出生地/简介 + 参演作品网格)
             // ═════════════════════════════════════════════════════════════
             if root.person-mode: VerticalLayout {
-                spacing: 24px;
+                alignment: start;
+                spacing: 20px;
 
                 HorizontalLayout {
                     spacing: 12px;
@@ -72,14 +81,14 @@ export component SearchPage inherits Rectangle {
                     Text {
                         text: "演职员详情";
                         color: Theme.text;
-                        font-size: 22px;
+                        font-size: 20px;
                         font-weight: 700;
                         vertical-alignment: center;
                     }
                 }
 
+                // 人物档案头卡片：2:3 竖版圆角人像 + 姓名/职业/生卒地/可展开生平
                 Rectangle {
-                    min-height: 156px;
                     border-radius: Theme.radius-lg;
                     background: Theme.surface-card;
                     border-width: 1px;
@@ -87,19 +96,22 @@ export component SearchPage inherits Rectangle {
 
                     HorizontalLayout {
                         padding-left: 24px;
-                        padding-right: 24px;
-                        padding-top: 18px;
-                        padding-bottom: 18px;
-                        spacing: 24px;
+                        padding-right: 28px;
+                        padding-top: 22px;
+                        padding-bottom: 22px;
+                        spacing: 26px;
+                        alignment: start;
 
+                        // 2:3 竖版圆角人像（与详情页 EmbyCastCard 保持完全一致的矩形比例）
                         Rectangle {
-                            width: 120px;
-                            height: 120px;
-                            border-radius: 60px;
+                            width: 148px;
+                            height: 222px;
+                            border-radius: 10px;
                             clip: true;
                             background: Theme.placeholder-bg;
                             border-width: 1px;
                             border-color: Theme.border-strong;
+
                             if root.person-has-photo: Image {
                                 source: root.person-photo;
                                 width: 100%;
@@ -109,7 +121,9 @@ export component SearchPage inherits Rectangle {
                             if !root.person-has-photo: Text {
                                 text: root.person-name;
                                 color: Theme.text-muted;
-                                font-size: 14px;
+                                font-size: 16px;
+                                font-weight: 600;
+                                wrap: word-wrap;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
@@ -117,59 +131,170 @@ export component SearchPage inherits Rectangle {
 
                         VerticalLayout {
                             horizontal-stretch: 1;
-                            spacing: 8px;
-                            alignment: center;
-                            Text {
-                                text: root.person-name;
-                                color: Theme.text;
-                                font-size: 24px;
-                                font-weight: 700;
+                            alignment: start;
+                            spacing: 10px;
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                alignment: start;
+                                Text {
+                                    text: root.person-name;
+                                    color: Theme.text;
+                                    font-size: 26px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                if root.person-role != "": Rectangle {
+                                    height: 24px;
+                                    border-radius: 999px;
+                                    background: Theme.surface;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        Text {
+                                            text: root.person-role;
+                                            color: Theme.text-secondary;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
                             }
+
                             if root.person-meta != "": Text {
                                 text: root.person-meta;
                                 color: Theme.text-muted;
-                                font-size: 12.5px;
-                            }
-                            if root.person-bio != "": Text {
-                                text: root.person-bio;
-                                color: Theme.text-secondary;
                                 font-size: 13px;
                                 wrap: word-wrap;
+                            }
+
+                            // 生平简介区：加载中显示骨架线；有简介支持展开/收起；加载完仍无简介则明确提示
+                            if root.person-bio != "": bio-wrap := VerticalLayout {
+                                alignment: start;
+                                spacing: 6px;
+                                property <length> measure-w: max(260px, min(root.width, 1560px) - 322px);
+                                property <length> collapsed-h: 112px;
+                                property <bool> bio-overflows: bio-txt.preferred-height > self.collapsed-h + 8px;
+
+                                bio-box := Rectangle {
+                                    width: bio-wrap.measure-w;
+                                    clip: true;
+                                    height: (!bio-wrap.bio-overflows || root.person-bio-expanded)
+                                        ? bio-txt.preferred-height
+                                        : bio-wrap.collapsed-h;
+                                    animate height { duration: Theme.dur-med; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+                                    bio-txt := Text {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: bio-wrap.measure-w;
+                                        text: root.person-bio;
+                                        color: Theme.text-secondary;
+                                        font-size: 13.5px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                if bio-wrap.bio-overflows: HorizontalLayout {
+                                    alignment: start;
+                                    Rectangle {
+                                        height: 24px;
+                                        background: transparent;
+                                        HorizontalLayout {
+                                            Text {
+                                                text: root.person-bio-expanded ? "收起简介" : "展开全部";
+                                                color: bio-exp-ta.has-hover ? Theme.text : Theme.text-muted;
+                                                font-size: 12.5px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        bio-exp-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.person-bio-expanded = !root.person-bio-expanded; }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if root.person-bio == "" && root.person-detail-loading: VerticalLayout {
+                                spacing: 8px;
+                                padding-top: 4px;
+                                Rectangle {
+                                    width: 72%;
+                                    height: 13px;
+                                    border-radius: 4px;
+                                    background: Theme.placeholder-bg;
+                                }
+                                Rectangle {
+                                    width: 54%;
+                                    height: 13px;
+                                    border-radius: 4px;
+                                    background: Theme.placeholder-bg;
+                                }
+                            }
+
+                            if root.person-bio == "" && !root.person-detail-loading: Text {
+                                text: "暂无人物简介";
+                                color: Theme.text-muted;
+                                font-size: 13px;
                             }
                         }
                     }
                 }
 
-                Text {
-                    text: "参演作品 (" + root.results.length + ")";
-                    color: Theme.text;
-                    font-size: 18px;
-                    font-weight: 700;
-                }
+                // 参演作品区：紧凑正常间距
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 12px;
 
-                if root.results.length > 0: ResponsivePosterGrid {
-                    items: root.results;
-                    viewport-top: search-scroll.vis-top;
-                    viewport-bottom: search-scroll.vis-bottom;
-                    grid-offset-y: 360px;
-                    scrolling: search-scroll.is-scrolling;
-                    open-item(id) => { root.open-item(id); }
-                    play-item(id) => { root.play-item(id); }
-                    context-requested(id, title, mx, my) => {
-                        root.context-requested("media", id, title, mx, my, false);
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        Text {
+                            text: "参演作品";
+                            color: Theme.text;
+                            font-size: 18px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        if root.results.length > 0: Text {
+                            text: "共 " + root.results.length + " 部";
+                            color: Theme.text-muted;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                        }
                     }
-                }
 
-                if root.results.length == 0 && !root.loading: Rectangle {
-                    height: 140px;
-                    border-radius: Theme.radius-md;
-                    background: Theme.surface;
-                    Text {
-                        text: "没有找到参演作品";
-                        color: Theme.text-muted;
-                        font-size: 13.5px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                    if root.loading && root.results.length == 0: PosterGridSkeleton {}
+
+                    if root.results.length > 0: ResponsivePosterGrid {
+                        items: root.results;
+                        viewport-top: search-scroll.vis-top;
+                        viewport-bottom: search-scroll.vis-bottom;
+                        grid-offset-y: 410px;
+                        scrolling: search-scroll.is-scrolling;
+                        open-item(id) => { root.open-item(id); }
+                        play-item(id) => { root.play-item(id); }
+                        context-requested(id, title, mx, my) => {
+                            root.context-requested("media", id, title, mx, my, false);
+                        }
+                    }
+
+                    if root.results.length == 0 && !root.loading: Rectangle {
+                        height: 140px;
+                        border-radius: Theme.radius-md;
+                        background: Theme.surface;
+                        Text {
+                            text: "没有找到参演作品";
+                            color: Theme.text-muted;
+                            font-size: 13.5px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
                     }
                 }
             }

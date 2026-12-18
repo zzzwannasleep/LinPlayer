@@ -15,6 +15,7 @@
 | `/api/trakt/device` | POST | 申请 Trakt 设备码 | 否（仅 client_id） |
 | `/api/trakt/token` | POST | 轮询设备码换令牌 | ✅ |
 | `/api/trakt/refresh` | POST | 刷新 Trakt 令牌 | ✅ |
+| `/api/trakt/revoke` | POST | 撤销 Trakt 令牌（登出释放名额） | ✅ |
 | `/api/bangumi/token` | POST | 授权码换令牌 | ✅ |
 | `/api/bangumi/refresh` | POST | 刷新 Bangumi 令牌 | ✅ |
 | `/oauth/bangumi.html` | GET | Bangumi 回调「显示授权码」静态页 | — |
@@ -27,7 +28,7 @@
 oauth-proxy/
   functions/
     _middleware.js              # CORS + 可选共享密钥校验
-    api/trakt/{device,token,refresh}.js
+    api/trakt/{device,token,refresh,revoke}.js
     api/bangumi/{token,refresh}.js
   public/
     index.html                  # 落地页

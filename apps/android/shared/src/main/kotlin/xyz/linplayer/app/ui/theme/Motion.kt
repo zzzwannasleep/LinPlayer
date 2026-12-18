@@ -95,10 +95,10 @@ object LpEasing {
  */
 object LpSpring {
     fun <T> snappy(): FiniteAnimationSpec<T> =
-        spring(dampingRatio = 0.88f, stiffness = 520f)
+        spring(dampingRatio = 0.78f, stiffness = 520f)
 
     fun <T> smooth(): FiniteAnimationSpec<T> =
-        spring(dampingRatio = 0.95f, stiffness = 340f)
+        spring(dampingRatio = 0.92f, stiffness = 340f)
 
     fun <T> gentle(): FiniteAnimationSpec<T> =
         spring(dampingRatio = 1.0f, stiffness = 220f)
@@ -123,14 +123,14 @@ fun <T> lpTween(durationMs: Int, easing: Easing = LpEasing.standard): FiniteAnim
 }
 
 /**
- * 基于 `graphicsLayer` 的按压反馈修饰符（仅在 draw 阶段读取状态，零重组/零重排卡顿）。
+ * 基于 `graphicsLayer` 的按压弹簧缩放反馈（仅在 draw 阶段读取状态，零重组/零重排卡顿）。
  * 遵循 `LocalMotionScale`：系统关闭动画时立即切到位。
  */
 @Composable
-fun Modifier.pressFeedback(
+fun Modifier.lpPressScale(
     interactionSource: InteractionSource,
-    pressedScale: Float = 0.97f,
-    pressedAlpha: Float = 0.88f,
+    pressedScale: Float = 0.96f,
+    pressedAlpha: Float = 0.90f,
 ): Modifier {
     val pressed by interactionSource.collectIsPressedAsState()
     val motionScale = LocalMotionScale.current
@@ -147,6 +147,14 @@ fun Modifier.pressFeedback(
         this.alpha = alpha
     }
 }
+
+/** [lpPressScale] 兼容别名。 */
+@Composable
+fun Modifier.pressFeedback(
+    interactionSource: InteractionSource,
+    pressedScale: Float = 0.97f,
+    pressedAlpha: Float = 0.88f,
+): Modifier = lpPressScale(interactionSource, pressedScale, pressedAlpha)
 
 /** 共享元素转场上下文（由 `PhoneRoot` 的 `SharedTransitionLayout` 提供，供 Stage 2/3 详情页共享海报转场使用）。 */
 @OptIn(ExperimentalSharedTransitionApi::class)

@@ -21,7 +21,7 @@ export async function onRequestPost({ env, request }) {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
-      'User-Agent': 'Linplayer/1.0.0',
+      'User-Agent': 'zzzwannasleep/LinPlayer/1.0.0 (https://github.com/zzzwannasleep/LinPlayer)',
     },
     body: form.toString(),
   });

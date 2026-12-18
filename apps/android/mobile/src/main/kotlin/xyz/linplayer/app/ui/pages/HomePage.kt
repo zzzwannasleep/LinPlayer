@@ -1,10 +1,10 @@
 package xyz.linplayer.app.ui.pages
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,7 +35,9 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,9 +47,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -56,6 +64,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
+import coil3.compose.AsyncImagePainter
+import coil3.compose.rememberAsyncImagePainter
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import xyz.linplayer.app.data.Account
@@ -75,25 +85,25 @@ import xyz.linplayer.app.ui.components.CardAction
 import xyz.linplayer.app.ui.components.EmptyState
 import xyz.linplayer.app.ui.components.ErrorState
 import xyz.linplayer.app.ui.components.Hairline
+import xyz.linplayer.app.ui.components.LocalChromeVisible
 import xyz.linplayer.app.ui.components.LocalTabClearance
 import xyz.linplayer.app.ui.components.LocalTabReselect
-import xyz.linplayer.app.ui.components.LongShotTarget
 import xyz.linplayer.app.ui.components.LpMenu
 import xyz.linplayer.app.ui.components.LpMenuItem
-import xyz.linplayer.app.ui.components.LpPill
 import xyz.linplayer.app.ui.components.LpRow
 import xyz.linplayer.app.ui.components.LpRowSkeleton
 import xyz.linplayer.app.ui.components.SectionTitle
 import xyz.linplayer.app.ui.components.Skeleton
-import xyz.linplayer.app.ui.components.pressable
+import xyz.linplayer.app.ui.components.lpGlass
 import xyz.linplayer.app.ui.theme.Dim
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpDuration
 import xyz.linplayer.app.ui.theme.LpEasing
 import xyz.linplayer.app.ui.theme.LpIcons
-import xyz.linplayer.app.ui.theme.LpR as R
+import xyz.linplayer.app.ui.theme.LpRadius
 import xyz.linplayer.app.ui.theme.Sp
 import xyz.linplayer.app.ui.theme.heroHeight
+import xyz.linplayer.app.ui.theme.lpPressScale
 import xyz.linplayer.app.ui.theme.lpTween
 
 /**
@@ -110,7 +120,6 @@ fun HomePage(nav: NavController) {
     val c = Lp.colors
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
-    LongShotTarget(list)
 
     // 再次点击底部「首页」Tab 时平滑回顶
     val tabReselect = LocalTabReselect.current
@@ -175,9 +184,27 @@ fun HomePage(nav: NavController) {
                 runCatching { app.call("emby.hideResume", args("item_id" to item.id, "hide" to true)) }
                     .onSuccess {
                         resume = resume.map { l -> l.filter { it.id != item.id } }
+                        nextUp = nextUp.map { l -> l.filter { it.id != item.id } }
                         app.toast("已从继续观看中移除", ToastKind.Ok)
                     }
                     .onFailure { app.report(it) }
+            }
+        }
+    }
+
+    // 合并「继续观看」与「接下来看」：在播记录 resume 在前，待播 nextUp 去重后接在后面
+    val continueWatching: Block<List<Item>> = remember(resume, nextUp) {
+        when (val r = resume) {
+            is Block.Loading -> Block.Loading
+            is Block.Fail -> when (val n = nextUp) {
+                is Block.Ok -> Block.Ok(n.value)
+                is Block.Fail -> r
+                is Block.Loading -> Block.Loading
+            }
+            is Block.Ok -> {
+                val nxt = nextUp.valueOrNull.orEmpty()
+                val seen = r.value.mapTo(HashSet(r.value.size)) { it.id }
+                Block.Ok(r.value + nxt.filter { seen.add(it.id) })
             }
         }
     }
@@ -197,11 +224,37 @@ fun HomePage(nav: NavController) {
         }
     }
 
-    // 滚动越过 Hero 区域后，悬浮顶栏平滑过渡到实底 bgElevated + 0.5dp 发丝底线
+    // 滚动越过 Hero 区域后，悬浮顶栏平滑过渡到半透明玻璃底；下滑渐隐顶底栏，上滑/回顶渐显
     val heroThresholdPx = with(LocalDensity.current) { (heroHeight() * 0.68f).toPx() }
     val pastHero by remember(list, heroThresholdPx) {
         derivedStateOf {
             list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > heroThresholdPx
+        }
+    }
+    val localChrome = LocalChromeVisible.current
+    var chromeVisible by remember { mutableStateOf(true) }
+    LaunchedEffect(pastHero, pickServer) {
+        if (!pastHero || pickServer) chromeVisible = true
+    }
+    LaunchedEffect(chromeVisible, localChrome) {
+        localChrome?.value = chromeVisible
+    }
+    DisposableEffect(localChrome) {
+        onDispose { localChrome?.value = true }
+    }
+    val chromeNestedScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val dy = available.y
+                if (!pastHero || pickServer) {
+                    if (!chromeVisible) chromeVisible = true
+                } else if (dy < -10f) {
+                    if (chromeVisible) chromeVisible = false
+                } else if (dy > 8f) {
+                    if (!chromeVisible) chromeVisible = true
+                }
+                return Offset.Zero
+            }
         }
     }
 
@@ -210,7 +263,7 @@ fun HomePage(nav: NavController) {
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val pullState = rememberPullToRefreshState()
 
-    Box(Modifier.fillMaxSize().background(xyz.linplayer.app.ui.plugin.pageBg(c.bg))) {
+    Box(Modifier.fillMaxSize().background(xyz.linplayer.app.ui.plugin.pageBg(c.bg)).nestedScroll(chromeNestedScroll)) {
         val v = views
         if (v is Block.Fail && !v.isSilent) {
             ErrorState(v.message, { reload++ }, Modifier.fillMaxSize().padding(top = statusTop + Dim.topBar + Sp.x34))
@@ -242,7 +295,7 @@ fun HomePage(nav: NavController) {
                 ) {
                     item("hero") {
                         when (val h = hero) {
-                            is Block.Loading -> Skeleton(Modifier.fillMaxWidth().height(heroHeight()), R.none)
+                            is Block.Loading -> Skeleton(Modifier.fillMaxWidth().height(heroHeight()), LpRadius.none)
                             is Block.Fail -> Spacer(Modifier.height(statusTop + Dim.topBar + Sp.x8))
                             is Block.Ok -> if (h.value.isNotEmpty()) {
                                 Hero3DShelfMobile(h.value, list, open)
@@ -252,25 +305,20 @@ fun HomePage(nav: NavController) {
                         }
                     }
 
-                    // 继续观看（16:9 WideCard + 底部细白进度条）
+                    // 继续观看（已合并接下来看，16:9 横版卡 + 进度条）
                     item("resume") {
-                        RowBlock("继续观看", resume, thumb = true, app = app, open = open, menu = resumeMenu)
+                        RowBlock("继续观看", continueWatching, thumb = true, app = app, open = open, menu = resumeMenu)
                     }
 
-                    // 紧凑媒体库药丸条（无边框 s1 胶囊）
+                    // 媒体库（16:9 横向封面卡 + 下方名称）
                     item("views") {
                         when (v) {
-                            is Block.Loading -> ViewsPillSkeleton()
+                            is Block.Loading -> ViewsCoverSkeleton()
                             is Block.Ok -> if (v.value.isEmpty()) EmptyState(
                                 "这个账号下没有媒体库", "在服务器上建一个库,或者换一台服务器试试。",
-                            ) else ViewsPillRow(v.value, nav)
+                            ) else ViewsCoverRow(v.value, app, nav)
                             is Block.Fail -> Unit
                         }
-                    }
-
-                    // 接下来看
-                    item("nextup") {
-                        RowBlock("接下来看", nextUp, thumb = false, app = app, open = open, menu = menu)
                     }
 
                     // 合集
@@ -300,9 +348,10 @@ fun HomePage(nav: NavController) {
             }
         }
 
-        // 悬浮顶栏：Hero 上方为玻璃胶囊（glass），越过 Hero 后平滑过渡为 bgElevated + 0.5dp 发丝底线
+        // 悬浮顶栏：Hero 上方透明，越过 Hero 后过渡为半透明玻璃底 + 0.5dp 发丝底线；下滑渐隐、上滑渐显
         HomeFloatingTopBar(
-            pastHero = pastHero,
+            visible = chromeVisible || pickServer,
+            scrolled = pastHero,
             accounts = accounts,
             pickServer = pickServer,
             onToggleServer = { pickServer = !pickServer },
@@ -318,7 +367,8 @@ fun HomePage(nav: NavController) {
 
 @Composable
 private fun HomeFloatingTopBar(
-    pastHero: Boolean,
+    visible: Boolean,
+    scrolled: Boolean,
     accounts: List<Account>,
     pickServer: Boolean,
     onToggleServer: () -> Unit,
@@ -330,18 +380,36 @@ private fun HomeFloatingTopBar(
     onSettings: () -> Unit,
 ) {
     val c = Lp.colors
-    val barBg by animateColorAsState(
-        targetValue = if (pastHero) c.bgElevated.copy(alpha = 0.96f) else Color.Transparent,
+    val barAlpha by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
         animationSpec = lpTween(LpDuration.med, LpEasing.standard),
-        label = "homeBarBg",
+        label = "homeBarVis",
     )
-    val lineAlpha by animateFloatAsState(
-        targetValue = if (pastHero) 1f else 0f,
-        animationSpec = lpTween(LpDuration.fast, LpEasing.standard),
-        label = "homeBarLine",
+    val glassAlpha by animateFloatAsState(
+        targetValue = if (scrolled) 1f else 0f,
+        animationSpec = lpTween(LpDuration.med, LpEasing.standard),
+        label = "homeBarGlass",
     )
+    val barBg = if (glassAlpha > 0.01f) {
+        val top = if (c.isDark) Color(0xFF1B1B1F).copy(alpha = 0.84f * glassAlpha)
+        else Color(0xFFFFFFFF).copy(alpha = 0.90f * glassAlpha)
+        val bottom = if (c.isDark) Color(0xFF0B0B0D).copy(alpha = 0.88f * glassAlpha)
+        else Color(0xFFF3F3F6).copy(alpha = 0.86f * glassAlpha)
+        Modifier.background(Brush.verticalGradient(listOf(top, bottom)))
+    } else {
+        Modifier
+    }
 
-    Column(Modifier.fillMaxWidth().background(barBg)) {
+    val slideShiftPx = with(LocalDensity.current) { 18.dp.toPx() }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                alpha = barAlpha
+                translationY = -slideShiftPx * (1f - barAlpha)
+            }
+            .then(barBg),
+    ) {
         Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
         Row(
             Modifier
@@ -355,7 +423,7 @@ private fun HomeFloatingTopBar(
             Box(Modifier.weight(1f).onSizeChanged { anchorH = it.height }) {
                 ServerChip(
                     account = accounts.firstOrNull { it.isActive },
-                    solidBar = pastHero,
+                    scrolled = scrolled,
                     onClick = onToggleServer,
                 )
                 ServerMenu(
@@ -371,23 +439,25 @@ private fun HomeFloatingTopBar(
             TopBarCapsuleIcon(
                 icon = LpIcons.search,
                 desc = "搜索",
-                solidBar = pastHero,
+                scrolled = scrolled,
                 onClick = onSearch,
             )
             TopBarCapsuleIcon(
                 icon = LpIcons.settings,
                 desc = "设置",
-                solidBar = pastHero,
+                scrolled = scrolled,
                 onClick = onSettings,
             )
         }
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(Dim.hairline)
-                .graphicsLayer { alpha = lineAlpha }
-                .background(c.line)
-        )
+        if (glassAlpha > 0.01f) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(Dim.hairline)
+                    .graphicsLayer { alpha = glassAlpha }
+                    .background(c.line2)
+            )
+        }
     }
 }
 
@@ -395,23 +465,23 @@ private fun HomeFloatingTopBar(
 private fun TopBarCapsuleIcon(
     icon: ImageVector,
     desc: String,
-    solidBar: Boolean,
+    scrolled: Boolean,
     onClick: () -> Unit,
 ) {
     val c = Lp.colors
-    val shape = RoundedCornerShape(R.pill)
-    val bg by animateColorAsState(
-        targetValue = if (solidBar) Color.Transparent else c.glass,
-        animationSpec = lpTween(LpDuration.fast, LpEasing.standard),
-        label = "capsuleIconBg",
-    )
+    val shape = RoundedCornerShape(LpRadius.pill)
+    val src = remember { MutableInteractionSource() }
+    val surfaceMod = if (scrolled) {
+        Modifier.clip(shape)
+    } else {
+        Modifier.lpGlass(shape = shape, alpha = 0.72f, border = true)
+    }
     Box(
         Modifier
             .size(42.dp)
-            .clip(shape)
-            .background(bg)
-            .then(if (solidBar) Modifier else Modifier.border(Dim.hairline, c.line, shape))
-            .pressable(onClick),
+            .lpPressScale(src)
+            .then(surfaceMod)
+            .clickable(interactionSource = src, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, desc, Modifier.size(20.dp), tint = c.fg)
@@ -422,22 +492,22 @@ private fun TopBarCapsuleIcon(
  * 顶栏服务器胶囊。名字那一段 `weight(1f, fill = false)`：能省略，但不占满。
  */
 @Composable
-private fun ServerChip(account: Account?, solidBar: Boolean, onClick: () -> Unit) {
+private fun ServerChip(account: Account?, scrolled: Boolean, onClick: () -> Unit) {
     val c = Lp.colors
     val icon = account?.id?.let { rememberServerIcon(it) }
-    val shape = RoundedCornerShape(R.pill)
-    val chipBg by animateColorAsState(
-        targetValue = if (solidBar) c.s1 else c.glass,
-        animationSpec = lpTween(LpDuration.fast, LpEasing.standard),
-        label = "serverChipBg",
-    )
+    val shape = RoundedCornerShape(LpRadius.pill)
+    val src = remember { MutableInteractionSource() }
+    val surfaceMod = if (scrolled) {
+        Modifier.clip(shape).background(c.s1.copy(alpha = 0.65f))
+    } else {
+        Modifier.lpGlass(shape = shape, alpha = 0.72f, border = true)
+    }
     Row(
         Modifier
             .height(42.dp)
-            .clip(shape)
-            .background(chipBg)
-            .then(if (solidBar) Modifier else Modifier.border(Dim.hairline, c.line, shape))
-            .pressable(onClick)
+            .lpPressScale(src)
+            .then(surfaceMod)
+            .clickable(interactionSource = src, indication = null, onClick = onClick)
             .padding(start = 6.dp, end = Sp.x12),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -509,39 +579,105 @@ private fun RowBlock(
 }
 
 /**
- * 紧凑媒体库入口药丸条：无边框 `s1` 横向药丸，直接进入对应媒体库详情页。
+ * 媒体库入口行：16:9 横向封面卡（`LpRadius.card` + `lpPressScale`），名称置于封面正下方。
+ * 无封面图时使用深色表面 + 居中图标兜底。
  */
 @Composable
-private fun ViewsPillRow(views: List<View>, nav: NavController) {
+private fun ViewsCoverRow(views: List<View>, app: AppState, nav: NavController) {
+    val c = Lp.colors
+    val cardShape = RoundedCornerShape(LpRadius.card)
     Column(Modifier.fillMaxWidth()) {
         SectionTitle("媒体库")
         LazyRow(
             Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = Sp.x16),
-            horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+            horizontalArrangement = Arrangement.spacedBy(Sp.x10),
         ) {
             items(views, key = { it.id }) { v ->
-                LpPill(
-                    text = v.name,
-                    selected = false,
-                    onClick = { nav.navigate(Route.Library(v.id, v.name)) },
-                    icon = iconFor(v.collectionType),
-                )
+                val src = remember { MutableInteractionSource() }
+                Column(
+                    Modifier
+                        .width(168.dp)
+                        .lpPressScale(src)
+                        .clickable(
+                            interactionSource = src,
+                            indication = null,
+                            onClick = { nav.navigate(Route.Library(v.id, v.name)) },
+                        ),
+                ) {
+                    val imgUrl = v.posterUrl ?: app.imageUrl(v.id, "Primary", 360)
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
+                            .clip(cardShape)
+                            .background(c.s1),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (imgUrl.isNullOrEmpty()) {
+                            Icon(iconFor(v.collectionType), v.name, Modifier.size(28.dp), tint = c.fg2)
+                        } else {
+                            val painter = rememberAsyncImagePainter(imgUrl)
+                            val st by painter.state.collectAsState()
+                            val ready = st is AsyncImagePainter.State.Success
+                            val imgAlpha by animateFloatAsState(
+                                targetValue = if (ready) 1f else 0f,
+                                animationSpec = lpTween(LpDuration.med, LpEasing.standardDecelerate),
+                                label = "libCoverIn",
+                            )
+                            when (st) {
+                                is AsyncImagePainter.State.Error -> {
+                                    Box(
+                                        Modifier
+                                            .fillMaxSize()
+                                            .background(Brush.verticalGradient(listOf(c.s2, c.s1))),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(iconFor(v.collectionType), v.name, Modifier.size(28.dp), tint = c.fg2)
+                                    }
+                                }
+                                else -> {
+                                    if (!ready) Skeleton(Modifier.fillMaxSize(), LpRadius.card)
+                                    Image(
+                                        painter = painter,
+                                        contentDescription = v.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .graphicsLayer { alpha = imgAlpha },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(Sp.x6))
+                    Text(
+                        text = v.name,
+                        color = c.fg,
+                        style = Lp.type.body.copy(fontWeight = FontWeight.Medium),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ViewsPillSkeleton() {
+private fun ViewsCoverSkeleton() {
     Column(Modifier.fillMaxWidth()) {
         SectionTitle("媒体库")
         Row(
             Modifier.fillMaxWidth().padding(horizontal = Sp.x16),
-            horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+            horizontalArrangement = Arrangement.spacedBy(Sp.x10),
         ) {
-            listOf(78.dp, 92.dp, 72.dp, 86.dp).forEach { w ->
-                Skeleton(Modifier.size(w, 34.dp), corner = R.pill)
+            repeat(3) {
+                Column(Modifier.width(168.dp)) {
+                    Skeleton(Modifier.fillMaxWidth().aspectRatio(16f / 9f), corner = LpRadius.card)
+                    Spacer(Modifier.height(Sp.x6))
+                    Skeleton(Modifier.width(84.dp).height(12.dp), corner = LpRadius.tag)
+                }
             }
         }
     }

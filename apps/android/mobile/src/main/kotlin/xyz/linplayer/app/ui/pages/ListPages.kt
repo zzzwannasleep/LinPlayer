@@ -62,19 +62,20 @@ import xyz.linplayer.app.ui.components.Body
 import xyz.linplayer.app.ui.components.EmptyState
 import xyz.linplayer.app.ui.components.Hairline
 import xyz.linplayer.app.ui.components.LocalTabReselect
+import xyz.linplayer.app.ui.components.LpGlassSurface
 import xyz.linplayer.app.ui.components.LpIconButton
 import xyz.linplayer.app.ui.components.LpPill
 import xyz.linplayer.app.ui.components.LpScaffold
 import xyz.linplayer.app.ui.components.MediaCard
-import xyz.linplayer.app.ui.components.Panel
 import xyz.linplayer.app.ui.components.SectionTitle
 import xyz.linplayer.app.ui.components.Skeleton
 import xyz.linplayer.app.ui.components.StepperRow
+import xyz.linplayer.app.ui.components.lpGlass
 import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.components.rememberScrolled
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpIcons
-import xyz.linplayer.app.ui.theme.LpR as R
+import xyz.linplayer.app.ui.theme.LpRadius
 import xyz.linplayer.app.ui.theme.Sp
 
 /**
@@ -232,7 +233,11 @@ fun DownloadsPage(nav: NavController) {
         },
     ) { pad ->
         Column(Modifier.fillMaxSize()) {
-            Panel(Modifier.padding(horizontal = Sp.x16, vertical = Sp.x12)) {
+            LpGlassSurface(
+                modifier = Modifier.padding(horizontal = Sp.x16, vertical = Sp.x12),
+                shape = RoundedCornerShape(LpRadius.panel),
+                alpha = 0.76f,
+            ) {
                 StepperRow(
                     label = "同时下载",
                     value = threads,
@@ -251,7 +256,10 @@ fun DownloadsPage(nav: NavController) {
                 )
             }
             if (!loaded) {
-                Skeleton(Modifier.fillMaxWidth().height(72.dp).padding(horizontal = Sp.x16))
+                Skeleton(
+                    Modifier.fillMaxWidth().height(72.dp).padding(horizontal = Sp.x16),
+                    corner = LpRadius.card,
+                )
             } else if (tasks.isEmpty()) {
                 EmptyState(
                     "下载队列是空的",
@@ -273,8 +281,7 @@ fun DownloadsPage(nav: NavController) {
                     items(tasks, key = { it.id }) { t ->
                         Column(
                             Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(R.md))
-                                .background(Lp.colors.s1)
+                                .lpGlass(shape = RoundedCornerShape(LpRadius.card), alpha = 0.74f, border = true)
                                 .padding(Sp.x16),
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -314,13 +321,13 @@ fun DownloadsPage(nav: NavController) {
                             Box(
                                 Modifier.fillMaxWidth()
                                     .height(3.dp)
-                                    .clip(RoundedCornerShape(R.pill))
+                                    .clip(RoundedCornerShape(LpRadius.pill))
                                     .background(Lp.colors.s3)
                             ) {
                                 Box(
                                     Modifier.fillMaxWidth(t.progress)
                                         .fillMaxSize()
-                                        .clip(RoundedCornerShape(R.pill))
+                                        .clip(RoundedCornerShape(LpRadius.pill))
                                         .background(Lp.colors.acc)
                                 )
                             }
@@ -348,9 +355,9 @@ private fun GridSkel(pad: PaddingValues) {
     ) {
         items(List(12) { it }) {
             Column {
-                Skeleton(Modifier.fillMaxWidth().aspectRatio(2f / 3f), corner = R.sm)
+                Skeleton(Modifier.fillMaxWidth().aspectRatio(2f / 3f), corner = LpRadius.card)
                 Spacer(Modifier.height(Sp.x6))
-                Skeleton(Modifier.fillMaxWidth(0.78f).height(12.dp), corner = R.xs)
+                Skeleton(Modifier.fillMaxWidth(0.78f).height(12.dp), corner = LpRadius.tag)
             }
         }
     }
@@ -515,7 +522,7 @@ fun HistoryPage(nav: NavController) {
                         Modifier.padding(Sp.x16),
                         verticalArrangement = Arrangement.spacedBy(Sp.x10),
                     ) {
-                        repeat(4) { Skeleton(Modifier.fillMaxWidth().height(56.dp), corner = R.md) }
+                        repeat(4) { Skeleton(Modifier.fillMaxWidth().height(56.dp), corner = LpRadius.card) }
                     }
                 }
             } else if (rows.isEmpty()) {
@@ -533,8 +540,7 @@ fun HistoryPage(nav: NavController) {
                     Column(
                         Modifier.fillMaxWidth()
                             .padding(horizontal = Sp.x16)
-                            .clip(RoundedCornerShape(R.md))
-                            .background(Lp.colors.s1)
+                            .lpGlass(shape = RoundedCornerShape(LpRadius.panel), alpha = 0.74f, border = true)
                     ) {
                         visible.forEachIndexed { idx, rec ->
                             if (idx > 0) Hairline(Modifier.padding(start = Sp.x16))

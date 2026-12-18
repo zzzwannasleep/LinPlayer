@@ -205,7 +205,27 @@ func RegisterCommands(version string) {
 		return defaultClient.Similar(ctx, s, str(a, "item_id"), intArg(a, "limit", 12))
 	})
 	list("emby.personDetail", func(ctx context.Context, s *Session, a map[string]any) (any, error) {
-		return defaultClient.Person(ctx, s, str(a, "person_id"))
+		pid := str(a, "person_id")
+		pname := strings.TrimSpace(str(a, "person_name"))
+		pd, err := defaultClient.Person(ctx, s, pid)
+		if err != nil {
+			// 服务器人物接口失败但调用方给了姓名时，退回用 TMDB 补齐生平与头像
+			if pname != "" {
+				fallback := &PersonDetail{ID: pid, Name: pname}
+				EnrichPersonFromTMDB(ctx, fallback, "")
+				if fallback.Overview != "" || fallback.ImageURL != "" || fallback.Birthday != nil || fallback.BirthPlace != nil {
+					return fallback, nil
+				}
+			}
+			return nil, err
+		}
+		if pd != nil {
+			if strings.TrimSpace(pd.Name) == "" && pname != "" {
+				pd.Name = pname
+			}
+			EnrichPersonFromTMDB(ctx, pd, pd.TMDBID)
+		}
+		return pd, nil
 	})
 	list("emby.personItems", func(ctx context.Context, s *Session, a map[string]any) (any, error) {
 		return defaultClient.PersonItems(ctx, s, str(a, "person_id"), intArg(a, "limit", 60))

@@ -408,14 +408,39 @@ pub fn open_person_works(ctx: &AppCtx, person_id: String, person_name: String) {
     ctx.push_nav("detail");
     let ctx = ctx.clone();
     let pname_ui = person_name.clone();
+    let pid_lookup = person_id.clone();
     let ui_weak = ctx.ui.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = ui_weak.upgrade() {
+            // 优先复用详情页演职员卡里已解码的人像与角色，秒出图且避免接口缺图时变空白
+            let mut seed_photo: Option<slint::Image> = None;
+            let mut seed_role = String::new();
+            let cast = ui.get_detail_cast();
+            for i in 0..cast.row_count() {
+                if let Some(row) = cast.row_data(i) {
+                    if row.id.as_str() == pid_lookup.as_str() {
+                        if row.has_photo {
+                            seed_photo = Some(row.photo);
+                        }
+                        if !row.role.is_empty() {
+                            seed_role = row.role.to_string();
+                        }
+                        break;
+                    }
+                }
+            }
             ui.set_search_person_mode(true);
             ui.set_person_name(pname_ui.into());
+            ui.set_person_role(seed_role.into());
             ui.set_person_meta("".into());
             ui.set_person_bio("".into());
-            ui.set_person_has_photo(false);
+            ui.set_person_detail_loading(true);
+            if let Some(img) = seed_photo {
+                ui.set_person_photo(img);
+                ui.set_person_has_photo(true);
+            } else {
+                ui.set_person_has_photo(false);
+            }
             ui.set_search_results(to_slint_model(Vec::new()));
             ui.set_search_loading(true);
         }
@@ -423,7 +448,7 @@ pub fn open_person_works(ctx: &AppCtx, person_id: String, person_name: String) {
     images::begin_scope(Scope::Search);
     ctx.navigate("search");
 
-    // 1) 人物头像（Emby 直接取 Primary；UHD 从 person_detail 的 image_url 补载）
+    // 1) 人物头像（Emby 直接取 Primary；UHD 与 TMDB 兜底从 person_detail 的 image_url 补载/升级）
     if !sess.is_uhd() {
         let photo_url = images::emby_image_url(&sess.server, &person_id, "Primary");
         let ui_w_img = ctx.ui.clone();
@@ -432,7 +457,7 @@ pub fn open_person_works(ctx: &AppCtx, person_id: String, person_name: String) {
             Scope::Search,
             Priority::Hero,
             photo_url,
-            320,
+            360,
             move |dec| {
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_w_img.upgrade() {
@@ -444,68 +469,83 @@ pub fn open_person_works(ctx: &AppCtx, person_id: String, person_name: String) {
         );
     }
 
-    // 2) 并发拉取人物详情(简介/出生地/生日)
+    // 2) 并发拉取人物详情(简介/出生地/生卒/职业 + TMDB 补齐)
     {
         let c = ctx.clone();
         let s = sess.clone();
         let pid = person_id.clone();
+        let pname_req = person_name.clone();
         std::thread::spawn(move || {
-            if let Ok(d) = c
-                .core
-                .emby_person_detail(s.to_args_with(json!({ "person_id": pid })))
-            {
-                let name = {
-                    let n = str_field(&d, "name");
-                    if n.is_empty() { person_name } else { n }
-                };
-                let bio = str_field(&d, "overview");
-                let birth = str_field(&d, "premiere_date");
-                let birth_short = birth.split('T').next().unwrap_or("").to_string();
-                let places = d
-                    .get("production_locations")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(Value::as_str)
-                            .collect::<Vec<_>>()
-                            .join(" · ")
-                    })
-                    .unwrap_or_default();
-                let mut meta_parts = Vec::new();
-                if !birth_short.is_empty() {
-                    meta_parts.push(format!("生于 {birth_short}"));
-                }
-                if !places.is_empty() {
-                    meta_parts.push(places);
-                }
-                let meta = meta_parts.join("  ·  ");
-                let direct_img = str_field(&d, "image_url");
-                if !direct_img.is_empty() {
-                    let ui_w_img = c.ui.clone();
-                    images::load_with_priority(
-                        &c.core,
-                        Scope::Search,
-                        Priority::Hero,
-                        direct_img,
-                        320,
-                        move |dec| {
-                            let _ = slint::invoke_from_event_loop(move || {
-                                if let Some(ui) = ui_w_img.upgrade() {
-                                    ui.set_person_photo(dec.to_slint());
-                                    ui.set_person_has_photo(true);
-                                }
-                            });
-                        },
-                    );
-                }
-                let ui_w = c.ui.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = ui_w.upgrade() {
-                        ui.set_person_name(name.into());
-                        ui.set_person_meta(meta.into());
-                        ui.set_person_bio(bio.into());
+            let res = c.core.emby_person_detail(s.to_args_with(json!({
+                "person_id": pid,
+                "person_name": pname_req,
+            })));
+            match res {
+                Ok(d) => {
+                    let name = {
+                        let n = str_field(&d, "name");
+                        if n.is_empty() { person_name } else { n }
+                    };
+                    let bio = str_field(&d, "overview").trim().to_string();
+                    let birth = str_field(&d, "birthday");
+                    let birth_short = birth.split('T').next().unwrap_or("").trim().to_string();
+                    let death = str_field(&d, "death_day");
+                    let death_short = death.split('T').next().unwrap_or("").trim().to_string();
+                    let birth_place = str_field(&d, "birth_place").trim().to_string();
+                    let known_for = str_field(&d, "known_for").trim().to_string();
+
+                    let mut meta_parts = Vec::new();
+                    if !birth_short.is_empty() {
+                        meta_parts.push(format!("生于 {birth_short}"));
                     }
-                });
+                    if !death_short.is_empty() {
+                        meta_parts.push(format!("卒于 {death_short}"));
+                    }
+                    if !birth_place.is_empty() {
+                        meta_parts.push(birth_place);
+                    }
+                    let meta = meta_parts.join("  ·  ");
+
+                    let direct_img = str_field(&d, "image_url");
+                    if !direct_img.is_empty() {
+                        let ui_w_img = c.ui.clone();
+                        images::load_with_priority(
+                            &c.core,
+                            Scope::Search,
+                            Priority::Hero,
+                            direct_img,
+                            360,
+                            move |dec| {
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(ui) = ui_w_img.upgrade() {
+                                        ui.set_person_photo(dec.to_slint());
+                                        ui.set_person_has_photo(true);
+                                    }
+                                });
+                            },
+                        );
+                    }
+                    let ui_w = c.ui.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_w.upgrade() {
+                            ui.set_person_name(name.into());
+                            if !known_for.is_empty() && ui.get_person_role().is_empty() {
+                                ui.set_person_role(known_for.into());
+                            }
+                            ui.set_person_meta(meta.into());
+                            ui.set_person_bio(bio.into());
+                            ui.set_person_detail_loading(false);
+                        }
+                    });
+                }
+                Err(_) => {
+                    let ui_w = c.ui.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_w.upgrade() {
+                            ui.set_person_detail_loading(false);
+                        }
+                    });
+                }
             }
         });
     }

@@ -1,7 +1,9 @@
 package xyz.linplayer.app.ui.pages
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +25,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,10 +39,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
 import androidx.navigation.toRoute
@@ -58,8 +64,8 @@ import xyz.linplayer.app.ui.components.BtnKind
 import xyz.linplayer.app.ui.components.Dim2
 import xyz.linplayer.app.ui.components.EmptyState
 import xyz.linplayer.app.ui.components.ErrorState
-import xyz.linplayer.app.ui.components.LongShotTarget
 import xyz.linplayer.app.ui.components.LpButton
+import xyz.linplayer.app.ui.components.LpGlassSurface
 import xyz.linplayer.app.ui.components.LpIconButton
 import xyz.linplayer.app.ui.components.LpPill
 import xyz.linplayer.app.ui.components.LpScaffold
@@ -68,12 +74,14 @@ import xyz.linplayer.app.ui.components.MediaCard
 import xyz.linplayer.app.ui.components.OptRow
 import xyz.linplayer.app.ui.components.PrimaryButton
 import xyz.linplayer.app.ui.components.Skeleton
+import xyz.linplayer.app.ui.components.lpGlass
 import xyz.linplayer.app.ui.theme.Dim
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpIcons
-import xyz.linplayer.app.ui.theme.LpR as R
+import xyz.linplayer.app.ui.theme.LpRadius
 import xyz.linplayer.app.ui.theme.PluginTheme
 import xyz.linplayer.app.ui.theme.Sp
+import xyz.linplayer.app.ui.theme.lpPressScale
 
 /**
  * 排序档位。「更新时间」≠「加入时间」—— 前者是这部剧**最近一集**入库的时间,追更要的是它。
@@ -113,7 +121,6 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
     val c = Lp.colors
     val scope = rememberCoroutineScope()
     val grid = rememberLazyGridState()
-    LongShotTarget(grid)
 
     // ★ 键必须带 viewId —— 库 A 和库 B 是两页,共用一个键会串数据
     val ck = "lib.${route.viewId}"
@@ -256,7 +263,7 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
                 }
             }
 
-            // 2. 单行状态筛选药丸 + 紧凑排序 / 筛选入口
+            // 2. 半透明玻璃分段状态筛选 + 紧凑排序 / 筛选入口
             item("filters", span = { GridItemSpan(maxLineSpan) }) {
                 Row(
                     Modifier
@@ -266,16 +273,40 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
                     horizontalArrangement = Arrangement.spacedBy(Sp.x8),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    LpPill("全部", selected = playedFilter == null, onClick = { playedFilter = null })
-                    LpPill("未看", selected = playedFilter == false, onClick = { playedFilter = false })
-                    LpPill("已看", selected = playedFilter == true, onClick = { playedFilter = true })
-
-                    Box(
+                    val segShape = RoundedCornerShape(LpRadius.pill)
+                    Row(
                         Modifier
-                            .height(18.dp)
-                            .width(Dim.hairline)
-                            .background(c.line2)
-                    )
+                            .lpGlass(shape = segShape, alpha = 0.72f, border = true)
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        listOf("全部" to null, "未看" to false, "已看" to true).forEach { (label, value) ->
+                            val selected = playedFilter == value
+                            val src = remember { MutableInteractionSource() }
+                            Box(
+                                Modifier
+                                    .lpPressScale(src)
+                                    .clip(segShape)
+                                    .then(if (selected) Modifier.background(c.primaryBg) else Modifier)
+                                    .clickable(
+                                        interactionSource = src,
+                                        indication = null,
+                                        onClick = { playedFilter = value },
+                                    )
+                                    .padding(horizontal = Sp.x12, vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (selected) c.primaryFg else c.fg2,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
 
                     LpPill(
                         text = sort.first,
@@ -297,9 +328,9 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
                 is Block.Loading -> {
                     items(12, key = { "skel-$it" }) {
                         Column {
-                            Skeleton(Modifier.fillMaxWidth().aspectRatio(2f / 3f), corner = R.sm)
+                            Skeleton(Modifier.fillMaxWidth().aspectRatio(2f / 3f), corner = LpRadius.card)
                             Spacer(Modifier.height(Sp.x6))
-                            Skeleton(Modifier.fillMaxWidth(0.76f).height(12.dp), corner = R.xs)
+                            Skeleton(Modifier.fillMaxWidth(0.76f).height(12.dp), corner = LpRadius.tag)
                         }
                     }
                 }
@@ -341,16 +372,23 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
         }
     }
 
-    // 排序底部抽屉（无描边 LpSheet）
+    // 排序底部抽屉（半透明玻璃面板 LpSheet）
     if (showSort) {
         LpSheet(onDismiss = { showSort = false }, title = "排序方式") {
-            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                SORTS.forEach { s ->
-                    OptRow(
-                        label = s.first,
-                        onClick = { sort = s; showSort = false },
-                        selected = s == sort,
-                    )
+            LpGlassSurface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(LpRadius.panel),
+                alpha = 0.56f,
+                border = true,
+            ) {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    SORTS.forEach { s ->
+                        OptRow(
+                            label = s.first,
+                            onClick = { sort = s; showSort = false },
+                            selected = s == sort,
+                        )
+                    }
                 }
             }
         }

@@ -22,10 +22,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -70,11 +72,13 @@ import xyz.linplayer.app.ui.components.LpField
 import xyz.linplayer.app.ui.components.LpPill
 import xyz.linplayer.app.ui.components.LpScaffold
 import xyz.linplayer.app.ui.components.PrimaryButton
+import xyz.linplayer.app.ui.components.lpGlass
 import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.theme.LocalMotionScale
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpDuration
-import xyz.linplayer.app.ui.theme.LpR as R
+import xyz.linplayer.app.ui.theme.LpIcons
+import xyz.linplayer.app.ui.theme.LpRadius
 import xyz.linplayer.app.ui.theme.LpSpring
 import xyz.linplayer.app.ui.theme.Sp
 import xyz.linplayer.app.ui.theme.lpTween
@@ -86,7 +90,11 @@ import xyz.linplayer.app.ui.theme.lpTween
  *   插件表单（`source.formSchema`）与真机自检入口。
  */
 @Composable
-fun GatePage(onDone: suspend () -> Unit, embedded: Boolean = false) {
+fun GatePage(
+    onDone: suspend () -> Unit,
+    embedded: Boolean = false,
+    onBrowseLocal: (() -> Unit)? = null,
+) {
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
@@ -406,8 +414,7 @@ fun GatePage(onDone: suspend () -> Unit, embedded: Boolean = false) {
                             Spacer(Modifier.height(Sp.x12))
                             Column(
                                 Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(R.md))
-                                    .background(Lp.colors.s1)
+                                    .lpGlass(shape = RoundedCornerShape(LpRadius.panel), alpha = 0.78f, border = true)
                                     .padding(Sp.x12),
                                 verticalArrangement = Arrangement.spacedBy(Sp.x4),
                             ) {
@@ -530,6 +537,35 @@ fun GatePage(onDone: suspend () -> Unit, embedded: Boolean = false) {
                     }
                 }
             }
+
+            if (onBrowseLocal != null) {
+                Spacer(Modifier.height(Sp.x20))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .lpGlass(shape = RoundedCornerShape(LpRadius.panel), alpha = 0.78f, border = true)
+                        .pressable(onBrowseLocal)
+                        .padding(horizontal = Sp.x16, vertical = Sp.x12),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(LpIcons.folder, null, Modifier.size(20.dp), tint = Lp.colors.fg2)
+                    Spacer(Modifier.width(Sp.x12))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "浏览本地文件",
+                            color = Lp.colors.fg,
+                            style = Lp.type.body.copy(fontWeight = FontWeight.Medium),
+                        )
+                        Text(
+                            text = "直接播放本机视频，无需连接服务器",
+                            color = Lp.colors.fg3,
+                            style = Lp.type.meta,
+                            modifier = Modifier.padding(top = Sp.x2),
+                        )
+                    }
+                    Icon(LpIcons.chevR, null, Modifier.size(16.dp), tint = Lp.colors.fg3)
+                }
+            }
         }
     }
 
@@ -549,20 +585,25 @@ fun GatePage(onDone: suspend () -> Unit, embedded: Boolean = false) {
         }
     }
 
+    val scrollState = rememberScrollState()
     if (embedded) {
-        LpScaffold(title = "添加服务器", onBack = { scope.launch { onDone() } }) { pad ->
+        LpScaffold(
+            title = "添加服务器",
+            onBack = { scope.launch { onDone() } },
+            scrolled = scrollState.value > 0,
+        ) { pad ->
             Column(
                 Modifier.fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrollState)
                     .padding(pad)
                     .padding(horizontal = Sp.x20, vertical = Sp.x16)
             ) { body() }
         }
     } else {
-        LpScaffold { pad ->
+        LpScaffold(scrolled = scrollState.value > 0) { pad ->
             Box(
                 Modifier.fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrollState)
                     .padding(pad)
                     .padding(horizontal = Sp.x20, vertical = Sp.x26),
                 contentAlignment = Alignment.Center,
@@ -594,8 +635,7 @@ private fun SpringSegmentedToggle(
     BoxWithConstraints(
         m.fillMaxWidth()
             .height(44.dp)
-            .clip(RoundedCornerShape(R.pill))
-            .background(c.s1)
+            .lpGlass(shape = RoundedCornerShape(LpRadius.pill), alpha = 0.74f, border = true)
             .padding(4.dp)
     ) {
         val count = options.size.coerceAtLeast(1)
@@ -606,7 +646,7 @@ private fun SpringSegmentedToggle(
                 .width(segWidth)
                 .fillMaxHeight()
                 .graphicsLayer { translationX = progress * segWidthPx }
-                .clip(RoundedCornerShape(R.pill))
+                .clip(RoundedCornerShape(LpRadius.pill))
                 .background(c.primaryBg)
         )
         Row(Modifier.fillMaxSize()) {
@@ -616,7 +656,7 @@ private fun SpringSegmentedToggle(
                     Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(R.pill))
+                        .clip(RoundedCornerShape(LpRadius.pill))
                         .pressable({ if (!selected) onSelect(idx) }),
                     contentAlignment = Alignment.Center,
                 ) {

@@ -1501,13 +1501,25 @@ func (a *Adapter) Person(ctx context.Context, s *emby.Session, personID string) 
 	}
 	a.remember(p.ID, itemMeta{Kind: "person"})
 	img := ResolveImageURL(s.Server, p.ImageURL)
-	return &emby.PersonDetail{
+	tmdbID := ""
+	if p.TMDBID != nil && *p.TMDBID > 0 {
+		tmdbID = strconv.FormatInt(*p.TMDBID, 10)
+	}
+	pd := &emby.PersonDetail{
 		ID:         p.ID,
 		Name:       p.Name,
+		Overview:   firstNonEmpty(p.Biography, p.Overview),
 		HasPrimary: img != "",
+		Birthday:   strPtr(p.Birthday),
+		DeathDay:   strPtr(p.DeathDay),
+		BirthPlace: strPtr(firstNonEmpty(p.PlaceOfBirth, p.BirthPlace)),
+		KnownFor:   strings.TrimSpace(p.KnownFor),
+		TMDBID:     tmdbID,
 		ImageURL:   img,
 		Favorite:   p.Favorite,
-	}, nil
+	}
+	emby.EnrichPersonFromTMDB(ctx, pd, tmdbID)
+	return pd, nil
 }
 
 func (a *Adapter) PersonItems(ctx context.Context, s *emby.Session, personID string, limit int) ([]emby.Item, error) {

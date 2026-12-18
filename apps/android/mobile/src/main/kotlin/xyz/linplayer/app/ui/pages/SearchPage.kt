@@ -1,7 +1,9 @@
 package xyz.linplayer.app.ui.pages
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -82,15 +84,16 @@ import xyz.linplayer.app.ui.components.LpRow
 import xyz.linplayer.app.ui.components.MediaCard
 import xyz.linplayer.app.ui.components.SectionTitle
 import xyz.linplayer.app.ui.components.Skeleton
-import xyz.linplayer.app.ui.components.pressable
+import xyz.linplayer.app.ui.components.lpGlass
 import xyz.linplayer.app.ui.plugin.pageBg
 import xyz.linplayer.app.ui.plugin.rememberSearchActions
 import xyz.linplayer.app.ui.plugin.runSearchAction
 import xyz.linplayer.app.ui.theme.Dim
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpIcons
-import xyz.linplayer.app.ui.theme.LpR as R
+import xyz.linplayer.app.ui.theme.LpRadius
 import xyz.linplayer.app.ui.theme.Sp
+import xyz.linplayer.app.ui.theme.lpPressScale
 
 /**
  * 搜索(U1.7)。三个入口共用这一页:首页右上角 / 聚合页顶部 / 库内搜索(带 `viewId`)。
@@ -196,7 +199,7 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
             .statusBarsPadding()
             .imePadding()
     ) {
-        // 1. 极简单行搜索顶栏：返回 + 无边框 s1 药丸输入框 + 清除 + 搜索动作
+        // 1. 极简单行搜索顶栏：返回 + 半透明玻璃药丸输入框 + 清除 + 搜索动作
         Row(
             Modifier
                 .fillMaxWidth()
@@ -207,13 +210,12 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
         ) {
             LpIconButton(LpIcons.back, "返回", onClick = { nav.popBackStack() })
 
-            // 无边框 s1 药丸搜索框
+            // 半透明玻璃药丸搜索框
             Row(
                 Modifier
                     .weight(1f)
                     .height(40.dp)
-                    .clip(RoundedCornerShape(R.pill))
-                    .background(c.s1)
+                    .lpGlass(shape = RoundedCornerShape(LpRadius.pill), alpha = 0.78f, border = true)
                     .padding(start = Sp.x12, end = Sp.x6),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -240,11 +242,17 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
                     )
                 }
                 if (q.isNotEmpty()) {
+                    val clearSrc = remember { MutableInteractionSource() }
                     Box(
                         Modifier
                             .size(30.dp)
-                            .clip(RoundedCornerShape(R.pill))
-                            .pressable({ q = ""; result = null }),
+                            .lpPressScale(clearSrc)
+                            .clip(RoundedCornerShape(LpRadius.pill))
+                            .clickable(
+                                interactionSource = clearSrc,
+                                indication = null,
+                                onClick = { q = ""; result = null },
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(LpIcons.close, "清空", Modifier.size(15.dp), tint = c.fg3)
@@ -254,12 +262,22 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
 
             if (isAggregateMode || q.isNotBlank()) {
                 val active = q.isNotBlank()
+                val submitSrc = remember { MutableInteractionSource() }
+                val submitShape = RoundedCornerShape(LpRadius.pill)
                 Box(
                     Modifier
                         .height(36.dp)
-                        .clip(RoundedCornerShape(R.pill))
-                        .background(if (active) c.primaryBg else c.s2)
-                        .pressable({ submitSearch() }, enabled = active)
+                        .lpPressScale(submitSrc)
+                        .then(
+                            if (active) Modifier.clip(submitShape).background(c.primaryBg)
+                            else Modifier.lpGlass(shape = submitShape, alpha = 0.65f, border = true)
+                        )
+                        .clickable(
+                            interactionSource = submitSrc,
+                            indication = null,
+                            enabled = active,
+                            onClick = { submitSearch() },
+                        )
                         .padding(horizontal = Sp.x12),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -500,9 +518,9 @@ private fun SearchGridSkeleton() {
             Row(horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
                 repeat(3) {
                     Column(Modifier.weight(1f)) {
-                        Skeleton(Modifier.fillMaxWidth().aspectRatio(2f / 3f), corner = R.sm)
+                        Skeleton(Modifier.fillMaxWidth().aspectRatio(2f / 3f), corner = LpRadius.card)
                         Spacer(Modifier.height(Sp.x6))
-                        Skeleton(Modifier.fillMaxWidth(0.75f).height(12.dp), corner = R.xs)
+                        Skeleton(Modifier.fillMaxWidth(0.75f).height(12.dp), corner = LpRadius.tag)
                     }
                 }
             }
@@ -517,6 +535,7 @@ private fun HistoryPills(
     onPick: (String) -> Unit,
     onClear: () -> Unit,
 ) {
+    val clearSrc = remember { MutableInteractionSource() }
     Column(Modifier.fillMaxWidth()) {
         SectionTitle(
             text = "最近搜过",
@@ -526,8 +545,9 @@ private fun HistoryPills(
                     color = Lp.colors.fg3,
                     style = Lp.type.meta,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(R.pill))
-                        .pressable(onClear)
+                        .lpPressScale(clearSrc)
+                        .clip(RoundedCornerShape(LpRadius.pill))
+                        .clickable(interactionSource = clearSrc, indication = null, onClick = onClear)
                         .padding(horizontal = Sp.x10, vertical = Sp.x6),
                 )
             },

@@ -344,8 +344,8 @@ internal fun PeopleBlock(people: List<Person>, key: String) {
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             items(people, key = { it.id }) { p ->
-                val avatarUrl = p.imageUrl?.let { app.proxiedImage(it, 160) }
-                    ?: if (p.hasPrimary) app.imageUrl(p.id, "Primary", 160) else null
+                val avatarUrl = p.imageUrl?.let { app.proxiedImage(it, 240) }
+                    ?: if (p.hasPrimary) app.imageUrl(p.id, "Primary", 240) else null
                 val sub = personSubtitle(p)
                 PersonCard(
                     person = p,
@@ -373,12 +373,12 @@ private fun PersonCard(
     Surface(
         onClick = onClick,
         interactionSource = src,
-        modifier = modifier.width(96.dp),
-        shape = ClickableSurfaceDefaults.shape(TvR.lg),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f, pressedScale = 0.97f),
+        modifier = modifier.width(104.dp),
+        shape = ClickableSurfaceDefaults.shape(TvR.md),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f, pressedScale = 0.97f),
         border = ClickableSurfaceDefaults.border(
             border = Border.None,
-            focusedBorder = Border(BorderStroke(1.5.dp, TvC.focus), shape = TvR.lg),
+            focusedBorder = Border(BorderStroke(1.5.dp, TvC.focus), shape = TvR.md),
         ),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = Color.Transparent,
@@ -388,13 +388,13 @@ private fun PersonCard(
         ),
     ) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(
                 Modifier
-                    .size(64.dp)
-                    .clip(TvR.pill)
+                    .size(width = 88.dp, height = 132.dp)
+                    .clip(TvR.md)
                     .background(
                         Brush.linearGradient(
                             listOf(Color(0xFF282830), Color(0xFF16161B))
@@ -403,7 +403,7 @@ private fun PersonCard(
                     .border(
                         width = if (focused) 2.dp else 1.dp,
                         color = if (focused) TvC.focus else Color(0x26FFFFFF),
-                        shape = TvR.pill,
+                        shape = TvR.md,
                     ),
                 contentAlignment = Alignment.Center,
             ) {

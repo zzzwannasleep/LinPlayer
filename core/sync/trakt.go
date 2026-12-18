@@ -12,8 +12,20 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"linplayer/core/httpx"
+)
+
+var (
+	// traktRefreshMu 串行化 Trakt 令牌刷新。
+	// ★ Trakt 的 access_token 有效期仅 24 小时，且 refresh_token 单次有效（轮换）：
+	//   若多个协程并发刷新同一个旧 refresh_token，后到的请求会触发 invalid_grant 误报掉登录。
+	traktRefreshMu sync.Mutex
+
+	// traktProxyOverride 仅包内单元测试使用，指向本地 httptest 代理。
+	traktProxyOverride string
 )
 
 // TraktDeviceCode 设备码流程第一步的返回。
@@ -48,8 +60,12 @@ func PostProxy(ctx context.Context, path string, body any) (int, []byte, error) 
 }
 
 func postProxy(ctx context.Context, path string, body any) (int, []byte, error) {
-	if !UseProxy() {
-		return 0, nil, fmt.Errorf("这个构建没有配同步服务(需要在构建环境里提供 LP_SYNC_PROXY_BASE)")
+	base := traktProxyOverride
+	if base == "" {
+		if !UseProxy() {
+			return 0, nil, fmt.Errorf("这个构建没有配同步服务(需要在构建环境里提供 LP_SYNC_PROXY_BASE)")
+		}
+		base = ProxyBase()
 	}
 	var rd *strings.Reader
 	if body != nil {
@@ -61,7 +77,7 @@ func postProxy(ctx context.Context, path string, body any) (int, []byte, error) 
 	} else {
 		rd = strings.NewReader("")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ProxyBase()+path, rd)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, rd)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -146,7 +162,21 @@ func TraktRefresh(ctx context.Context, a *Account) *Account {
 	return traktAccountFromToken(ctx, tok, a)
 }
 
+// TraktRevoke 尽力通知 Trakt 撤销令牌（登出时释放免费账号社区应用名额），失败不阻塞登出。
+func TraktRevoke(ctx context.Context, a *Account) {
+	if a == nil || a.AccessToken == "" {
+		return
+	}
+	if traktProxyOverride == "" && !UseProxy() {
+		return
+	}
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, _, _ = postProxy(rctx, "/trakt/revoke", map[string]string{"token": a.AccessToken})
+}
+
 // TraktEnsureValid 确保令牌有效:过期就刷新。返回可用账号或 nil。
+// 带单飞互斥锁与二次检查，防止单次有效的 refresh_token 被并发消耗。
 func TraktEnsureValid(ctx context.Context, a *Account) *Account {
 	if a == nil {
 		return nil
@@ -154,9 +184,42 @@ func TraktEnsureValid(ctx context.Context, a *Account) *Account {
 	if !a.IsExpired(NowMs()) {
 		return a
 	}
-	fresh := TraktRefresh(ctx, a)
+	traktRefreshMu.Lock()
+	defer traktRefreshMu.Unlock()
+	cur := Load("trakt")
+	if cur != nil && !cur.IsExpired(NowMs()) {
+		return cur
+	}
+	base := a
+	if cur != nil && cur.RefreshToken != nil && *cur.RefreshToken != "" {
+		base = cur
+	}
+	fresh := TraktRefresh(ctx, base)
 	if fresh != nil {
 		_ = Save("trakt", fresh) // ★ 刷出来的新令牌要落盘,否则每次启动都要刷一遍
+	}
+	return fresh
+}
+
+// TraktForceRefresh 上游返回 401 时的强制刷新兜底。
+// 若已有其他协程刚刷出新 access_token，直接复用而不重复消耗 refresh_token。
+func TraktForceRefresh(ctx context.Context, failed *Account) *Account {
+	if failed == nil {
+		return nil
+	}
+	traktRefreshMu.Lock()
+	defer traktRefreshMu.Unlock()
+	cur := Load("trakt")
+	if cur != nil && cur.AccessToken != "" && cur.AccessToken != failed.AccessToken && !cur.IsExpired(NowMs()) {
+		return cur
+	}
+	base := failed
+	if cur != nil && cur.RefreshToken != nil && *cur.RefreshToken != "" {
+		base = cur
+	}
+	fresh := TraktRefresh(ctx, base)
+	if fresh != nil {
+		_ = Save("trakt", fresh)
 	}
 	return fresh
 }
@@ -186,11 +249,11 @@ func traktAccountFromToken(ctx context.Context, tok map[string]any, fallback *Ac
 	case fallback != nil:
 		a.ExpiresAt = fallback.ExpiresAt
 	}
-	// 顺手拉一次用户名,设置页要显示「已连接 @xxx」
-	if u := traktMe(ctx, access); u != "" {
-		a.Username = &u
-	} else if fallback != nil {
+	// 首次登录拉一次用户名显示「已连接 @xxx」；刷新令牌时复用已有用户名，省一次 /users/me 请求。
+	if fallback != nil && fallback.Username != nil && *fallback.Username != "" {
 		a.Username = fallback.Username
+	} else if u := traktMe(ctx, access); u != "" {
+		a.Username = &u
 	}
 	return a
 }
@@ -228,6 +291,11 @@ func TraktCalendar(ctx context.Context, a *Account, startOffsetDays, days int64,
 	}
 	u := fmt.Sprintf("%s/calendars/%s/shows/%s/%d", TraktAPI, scope, DateStrDaysAgo(startOffsetDays), days)
 	b, code, err := httpx.GetJSON(ctx, httpx.Client(), u, toHeader(traktAPIHeaders(valid.AccessToken)))
+	if err == nil && code == 401 {
+		if fresh := TraktForceRefresh(ctx, valid); fresh != nil {
+			b, code, err = httpx.GetJSON(ctx, httpx.Client(), u, toHeader(traktAPIHeaders(fresh.AccessToken)))
+		}
+	}
 	if err != nil || code < 200 || code >= 300 {
 		return out
 	}

@@ -1,6 +1,5 @@
 package xyz.linplayer.app.ui.pages
 
-import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -13,13 +12,8 @@ import kotlinx.serialization.json.JsonObject
 import xyz.linplayer.app.data.LocalApp
 import xyz.linplayer.app.data.ToastKind
 import xyz.linplayer.app.data.UiPrefs
-import xyz.linplayer.app.data.arr
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
-import xyz.linplayer.app.ui.components.Hairline
-import xyz.linplayer.app.ui.components.LpCell
-import xyz.linplayer.app.ui.components.LpDialog
-import xyz.linplayer.app.ui.components.OptRow
 import xyz.linplayer.app.ui.components.SliderRow
 import xyz.linplayer.app.ui.plugin.Wallpaper
 
@@ -47,19 +41,31 @@ fun ThemePickerCell() {
         current = runCatching { app.call("plugin.activeTheme", args("platform" to plat)) }
             .getOrNull().obj().str("plugin_id").orEmpty()
     }
-    val name = list.firstOrNull { it.str("plugin_id") == current }.str("name") ?: OFFICIAL
-    LpCell("界面主题", sub = "$name。换主题重启后生效", onClick = { open = true })
-    if (!open) return
-    LpDialog({ open = false }, "界面主题") {
-        Column {
-            OptRow(OFFICIAL, selected = current.isEmpty(), onClick = { pick(app, "") { current = "" }; open = false })
-            list.forEach { t ->
-                val id = t.str("plugin_id").orEmpty()
-                OptRow(t.str("name") ?: id, selected = id == current,
-                    onClick = { pick(app, id) { current = id }; open = false })
-            }
+    val items = remember(list) {
+        listOf("" to OFFICIAL) + list.map { t ->
+            val id = t.str("plugin_id").orEmpty()
+            id to (t.str("name") ?: id)
         }
     }
+    val currentName = items.firstOrNull { it.first == current }?.second ?: OFFICIAL
+    SettingsRow(
+        label = "界面主题",
+        sub = "切换主题需重启应用生效",
+        value = currentName,
+        arrow = true,
+        onClick = { open = true },
+    )
+    if (!open) return
+    OptionPickerSheet(
+        title = "界面主题",
+        options = items.map { it.second },
+        current = currentName,
+        onDismiss = { open = false },
+        onPick = { picked ->
+            val id = items.firstOrNull { it.second == picked }?.first.orEmpty()
+            pick(app, id) { current = id }
+        },
+    )
 }
 
 private fun pick(app: xyz.linplayer.app.data.AppState, id: String, onOk: () -> Unit) {
@@ -88,33 +94,53 @@ fun WallpaperPickerCell() {
             .getOrNull().let { it as? JsonArray }?.mapNotNull { e -> e.obj() }.orEmpty()
         current = runCatching { app.call("plugin.activeWallpaper") }.getOrNull().obj().str("id").orEmpty()
     }
-    val name = list.firstOrNull { it.str("plugin_id") == current }
-        .let { it.str("title") ?: it.str("name") } ?: "无"
-    LpCell("壁纸", sub = "$name。切换立刻生效", onClick = { open = true })
+    val items = remember(list) {
+        listOf("" to "无") + list.map { w ->
+            val id = w.str("plugin_id").orEmpty()
+            id to (w.str("title") ?: w.str("name") ?: id)
+        }
+    }
+    val currentName = items.firstOrNull { it.first == current }?.second ?: "无"
+    SettingsRow(
+        label = "壁纸",
+        sub = "切换即时生效",
+        value = currentName,
+        arrow = true,
+        onClick = { open = true },
+    )
 
     if (Wallpaper.content != null) {
         if (xyz.linplayer.app.ui.plugin.canBlurWallpaper) {
-        Hairline()
-        SliderRow("壁纸模糊", UiPrefs.wallBlur.value, 0f..1f,
-            { UiPrefs.setWall(ctx, it, UiPrefs.wallDim.value) },
-            sub = "糊掉壁纸细节,保证正文读得清", fmt = { "${(it * 100).toInt()}%" })
+            InsetHairline()
+            SliderRow(
+                "壁纸模糊",
+                UiPrefs.wallBlur.value,
+                0f..1f,
+                { UiPrefs.setWall(ctx, it, UiPrefs.wallDim.value) },
+                sub = "柔化壁纸细节，保证正文清晰可读",
+                fmt = { "${(it * 100).toInt()}%" },
+            )
         }
-        Hairline()
-        SliderRow("壁纸压暗", UiPrefs.wallDim.value, 0f..1f,
+        InsetHairline()
+        SliderRow(
+            "壁纸压暗",
+            UiPrefs.wallDim.value,
+            0f..1f,
             { UiPrefs.setWall(ctx, UiPrefs.wallBlur.value, it) },
-            fmt = { "${(it * 100).toInt()}%" })
+            fmt = { "${(it * 100).toInt()}%" },
+        )
     }
     if (!open) return
-    LpDialog({ open = false }, "壁纸") {
-        Column {
-            OptRow("无", selected = current.isEmpty(), onClick = { setWall(app, "") { current = "" }; open = false })
-            list.forEach { w ->
-                val id = w.str("plugin_id").orEmpty()
-                OptRow(w.str("title") ?: w.str("name") ?: id, selected = id == current,
-                    onClick = { setWall(app, id) { current = id }; open = false })
-            }
-        }
-    }
+    OptionPickerSheet(
+        title = "壁纸",
+        options = items.map { it.second },
+        current = currentName,
+        onDismiss = { open = false },
+        onPick = { picked ->
+            val id = items.firstOrNull { it.second == picked }?.first.orEmpty()
+            setWall(app, id) { current = id }
+        },
+    )
 }
 
 private fun setWall(app: xyz.linplayer.app.data.AppState, id: String, onOk: () -> Unit) {

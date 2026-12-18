@@ -156,6 +156,21 @@ object LpR {
     }
 }
 
+/**
+ * 全站统一四档语义圆角（MOBILE-UI-REDESIGN-SPEC §2.2）：
+ * - `tag`: 6.dp — 小标签 / 角标
+ * - `card`: 10.dp — 海报卡 / 横版卡 / 演职员矩形卡 / 列表行
+ * - `panel`: 18.dp — 大容器 / 弹窗菜单 / 底部面板
+ * - `pill`: 999.dp — 全胶囊按钮 / 切换药丸
+ */
+object LpRadius {
+    val none: Dp get() = LpR.none
+    val tag: Dp get() = LpR.xs
+    val card: Dp get() = LpR.sm
+    val panel: Dp get() = LpR.lg
+    val pill: Dp get() = LpR.pill
+}
+
 /** 固定尺寸。超过 48 的偏移不许写字面数字,抽成这里的具名常量 */
 object Dim {
     val topBar = 52.dp
@@ -305,6 +320,7 @@ object Lp {
     val colors: LpColors
         @Composable get() = LocalLpColors.current
     val type: LpType = LpType
+    val radius: LpRadius = LpRadius
 }
 
 @Suppress("unused")

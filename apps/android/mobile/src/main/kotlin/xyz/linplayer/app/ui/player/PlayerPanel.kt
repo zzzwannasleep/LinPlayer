@@ -2,12 +2,16 @@ package xyz.linplayer.app.ui.player
 
 import android.content.res.Configuration
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,15 +69,20 @@ import xyz.linplayer.app.data.dbl
 import xyz.linplayer.app.data.long
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
+import xyz.linplayer.app.ui.components.lpGlass
 import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.pages.args
 import xyz.linplayer.app.ui.theme.Dim
+import xyz.linplayer.app.ui.theme.LocalMotionScale
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpDuration
 import xyz.linplayer.app.ui.theme.LpIcons
 import xyz.linplayer.app.ui.theme.LpR as R
+import xyz.linplayer.app.ui.theme.LpRadius
 import xyz.linplayer.app.ui.theme.LpSpring
+import xyz.linplayer.app.ui.theme.LpTheme
 import xyz.linplayer.app.ui.theme.Sp
+import xyz.linplayer.app.ui.theme.lpPressScale
 import xyz.linplayer.app.ui.theme.lpTween
 import java.util.Locale
 
@@ -146,50 +155,57 @@ fun PlayerPanel(
         (cfg.screenWidthDp * 0.38f).dp.coerceIn(280.dp, 380.dp)
     }
 
-    Box(Modifier.fillMaxSize()) {
-        // 左侧轻幕：轻点关闭抽屉
-        AnimatedVisibility(
-            visible = visible,
-            enter = fadeIn(lpTween(LpDuration.fast)),
-            exit = fadeOut(lpTween(LpDuration.fast)),
-        ) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = .36f))
-                    .pointerInput(Unit) { detectTapGestures { onClose() } },
-            )
-        }
+    LpTheme(darkOverride = true) {
+        val motionScale = LocalMotionScale.current
+        val slideSpec = if (motionScale <= 0f) tween(0) else LpSpring.smooth<androidx.compose.ui.unit.IntOffset>()
 
-        // 右侧无边框深色玻璃抽屉
-        AnimatedVisibility(
-            visible = visible,
-            modifier = Modifier.align(Alignment.CenterEnd),
-            enter = slideInHorizontally(LpSpring.smooth()) { it },
-            exit = slideOutHorizontally(LpSpring.smooth()) { it },
-        ) {
-            val activeKind = lastKind ?: return@AnimatedVisibility
-            DrawerContent(
-                kind = activeKind,
-                itemId = itemId,
-                exo = exo,
-                fit = fit,
-                position = position,
-                pluginPanel = lastPlugin,
-                pluginPanels = pluginPanels,
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .width(drawerWidth)
-                    .background(DrawerBg)
-                    .pointerInput(Unit) { detectTapGestures { } }
-                    .safeDrawingPadding()
-                    .padding(horizontal = Sp.x16, vertical = Sp.x12),
-                onOpen = onOpen,
-                onFit = onFit,
-                onSwitchItem = onSwitchItem,
-                onSearch = onSearch,
-                onClose = onClose,
-            )
+        Box(Modifier.fillMaxSize()) {
+            // 左侧轻幕：轻点关闭抽屉
+            AnimatedVisibility(
+                visible = visible,
+                enter = fadeIn(lpTween(LpDuration.fast)),
+                exit = fadeOut(lpTween(LpDuration.fast)),
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = .38f))
+                        .pointerInput(Unit) { detectTapGestures { onClose() } },
+                )
+            }
+
+            // 右侧半透明毛玻璃浮层抽屉（LpRadius.panel + 0.5dp 高光描边 + 阻尼弹簧滑入）
+            AnimatedVisibility(
+                visible = visible,
+                modifier = Modifier.align(Alignment.CenterEnd),
+                enter = slideInHorizontally(slideSpec) { it } + fadeIn(lpTween(LpDuration.fast)),
+                exit = slideOutHorizontally(slideSpec) { it } + fadeOut(lpTween(LpDuration.fast)),
+            ) {
+                val activeKind = lastKind ?: return@AnimatedVisibility
+                val panelShape = RoundedCornerShape(LpRadius.panel)
+                DrawerContent(
+                    kind = activeKind,
+                    itemId = itemId,
+                    exo = exo,
+                    fit = fit,
+                    position = position,
+                    pluginPanel = lastPlugin,
+                    pluginPanels = pluginPanels,
+                    modifier = Modifier
+                        .safeDrawingPadding()
+                        .padding(top = Sp.x8, bottom = Sp.x8, end = Sp.x10)
+                        .fillMaxHeight()
+                        .width(drawerWidth)
+                        .lpGlass(shape = panelShape, alpha = 0.84f, border = true)
+                        .pointerInput(Unit) { detectTapGestures { } }
+                        .padding(horizontal = Sp.x16, vertical = Sp.x12),
+                    onOpen = onOpen,
+                    onFit = onFit,
+                    onSwitchItem = onSwitchItem,
+                    onSearch = onSearch,
+                    onClose = onClose,
+                )
+            }
         }
     }
 }
@@ -220,7 +236,8 @@ private fun DrawerContent(
             "audio" -> "音频"
             "subtitle", "substyle" -> "字幕"
             "danmaku" -> "弹幕"
-            "source" -> "源"
+            "source" -> "源与线路"
+            "line" -> "线路"
             "episodes" -> "选集"
             "quality" -> "画面增强"
             "ratio" -> "画面比例"
@@ -241,11 +258,13 @@ private fun DrawerContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (backTarget != null) {
+                val backInteraction = remember { MutableInteractionSource() }
                 Box(
                     Modifier
-                        .size(34.dp)
+                        .size(36.dp)
                         .clip(CircleShape)
-                        .pressable(onClick = { onOpen(backTarget) }),
+                        .lpPressScale(backInteraction)
+                        .clickable(interactionSource = backInteraction, indication = null) { onOpen(backTarget) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(LpIcons.back, "返回", Modifier.size(18.dp), tint = DrawerFg)
@@ -260,11 +279,13 @@ private fun DrawerContent(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            val closeInteraction = remember { MutableInteractionSource() }
             Box(
                 Modifier
-                    .size(34.dp)
+                    .size(36.dp)
                     .clip(CircleShape)
-                    .pressable(onClose),
+                    .lpPressScale(closeInteraction)
+                    .clickable(interactionSource = closeInteraction, indication = null, onClick = onClose),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(LpIcons.close, "关闭", Modifier.size(18.dp), tint = DrawerFg2)
@@ -306,7 +327,8 @@ private fun DrawerContent(
                 onSearch = { onClose(); onSearch() },
                 modifier = Modifier.fillMaxWidth().weight(1f),
             )
-            kind == "source" -> SourceDrawer(
+            kind == "source" || kind == "line" -> SourceDrawer(
+                initialTab = if (kind == "line") 1 else 0,
                 itemId = itemId,
                 position = position,
                 app = app,
@@ -675,6 +697,7 @@ private fun DanmakuPanel(
 
 @Composable
 private fun SourceDrawer(
+    initialTab: Int = 0,
     itemId: String,
     position: Double,
     app: xyz.linplayer.app.data.AppState,
@@ -682,7 +705,7 @@ private fun SourceDrawer(
     onSwitchItem: (itemId: String, mediaSourceId: String?, serverId: String?, resumeSecs: Double?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by remember(initialTab) { mutableIntStateOf(initialTab) }
 
     // 版本 & 跨服聚合源
     var groups by remember(itemId) { mutableStateOf<List<SourceGroup>>(emptyList()) }
@@ -842,7 +865,7 @@ private fun SourceDrawer(
                                     Text(
                                         "可能匹配",
                                         Modifier
-                                            .clip(RoundedCornerShape(R.xs))
+                                            .clip(RoundedCornerShape(LpRadius.tag))
                                             .background(Lp.colors.goldDim)
                                             .padding(horizontal = Sp.x6, vertical = 1.dp),
                                         color = Lp.colors.gold,
@@ -896,12 +919,15 @@ private fun SourceDrawer(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("服务器线路", Modifier.weight(1f), color = DrawerFg2, style = Lp.type.meta)
+                val probeInteraction = remember { MutableInteractionSource() }
                 Text(
                     "重新测速",
                     Modifier
-                        .clip(RoundedCornerShape(R.pill))
+                        .lpPressScale(probeInteraction)
+                        .clip(RoundedCornerShape(LpRadius.pill))
                         .background(DrawerSurface)
-                        .pressable(onClick = { probeSeq++ })
+                        .border(Dim.hairline, Color.White.copy(alpha = 0.12f), RoundedCornerShape(LpRadius.pill))
+                        .clickable(interactionSource = probeInteraction, indication = null) { probeSeq++ }
                         .padding(horizontal = Sp.x10, vertical = Sp.x4),
                     color = DrawerFg,
                     style = Lp.type.meta,
@@ -961,13 +987,21 @@ private fun LineDrawerRow(
         else -> "$ms ms"
     }
 
+    val interaction = remember { MutableInteractionSource() }
+    val cardShape = RoundedCornerShape(LpRadius.card)
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = Dim.tap)
-            .clip(RoundedCornerShape(R.sm))
+            .lpPressScale(interaction)
+            .clip(cardShape)
             .background(if (line.active) DrawerSurfaceHi else DrawerSurface)
-            .pressable(onClick)
+            .border(
+                Dim.hairline,
+                if (line.active) Color.White.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f),
+                cardShape,
+            )
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = Sp.x12, vertical = Sp.x10),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1045,13 +1079,21 @@ private fun EpisodesDrawer(
                 val selected = ep.id == itemId
                 val code = "S${ep.seasonNo ?: 1}E${"%02d".format(Locale.US, ep.episodeNo ?: 1)}"
                 val mins = (ep.runtimeSecs / 60).toInt()
+                val epInteraction = remember { MutableInteractionSource() }
+                val cardShape = RoundedCornerShape(LpRadius.card)
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .heightIn(min = Dim.tap)
-                        .clip(RoundedCornerShape(R.sm))
+                        .lpPressScale(epInteraction)
+                        .clip(cardShape)
                         .background(if (selected) DrawerSurfaceHi else DrawerSurface)
-                        .pressable(onClick = { onSelect(ep) })
+                        .border(
+                            Dim.hairline,
+                            if (selected) Color.White.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f),
+                            cardShape,
+                        )
+                        .clickable(interactionSource = epInteraction, indication = null) { onSelect(ep) }
                         .padding(horizontal = Sp.x12, vertical = Sp.x10),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1275,11 +1317,18 @@ private fun MoreDrawer(
             ) {
                 VideoFit.entries.forEach { mode ->
                     val selected = mode == fit
+                    val pillInteraction = remember { MutableInteractionSource() }
+                    val pillShape = RoundedCornerShape(LpRadius.pill)
                     Box(
                         Modifier
-                            .clip(RoundedCornerShape(R.pill))
+                            .lpPressScale(pillInteraction)
+                            .clip(pillShape)
                             .background(if (selected) DrawerPillBg else DrawerSurface)
-                            .pressable(onClick = { onFit(mode) })
+                            .then(
+                                if (!selected) Modifier.border(Dim.hairline, Color.White.copy(alpha = 0.10f), pillShape)
+                                else Modifier
+                            )
+                            .clickable(interactionSource = pillInteraction, indication = null) { onFit(mode) }
                             .padding(horizontal = Sp.x12, vertical = Sp.x6),
                     ) {
                         Text(
@@ -1327,11 +1376,13 @@ private fun MoreDrawer(
 
         item("hdr_engine") { DrawerSectionTitle("播放内核") }
         item("engine_card") {
+            val cardShape = RoundedCornerShape(LpRadius.card)
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(R.sm))
+                    .clip(cardShape)
                     .background(DrawerSurface)
+                    .border(Dim.hairline, Color.White.copy(alpha = 0.10f), cardShape)
                     .padding(horizontal = Sp.x12, vertical = Sp.x10),
             ) {
                 Text(
@@ -1357,22 +1408,26 @@ private fun DrawerSegmentBar(
     selected: Int,
     onSelect: (Int) -> Unit,
 ) {
+    val segShape = RoundedCornerShape(LpRadius.pill)
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(R.pill))
+            .clip(segShape)
             .background(DrawerSurface)
+            .border(Dim.hairline, Color.White.copy(alpha = 0.10f), segShape)
             .padding(Sp.x2),
         horizontalArrangement = Arrangement.spacedBy(Sp.x2),
     ) {
         tabs.forEachIndexed { i, label ->
             val on = i == selected
+            val tabInteraction = remember { MutableInteractionSource() }
             Box(
                 Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(R.pill))
+                    .lpPressScale(tabInteraction)
+                    .clip(segShape)
                     .background(if (on) DrawerPillBg else Color.Transparent)
-                    .pressable(onClick = { onSelect(i) })
+                    .clickable(interactionSource = tabInteraction, indication = null) { onSelect(i) }
                     .padding(vertical = Sp.x6),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1415,13 +1470,21 @@ private fun DrawerRow(
     trailingChevron: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val cardShape = RoundedCornerShape(LpRadius.card)
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = Dim.tap)
-            .clip(RoundedCornerShape(R.sm))
+            .lpPressScale(interaction)
+            .clip(cardShape)
             .background(if (selected) DrawerSurfaceHi else DrawerSurface)
-            .pressable(onClick)
+            .border(
+                Dim.hairline,
+                if (selected) Color.White.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f),
+                cardShape,
+            )
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = Sp.x12, vertical = Sp.x10),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1450,7 +1513,7 @@ private fun DrawerRow(
             Text(
                 badge,
                 Modifier
-                    .clip(RoundedCornerShape(R.xs))
+                    .clip(RoundedCornerShape(LpRadius.tag))
                     .background(DrawerSurfaceHi)
                     .padding(horizontal = Sp.x6, vertical = 2.dp),
                 color = DrawerFg2,
@@ -1468,11 +1531,13 @@ private fun DrawerRow(
 
 @Composable
 private fun DrawerStepRow(label: String, readout: String, onStep: (Boolean) -> Unit) {
+    val cardShape = RoundedCornerShape(LpRadius.card)
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(R.sm))
+            .clip(cardShape)
             .background(DrawerSurface)
+            .border(Dim.hairline, Color.White.copy(alpha = 0.08f), cardShape)
             .padding(horizontal = Sp.x12, vertical = Sp.x4),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -62,12 +62,12 @@ import xyz.linplayer.app.ui.components.Dim3
 import xyz.linplayer.app.ui.components.EmptyState
 import xyz.linplayer.app.ui.components.ErrorState
 import xyz.linplayer.app.ui.components.Hairline
-import xyz.linplayer.app.ui.components.LongShotTarget
 import xyz.linplayer.app.ui.components.LpIconButton
 import xyz.linplayer.app.ui.components.LpPill
 import xyz.linplayer.app.ui.components.LpScaffold
 import xyz.linplayer.app.ui.components.NetImage
 import xyz.linplayer.app.ui.components.Skeleton
+import xyz.linplayer.app.ui.components.lpGlass
 import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.components.rememberScrolled
 import xyz.linplayer.app.ui.theme.LocalMotionScale
@@ -75,7 +75,7 @@ import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpDuration
 import xyz.linplayer.app.ui.theme.LpEasing
 import xyz.linplayer.app.ui.theme.LpIcons
-import xyz.linplayer.app.ui.theme.LpR as R
+import xyz.linplayer.app.ui.theme.LpRadius
 import xyz.linplayer.app.ui.theme.LpSpring
 import xyz.linplayer.app.ui.theme.Sp
 import xyz.linplayer.app.ui.theme.lpTween
@@ -149,7 +149,6 @@ fun RankingPage(nav: NavController) {
     val app = LocalApp.current
     val list = rememberLazyListState()
     val scrolled = rememberScrolled(list)
-    LongShotTarget(list)
 
     var cats by remember { mutableStateOf<Block<List<Pair<String, String>>>>(Block.Loading) }
     var cur by remember { mutableStateOf<String?>(null) }
@@ -279,9 +278,9 @@ private fun RankingSkeleton() {
         ) {
             repeat(3) {
                 Column(Modifier.weight(1f)) {
-                    Skeleton(Modifier.fillMaxWidth().aspectRatio(2f / 3f), corner = R.sm)
+                    Skeleton(Modifier.fillMaxWidth().aspectRatio(2f / 3f), corner = LpRadius.card)
                     Spacer(Modifier.height(Sp.x8))
-                    Skeleton(Modifier.fillMaxWidth(0.8f).height(12.dp), corner = R.xs)
+                    Skeleton(Modifier.fillMaxWidth(0.8f).height(12.dp), corner = LpRadius.tag)
                 }
             }
         }
@@ -291,11 +290,11 @@ private fun RankingSkeleton() {
                 Modifier.fillMaxWidth().padding(vertical = Sp.x8),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Skeleton(Modifier.size(46.dp, 68.dp), corner = R.xs)
+                Skeleton(Modifier.size(46.dp, 68.dp), corner = LpRadius.tag)
                 Spacer(Modifier.width(Sp.x12))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Sp.x6)) {
-                    Skeleton(Modifier.fillMaxWidth(0.65f).height(14.dp), corner = R.xs)
-                    Skeleton(Modifier.fillMaxWidth(0.4f).height(11.dp), corner = R.xs)
+                    Skeleton(Modifier.fillMaxWidth(0.65f).height(14.dp), corner = LpRadius.tag)
+                    Skeleton(Modifier.fillMaxWidth(0.4f).height(11.dp), corner = LpRadius.tag)
                 }
             }
         }
@@ -342,14 +341,13 @@ private fun PodiumCard(r: Rank, m: Modifier, open: (Rank) -> Unit) {
         Box(
             Modifier.fillMaxWidth()
                 .aspectRatio(2f / 3f)
-                .clip(RoundedCornerShape(R.sm)),
+                .clip(RoundedCornerShape(LpRadius.card)),
         ) {
-            NetImage(r.image, r.title, Modifier.fillMaxSize(), corner = R.sm)
+            NetImage(r.image, r.title, Modifier.fillMaxSize(), corner = LpRadius.card)
             Box(
                 Modifier.align(Alignment.TopStart)
                     .padding(Sp.x6)
-                    .clip(RoundedCornerShape(R.pill))
-                    .background(Color(0xCC000000))
+                    .lpGlass(shape = RoundedCornerShape(LpRadius.tag), alpha = 0.78f, border = true)
                     .padding(horizontal = 7.dp, vertical = 2.dp),
             ) {
                 Text(
@@ -386,6 +384,7 @@ private fun RankRow(r: Rank, open: (Rank) -> Unit) {
     val c = Lp.colors
     Row(
         Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(LpRadius.card))
             .pressable({ open(r) })
             .padding(horizontal = Sp.x16, vertical = Sp.x10),
         verticalAlignment = Alignment.CenterVertically,
@@ -398,7 +397,7 @@ private fun RankRow(r: Rank, open: (Rank) -> Unit) {
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.width(Sp.x10))
-        NetImage(r.image, r.title, Modifier.size(46.dp, 68.dp), corner = R.xs)
+        NetImage(r.image, r.title, Modifier.size(46.dp, 68.dp), corner = LpRadius.tag)
         Spacer(Modifier.width(Sp.x12))
         Column(Modifier.weight(1f)) {
             Text(
@@ -457,6 +456,7 @@ fun CalendarPage(nav: NavController) {
     // 默认落在今天。java.time 的 DayOfWeek 就是 1=周一,和核心层同口径
     val today = java.time.LocalDate.now().dayOfWeek.value
     var day by remember { mutableStateOf(today) }
+    var scrolled by remember { mutableStateOf(false) }
 
     LaunchedEffect(src, reload) {
         all = Block.Loading
@@ -525,6 +525,7 @@ fun CalendarPage(nav: NavController) {
     LpScaffold(
         title = "追剧日历",
         onBack = { nav.popBackStack() },
+        scrolled = scrolled,
         actions = {
             LpIconButton(LpIcons.refresh, "刷新") { reload++ }
         },
@@ -585,6 +586,7 @@ fun CalendarPage(nav: NavController) {
                             rows = rows.filter { it.weekday == d },
                             isToday = d == today,
                             pad = pad,
+                            onScrolled = { scrolled = it },
                             onOpen = openAir,
                         )
                     }
@@ -597,18 +599,18 @@ fun CalendarPage(nav: NavController) {
 @Composable
 private fun CalendarSkeleton() {
     Column(Modifier.fillMaxWidth().padding(horizontal = Sp.x16, vertical = Sp.x16)) {
-        Skeleton(Modifier.width(72.dp).height(16.dp), corner = R.xs)
+        Skeleton(Modifier.width(72.dp).height(16.dp), corner = LpRadius.tag)
         Spacer(Modifier.height(Sp.x12))
         repeat(5) {
             Row(
                 Modifier.fillMaxWidth().padding(vertical = Sp.x8),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Skeleton(Modifier.size(46.dp, 66.dp), corner = R.xs)
+                Skeleton(Modifier.size(46.dp, 66.dp), corner = LpRadius.tag)
                 Spacer(Modifier.width(Sp.x12))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Sp.x6)) {
-                    Skeleton(Modifier.fillMaxWidth(0.65f).height(14.dp), corner = R.xs)
-                    Skeleton(Modifier.fillMaxWidth(0.4f).height(11.dp), corner = R.xs)
+                    Skeleton(Modifier.fillMaxWidth(0.65f).height(14.dp), corner = LpRadius.tag)
+                    Skeleton(Modifier.fillMaxWidth(0.4f).height(11.dp), corner = LpRadius.tag)
                 }
             }
         }
@@ -616,7 +618,7 @@ private fun CalendarSkeleton() {
 }
 
 /**
- * 紧凑 7 日切换条：带 `LpSpring.snappy()` 平滑滑动选中指示器（仅在 graphicsLayer 绘制，零重组卡顿）。
+ * 紧凑 7 日切换条：半透明玻璃面板 + `LpSpring.snappy()` 平滑滑动选中指示器（仅在 graphicsLayer 绘制，零重组卡顿）。
  */
 @Composable
 private fun WeekStrip(
@@ -633,7 +635,9 @@ private fun WeekStrip(
 
     BoxWithConstraints(
         Modifier.fillMaxWidth()
-            .padding(horizontal = Sp.x12, vertical = Sp.x8),
+            .padding(horizontal = Sp.x16, vertical = Sp.x8)
+            .lpGlass(shape = RoundedCornerShape(LpRadius.panel), alpha = 0.72f, border = true)
+            .padding(Sp.x4),
     ) {
         val slotW = maxWidth / 7f
         val slotPx = with(density) { slotW.toPx() }
@@ -646,14 +650,14 @@ private fun WeekStrip(
         // 滑动选中胶囊底（纯高对比单色，无彩色渐变）
         Box(
             Modifier.width(slotW)
-                .height(62.dp)
+                .height(60.dp)
                 .graphicsLayer { translationX = indicatorX }
-                .padding(horizontal = 2.dp)
-                .clip(RoundedCornerShape(R.md))
+                .padding(2.dp)
+                .clip(RoundedCornerShape(LpRadius.card))
                 .background(c.primaryBg),
         )
 
-        Row(Modifier.fillMaxWidth().height(62.dp)) {
+        Row(Modifier.fillMaxWidth().height(60.dp)) {
             (1..7).forEach { d ->
                 val on = d == cur
                 val isToday = d == today
@@ -661,7 +665,7 @@ private fun WeekStrip(
                 Column(
                     Modifier.weight(1f)
                         .fillMaxSize()
-                        .clip(RoundedCornerShape(R.md))
+                        .clip(RoundedCornerShape(LpRadius.card))
                         .pressable({ onPick(d) }),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
@@ -701,18 +705,24 @@ private fun CalendarDayList(
     rows: List<Air>,
     isToday: Boolean,
     pad: PaddingValues,
+    onScrolled: (Boolean) -> Unit,
     onOpen: (Air) -> Unit,
 ) {
     if (rows.isEmpty()) {
+        LaunchedEffect(Unit) { onScrolled(false) }
         EmptyState("这一天没有放送", "放送表按上游时区分组,这一栏是空的。", LpIcons.calendar)
         return
     }
+    val listState = rememberLazyListState()
+    val scrolled = rememberScrolled(listState)
+    LaunchedEffect(scrolled) { onScrolled(scrolled) }
+
     val slots = rows.groupBy { it.hhmm ?: "待定" }.toSortedMap()
     val now = java.time.Instant.now()
     val nextSlot = if (!isToday) null else slots.entries
         .firstOrNull { e -> e.value.any { it.at != null && it.at.isAfter(now) } }?.key
 
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = pad) {
+    LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = pad) {
         slots.forEach { (hhmm, list) ->
             item("slot-$hhmm") {
                 TimeSlotHeader(hhmm = hhmm, count = list.size, isNext = hhmm == nextSlot)
@@ -754,7 +764,7 @@ private fun TimeSlotHeader(hhmm: String, count: Int, isNext: Boolean) {
             Spacer(Modifier.width(Sp.x8))
             Text(
                 "即将播出",
-                Modifier.clip(RoundedCornerShape(R.pill))
+                Modifier.clip(RoundedCornerShape(LpRadius.tag))
                     .background(c.goldDim)
                     .padding(horizontal = Sp.x8, vertical = 2.dp),
                 color = c.gold,
@@ -776,11 +786,12 @@ private fun CalendarRow(a: Air, now: java.time.Instant, onOpen: () -> Unit) {
 
     Row(
         Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(LpRadius.card))
             .pressable(onOpen)
             .padding(horizontal = Sp.x16, vertical = Sp.x10),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        NetImage(a.image, a.title, Modifier.size(46.dp, 66.dp), corner = R.xs)
+        NetImage(a.image, a.title, Modifier.size(46.dp, 66.dp), corner = LpRadius.tag)
         Spacer(Modifier.width(Sp.x12))
         Column(Modifier.weight(1f)) {
             Text(
@@ -804,7 +815,7 @@ private fun CalendarRow(a: Air, now: java.time.Instant, onOpen: () -> Unit) {
                         val (label, soon) = cd
                         Text(
                             label,
-                            Modifier.clip(RoundedCornerShape(R.pill))
+                            Modifier.clip(RoundedCornerShape(LpRadius.tag))
                                 .background(if (soon) c.goldDim else c.okDim)
                                 .padding(horizontal = Sp.x8, vertical = 2.dp),
                             color = if (soon) c.gold else c.ok,
@@ -813,11 +824,14 @@ private fun CalendarRow(a: Air, now: java.time.Instant, onOpen: () -> Unit) {
                     }
                     a.hit?.let { h ->
                         val playable = h.bool("playable")
+                        val badgeMod = if (playable) {
+                            Modifier.clip(RoundedCornerShape(LpRadius.tag)).background(c.okDim)
+                        } else {
+                            Modifier.lpGlass(shape = RoundedCornerShape(LpRadius.tag), alpha = 0.72f, border = true)
+                        }
                         Text(
                             if (playable) "可播" else "已入库",
-                            Modifier.clip(RoundedCornerShape(R.pill))
-                                .background(if (playable) c.okDim else c.s2)
-                                .padding(horizontal = Sp.x8, vertical = 2.dp),
+                            badgeMod.padding(horizontal = Sp.x8, vertical = 2.dp),
                             color = if (playable) c.ok else c.fg2,
                             style = Lp.type.meta.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Medium),
                         )

@@ -41,6 +41,9 @@ func RegisterCommands(version string) {
 	})
 
 	bus.Register("sync.traktLogout", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
+		if acc := Load("trakt"); acc != nil {
+			TraktRevoke(ctx, acc)
+		}
 		return nil, Save("trakt", nil)
 	})
 

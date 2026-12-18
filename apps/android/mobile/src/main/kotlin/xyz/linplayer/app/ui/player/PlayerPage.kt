@@ -6,7 +6,9 @@ import android.content.res.Configuration
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -14,24 +16,38 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -57,14 +73,20 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -88,17 +110,27 @@ import xyz.linplayer.app.plugin.PluginPlayer
 import xyz.linplayer.app.ui.Route
 import xyz.linplayer.app.ui.components.Dim3
 import xyz.linplayer.app.ui.components.LpIconButton
+import xyz.linplayer.app.ui.components.lpGlass
 import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.pages.args
 import xyz.linplayer.app.ui.pages.fmtTime
 import xyz.linplayer.app.ui.theme.Dim
+import xyz.linplayer.app.ui.theme.LocalMotionScale
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpDuration
 import xyz.linplayer.app.ui.theme.LpIcons
 import xyz.linplayer.app.ui.theme.LpR as R
+import xyz.linplayer.app.ui.theme.LpRadius
 import xyz.linplayer.app.ui.theme.LpSpring
+import xyz.linplayer.app.ui.theme.LpTheme
 import xyz.linplayer.app.ui.theme.Sp
+import xyz.linplayer.app.ui.theme.lpPressScale
 import xyz.linplayer.app.ui.theme.lpTween
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -208,6 +240,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     var activeTitle by remember(route.itemId) { mutableStateOf(route.title) }
 
     var position by remember { mutableStateOf(0.0) }
+    var bufferedPosition by remember { mutableStateOf(0.0) }
     var duration by remember { mutableStateOf(0.0) }
     var paused by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(true) }
@@ -218,6 +251,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     var locked by remember { mutableStateOf(false) }
     var lockButtonVisible by remember { mutableStateOf(true) }
     var speedMenuOpen by remember { mutableStateOf(false) }
+    var ringSpeedOpen by remember { mutableStateOf(false) }
     var panel by remember { mutableStateOf<String?>(null) }
     var dmSearch by remember { mutableStateOf(false) }
     var srcSwitch by remember { mutableStateOf(false) }
@@ -308,12 +342,14 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     var videoFit by remember { mutableStateOf(VideoFit.Source) }
     var srcAr by remember(route.itemId) { mutableFloatStateOf(route.ar) }
 
-    // 是否有选集 + 下一集
+    // 是否有选集 + 上一集 / 下一集
     var hasEpisodes by remember(activeItemId) { mutableStateOf(false) }
+    var prevEpisode by remember(activeItemId) { mutableStateOf<Item?>(null) }
     var nextEpisode by remember(activeItemId) { mutableStateOf<Item?>(null) }
     LaunchedEffect(activeItemId) {
         if (route.src != null) {
             hasEpisodes = false
+            prevEpisode = null
             nextEpisode = null
             return@LaunchedEffect
         }
@@ -321,13 +357,17 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             .getOrNull().obj()
         val season = d.str("season_id")
         hasEpisodes = season != null
-        nextEpisode = if (season != null) {
+        if (season != null) {
             val eps = Item.list(runCatching {
                 app.call("emby.seasonEpisodes", args("parent_id" to season, "limit" to 40))
             }.getOrNull())
             val idx = eps.indexOfFirst { it.id == activeItemId }
-            if (idx >= 0 && idx + 1 < eps.size) eps[idx + 1] else null
-        } else null
+            prevEpisode = if (idx > 0) eps[idx - 1] else null
+            nextEpisode = if (idx >= 0 && idx + 1 < eps.size) eps[idx + 1] else null
+        } else {
+            prevEpisode = null
+            nextEpisode = null
+        }
     }
 
     // 沉浸式
@@ -355,7 +395,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         serverId: String? = null,
         resumeSecs: Double? = null,
     ) {
-        everMoved = false; buffering = true; position = 0.0; duration = 0.0; openFailed = false
+        everMoved = false; buffering = true; position = 0.0; bufferedPosition = 0.0; duration = 0.0; openFailed = false
         Libass.reset()
         runCatching {
             val a = buildMap<String, Any> {
@@ -377,7 +417,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
 
     // 首次起播
     LaunchedEffect(route.itemId) {
-        everMoved = false; buffering = true; position = 0.0; duration = 0.0; openFailed = false
+        everMoved = false; buffering = true; position = 0.0; bufferedPosition = 0.0; duration = 0.0; openFailed = false
         Libass.reset()
         (activity as? xyz.linplayer.app.MainActivity)?.askNotificationPermission()
         app.wantsPip = true
@@ -414,6 +454,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             val p = e.currentPosition / 1000.0
             if (advancedNaturally(position, p)) everMoved = true
             position = p
+            e.bufferedPosition.takeIf { it > 0 }?.let { bufferedPosition = it / 1000.0 }
             e.duration.takeIf { it > 0 }?.let { duration = it / 1000.0 }
             paused = !e.playWhenReady
             buffering = e.playbackState == androidx.media3.common.Player.STATE_BUFFERING
@@ -439,15 +480,33 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         }
     }
 
-    // 订阅 mpv player.status(4 Hz)
+    // 订阅 mpv player.status(4 Hz) + 1 Hz RPC 补充缓冲进度
     LaunchedEffect(engine) {
         if (exo != null) return@LaunchedEffect
+        launch {
+            while (true) {
+                val st = runCatching { app.call("player.status") }.getOrNull().obj()
+                val buf = st?.dbl("buffered")
+                    ?: st?.dbl("buffered_position")
+                    ?: st?.dbl("demuxer_cache_time")
+                    ?: st?.dbl("cache_end")
+                    ?: st?.dbl("cache_duration")?.let { position + it }
+                if (buf != null && buf >= 0.0) bufferedPosition = buf
+                delay(1000)
+            }
+        }
         app.core.events.collect { ev ->
             if (ev.name != "player.status") return@collect
             val o = ev.data as? JsonObject
             val p = o.dbl("position") ?: 0.0
             if (advancedNaturally(position, p)) everMoved = true
             position = p
+            val buf = o.dbl("buffered_position")
+                ?: o.dbl("buffered")
+                ?: o.dbl("demuxer_cache_time")
+                ?: o.dbl("cache_end")
+                ?: o.dbl("cache_duration")?.let { p + it }
+            if (buf != null && buf >= 0.0) bufferedPosition = buf
             duration = o.dbl("duration") ?: duration
             paused = o.bool("paused")
             buffering = o.bool("buffering")
@@ -680,7 +739,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             } else Dim3(if (buffering) "正在缓冲…" else "正在打开…")
         }
 
-        // 手势层：单击 OSD、双击(左-10s / 中暂停 / 右+10s)、长按 2.0x 快进、lockAxis 三区拖动
+        // 手势层：单击 OSD、双击(左-10s / 中暂停 / 右+10s)、长按唤出右侧圆环倍速条并上下滑动调节、lockAxis 三区拖动
         if (!locked) Box(
             Modifier.fillMaxSize()
                 .pointerInput(Unit) {
@@ -706,24 +765,37 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                                 else -> doPause(!latestPaused)
                             }
                         },
-                        onLongPress = {
-                            if (!latestPaused) {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                speedBeforeBoost = latestSpeed
-                                boost2x = true
-                                doSpeed(2.0)
+                    )
+                }
+                .pointerInput(Unit) {
+                    var wheelPos = 0f
+                    var lastPreset = 1.0
+                    val stepPx = 42.dp.toPx()
+                    val maxIdx = (SPEED_PRESETS.size - 1).toFloat()
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            wheelPos = speedToWheelPos(latestSpeed)
+                            lastPreset = latestSpeed
+                            speedMenuOpen = false
+                            ringSpeedOpen = true
+                        },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            wheelPos = (wheelPos - dragAmount.y / stepPx).coerceIn(0f, maxIdx)
+                            val next = wheelPosToSpeed(wheelPos)
+                            val nearPreset = SPEED_PRESETS.firstOrNull { abs(it - next) < 0.005 }
+                            if (nearPreset != null && abs(nearPreset - lastPreset) > 0.01) {
+                                lastPreset = nearPreset
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            if (abs(next - speed) > 0.005) {
+                                speed = next
+                                doSpeed(next)
                             }
                         },
-                        onPress = {
-                            try {
-                                tryAwaitRelease()
-                            } finally {
-                                if (boost2x) {
-                                    boost2x = false
-                                    doSpeed(speedBeforeBoost)
-                                }
-                            }
-                        },
+                        onDragEnd = { ringSpeedOpen = false },
+                        onDragCancel = { ringSpeedOpen = false },
                     )
                 }
                 .pointerInput(Unit) {
@@ -866,110 +938,145 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             }
         }
 
-        // 主 OSD：右侧抽屉打开时自动淡出，避免重叠
-        val showOsd = osd && !locked && panel == null && !(leaving || turning && !turnGaveUp)
-        AnimatedVisibility(
-            visible = showOsd,
-            enter = fadeIn(lpTween(LpDuration.fast)),
-            exit = fadeOut(lpTween(LpDuration.fast)),
-        ) {
-            Osd(
-                portrait = portrait,
-                netSpeed = netSpeed,
-                clockTime = clockTime,
-                title = activeTitle,
-                position = seekPreview ?: position,
-                duration = duration,
-                paused = paused,
-                speed = speed,
-                speedMenuOpen = speedMenuOpen,
-                hasEpisodes = hasEpisodes,
-                hasNextEpisode = nextEpisode != null,
-                danmakuEnabled = DanmakuStyle.enabled.value,
-                heat = heat,
-                introRange = introRange,
-                outroRange = outroRange,
-                chapterMarkers = chapterMarkers,
-                pluginPanels = pluginPanels,
-                onBack = leave,
-                onToggle = { doPause(!paused) },
-                onNextEpisode = {
-                    val next = nextEpisode ?: return@Osd
-                    activeItemId = next.id
-                    activeTitle = next.name
-                    scope.launch { startPlayback(next.id) }
-                },
-                onScrubPreview = { preview ->
-                    if (preview != null && seekPreview == null) seekStartPos = position
-                    seekPreview = preview
-                },
-                onSeek = { t -> doSeek(t) },
-                onToggleSpeedMenu = { speedMenuOpen = !speedMenuOpen },
-                onSpeed = { v -> speed = v; doSpeed(v); speedMenuOpen = false },
-                onLock = { locked = true; lockButtonVisible = true; osd = false; speedMenuOpen = false },
-                onShot = {
-                    scope.launch {
-                        val where = Shot.take(ctx, app, activeItemId)
-                        if (where != null) app.toast("已截屏 · $where", ToastKind.Ok)
-                        else app.toast("这一帧截不下来", ToastKind.Error)
+        // 主 OSD + 长按圆环倍速层 + 锁屏解锁 + 右侧抽屉：固定暗色玻璃质感，不随系统浅色主题漂移
+        LpTheme(darkOverride = true) {
+            val showOsd = osd && !locked && !ringSpeedOpen && panel == null && !(leaving || turning && !turnGaveUp)
+            AnimatedVisibility(
+                visible = showOsd,
+                enter = fadeIn(lpTween(LpDuration.fast)),
+                exit = fadeOut(lpTween(LpDuration.fast)),
+            ) {
+                Osd(
+                    portrait = portrait,
+                    netSpeed = netSpeed,
+                    clockTime = clockTime,
+                    title = activeTitle,
+                    position = seekPreview ?: position,
+                    bufferedPosition = bufferedPosition,
+                    duration = duration,
+                    paused = paused,
+                    speed = speed,
+                    speedMenuOpen = speedMenuOpen,
+                    hasEpisodes = hasEpisodes,
+                    hasPrevEpisode = prevEpisode != null,
+                    hasNextEpisode = nextEpisode != null,
+                    supportsEnhance = exo == null,
+                    danmakuEnabled = DanmakuStyle.enabled.value,
+                    heat = heat,
+                    introRange = introRange,
+                    outroRange = outroRange,
+                    chapterMarkers = chapterMarkers,
+                    pluginPanels = pluginPanels,
+                    onBack = leave,
+                    onToggle = { doPause(!paused) },
+                    onPrevEpisode = {
+                        val prev = prevEpisode ?: return@Osd
+                        activeItemId = prev.id
+                        activeTitle = prev.name
+                        scope.launch { startPlayback(prev.id) }
+                    },
+                    onNextEpisode = {
+                        val next = nextEpisode ?: return@Osd
+                        activeItemId = next.id
+                        activeTitle = next.name
+                        scope.launch { startPlayback(next.id) }
+                    },
+                    onScrubPreview = { preview ->
+                        if (preview != null && seekPreview == null) seekStartPos = position
+                        seekPreview = preview
+                    },
+                    onSeek = { t -> doSeek(t) },
+                    onToggleSpeedMenu = { speedMenuOpen = !speedMenuOpen },
+                    onSpeed = { v -> speed = v; doSpeed(v) },
+                    onLock = { locked = true; lockButtonVisible = true; osd = false; speedMenuOpen = false },
+                    onShot = {
+                        scope.launch {
+                            val where = Shot.take(ctx, app, activeItemId)
+                            if (where != null) app.toast("已截屏 · $where", ToastKind.Ok)
+                            else app.toast("这一帧截不下来", ToastKind.Error)
+                        }
+                    },
+                    onPanel = { panel = it },
+                )
+            }
+
+            // 长按视频或点击倍速后：全屏隐藏其他 HUD，仅在右侧显示圆环刻度倍速条
+            AnimatedVisibility(
+                visible = (ringSpeedOpen || speedMenuOpen) && !locked && panel == null,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .displayCutoutPadding()
+                    .navigationBarsPadding()
+                    .padding(end = Sp.x8),
+                enter = fadeIn(lpTween(LpDuration.fast)),
+                exit = fadeOut(lpTween(LpDuration.fast)),
+            ) {
+                RingSpeedOverlay(
+                    speed = speed,
+                    interactive = speedMenuOpen && !ringSpeedOpen,
+                    onSpeedChange = { v -> speed = v; doSpeed(v) },
+                    onDismiss = { speedMenuOpen = false },
+                )
+            }
+
+            // 锁屏后的干净解锁按钮（异形屏安全区 + 紧凑尺寸 + 半透明玻璃）
+            AnimatedVisibility(
+                visible = locked && lockButtonVisible,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .displayCutoutPadding()
+                    .navigationBarsPadding()
+                    .padding(start = Sp.x12),
+                enter = fadeIn(lpTween(LpDuration.fast)),
+                exit = fadeOut(lpTween(LpDuration.fast)),
+            ) {
+                val unlockInteraction = remember { MutableInteractionSource() }
+                Box(
+                    Modifier
+                        .size(44.dp)
+                        .lpPressScale(unlockInteraction)
+                        .lpGlass(shape = CircleShape, alpha = 0.72f, border = true)
+                        .clickable(
+                            interactionSource = unlockInteraction,
+                            indication = null,
+                            onClick = { locked = false; osd = true },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(LpIcons.lock, "解锁", Modifier.size(18.dp), tint = Color.White)
+                }
+            }
+
+            // 右侧深色半透明玻璃抽屉（打开时主 OSD 自动淡出）
+            PlayerPanel(
+                visible = panel != null,
+                kind = panel,
+                itemId = activeItemId,
+                exo = exo,
+                fit = videoFit,
+                position = position,
+                pluginPanel = panel?.let { k ->
+                    pluginPanels.firstOrNull { p ->
+                        xyz.linplayer.app.ui.plugin.pluginPanelKind(p) == k
                     }
                 },
-                onScreenToggle = {
-                    if (portrait) wantLandscape = true
-                    else panel = "ratio"
+                pluginPanels = pluginPanels,
+                onOpen = { k -> panel = k },
+                onSearch = { dmSearch = true },
+                onFit = { f ->
+                    videoFit = f
+                    if (exo == null) scope.launch {
+                        runCatching { app.call("player.setAspectRatio", args("ratio" to f.mpvRatio)) }
+                    }
                 },
-                onPanel = { panel = it },
+                onSwitchItem = { targetId, newTitle, mediaSourceId, serverId, resumeSecs ->
+                    activeItemId = targetId
+                    if (!newTitle.isNullOrBlank()) activeTitle = newTitle
+                    scope.launch { startPlayback(targetId, mediaSourceId, serverId, resumeSecs) }
+                },
+                onClose = { panel = null },
             )
         }
-
-        // 锁屏后的干净解锁按钮（位于左侧边缘原位）
-        AnimatedVisibility(
-            visible = locked && lockButtonVisible,
-            modifier = Modifier.align(Alignment.CenterStart).safeDrawingPadding().padding(start = Sp.x12),
-            enter = fadeIn(lpTween(LpDuration.fast)),
-            exit = fadeOut(lpTween(LpDuration.fast)),
-        ) {
-            Box(
-                Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(OsdGlassBg)
-                    .pressable(onClick = { locked = false; osd = true }),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(LpIcons.lock, "解锁", Modifier.size(20.dp), tint = Color.White)
-            }
-        }
-
-        // 右侧无边框深色玻璃抽屉（打开时主 OSD 自动淡出）
-        PlayerPanel(
-            visible = panel != null,
-            kind = panel,
-            itemId = activeItemId,
-            exo = exo,
-            fit = videoFit,
-            position = position,
-            pluginPanel = panel?.let { k ->
-                pluginPanels.firstOrNull { p ->
-                    xyz.linplayer.app.ui.plugin.pluginPanelKind(p) == k
-                }
-            },
-            pluginPanels = pluginPanels,
-            onOpen = { k -> panel = k },
-            onSearch = { dmSearch = true },
-            onFit = { f ->
-                videoFit = f
-                if (exo == null) scope.launch {
-                    runCatching { app.call("player.setAspectRatio", args("ratio" to f.mpvRatio)) }
-                }
-            },
-            onSwitchItem = { targetId, newTitle, mediaSourceId, serverId, resumeSecs ->
-                activeItemId = targetId
-                if (!newTitle.isNullOrBlank()) activeTitle = newTitle
-                scope.launch { startPlayback(targetId, mediaSourceId, serverId, resumeSecs) }
-            },
-            onClose = { panel = null },
-        )
 
         // 弹幕搜索居中模态弹窗
         if (dmSearch) DanmakuSearchDialog(activeItemId, activeTitle) { dmSearch = false }
@@ -992,12 +1099,15 @@ private fun Osd(
     clockTime: String,
     title: String,
     position: Double,
+    bufferedPosition: Double,
     duration: Double,
     paused: Boolean,
     speed: Double,
     speedMenuOpen: Boolean,
     hasEpisodes: Boolean,
+    hasPrevEpisode: Boolean,
     hasNextEpisode: Boolean,
+    supportsEnhance: Boolean,
     danmakuEnabled: Boolean,
     heat: List<Float>,
     introRange: SkipRange?,
@@ -1006,6 +1116,7 @@ private fun Osd(
     pluginPanels: List<xyz.linplayer.app.ui.plugin.PlayerSurfaceInfo>,
     onBack: () -> Unit,
     onToggle: () -> Unit,
+    onPrevEpisode: () -> Unit,
     onNextEpisode: () -> Unit,
     onScrubPreview: (Double?) -> Unit,
     onSeek: (Double) -> Unit,
@@ -1013,79 +1124,97 @@ private fun Osd(
     onSpeed: (Double) -> Unit,
     onLock: () -> Unit,
     onShot: () -> Unit,
-    onScreenToggle: () -> Unit,
     onPanel: (String) -> Unit,
 ) {
     Box(Modifier.fillMaxSize()) {
-        // 顶栏：左返回 + 标题 | 右等宽网速 + 时钟 + 更多
-        Row(
+        // 顶栏：异形屏横向避让，时间严格贴顶且以整个屏幕正中居中；左返回+标题；右1行快捷按钮+2行网速
+        Box(
             Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .background(TopVeil)
-                .safeDrawingPadding()
-                .padding(start = Sp.x4, end = Sp.x4, top = Sp.x2, bottom = Sp.x12),
-            verticalAlignment = Alignment.CenterVertically,
+                .windowInsetsPadding(WindowInsets.displayCutout.union(WindowInsets.statusBars).only(WindowInsetsSides.Horizontal))
+                .padding(start = Sp.x6, end = Sp.x8, top = 4.dp, bottom = Sp.x10),
         ) {
-            LpIconButton(LpIcons.back, "返回", tint = Color.White, onClick = onBack)
-            Marquee(title, Modifier.weight(1f).padding(end = Sp.x12))
-            if (netSpeed.isNotEmpty()) {
-                Text(
-                    netSpeed,
-                    Modifier.padding(end = Sp.x10),
-                    color = Color.White.copy(alpha = .76f),
-                    style = Lp.type.metaNum,
-                    maxLines = 1,
-                )
+            Row(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .fillMaxWidth(0.36f)
+                    .padding(top = Sp.x4),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LpIconButton(LpIcons.back, "返回", size = 18, tint = Color.White, onClick = onBack)
+                Marquee(title, Modifier.weight(1f).padding(end = Sp.x4))
             }
+
             Text(
                 clockTime,
-                Modifier.padding(end = Sp.x4),
-                color = Color.White.copy(alpha = .86f),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 2.dp),
+                color = Color.White.copy(alpha = 0.92f),
                 style = Lp.type.metaNum,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1,
             )
-            LpIconButton(LpIcons.more, "更多", size = 20, tint = Color.White, onClick = { onPanel("more") })
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = Sp.x4),
+                horizontalAlignment = Alignment.End,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Sp.x4),
+                ) {
+                    TopQuickButton(LpIcons.line, "线路切换") { onPanel("line") }
+                    TopQuickButton(LpIcons.version, "源切换") { onPanel("source") }
+                    if (supportsEnhance) {
+                        TopQuickButton(LpIcons.sparkle, "超分/超帧") { onPanel("quality") }
+                    }
+                    TopQuickButton(LpIcons.more, "更多") { onPanel("more") }
+                }
+                if (netSpeed.isNotEmpty()) {
+                    Text(
+                        netSpeed,
+                        Modifier.padding(end = Sp.x4, top = Sp.x2),
+                        color = Color.White.copy(alpha = 0.72f),
+                        style = Lp.type.metaNum,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
 
-        // 左边缘：竖向深色玻璃胶囊（锁屏 + 截图）
+        // 左边缘：异形屏安全区 + 紧凑半透明深色玻璃胶囊（锁屏 + 截图）
         Column(
             Modifier
                 .align(Alignment.CenterStart)
-                .safeDrawingPadding()
+                .displayCutoutPadding()
+                .navigationBarsPadding()
                 .padding(start = Sp.x12)
-                .clip(RoundedCornerShape(R.pill))
-                .background(OsdGlassBg),
+                .lpGlass(shape = RoundedCornerShape(LpRadius.pill), alpha = 0.72f, border = true),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             EdgeIconButton(LpIcons.unlock, "锁屏", onClick = onLock)
-            Box(Modifier.width(20.dp).height(Dim.hairline).background(Color.White.copy(alpha = .14f)))
+            Box(Modifier.width(20.dp).height(Dim.hairline).background(Color.White.copy(alpha = 0.16f)))
             EdgeIconButton(LpIcons.camera, "截图", onClick = onShot)
         }
 
-        // 右边缘（与左边缘对称）：竖向深色玻璃倍速条，点击就地展开倍速挡位
-        RightEdgeSpeedBar(
-            speed = speed,
-            expanded = speedMenuOpen,
-            onToggle = onToggleSpeedMenu,
-            onSelect = onSpeed,
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .safeDrawingPadding()
-                .padding(end = Sp.x12),
-        )
-
-        // 底栏：动态细→粗进度条 + 去重精简底排（同一 Column 结构防命中重叠）
+        // 底栏：含缓冲进度轨的动态进度条 + 左下上一集/播放/下一集 + 右下精简控制项（含倍速入口）
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .background(BottomVeil)
-                .safeDrawingPadding()
-                .padding(top = Sp.x12, bottom = Sp.x4),
+                .displayCutoutPadding()
+                .navigationBarsPadding()
+                .padding(top = Sp.x10, bottom = Sp.x4),
         ) {
             DynamicProgressBar(
                 position = position,
+                bufferedPosition = bufferedPosition,
                 duration = duration,
                 heat = heat,
                 introRange = introRange,
@@ -1100,10 +1229,19 @@ private fun Osd(
                     .padding(horizontal = Sp.x6),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (hasPrevEpisode) {
+                    LpIconButton(
+                        LpIcons.skipPrev,
+                        "上一集",
+                        size = 18,
+                        tint = Color.White,
+                        onClick = onPrevEpisode,
+                    )
+                }
                 LpIconButton(
                     if (paused) LpIcons.play else LpIcons.pause,
                     if (paused) "播放" else "暂停",
-                    size = 26,
+                    size = 22,
                     tint = Color.White,
                     onClick = onToggle,
                 )
@@ -1111,7 +1249,7 @@ private fun Osd(
                     LpIconButton(
                         LpIcons.skipNext,
                         "下一集",
-                        size = 22,
+                        size = 18,
                         tint = Color.White,
                         onClick = onNextEpisode,
                     )
@@ -1122,18 +1260,16 @@ private fun Osd(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(Sp.x2),
                 ) {
+                    OsdAction(
+                        label = formatSpeed(speed),
+                        activeDot = abs(speed - 1.0) > 0.01,
+                        onClick = onToggleSpeedMenu,
+                    )
                     if (hasEpisodes) OsdAction("选集") { onPanel("episodes") }
                     OsdAction("音频") { onPanel("audio") }
                     OsdAction("字幕") { onPanel("subtitle") }
                     OsdAction("弹幕", activeDot = danmakuEnabled) { onPanel("danmaku") }
                     OsdAction("源") { onPanel("source") }
-                    LpIconButton(
-                        LpIcons.aspect,
-                        if (portrait) "横屏" else "画面比例",
-                        size = 19,
-                        tint = Color.White,
-                        onClick = onScreenToggle,
-                    )
                     pluginPanels.forEach { p ->
                         OsdAction(
                             label = p.title.ifBlank { p.target },
@@ -1149,21 +1285,257 @@ private fun Osd(
 }
 
 @Composable
-private fun EdgeIconButton(icon: ImageVector, desc: String, onClick: () -> Unit) {
+private fun TopQuickButton(icon: ImageVector, desc: String, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
     Box(
         Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .pressable(onClick),
+            .size(32.dp)
+            .lpPressScale(interaction)
+            .lpGlass(shape = CircleShape, alpha = 0.56f, border = true)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, desc, Modifier.size(19.dp), tint = Color.White)
+        Icon(icon, desc, Modifier.size(15.dp), tint = Color.White)
+    }
+}
+
+@Composable
+private fun EdgeIconButton(icon: ImageVector, desc: String, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        Modifier
+            .size(42.dp)
+            .lpPressScale(interaction)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, desc, Modifier.size(18.dp), tint = Color.White)
+    }
+}
+
+private fun speedToWheelPos(speed: Double): Float {
+    val s = speed.coerceIn(SPEED_PRESETS.first(), SPEED_PRESETS.last())
+    for (i in 0 until SPEED_PRESETS.lastIndex) {
+        val a = SPEED_PRESETS[i]
+        val b = SPEED_PRESETS[i + 1]
+        if (s <= b || i == SPEED_PRESETS.lastIndex - 1) {
+            return i + ((s - a) / (b - a)).toFloat()
+        }
+    }
+    return 0f
+}
+
+private fun wheelPosToSpeed(pos: Float): Double {
+    val maxIdx = (SPEED_PRESETS.size - 1).toFloat()
+    val p = pos.coerceIn(0f, maxIdx)
+    val i = p.toInt().coerceIn(0, SPEED_PRESETS.lastIndex - 1)
+    val frac = p - i
+    val raw = SPEED_PRESETS[i] + (SPEED_PRESETS[i + 1] - SPEED_PRESETS[i]) * frac
+    // 贴近常用档位时自动精确吸附，否则保留 0.05x 细粒度调节
+    val nearest = SPEED_PRESETS.minByOrNull { abs(it - raw) }
+    if (nearest != null && abs(nearest - raw) < 0.022) return nearest
+    return ((raw * 20.0).roundToInt() / 20.0).coerceIn(SPEED_PRESETS.first(), SPEED_PRESETS.last())
+}
+
+/**
+ * 右侧圆环状（弧形刻度尺）倍速调节浮层：
+ * 长按屏幕或点击底栏倍速时隐藏其余 HUD，仅在右侧显示半圆弧形刻度尺，上下滑动即可丝滑调节。
+ */
+@Composable
+private fun RingSpeedOverlay(
+    speed: Double,
+    interactive: Boolean,
+    onSpeedChange: (Double) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val motionScale = LocalMotionScale.current
+    val textMeasurer = rememberTextMeasurer()
+
+    val maxIdx = (SPEED_PRESETS.size - 1).toFloat()
+    val animPos = remember { Animatable(speedToWheelPos(speed)) }
+    var dragging by remember { mutableStateOf(false) }
+
+    LaunchedEffect(speed, dragging) {
+        if (!dragging) {
+            val target = speedToWheelPos(speed)
+            if (motionScale <= 0f) animPos.snapTo(target)
+            else animPos.animateTo(target, LpSpring.snappy())
+        }
+    }
+
+    val stepPx = with(density) { 42.dp.toPx() }
+    val latestOnSelect by rememberUpdatedState(onSpeedChange)
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+    ) {
+        val readoutSrc = remember { MutableInteractionSource() }
+        Box(
+            Modifier
+                .lpPressScale(readoutSrc)
+                .lpGlass(shape = RoundedCornerShape(LpRadius.pill), alpha = 0.80f, border = true)
+                .then(
+                    if (interactive) {
+                        Modifier.clickable(interactionSource = readoutSrc, indication = null, onClick = onDismiss)
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(horizontal = Sp.x12, vertical = Sp.x6),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = formatSpeed(speed),
+                color = Lp.colors.gold,
+                style = Lp.type.metaNum,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
+        }
+
+        Box(
+            Modifier
+                .width(104.dp)
+                .height(236.dp)
+                .then(
+                    if (interactive) {
+                        Modifier.pointerInput(Unit) {
+                            var lastPreset = speed
+                            detectVerticalDragGestures(
+                                onDragStart = {
+                                    dragging = true
+                                    lastPreset = speed
+                                },
+                                onDragEnd = {
+                                    dragging = false
+                                    val snapped = wheelPosToSpeed(animPos.value)
+                                    latestOnSelect(snapped)
+                                    scope.launch {
+                                        animPos.animateTo(speedToWheelPos(snapped), LpSpring.snappy())
+                                    }
+                                },
+                                onDragCancel = { dragging = false },
+                            ) { change, dragAmount ->
+                                change.consume()
+                                val nextPos = (animPos.value - dragAmount / stepPx).coerceIn(0f, maxIdx)
+                                scope.launch { animPos.snapTo(nextPos) }
+                                val nextSpeed = wheelPosToSpeed(nextPos)
+                                val nearPreset = SPEED_PRESETS.firstOrNull { abs(it - nextSpeed) < 0.005 }
+                                if (nearPreset != null && abs(nearPreset - lastPreset) > 0.01) {
+                                    lastPreset = nearPreset
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                latestOnSelect(nextSpeed)
+                            }
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
+        ) {
+            val gold = Lp.colors.gold
+            Canvas(Modifier.fillMaxSize()) {
+                // 圆心放在右侧偏外，使左半弧线自然贴合右侧边缘
+                val radius = size.height * 0.56f
+                val cx = size.width + radius * 0.58f
+                val cy = size.height / 2f
+
+                // 半透明弧形外环底轨
+                drawCircle(
+                    color = Color.Black.copy(alpha = 0.52f),
+                    radius = radius + 18.dp.toPx(),
+                    center = Offset(cx, cy),
+                    style = Stroke(width = 48.dp.toPx()),
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.14f),
+                    radius = radius + 42.dp.toPx(),
+                    center = Offset(cx, cy),
+                    style = Stroke(width = 0.8.dp.toPx()),
+                )
+
+                val currentPos = animPos.value
+                val degPerPreset = 13.5f
+                val totalSubTicks = SPEED_PRESETS.lastIndex * 4
+
+                for (sub in 0..totalSubTicks) {
+                    val tickPos = sub / 4f
+                    val isMajor = sub % 4 == 0
+                    val deltaDeg = (tickPos - currentPos) * degPerPreset
+                    if (abs(deltaDeg) > 48f) continue
+
+                    // 180° 为正左方水平中线；向上为顺时针增量（角度减小/增大视方向而定）
+                    val rad = (180.0 - deltaDeg) * PI / 180.0
+                    val distRatio = (abs(deltaDeg) / 48f).coerceIn(0f, 1f)
+                    val alpha = (1f - distRatio * 0.78f).coerceIn(0.15f, 1f)
+
+                    val rOuter = radius + 24.dp.toPx()
+                    val tickLen = if (isMajor) 14.dp.toPx() else 7.dp.toPx()
+                    val rInner = rOuter - tickLen
+
+                    val x1 = cx + (rOuter * cos(rad)).toFloat()
+                    val y1 = cy + (rOuter * sin(rad)).toFloat()
+                    val x2 = cx + (rInner * cos(rad)).toFloat()
+                    val y2 = cy + (rInner * sin(rad)).toFloat()
+
+                    val isCenter = abs(tickPos - currentPos) < 0.16f
+                    drawLine(
+                        color = when {
+                            isCenter -> gold
+                            isMajor -> Color.White.copy(alpha = alpha * 0.92f)
+                            else -> Color.White.copy(alpha = alpha * 0.42f)
+                        },
+                        start = Offset(x1, y1),
+                        end = Offset(x2, y2),
+                        strokeWidth = if (isCenter) 2.4.dp.toPx() else if (isMajor) 1.6.dp.toPx() else 1.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+
+                    if (isMajor) {
+                        val presetIdx = sub / 4
+                        val label = formatSpeed(SPEED_PRESETS[presetIdx])
+                        val measured = textMeasurer.measure(
+                            text = label,
+                            style = TextStyle(
+                                fontSize = if (isCenter) 11.sp else 9.sp,
+                                fontWeight = if (isCenter) FontWeight.Bold else FontWeight.Medium,
+                            ),
+                        )
+                        val rText = rInner - 18.dp.toPx()
+                        val tx = cx + (rText * cos(rad)).toFloat() - measured.size.width / 2f
+                        val ty = cy + (rText * sin(rad)).toFloat() - measured.size.height / 2f
+                        if (ty in 4f..(size.height - measured.size.height - 4f)) {
+                            drawText(
+                                textLayoutResult = measured,
+                                color = if (isCenter) gold else Color.White.copy(alpha = alpha * 0.78f),
+                                topLeft = Offset(tx, ty),
+                            )
+                        }
+                    }
+                }
+
+                // 固定中央红色/金色指针三角线
+                val needleOuter = radius + 30.dp.toPx()
+                val needleInner = radius + 2.dp.toPx()
+                drawLine(
+                    color = gold,
+                    start = Offset(cx - needleOuter, cy),
+                    end = Offset(cx - needleInner, cy),
+                    strokeWidth = 2.6.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
     }
 }
 
 /**
- * 右边缘竖向玻璃倍速条（与左边缘锁屏/截图对称）。
- * 折叠态显示当前倍速（`tnum`），点击就地展开 `0.5x ~ 3.0x` 快捷挡位。
+ * 右边缘 iPhone 相机变焦滚轮式倍速刻度尺（`Canvas` 刻度 + 纵向拖拽 + 弹簧吸附）。
+ * 折叠态显示半透明玻璃胶囊；展开态呈现可跟手滑动的刻度尺与常用档位平滑吸附。
  */
 @Composable
 private fun RightEdgeSpeedBar(
@@ -1173,62 +1545,223 @@ private fun RightEdgeSpeedBar(
     onSelect: (Double) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(R.lg))
-            .background(OsdGlassBg),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val motionScale = LocalMotionScale.current
+    val textMeasurer = rememberTextMeasurer()
+
+    val maxIdx = (SPEED_PRESETS.size - 1).toFloat()
+    val animPos = remember { Animatable(speedToWheelPos(speed)) }
+    var dragging by remember { mutableStateOf(false) }
+
+    LaunchedEffect(speed, dragging) {
+        if (!dragging) {
+            val target = speedToWheelPos(speed)
+            if (motionScale <= 0f) animPos.snapTo(target)
+            else animPos.animateTo(target, LpSpring.smooth())
+        }
+    }
+
+    val stepPx = with(density) { 36.dp.toPx() }
+    val latestOnSelect by rememberUpdatedState(onSelect)
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Sp.x8),
     ) {
+        // 展开态左侧悬浮当前倍速读数胶囊（点击收起）
         AnimatedVisibility(
-            visible = !expanded,
-            enter = fadeIn(lpTween(LpDuration.fast)) + expandVertically(LpSpring.snappy()),
-            exit = fadeOut(lpTween(LpDuration.fast)) + shrinkVertically(LpSpring.snappy()),
+            visible = expanded,
+            enter = fadeIn(lpTween(LpDuration.fast)),
+            exit = fadeOut(lpTween(LpDuration.fast)),
         ) {
+            val readoutInteraction = remember { MutableInteractionSource() }
+            val liveSpeed = wheelPosToSpeed(animPos.value)
             Box(
                 Modifier
-                    .widthIn(min = 46.dp)
-                    .heightIn(min = 48.dp)
-                    .pressable(onToggle)
-                    .padding(horizontal = Sp.x8, vertical = Sp.x12),
+                    .lpPressScale(readoutInteraction)
+                    .lpGlass(shape = RoundedCornerShape(LpRadius.pill), alpha = 0.78f, border = true)
+                    .clickable(interactionSource = readoutInteraction, indication = null, onClick = onToggle)
+                    .padding(horizontal = Sp.x12, vertical = Sp.x6),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    formatSpeed(speed),
-                    color = if (kotlin.math.abs(speed - 1.0) > 0.01) Color.White else Color.White.copy(alpha = .86f),
+                    formatSpeed(liveSpeed),
+                    color = Lp.colors.gold,
                     style = Lp.type.metaNum,
-                    fontWeight = if (kotlin.math.abs(speed - 1.0) > 0.01) FontWeight.SemiBold else FontWeight.Medium,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                 )
             }
         }
-        AnimatedVisibility(
-            visible = expanded,
-            enter = fadeIn(lpTween(LpDuration.fast)) + expandVertically(LpSpring.snappy()),
-            exit = fadeOut(lpTween(LpDuration.fast)) + shrinkVertically(LpSpring.snappy()),
+
+        Column(
+            modifier = Modifier.lpGlass(
+                shape = RoundedCornerShape(if (expanded) LpRadius.panel else LpRadius.pill),
+                alpha = 0.72f,
+                border = true,
+            ),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Column(
-                Modifier.padding(vertical = Sp.x6, horizontal = Sp.x4),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(Sp.x2),
+            AnimatedVisibility(
+                visible = !expanded,
+                enter = fadeIn(lpTween(LpDuration.fast)) + expandVertically(LpSpring.snappy()),
+                exit = fadeOut(lpTween(LpDuration.fast)) + shrinkVertically(LpSpring.snappy()),
             ) {
-                SPEED_PRESETS.forEach { preset ->
-                    val selected = kotlin.math.abs(speed - preset) < 0.01
-                    Box(
-                        Modifier
-                            .widthIn(min = 48.dp)
-                            .height(30.dp)
-                            .clip(RoundedCornerShape(R.pill))
-                            .background(if (selected) Color.White else Color.Transparent)
-                            .pressable(onClick = { onSelect(preset) })
-                            .padding(horizontal = Sp.x8),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            formatSpeed(preset),
-                            color = if (selected) Color.Black else Color.White.copy(alpha = .84f),
-                            style = Lp.type.metaNum,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            maxLines = 1,
+                val pillInteraction = remember { MutableInteractionSource() }
+                Box(
+                    Modifier
+                        .widthIn(min = 52.dp)
+                        .heightIn(min = 52.dp)
+                        .lpPressScale(pillInteraction)
+                        .clickable(interactionSource = pillInteraction, indication = null, onClick = onToggle)
+                        .padding(horizontal = Sp.x10, vertical = Sp.x12),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        formatSpeed(speed),
+                        color = if (abs(speed - 1.0) > 0.01) Lp.colors.gold else Color.White.copy(alpha = 0.90f),
+                        style = Lp.type.metaNum,
+                        fontWeight = if (abs(speed - 1.0) > 0.01) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = fadeIn(lpTween(LpDuration.fast)) + expandVertically(LpSpring.snappy()),
+                exit = fadeOut(lpTween(LpDuration.fast)) + shrinkVertically(LpSpring.snappy()),
+            ) {
+                val gold = Lp.colors.gold
+                val labelStyle = remember {
+                    TextStyle(
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontFeatureSettings = "tnum",
+                    )
+                }
+                Box(
+                    Modifier
+                        .width(64.dp)
+                        .height(228.dp)
+                        .pointerInput(Unit) {
+                            detectTapGestures { offset ->
+                                val dy = offset.y - size.height / 2f
+                                val targetPos = (animPos.value + dy / stepPx).coerceIn(0f, maxIdx)
+                                val nearestIdx = targetPos.roundToInt().coerceIn(0, SPEED_PRESETS.lastIndex)
+                                val snappedPos = if (abs(targetPos - nearestIdx) < 0.35f) nearestIdx.toFloat() else targetPos
+                                val nextSpeed = wheelPosToSpeed(snappedPos)
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                latestOnSelect(nextSpeed)
+                                scope.launch {
+                                    if (motionScale <= 0f) animPos.snapTo(speedToWheelPos(nextSpeed))
+                                    else animPos.animateTo(speedToWheelPos(nextSpeed), LpSpring.snappy())
+                                }
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            val tracker = VelocityTracker()
+                            var lastCrossedPreset = -1
+                            detectVerticalDragGestures(
+                                onDragStart = {
+                                    dragging = true
+                                    tracker.resetTracking()
+                                    lastCrossedPreset = animPos.value.roundToInt()
+                                },
+                                onDragEnd = {
+                                    val vy = tracker.calculateVelocity().y
+                                    val projected = (animPos.value + (-vy / stepPx) * 0.10f).coerceIn(0f, maxIdx)
+                                    val nearestIdx = projected.roundToInt().coerceIn(0, SPEED_PRESETS.lastIndex)
+                                    val finalPos = if (abs(projected - nearestIdx) < 0.24f) {
+                                        nearestIdx.toFloat()
+                                    } else {
+                                        speedToWheelPos(wheelPosToSpeed(projected))
+                                    }
+                                    val finalSpeed = wheelPosToSpeed(finalPos)
+                                    latestOnSelect(finalSpeed)
+                                    scope.launch {
+                                        if (motionScale <= 0f) animPos.snapTo(finalPos)
+                                        else animPos.animateTo(finalPos, LpSpring.snappy())
+                                        dragging = false
+                                    }
+                                },
+                                onDragCancel = { dragging = false },
+                            ) { change, dragAmount ->
+                                change.consume()
+                                tracker.addPosition(change.uptimeMillis, change.position)
+                                val nextPos = (animPos.value - dragAmount / stepPx).coerceIn(0f, maxIdx)
+                                val nearestIdx = nextPos.roundToInt()
+                                if (abs(nextPos - nearestIdx) < 0.12f && nearestIdx != lastCrossedPreset) {
+                                    lastCrossedPreset = nearestIdx
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                scope.launch { animPos.snapTo(nextPos) }
+                                latestOnSelect(wheelPosToSpeed(nextPos))
+                            }
+                        },
+                ) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        val cy = size.height / 2f
+                        val halfH = cy.coerceAtLeast(1f)
+                        val curPos = animPos.value
+                        val subDivs = 5
+                        val totalTicks = (SPEED_PRESETS.size - 1) * subDivs
+                        val rightMargin = 8.dp.toPx()
+
+                        for (t in 0..totalTicks) {
+                            val tickPos = t.toFloat() / subDivs
+                            val y = cy + (tickPos - curPos) * stepPx
+                            if (y < -16f || y > size.height + 16f) continue
+
+                            val edgeAlpha = (1f - (abs(y - cy) / halfH).let { it * it }).coerceIn(0.08f, 1f)
+                            val isMajor = t % subDivs == 0
+                            val tickW = if (isMajor) 14.dp.toPx() else 7.dp.toPx()
+                            val strokeW = if (isMajor) 1.5.dp.toPx() else 1.dp.toPx()
+                            val isNearCenter = abs(y - cy) < stepPx * 0.22f
+                            val tickColor = when {
+                                isMajor && isNearCenter -> gold.copy(alpha = edgeAlpha)
+                                isMajor -> Color.White.copy(alpha = 0.90f * edgeAlpha)
+                                else -> Color.White.copy(alpha = 0.34f * edgeAlpha)
+                            }
+
+                            drawLine(
+                                color = tickColor,
+                                start = Offset(size.width - rightMargin - tickW, y),
+                                end = Offset(size.width - rightMargin, y),
+                                strokeWidth = strokeW,
+                                cap = StrokeCap.Round,
+                            )
+
+                            if (isMajor) {
+                                val presetIdx = t / subDivs
+                                val label = formatSpeed(SPEED_PRESETS[presetIdx])
+                                val measured = textMeasurer.measure(
+                                    label,
+                                    labelStyle.copy(
+                                        color = if (isNearCenter) gold.copy(alpha = edgeAlpha)
+                                        else Color.White.copy(alpha = 0.72f * edgeAlpha),
+                                    ),
+                                )
+                                drawText(
+                                    textLayoutResult = measured,
+                                    topLeft = Offset(
+                                        x = size.width - rightMargin - tickW - 6.dp.toPx() - measured.size.width,
+                                        y = y - measured.size.height / 2f,
+                                    ),
+                                )
+                            }
+                        }
+
+                        // 中心固定指示标线（iPhone 相机变焦准星）
+                        drawLine(
+                            color = gold,
+                            start = Offset(size.width - rightMargin - 20.dp.toPx(), cy),
+                            end = Offset(size.width - 3.dp.toPx(), cy),
+                            strokeWidth = 2.dp.toPx(),
+                            cap = StrokeCap.Round,
                         )
                     }
                 }
@@ -1361,6 +1894,7 @@ private fun OsdAction(
 @Composable
 private fun DynamicProgressBar(
     position: Double,
+    bufferedPosition: Double,
     duration: Double,
     heat: List<Float>,
     introRange: SkipRange?,
@@ -1379,6 +1913,11 @@ private fun DynamicProgressBar(
 
     val displayPos = if (scrubbing) scrubPos else position
     val fraction = if (enabled) (displayPos / duration).toFloat().coerceIn(0f, 1f) else 0f
+    val bufferedFraction = if (enabled) {
+        (maxOf(bufferedPosition, displayPos) / duration).toFloat().coerceIn(0f, 1f)
+    } else {
+        0f
+    }
 
     val trackHeight by animateDpAsState(
         targetValue = if (scrubbing) 8.dp else 3.dp,
@@ -1491,11 +2030,22 @@ private fun DynamicProgressBar(
 
                 // 底轨
                 drawRoundRect(
-                    color = Color.White.copy(alpha = .24f),
+                    color = Color.White.copy(alpha = .18f),
                     topLeft = Offset(0f, cy - th / 2f),
                     size = Size(size.width, th),
                     cornerRadius = corner,
                 )
+
+                // 缓冲 / 缓存进度轨（Buffer Track）
+                val bufferW = size.width * bufferedFraction
+                if (bufferW > 0f) {
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = .50f),
+                        topLeft = Offset(0f, cy - th / 2f),
+                        size = Size(bufferW, th),
+                        cornerRadius = corner,
+                    )
+                }
 
                 // 片头 / 片尾高亮区间
                 if (enabled) {

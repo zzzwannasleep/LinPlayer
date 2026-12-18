@@ -83,7 +83,7 @@ function ManagePage(props: { params?: any }) {
   useEffect(() => {
     const path = tab === 'bangumi'
       ? '/v0/users/-/collections?subject_type=2&type=3&limit=50'
-      : '/sync/watchlist/shows'
+      : '/sync/watchlist/shows?page=1&limit=50'
     const req = tab === 'bangumi' ? bangumi.request('GET', path) : trakt.request('GET', path)
     req.then(
       (r: any) => setRows(tab === 'bangumi' ? (r && r.data) || [] : r || []),

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"linplayer/core/bus"
@@ -25,7 +26,7 @@ import (
 // path 只接**相对路径**:给绝对地址的话插件可以让我们带着 Trakt 的
 // Authorization 头去打任意站点,那是一个凭据外泄的口子。
 func ProxyRequest(ctx context.Context, service, method, path string, body any) (any, error) {
-	base, hdr, err := serviceAuth(ctx, service)
+	base, hdr, acc, err := serviceAuth(ctx, service)
 	if err != nil {
 		return nil, err
 	}
@@ -44,38 +45,76 @@ func ProxyRequest(ctx context.Context, service, method, path string, body any) (
 		return nil, bus.NewErr(bus.EInvalid, "不支持的方法 %s", method)
 	}
 
-	var rd io.Reader
+	// ★ Bangumi v0 读收藏接口是 GET /v0/users/{username}/collections，不支持字面量 `-`（传 `-` 会 404）；
+	//   自动把插件传来的 `-` 展开成当前账号的 UserID，避免插件自己维护用户标识。
+	if service == "bangumi" && m == "GET" && strings.HasPrefix(p, "/v0/users/-/collections") {
+		if ukey := bangumiUserKey(ctx, acc); ukey != "" {
+			p = "/v0/users/" + url.PathEscape(ukey) + strings.TrimPrefix(p, "/v0/users/-")
+		}
+	}
+
+	var bodyBytes []byte
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
 			return nil, bus.NewErr(bus.EInvalid, "body 序列化失败: %v", err)
 		}
-		rd = bytes.NewReader(b)
+		bodyBytes = b
 		hdr.Set("Content-Type", "application/json")
 	}
-	req, err := http.NewRequestWithContext(ctx, m, base+p, rd)
-	if err != nil {
-		return nil, bus.NewErr(bus.EInvalid, "%v", err)
-	}
-	req.Header = hdr
-	resp, err := httpx.Client().Do(req)
-	if err != nil {
-		return nil, &bus.Err{Code: bus.ENetwork, Msg: err.Error(), Retryable: true}
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 
-	if resp.StatusCode >= 400 {
+	doOnce := func(h http.Header) (int, []byte, error) {
+		var rd io.Reader
+		if bodyBytes != nil {
+			rd = bytes.NewReader(bodyBytes)
+		}
+		req, err := http.NewRequestWithContext(ctx, m, base+p, rd)
+		if err != nil {
+			return 0, nil, bus.NewErr(bus.EInvalid, "%v", err)
+		}
+		req.Header = h.Clone()
+		resp, err := httpx.Client().Do(req)
+		if err != nil {
+			return 0, nil, &bus.Err{Code: bus.ENetwork, Msg: err.Error(), Retryable: true}
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		return resp.StatusCode, raw, nil
+	}
+
+	status, raw, err := doOnce(hdr)
+	if err != nil {
+		return nil, err
+	}
+	// 令牌可能在服务端提前失效或因时钟偏差被拒：遇 401 时强制刷新并重试一次。
+	if status == 401 && acc != nil {
+		var fresh *Account
+		switch service {
+		case "trakt":
+			fresh = TraktForceRefresh(ctx, acc)
+		case "bangumi":
+			fresh = BangumiForceRefresh(ctx, acc)
+		}
+		if fresh != nil {
+			hdr.Set("Authorization", "Bearer "+fresh.AccessToken)
+			status, raw, err = doOnce(hdr)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	if status >= 400 {
 		// 上游说了话就原样带回去:插件要按 409 / 404 分支走,笼统的「失败」它分不出来
 		return nil, &bus.Err{
 			Code:      bus.EUpstream,
-			Msg:       fmt.Sprintf("%s 返回 HTTP %d", service, resp.StatusCode),
+			Msg:       fmt.Sprintf("%s 返回 HTTP %d", service, status),
 			Detail:    truncate(string(raw), 512),
-			Retryable: resp.StatusCode == 429 || resp.StatusCode >= 500,
+			Retryable: status == 429 || status >= 500,
 		}
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
-		return map[string]any{"status": resp.StatusCode}, nil
+		return map[string]any{"status": status}, nil
 	}
 	var out any
 	if json.Unmarshal(raw, &out) != nil {
@@ -84,32 +123,32 @@ func ProxyRequest(ctx context.Context, service, method, path string, body any) (
 	return out, nil
 }
 
-// serviceAuth 取这个服务的基址与**带 token 的请求头**。
+// serviceAuth 取这个服务的基址、**带 token 的请求头**以及有效账号。
 // 头只在这个函数里造,不往外返回 token 本身。
-func serviceAuth(ctx context.Context, service string) (string, http.Header, error) {
+func serviceAuth(ctx context.Context, service string) (string, http.Header, *Account, error) {
 	a := Load(service)
 	if a == nil {
-		return "", nil, bus.NewErr(bus.EAuth, "还没有连接 %s", service)
+		return "", nil, nil, bus.NewErr(bus.EAuth, "还没有连接 %s", service)
 	}
 	switch service {
 	case "trakt":
 		v := TraktEnsureValid(ctx, a)
 		if v == nil {
-			return "", nil, bus.NewErr(bus.EAuth, "Trakt 登录已过期,请重新连接")
+			return "", nil, nil, bus.NewErr(bus.EAuth, "Trakt 登录已过期,请重新连接")
 		}
 		return TraktAPI, http.Header{
 			"Authorization":     {"Bearer " + v.AccessToken},
 			"trakt-api-version": {"2"},
 			"trakt-api-key":     {TraktClientID()},
-		}, nil
+		}, v, nil
 	case "bangumi":
 		v := BangumiEnsureValid(ctx, a)
 		if v == nil {
-			return "", nil, bus.NewErr(bus.EAuth, "Bangumi 登录已过期,请重新连接")
+			return "", nil, nil, bus.NewErr(bus.EAuth, "Bangumi 登录已过期,请重新连接")
 		}
-		return BangumiAPIOfficial, http.Header{"Authorization": {"Bearer " + v.AccessToken}}, nil
+		return BangumiAPIOfficial, http.Header{"Authorization": {"Bearer " + v.AccessToken}}, v, nil
 	}
-	return "", nil, bus.NewErr(bus.EInvalid, "未知服务 %s", service)
+	return "", nil, nil, bus.NewErr(bus.EInvalid, "未知服务 %s", service)
 }
 
 func truncate(s string, n int) string {

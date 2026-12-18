@@ -2,6 +2,7 @@ package xyz.linplayer.app.ui.pages
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -45,14 +47,17 @@ import xyz.linplayer.app.ui.components.Hairline
 import xyz.linplayer.app.ui.components.LpButton
 import xyz.linplayer.app.ui.components.LpDialog
 import xyz.linplayer.app.ui.components.LpField
+import xyz.linplayer.app.ui.components.LpGlassSurface
 import xyz.linplayer.app.ui.components.LpIconButton
 import xyz.linplayer.app.ui.components.LpScaffold
 import xyz.linplayer.app.ui.components.OptRow
 import xyz.linplayer.app.ui.components.Skeleton
+import xyz.linplayer.app.ui.components.lpGlass
 import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.components.rememberScrolled
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpIcons
+import xyz.linplayer.app.ui.theme.LpRadius
 import xyz.linplayer.app.ui.theme.Sp
 
 /**
@@ -176,15 +181,25 @@ fun BrowsePage(nav: NavController) {
                     Spacer(Modifier.height(Sp.x20))
                     Dim3("已添加的文件夹(点一下切过去)")
                     Spacer(Modifier.height(Sp.x6))
-                    localSources.forEach { entry ->
-                        OptRow(entry.second, sub = entry.first, onClick = {
-                            scope.launch {
-                                runCatching {
-                                    app.call("account.setActiveServer", args("server_id" to entry.first))
-                                }.onSuccess { app.refreshSession(); reload++ }
-                                    .onFailure { app.report(it) }
+                    LpGlassSurface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(LpRadius.panel),
+                        alpha = 0.78f,
+                        border = true,
+                    ) {
+                        Column(Modifier.fillMaxWidth()) {
+                            localSources.forEachIndexed { idx, entry ->
+                                if (idx > 0) Hairline(Modifier.padding(start = Sp.x16))
+                                OptRow(entry.second, sub = entry.first, onClick = {
+                                    scope.launch {
+                                        runCatching {
+                                            app.call("account.setActiveServer", args("server_id" to entry.first))
+                                        }.onSuccess { app.refreshSession(); reload++ }
+                                            .onFailure { app.report(it) }
+                                    }
+                                })
                             }
-                        })
+                        }
                     }
                 }
             }
@@ -200,13 +215,28 @@ fun BrowsePage(nav: NavController) {
                 "这个文件夹是空的", "里面没有影片,也没有子文件夹。", LpIcons.folder,
             )
 
-            else -> LazyColumn(Modifier.fillMaxSize(), list, contentPadding = pad) {
+            else -> LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                state = list,
+                contentPadding = PaddingValues(
+                    start = Sp.x16,
+                    top = Sp.x8,
+                    end = Sp.x16,
+                    bottom = pad.calculateBottomPadding() + Sp.x16,
+                ),
+                verticalArrangement = Arrangement.spacedBy(Sp.x8),
+            ) {
                 items(entries, key = { it.id }) { e ->
-                    Row(Modifier.fillMaxWidth().pressable({
-                        if (e.isDir) stack = stack + (e.id to e.name)
-                        else nav.navigate(Route.Player(e.id, e.name))
-                    }).padding(horizontal = Sp.x16, vertical = Sp.x12),
-                        verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .lpGlass(shape = RoundedCornerShape(LpRadius.card), alpha = 0.74f, border = true)
+                            .pressable({
+                                if (e.isDir) stack = stack + (e.id to e.name)
+                                else nav.navigate(Route.Player(e.id, e.name))
+                            })
+                            .padding(horizontal = Sp.x16, vertical = Sp.x12),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Icon(if (e.isDir) LpIcons.folder else LpIcons.file, null,
                             Modifier.size(20.dp), tint = Lp.colors.fg2)
                         Spacer(Modifier.padding(horizontal = Sp.x6))
@@ -220,7 +250,6 @@ fun BrowsePage(nav: NavController) {
                             }
                         }
                     }
-                    Hairline(Modifier.padding(start = Sp.x48))
                 }
             }
         }
@@ -260,7 +289,19 @@ private fun AddFolderDialog(
             Spacer(Modifier.height(Sp.x10))
             Dim3("常用位置")
             Spacer(Modifier.height(Sp.x6))
-            common.forEach { p -> OptRow(p, onClick = { path = p }, selected = path == p) }
+            LpGlassSurface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(LpRadius.card),
+                alpha = 0.68f,
+                border = true,
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    common.forEachIndexed { idx, p ->
+                        if (idx > 0) Hairline(Modifier.padding(start = Sp.x16))
+                        OptRow(p, onClick = { path = p }, selected = path == p)
+                    }
+                }
+            }
         }
         Spacer(Modifier.height(Sp.x16))
         Row(horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {

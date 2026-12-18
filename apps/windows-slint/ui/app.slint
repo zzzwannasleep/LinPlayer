@@ -239,10 +239,12 @@ export component MainWindow inherits Window {
     in-out property <bool> search-loading: false;
     in-out property <bool> search-person-mode: false;
     in-out property <string> person-name: "";
+    in-out property <string> person-role: "";
     in-out property <string> person-meta: "";
     in-out property <string> person-bio: "";
     in-out property <image> person-photo;
     in-out property <bool> person-has-photo: false;
+    in-out property <bool> person-detail-loading: false;
 
     // ── 探索 / 收藏 / 日历 / 聚合独立页面状态 ──────────────────────
     in-out property <string> favorites-sort: "默认";
@@ -1052,10 +1054,12 @@ export component MainWindow inherits Window {
                 loading: root.search-loading;
                 person-mode: root.search-person-mode;
                 person-name: root.person-name;
+                person-role: root.person-role;
                 person-meta: root.person-meta;
                 person-bio: root.person-bio;
                 person-photo: root.person-photo;
                 person-has-photo: root.person-has-photo;
+                person-detail-loading: root.person-detail-loading;
                 search(q, t) => { root.search(q, t); }
                 toggle-include-episodes(v) => { root.toggle-search-include-episodes(v); }
                 toggle-aggregate(v) => { root.toggle-search-aggregate(v); }

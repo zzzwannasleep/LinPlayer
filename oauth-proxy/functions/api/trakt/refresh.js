@@ -9,7 +9,7 @@ export async function onRequestPost({ env, request }) {
       headers: { 'Content-Type': 'application/json' },
     });
   }
-  const upstream = await fetch('https://api.trakt.tv/oauth/token', {
+  const upstream = await fetch('https://auth.trakt.tv/oauth/token', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

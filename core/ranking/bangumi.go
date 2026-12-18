@@ -68,9 +68,9 @@ func fetchBangumi(ctx context.Context, cat *Category, now time.Time) ([]Entry, e
 			sc := s.Rating.Score
 			e.Rating = &sc
 		}
-		img := s.Images.Common
+		img := s.Images.Large
 		if img == "" {
-			img = s.Images.Large
+			img = s.Images.Common
 		}
 		e.ImageURL = lpsync.MirrorImage(img)
 		if s.Date != "" {

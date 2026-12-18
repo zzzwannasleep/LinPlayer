@@ -6,7 +6,8 @@ import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,11 +45,13 @@ import xyz.linplayer.app.data.AppState
 import xyz.linplayer.app.data.LocalApp
 import xyz.linplayer.app.data.ToastKind
 import xyz.linplayer.app.ui.Route
+import androidx.compose.animation.slideInVertically
+import xyz.linplayer.app.ui.components.LocalChromeVisible
 import xyz.linplayer.app.ui.components.LocalTabReselect
 import xyz.linplayer.app.ui.components.LpRowSkeleton
-import xyz.linplayer.app.ui.components.LongShotButton
 import xyz.linplayer.app.ui.components.LpTabBar
 import xyz.linplayer.app.ui.components.Skeleton
+import xyz.linplayer.app.ui.components.lpGlass
 import xyz.linplayer.app.ui.pages.AggregatePage
 import xyz.linplayer.app.ui.pages.CalendarPage
 import xyz.linplayer.app.ui.pages.DetailPage
@@ -77,6 +80,7 @@ import xyz.linplayer.app.ui.theme.LpDuration
 import xyz.linplayer.app.ui.theme.LpEasing
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpR as R
+import xyz.linplayer.app.ui.theme.LpRadius
 import xyz.linplayer.app.ui.theme.Sp
 import xyz.linplayer.app.ui.theme.lpDuration
 
@@ -119,7 +123,7 @@ fun PhoneRoot(app: AppState) {
 @Composable
 private fun BootSkeleton() {
     Column(Modifier.fillMaxSize().padding(top = 80.dp)) {
-        Skeleton(Modifier.fillMaxWidth().height(220.dp).padding(horizontal = Sp.x16), R.md)
+        Skeleton(Modifier.fillMaxWidth().height(220.dp).padding(horizontal = Sp.x16), LpRadius.card)
         LpRowSkeleton()
         LpRowSkeleton()
     }
@@ -198,6 +202,8 @@ private fun MainShell() {
     }
 
     val tabReselect = remember { MutableSharedFlow<Int>(extraBufferCapacity = 1) }
+    val chromeVisible = remember { mutableStateOf(true) }
+    LaunchedEffect(tab) { chromeVisible.value = true }
     val motionScale = LocalMotionScale.current
     val durFast = (LpDuration.fast * motionScale).toInt().coerceAtLeast(0)
     val durMed = (LpDuration.med * motionScale).toInt().coerceAtLeast(0)
@@ -211,31 +217,57 @@ private fun MainShell() {
         xyz.linplayer.app.ui.components.LocalTabClearance provides
             if (tab >= 0) Dim.tabClearance else 0.dp,
         LocalTabReselect provides tabReselect,
+        LocalChromeVisible provides chromeVisible,
     ) {
         xyz.linplayer.app.ui.plugin.LoadTakeovers()
-        SharedTransitionLayout {
-            CompositionLocalProvider(LocalSharedTransitionScope provides this) {
-                Box(Modifier.fillMaxSize()) {
-                    Box(Modifier.fillMaxSize()) {
-                        NavHost(
-                            navController = nav,
-                            startDestination = Route.Home,
-                            // Tab 之间纯淡入淡出（无方向跳跃）；二级页平滑位移 + 淡入
-                            enterTransition = {
+        Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize()) {
+                NavHost(
+                    navController = nav,
+                    startDestination = Route.Home,
+                    sizeTransform = { null },
+                    // Tab 之间纯淡入淡出；二级页统一使用全幅推拉动效，预测性返回 LinearEasing 1:1 跟手
+                    enterTransition = {
                                 if (isTopTabRoute(initialState.destination.route) &&
                                     isTopTabRoute(targetState.destination.route)
                                 ) {
                                     fadeIn(tween(durFast))
                                 } else {
-                                    slideInHorizontally(tweenI(durMed, LpEasing.emphasizedDecelerate)) { it / 10 } +
-                                        fadeIn(tween(durMed))
+                                    slideInHorizontally(tweenI(durMed, LpEasing.standardDecelerate)) { it }
                                 }
                             },
-                            exitTransition = { fadeOut(tween(durFast)) },
-                            popEnterTransition = { fadeIn(tween(durFast)) },
-                            popExitTransition = {
-                                slideOutHorizontally(tweenI(durMed, LpEasing.emphasizedAccelerate)) { it / 8 } +
+                            exitTransition = {
+                                if (isTopTabRoute(initialState.destination.route) &&
+                                    isTopTabRoute(targetState.destination.route)
+                                ) {
                                     fadeOut(tween(durFast))
+                                } else {
+                                    slideOutHorizontally(tweenI(durMed, LpEasing.standardDecelerate)) { -it }
+                                }
+                            },
+                            popEnterTransition = {
+                                if (isTopTabRoute(initialState.destination.route) &&
+                                    isTopTabRoute(targetState.destination.route)
+                                ) {
+                                    fadeIn(tween(durFast))
+                                } else {
+                                    slideInHorizontally(tweenI(durMed, LinearEasing)) { -it }
+                                }
+                            },
+                            popExitTransition = {
+                                if (isTopTabRoute(initialState.destination.route) &&
+                                    isTopTabRoute(targetState.destination.route)
+                                ) {
+                                    fadeOut(tween(durFast))
+                                } else {
+                                    slideOutHorizontally(tweenI(durMed, LinearEasing)) { it }
+                                }
+                            },
+                            predictivePopEnterTransition = { _ ->
+                                slideInHorizontally(tweenI(durMed, LinearEasing)) { -it }
+                            },
+                            predictivePopExitTransition = { _ ->
+                                slideOutHorizontally(tweenI(durMed, LinearEasing)) { it }
                             },
                         ) {
                             // 当前是插件数据源:首页换成数据源首页(D167),Emby 那一套它一样都没有
@@ -273,28 +305,32 @@ private fun MainShell() {
                             lpScreen<Route.Settings> { xyz.linplayer.app.ui.plugin.Takeover("settings") { SettingsPage(nav) } }
                             lpScreen<Route.SettingsSub> { SettingsSubPage(nav, it) }
                             lpScreen<Route.AddServer> {
-                                GatePage(onDone = { app.refreshSession(); nav.popBackStack() }, embedded = true)
+                                GatePage(
+                                    onDone = { app.refreshSession(); nav.popBackStack() },
+                                    embedded = true,
+                                    onBrowseLocal = { nav.navigate(Route.Browse) },
+                                )
                             }
                             lpScreen<Route.Player> { PlayerPage(nav, it) }
                         }
                     }
-                    /* 播放页是全屏页,没有底栏。截长屏时底栏必须让开。 */
-                    if (tab >= 0 && !xyz.linplayer.app.ui.components.LongShot.capturing.value) {
-                        Box(Modifier.align(Alignment.BottomCenter)) {
-                            LpTabBar(
-                                current = tab,
-                                onReselect = { tabReselect.tryEmit(it) },
-                            ) {
-                                nav.switchTab(when (it) { 0 -> Route.Home; 1 -> Route.Aggregate; else -> Route.Favorites })
-                            }
+                    /* 播放页与二级页平滑渐隐底栏；首页下滑时渐隐、上滑时渐显。 */
+                    AnimatedVisibility(
+                        visible = tab >= 0 && chromeVisible.value,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                        enter = fadeIn(tween(durMed)) + slideInVertically(tweenI(durMed, LpEasing.standardDecelerate)) { it / 2 },
+                        exit = fadeOut(tween(durFast)) + slideOutVertically(tweenI(durFast, LpEasing.standardAccelerate)) { it / 2 },
+                    ) {
+                        LpTabBar(
+                            current = tab,
+                            onReselect = { tabReselect.tryEmit(it) },
+                        ) {
+                            nav.switchTab(when (it) { 0 -> Route.Home; 1 -> Route.Aggregate; else -> Route.Favorites })
                         }
                     }
-                    LongShotButton(Modifier.align(Alignment.BottomEnd))
                 }
-            }
         }
     }
-}
 
 private inline fun <reified T : Any> NavGraphBuilder.lpScreen(
     noinline content: @Composable (NavBackStackEntry) -> Unit,
@@ -342,13 +378,14 @@ private fun ToastHost() {
         ) {
             val t = cur
             val isErr = t?.kind == ToastKind.Error
-            val shape = RoundedCornerShape(R.pill)
+            val shape = RoundedCornerShape(LpRadius.pill)
             Text(
                 t?.text.orEmpty(),
                 Modifier.padding(horizontal = Sp.x26)
-                    .clip(shape)
-                    .background(if (isErr) c.bad else c.s2)
-                    .then(if (isErr) Modifier else Modifier.border(Dim.hairline, c.line, shape))
+                    .then(
+                        if (isErr) Modifier.clip(shape).background(c.bad)
+                        else Modifier.lpGlass(shape = shape, alpha = 0.86f, border = true)
+                    )
                     .padding(horizontal = Sp.x20, vertical = Sp.x10),
                 color = if (isErr) Color.White else c.fg,
                 fontSize = 13.sp,
