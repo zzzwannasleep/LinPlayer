@@ -138,7 +138,7 @@ for abi in "${ABIS[@]}"; do
         bad "$base 使用了 Android Debug 签名证书，严禁进入正式出包"
       fi
       if [ -n "${ANDROID_CERT_SHA256:-}" ]; then
-        actual_sha="$(echo "$sha_line" | sed -E 's/^[^:]*:[[:space:]]*//' | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
+        actual_sha="$(echo "$sha_line" | sed -E 's/^.*:[[:space:]]*//' | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
         expect_sha="$(echo "$ANDROID_CERT_SHA256" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
         if [ -z "$actual_sha" ]; then
           bad "未能从 apksigner 输出提取 Signer #1 SHA-256 指纹"

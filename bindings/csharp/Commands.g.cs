@@ -84,6 +84,9 @@ public static class LinPlayerCommandNames
         "emby.watchHistoryList",
         "emby.watchHistoryRestoreCandidate",
         "emby.watchHistoryScanRestore",
+        "emby.writebackClearFinished",
+        "emby.writebackRetry",
+        "emby.writebackStatus",
         "account.batchAddServers",
         "account.batchParse",
         "account.clearAccountIcon",
@@ -167,6 +170,7 @@ public static class LinPlayerCommandNames
         "player.validateTrackRegex",
         "player.windowClose",
         "player.windowOpen",
+        "player.reportExternalState",
         "source.currentSource",
         "source.listDir",
         "source.login",
@@ -406,7 +410,7 @@ public static class LinPlayerCommandNames
 
 public static class LinPlayerCommandsExtensions
 {
-    // ---- Emby 浏览与详情 · emby.* (45 条) ----
+    // ---- Emby 浏览与详情 · emby.* (48 条) ----
     public static Task<JsonElement> EmbyAggregateOverview(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("emby.aggregateOverview", args, ct);
     public static Task<JsonElement> EmbyAggregateSearch(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
@@ -497,6 +501,12 @@ public static class LinPlayerCommandsExtensions
         => c.CallAsync("emby.watchHistoryRestoreCandidate", args, ct);
     public static Task<JsonElement> EmbyWatchHistoryScanRestore(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("emby.watchHistoryScanRestore", args, ct);
+    public static Task<JsonElement> EmbyWritebackClearFinished(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("emby.writebackClearFinished", args, ct);
+    public static Task<JsonElement> EmbyWritebackRetry(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("emby.writebackRetry", args, ct);
+    public static Task<JsonElement> EmbyWritebackStatus(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("emby.writebackStatus", args, ct);
 
     // ---- 账号与线路 · account.* (21 条) ----
     public static Task<JsonElement> AccountBatchAddServers(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
@@ -542,7 +552,7 @@ public static class LinPlayerCommandsExtensions
     public static Task<JsonElement> AccountUpdateAccount(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("account.updateAccount", args, ct);
 
-    // ---- 播放器 · player.* (62 条) ----
+    // ---- 播放器 · player.* (63 条) ----
     public static Task<JsonElement> PlayerAddSubtitle(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("player.addSubtitle", args, ct);
     public static Task<JsonElement> PlayerChapterInfo(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
@@ -667,6 +677,8 @@ public static class LinPlayerCommandsExtensions
         => c.CallAsync("player.windowClose", args, ct);
     public static Task<JsonElement> PlayerWindowOpen(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("player.windowOpen", args, ct);
+    public static Task<JsonElement> PlayerReportExternalState(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("player.reportExternalState", args, ct);
 
     // ---- 媒体源与数据源 · source.* (30 条) ----
     public static Task<JsonElement> SourceCurrentSource(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)

@@ -103,6 +103,9 @@
 | [x] | `emby.watchHistoryList` | `watch_history_list` | `current_only: bool` | `Vec<wh::Record>` | ✅ |
 | [x] | `emby.watchHistoryRestoreCandidate` | `watch_history_restore_candidate` | `candidate: wh::RestoreCandidate` | `Result<bool, String>` | ✅ |
 | [x] | `emby.watchHistoryScanRestore` | `watch_history_scan_restore` | `—` | `Result<linplayer_core::watch_history_sync::RestoreReport, String>` | ✅ |
+| [x] | `emby.writebackClearFinished` | **新增** | `—` | `WritebackStatus` | ✅ |
+| [x] | `emby.writebackRetry` | **新增** | `task_id: Option<String>` | `WritebackStatus` | ✅ |
+| [x] | `emby.writebackStatus` | **新增** | `—` | `WritebackStatus` | ✅ |
 
 ### 账号与线路 · `account.*` — 21 条
 
@@ -196,6 +199,7 @@
 | [x] | `player.validateTrackRegex` | `validate_track_regex` | `pattern: String` | `Result<(), String>` | ✅ |
 | [x] | `player.windowClose` | `player_window_close` | `—` | `Result<(), String>` | ❌ |
 | [x] | `player.windowOpen` | `player_window_open` | `payload: serde_json::Value` | `Result<(), String>` | ❌ |
+| [x] | `player.reportExternalState` | **新增** | `event: String, item_id?: String, pos_secs?: f64, duration_secs?: f64, paused?: bool, reason?: String` | `()` | ✅ |
 
 ### 媒体源与数据源 · `source.*` — 30 条
 

@@ -74,6 +74,9 @@ object LinPlayerCommandNames {
         "emby.watchHistoryList",
         "emby.watchHistoryRestoreCandidate",
         "emby.watchHistoryScanRestore",
+        "emby.writebackClearFinished",
+        "emby.writebackRetry",
+        "emby.writebackStatus",
         "account.batchAddServers",
         "account.batchParse",
         "account.clearAccountIcon",
@@ -157,6 +160,7 @@ object LinPlayerCommandNames {
         "player.validateTrackRegex",
         "player.windowClose",
         "player.windowOpen",
+        "player.reportExternalState",
         "source.currentSource",
         "source.listDir",
         "source.login",
@@ -394,7 +398,7 @@ object LinPlayerCommandNames {
     )
 }
 
-// ---- Emby 浏览与详情 · emby.* (45 条) ----
+// ---- Emby 浏览与详情 · emby.* (48 条) ----
 suspend fun LinPlayerCommands.embyAggregateOverview(args: Map<String, Any?>? = null): JsonElement =
     call("emby.aggregateOverview", args)
 suspend fun LinPlayerCommands.embyAggregateSearch(args: Map<String, Any?>? = null): JsonElement =
@@ -485,6 +489,12 @@ suspend fun LinPlayerCommands.embyWatchHistoryRestoreCandidate(args: Map<String,
     call("emby.watchHistoryRestoreCandidate", args)
 suspend fun LinPlayerCommands.embyWatchHistoryScanRestore(args: Map<String, Any?>? = null): JsonElement =
     call("emby.watchHistoryScanRestore", args)
+suspend fun LinPlayerCommands.embyWritebackClearFinished(args: Map<String, Any?>? = null): JsonElement =
+    call("emby.writebackClearFinished", args)
+suspend fun LinPlayerCommands.embyWritebackRetry(args: Map<String, Any?>? = null): JsonElement =
+    call("emby.writebackRetry", args)
+suspend fun LinPlayerCommands.embyWritebackStatus(args: Map<String, Any?>? = null): JsonElement =
+    call("emby.writebackStatus", args)
 
 // ---- 账号与线路 · account.* (21 条) ----
 suspend fun LinPlayerCommands.accountBatchAddServers(args: Map<String, Any?>? = null): JsonElement =
@@ -530,7 +540,7 @@ suspend fun LinPlayerCommands.accountTestConnection(args: Map<String, Any?>? = n
 suspend fun LinPlayerCommands.accountUpdateAccount(args: Map<String, Any?>? = null): JsonElement =
     call("account.updateAccount", args)
 
-// ---- 播放器 · player.* (62 条) ----
+// ---- 播放器 · player.* (63 条) ----
 suspend fun LinPlayerCommands.playerAddSubtitle(args: Map<String, Any?>? = null): JsonElement =
     call("player.addSubtitle", args)
 suspend fun LinPlayerCommands.playerChapterInfo(args: Map<String, Any?>? = null): JsonElement =
@@ -655,6 +665,8 @@ suspend fun LinPlayerCommands.playerWindowClose(args: Map<String, Any?>? = null)
     call("player.windowClose", args)
 suspend fun LinPlayerCommands.playerWindowOpen(args: Map<String, Any?>? = null): JsonElement =
     call("player.windowOpen", args)
+suspend fun LinPlayerCommands.playerReportExternalState(args: Map<String, Any?>? = null): JsonElement =
+    call("player.reportExternalState", args)
 
 // ---- 媒体源与数据源 · source.* (30 条) ----
 suspend fun LinPlayerCommands.sourceCurrentSource(args: Map<String, Any?>? = null): JsonElement =

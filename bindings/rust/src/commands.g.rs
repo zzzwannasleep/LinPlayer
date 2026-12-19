@@ -54,6 +54,9 @@ pub const ALL_COMMANDS: &[&str] = &[
     "emby.watchHistoryList",
     "emby.watchHistoryRestoreCandidate",
     "emby.watchHistoryScanRestore",
+    "emby.writebackClearFinished",
+    "emby.writebackRetry",
+    "emby.writebackStatus",
     "account.batchAddServers",
     "account.batchParse",
     "account.clearAccountIcon",
@@ -137,6 +140,7 @@ pub const ALL_COMMANDS: &[&str] = &[
     "player.validateTrackRegex",
     "player.windowClose",
     "player.windowOpen",
+    "player.reportExternalState",
     "source.currentSource",
     "source.listDir",
     "source.login",
@@ -383,7 +387,7 @@ pub trait LinPlayerCommands {
     /// 发一条命令并等待 result 事件返回。
     fn call(&self, command: &str, args: Value) -> Result<Value, Self::Error>;
 
-    // ---- Emby 浏览与详情 · emby.* (45 条) ----
+    // ---- Emby 浏览与详情 · emby.* (48 条) ----
     fn emby_aggregate_overview(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("emby.aggregateOverview", args)
     }
@@ -519,6 +523,15 @@ pub trait LinPlayerCommands {
     fn emby_watch_history_scan_restore(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("emby.watchHistoryScanRestore", args)
     }
+    fn emby_writeback_clear_finished(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("emby.writebackClearFinished", args)
+    }
+    fn emby_writeback_retry(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("emby.writebackRetry", args)
+    }
+    fn emby_writeback_status(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("emby.writebackStatus", args)
+    }
 
     // ---- 账号与线路 · account.* (21 条) ----
     fn account_batch_add_servers(&self, args: Value) -> Result<Value, Self::Error> {
@@ -585,7 +598,7 @@ pub trait LinPlayerCommands {
         self.call("account.updateAccount", args)
     }
 
-    // ---- 播放器 · player.* (62 条) ----
+    // ---- 播放器 · player.* (63 条) ----
     fn player_add_subtitle(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("player.addSubtitle", args)
     }
@@ -771,6 +784,9 @@ pub trait LinPlayerCommands {
     }
     fn player_window_open(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("player.windowOpen", args)
+    }
+    fn player_report_external_state(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("player.reportExternalState", args)
     }
 
     // ---- 媒体源与数据源 · source.* (30 条) ----
