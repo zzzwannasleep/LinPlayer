@@ -194,7 +194,29 @@ fun fmtDur(secs: Double): String {
     return if (m >= 60) "${m / 60} 小时 ${m % 60} 分" else "$m 分钟"
 }
 
-private val MULTI_SLASH = Regex("/+")
+private fun collapsePathSlashes(path: String): String {
+    if (!path.contains("//")) return path
+    val out = StringBuilder(path.length)
+    var i = 0
+    while (i < path.length) {
+        if (path[i] != '/') {
+            out.append(path[i])
+            i++
+            continue
+        }
+        var j = i
+        while (j < path.length && path[j] == '/') j++
+        val keepDouble = (j - i >= 2) && run {
+            val cur = out.toString().lowercase()
+            listOf("https:", "http:").any { pref ->
+                cur.endsWith(pref) && (cur.length == pref.length || cur[cur.length - pref.length - 1] == '/')
+            }
+        }
+        out.append(if (keepDouble) "//" else "/")
+        i = j
+    }
+    return out.toString()
+}
 
 fun withScheme(raw: String): String {
     val t = raw.trim()
@@ -236,7 +258,7 @@ fun normalizeServerPath(rawPath: String): String {
         .substringBefore('?')
         .substringBefore('#')
     if (p.isEmpty()) return ""
-    p = MULTI_SLASH.replace(p, "/")
+    p = collapsePathSlashes(p)
     if (!p.startsWith("/")) p = "/$p"
     p = stripWebSuffix(p)
     return if (p == "/") "" else p
@@ -254,7 +276,7 @@ fun composeServerUrl(rawServer: String, rawPath: String = ""): String {
     val authority = (if (slashIdx >= 0) afterScheme.substring(0, slashIdx) else afterScheme).trim()
     if (authority.isEmpty()) return ""
     val rawBasePath = if (slashIdx >= 0) afterScheme.substring(slashIdx) else ""
-    val basePath = stripWebSuffix(MULTI_SLASH.replace(rawBasePath, "/"))
+    val basePath = stripWebSuffix(collapsePathSlashes(rawBasePath))
     val normPath = normalizeServerPath(rawPath)
     val finalPath = when {
         normPath.isEmpty() -> basePath

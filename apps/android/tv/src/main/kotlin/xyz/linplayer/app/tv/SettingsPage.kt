@@ -30,6 +30,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -56,8 +57,10 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -80,6 +83,13 @@ import xyz.linplayer.app.data.long
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
 import xyz.linplayer.app.data.strList
+import xyz.linplayer.app.ui.pages.CF_IP_MODES
+import xyz.linplayer.app.ui.pages.CfLineItem
+import xyz.linplayer.app.ui.pages.CfSpeedResult
+import xyz.linplayer.app.ui.pages.extractCfValidateHost
+import xyz.linplayer.app.ui.pages.loadCfLines
+import xyz.linplayer.app.ui.pages.normalizeCfLineKey
+import xyz.linplayer.app.ui.pages.parseCfSpeedResults
 import xyz.linplayer.app.tv.kit.DangerButton
 import xyz.linplayer.app.tv.kit.LocalStepRequireActivate
 import xyz.linplayer.app.tv.kit.PanelGroup
@@ -836,6 +846,7 @@ private fun NetworkGroup(overlay: Overlay, onOpenMihomo: () -> Unit) {
                     onClick = { saveProxy(JsonObject(px + ("proxy_media" to JsonPrimitive(!media)))) })
             }
         }
+        CfOptimizeSection(overlay)
         Group("多线程加载")
         val pf = prefetch
         if (pf == null) SkelRows(1) else {
@@ -885,6 +896,215 @@ private fun ProxyField(label: String, value: String, key: String, number: Boolea
         TvText(label, tvType.body, TvC.fg2, Modifier.weight(1f))
         TvTextField(text, { text = it }, "", 200.dp, Modifier.memo(key), number = number, password = password,
             onSubmit = { if (it != value) onSubmit(it) })
+    }
+}
+
+/** CF 优选（按全部线路独立优选，对标 PC 端，适配遥控器焦点操作）。 */
+@Composable
+private fun CfOptimizeSection(overlay: Overlay) {
+    val app = LocalApp.current
+    val scope = rememberCoroutineScope()
+
+    var lines by remember { mutableStateOf<List<CfLineItem>?>(null) }
+    var selectedLineUrl by remember { mutableStateOf("") }
+    var ipMode by remember { mutableStateOf("auto") }
+    var testing by remember { mutableStateOf(false) }
+    var testJob by remember { mutableStateOf<Job?>(null) }
+    var statusText by remember { mutableStateOf("选择目标线路后开始三阶段直连测速，再按确认启用优选 IP") }
+    var results by remember { mutableStateOf<List<CfSpeedResult>>(emptyList()) }
+
+    suspend fun refreshLines(updateIdleStatus: Boolean = true) {
+        val next = loadCfLines(app)
+        lines = next
+        val curKey = normalizeCfLineKey(selectedLineUrl)
+        if (curKey.isEmpty() || next.none { normalizeCfLineKey(it.lineUrl) == curKey }) {
+            selectedLineUrl = next.firstOrNull { it.active }?.lineUrl
+                ?: next.firstOrNull()?.lineUrl
+                ?: ""
+        }
+        if (updateIdleStatus && !testing) {
+            val activeCnt = next.count { it.enabled }
+            statusText = if (activeCnt == 0) {
+                "未启用优选反代 · 选择线路后按确认开始测速"
+            } else {
+                "已为 $activeCnt 条线路启用 CF 优选反代"
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        refreshLines(updateIdleStatus = true)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            testJob?.cancel()
+        }
+    }
+
+    val allLines = lines
+    val selectedLine = allLines?.firstOrNull {
+        normalizeCfLineKey(it.lineUrl) == normalizeCfLineKey(selectedLineUrl)
+    }
+
+    fun startSpeedTest() {
+        val target = selectedLine?.lineUrl.orEmpty().trim()
+        if (target.isEmpty()) {
+            app.toast("请先选择要加速的目标线路", ToastKind.Error)
+            return
+        }
+        testJob?.cancel()
+        testing = true
+        val host = extractCfValidateHost(target)
+        statusText = if (host.isEmpty()) {
+            "正在三阶段直连测速 Cloudflare 节点（绕过代理）..."
+        } else {
+            "正在针对 $host 三阶段直连优选测速（绕过代理）..."
+        }
+        testJob = scope.launch {
+            try {
+                val reqPairs = buildList<Pair<String, Any>> {
+                    if (host.isNotEmpty()) add("validate_host" to host)
+                    add("ip_mode" to ipMode)
+                }
+                val res = app.call("prefs.cfSpeedTest", args(*reqPairs.toTypedArray()))
+                val rows = parseCfSpeedResults(res, limit = 8)
+                results = rows
+                val best = rows.firstOrNull()
+                statusText = if (best != null) {
+                    "测速完成（${rows.size} 个节点）：最优 ${best.ip}（${best.speedText} · ${best.latencyMs}ms）"
+                } else {
+                    "未找到可用节点，请检查网络后重试"
+                }
+            } catch (_: CancellationException) {
+                statusText = "已取消测速"
+            } catch (e: Throwable) {
+                statusText = e.message?.takeIf { it.isNotBlank() } ?: "测速失败"
+                app.report(e)
+            } finally {
+                testing = false
+                testJob = null
+            }
+        }
+    }
+
+    fun enableIp(lineUrl: String, ip: String) {
+        val target = lineUrl.trim()
+        if (target.isEmpty()) return
+        scope.launch {
+            runCatching {
+                app.call("prefs.cfProxyEnable", args("line_url" to target, "ip" to ip))
+            }.onSuccess { res ->
+                val localUrl = res.obj().str("local").orEmpty()
+                app.toast(
+                    if (localUrl.isEmpty()) "已为所选线路启用优选 IP $ip"
+                    else "已启用优选 IP $ip（本地出口 $localUrl）",
+                    ToastKind.Ok,
+                )
+                app.refreshSession()
+                refreshLines(updateIdleStatus = false)
+            }.onFailure { app.report(it) }
+        }
+    }
+
+    fun disableLine(lineUrl: String) {
+        val target = lineUrl.trim()
+        if (target.isEmpty()) return
+        scope.launch {
+            runCatching {
+                app.call("prefs.cfProxyDisable", args("line_url" to target))
+            }.onSuccess {
+                app.toast("已停用该线路的 CF 优选反代", ToastKind.Ok)
+                app.refreshSession()
+                refreshLines(updateIdleStatus = true)
+            }.onFailure { app.report(it) }
+        }
+    }
+
+    Group("CF 优选")
+    when {
+        allLines == null -> SkelRows(2)
+        allLines.isEmpty() -> PanelItem("暂无可用线路", sub = "请先添加 Emby 服务器", enabled = false)
+        else -> {
+            val cur = selectedLine ?: allLines.first()
+            val lineSub = if (cur.enabled) {
+                "已优选 ${cur.pinnedIp} · ${cur.lineUrl}"
+            } else {
+                cur.lineUrl
+            }
+            PanelItem(
+                "目标线路",
+                value = cur.displayName,
+                sub = lineSub,
+                chevron = true,
+                modifier = Modifier.memo("set.cf.line"),
+                onClick = {
+                    val opts = allLines.map { item ->
+                        val suffix = buildString {
+                            if (item.active) append(" · 当前")
+                            if (item.enabled) append(" · 已优选 ${item.pinnedIp}")
+                        }
+                        "${item.displayName}$suffix" to item.lineUrl
+                    }
+                    overlay.pick("选择目标线路", opts, cur.lineUrl) { chosen ->
+                        selectedLineUrl = chosen
+                    }
+                },
+            )
+            PanelItem(
+                "IP 协议",
+                value = CF_IP_MODES.firstOrNull { it.second == ipMode }?.first ?: ipMode,
+                chevron = true,
+                modifier = Modifier.memo("set.cf.ipmode"),
+                onClick = {
+                    if (!testing) {
+                        overlay.pick("IP 协议", CF_IP_MODES, ipMode) { ipMode = it }
+                    }
+                },
+            )
+            PanelItem(
+                if (testing) "取消测速" else if (results.isEmpty()) "开始优选测速" else "重新测速",
+                value = if (testing) "测速中..." else null,
+                sub = statusText,
+                modifier = Modifier.memo("set.cf.test"),
+                onClick = {
+                    if (testing) testJob?.cancel() else startSpeedTest()
+                },
+            )
+            if (cur.enabled && !testing) {
+                PanelItem(
+                    "停用当前线路优选",
+                    sub = "${cur.displayName} · 当前优选 IP ${cur.pinnedIp}",
+                    danger = true,
+                    modifier = Modifier.memo("set.cf.disable.cur"),
+                    onClick = { disableLine(cur.lineUrl) },
+                )
+            }
+            results.forEachIndexed { idx, row ->
+                val isPinned = cur.pinnedIp == row.ip
+                val coloTag = if (row.colo.isNotEmpty()) " · ${row.colo}" else ""
+                PanelItem(
+                    "#${idx + 1}  ${row.ip}$coloTag",
+                    sub = "延迟 ${row.latencyMs}ms · 速度 ${row.speedText}",
+                    value = if (isPinned) "使用中" else "启用",
+                    selected = isPinned,
+                    modifier = Modifier.memo("set.cf.res.$idx"),
+                    onClick = { enableIp(cur.lineUrl, row.ip) },
+                )
+            }
+            val otherEnabled = allLines.filter {
+                it.enabled && normalizeCfLineKey(it.lineUrl) != normalizeCfLineKey(cur.lineUrl)
+            }
+            otherEnabled.forEachIndexed { idx, item ->
+                PanelItem(
+                    "停用 ${item.displayName}",
+                    sub = "已优选 IP ${item.pinnedIp}",
+                    danger = true,
+                    modifier = Modifier.memo("set.cf.disable.other.$idx"),
+                    onClick = { disableLine(item.lineUrl) },
+                )
+            }
+        }
     }
 }
 

@@ -32,6 +32,9 @@ func TestNormServer(t *testing.T) {
 		{"https://a.test/media?k=v#h", "https://a.test/media"},
 		{"https://a.test/myweb", "https://a.test/myweb"},   // 边界对齐:不剥 /myweb
 		{"https://a.test/https:x", "https://a.test/https:x"}, // 只剥开头,路径里的不动
+		{"https://ada.6yhy.top/https://v1.uhdnow.com/", "https://ada.6yhy.top/https://v1.uhdnow.com"},
+		{"https://fd.dirige.de5.net/http://emby.test:8096//", "https://fd.dirige.de5.net/http://emby.test:8096"},
+		{"https://x1.remon.cyou/LM-4HDM7BM5ZW/https:///v1.uhdnow.com//emby/", "https://x1.remon.cyou/LM-4HDM7BM5ZW/https://v1.uhdnow.com/emby"},
 	}
 	for _, c := range ok {
 		got, err := NormServer(c.in)
@@ -62,6 +65,8 @@ func TestBuildServerURL(t *testing.T) {
 		{"https://a.test/emby", "/web/index.html", "https://a.test/emby"},
 		{"a.test:443", "media/", "https://a.test/media"},
 		{"https://a.test/myemby", "/emby", "https://a.test/myemby/emby"},
+		{"https://ada.6yhy.top", "https://v1.uhdnow.com", "https://ada.6yhy.top/https://v1.uhdnow.com"},
+		{"https://ada.6yhy.top/https://v1.uhdnow.com", "https://v1.uhdnow.com", "https://ada.6yhy.top/https://v1.uhdnow.com"},
 	}
 	for _, c := range cases {
 		if got := BuildServerURL(c.server, c.path); got != c.want {

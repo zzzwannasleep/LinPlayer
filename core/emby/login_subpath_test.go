@@ -72,6 +72,78 @@ func TestLogin_RejectsCrossHostRedirect(t *testing.T) {
 	}
 }
 
+func TestLogin_AllowsHTTPSCrossHostProxyRedirect(t *testing.T) {
+	edge := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/LM-NODE/https://origin.example/Users/AuthenticateByName" {
+			t.Errorf("unexpected edge path: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.Method != http.MethodPost {
+			t.Errorf("expected POST, got %s", r.Method)
+		}
+		var body struct{ Username, Pw string }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.Username != "alice" || body.Pw != "secret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"AccessToken":"tok-edge","User":{"Id":"u1","Name":"alice"}}`))
+	}))
+	defer edge.Close()
+
+	entry := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", edge.URL+"/LM-NODE"+r.URL.Path)
+		w.WriteHeader(http.StatusPermanentRedirect)
+	}))
+	defer entry.Close()
+
+	c := NewClient("test")
+	c.HTTP = entry.Client()
+	// 让测试 TLS 客户端同时信任 edge 的自签名证书
+	c.HTTP.Transport = edge.Client().Transport
+	if tr, ok := c.HTTP.Transport.(*http.Transport); ok {
+		tr2 := tr.Clone()
+		tr2.TLSClientConfig.InsecureSkipVerify = true
+		c.HTTP.Transport = tr2
+	}
+
+	s, lr, err := c.Login(context.Background(), entry.URL+"/https://origin.example", "alice", "secret", "dev-1")
+	if err != nil {
+		t.Fatalf("HTTPS cross-host proxy redirect should succeed, got: %v", err)
+	}
+	wantServer := edge.URL + "/LM-NODE/https://origin.example"
+	if s.Server != wantServer || lr.Server != wantServer {
+		t.Fatalf("expected updated server %q, got s=%q lr=%q", wantServer, s.Server, lr.Server)
+	}
+}
+
+func TestLogin_GenericProxy404FallbacksToEmby(t *testing.T) {
+	var hits []string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits = append(hits, r.URL.Path)
+		if r.URL.Path == "/https://origin.example/emby/Users/AuthenticateByName" {
+			_, _ = w.Write([]byte(`{"AccessToken":"tok-proxy-emby","User":{"Id":"u3","Name":"alice"}}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer up.Close()
+
+	c := NewClient("test")
+	s, lr, err := c.Login(context.Background(), up.URL+"/https://origin.example", "alice", "pw", "dev-1")
+	if err != nil {
+		t.Fatalf("expected generic proxy /emby fallback to succeed, got %v", err)
+	}
+	want := up.URL + "/https://origin.example/emby"
+	if s.Server != want || lr.Server != want {
+		t.Fatalf("expected %q, got s=%q lr=%q", want, s.Server, lr.Server)
+	}
+	if len(hits) != 2 {
+		t.Fatalf("expected 2 hits, got %v", hits)
+	}
+}
+
 func TestLogin_Root404FallbacksToEmby(t *testing.T) {
 	var hits []string
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -299,10 +299,7 @@ func NormalizeURL(raw string) string {
 	u.ForceQuery = false
 	u.Fragment = ""
 	u.RawFragment = ""
-	p := u.Path
-	for strings.Contains(p, "//") {
-		p = strings.ReplaceAll(p, "//", "/")
-	}
+	p := collapsePathSlashes(u.Path)
 	p = strings.TrimRight(p, "/")
 	for {
 		lp := strings.ToLower(p)
@@ -316,6 +313,47 @@ func NormalizeURL(raw string) string {
 			return strings.TrimRight(u.String(), "/")
 		}
 	}
+}
+
+// collapsePathSlashes 折叠路径中的连续斜杠,但保留通用反代路径内嵌的 http:// / https://。
+func collapsePathSlashes(p string) string {
+	if !strings.Contains(p, "//") {
+		return p
+	}
+	var b strings.Builder
+	b.Grow(len(p))
+	for i := 0; i < len(p); {
+		if p[i] != '/' {
+			b.WriteByte(p[i])
+			i++
+			continue
+		}
+		j := i
+		for j < len(p) && p[j] == '/' {
+			j++
+		}
+		if j-i >= 2 {
+			ls := strings.ToLower(b.String())
+			keep := false
+			for _, pref := range []string{"https:", "http:"} {
+				if strings.HasSuffix(ls, pref) {
+					pos := len(ls) - len(pref)
+					if pos == 0 || ls[pos-1] == '/' {
+						keep = true
+						break
+					}
+				}
+			}
+			if keep {
+				b.WriteString("//")
+				i = j
+				continue
+			}
+		}
+		b.WriteByte('/')
+		i = j
+	}
+	return b.String()
 }
 
 // BuildIconURL 服务器图标地址。

@@ -490,3 +490,30 @@ func TestImgReusesHigherRungDownwardAndCacheOnlyProbe(t *testing.T) {
 		t.Fatalf("向下复用高档位缓存后上游仍应为 1 次, 实得 %d", hits.Load())
 	}
 }
+
+func TestAllowlistPrefixSeparatesSharedProxyTokens(t *testing.T) {
+	var mu sync.Mutex
+	seen := map[string]string{}
+	s, up := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen[r.URL.Path] = r.Header.Get("X-Emby-Token")
+		mu.Unlock()
+		_, _ = w.Write(pngBytes)
+	})
+	s.ReplaceAllowlist(func(add func(string, http.Header)) {
+		add(up.URL+"/https://a.example", http.Header{"X-Emby-Token": {"tok-a"}})
+		add(up.URL+"/https://b.example", http.Header{"X-Emby-Token": {"tok-b"}})
+	})
+
+	rA := get(t, s, "/img?src="+up.URL+"/https://a.example/Items/1/Images/Primary", true)
+	rB := get(t, s, "/img?src="+up.URL+"/https://b.example/Items/2/Images/Primary", true)
+	if rA.StatusCode != 200 || rB.StatusCode != 200 {
+		t.Fatalf("期望两次 200, 实得 A=%d B=%d", rA.StatusCode, rB.StatusCode)
+	}
+	if seen["/https://a.example/Items/1/Images/Primary"] != "tok-a" {
+		t.Fatalf("账号 A 应带 tok-a, 实得 %q", seen["/https://a.example/Items/1/Images/Primary"])
+	}
+	if seen["/https://b.example/Items/2/Images/Primary"] != "tok-b" {
+		t.Fatalf("账号 B 应带 tok-b, 实得 %q", seen["/https://b.example/Items/2/Images/Primary"])
+	}
+}

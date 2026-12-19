@@ -59,6 +59,8 @@ type Server struct {
 	mu sync.RWMutex
 	// allow 是 src 白名单:origin(scheme://host[:port])→ 取图时要带的头。
 	allow map[string]http.Header
+	// allowPrefix 路径前缀级白名单(origin+path → headers),用于同一通用反代域名下挂多个账号时区分各自 token。
+	allowPrefix map[string]http.Header
 	// raw 不是 Emby 的图床(数据源、排行榜、UHD 静态图):不拼 maxWidth/maxHeight,改 query 会弄坏签名地址或造成重复缓存。
 	// 整表重建白名单时不动已登记的第三方 raw,账号表同步会补充 UHD 源。
 	raw map[string]bool
@@ -139,6 +141,7 @@ func Start() (*Server, error) {
 		Token: hex.EncodeToString(tok),
 		ln:    ln,
 		allow:            map[string]http.Header{},
+		allowPrefix:      map[string]http.Header{},
 		raw:              map[string]bool{},
 		alias:            map[string]string{},
 		// ★ 走 tlspolicy:自签名服务器上不走的话**一张封面都没有,而命令全都正常** ——
@@ -197,6 +200,12 @@ func (s *Server) Allow(rawOrigin string, headers http.Header) {
 		headers = http.Header{}
 	}
 	s.allow[o] = headers
+	if pref := prefixOf(rawOrigin); pref != "" {
+		if s.allowPrefix == nil {
+			s.allowPrefix = map[string]http.Header{}
+		}
+		s.allowPrefix[pref] = headers
+	}
 	if s.raw == nil {
 		s.raw = map[string]bool{}
 	}
@@ -213,17 +222,41 @@ func (s *Server) Revoke(rawOrigin string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if pref := prefixOf(rawOrigin); pref != "" && s.allowPrefix != nil {
+		delete(s.allowPrefix, pref)
+		// 同一通用反代 host 下若还有其它账号前缀,保留其 origin 兜底;否则一并撤销。
+		for k := range s.allowPrefix {
+			if strings.HasPrefix(k, o+"/") {
+				return
+			}
+		}
+	}
 	delete(s.allow, o)
 }
 
 // lookup 查白名单。返回(要带的头, 命中没有)。
+// 优先匹配最长的路径前缀(解决同一通用反代下多账号 token 互盖),再回退 origin 匹配。
 func (s *Server) lookup(rawURL string) (http.Header, bool) {
 	o, ok := originOf(rawURL)
 	if !ok {
 		return nil, false
 	}
+	norm := prefixOf(rawURL)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	if norm != "" && len(s.allowPrefix) > 0 {
+		var bestH http.Header
+		bestLen := 0
+		for pref, h := range s.allowPrefix {
+			if len(pref) > bestLen && prefixMatches(norm, pref) {
+				bestLen = len(pref)
+				bestH = h
+			}
+		}
+		if bestLen > 0 {
+			return bestH, true
+		}
+	}
 	h, ok := s.allow[o]
 	return h, ok
 }
@@ -361,6 +394,29 @@ func originOf(raw string) (string, bool) {
 		return "", false
 	}
 	return strings.ToLower(u.Scheme + "://" + u.Host), true
+}
+
+// prefixOf 提取带非空路径的规范前缀(lowercase scheme://host + trimmed path);无路径返回空串。
+func prefixOf(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return ""
+	}
+	p := strings.TrimRight(u.Path, "/")
+	if p == "" {
+		return ""
+	}
+	return strings.ToLower(u.Scheme+"://"+u.Host) + p
+}
+
+func prefixMatches(normURL, pref string) bool {
+	if normURL == pref {
+		return true
+	}
+	return strings.HasPrefix(normURL, pref+"/")
 }
 
 // PluginAssetDir 插件 id → 包解压目录;由插件宿主注入(本包不认识插件)。
@@ -816,6 +872,7 @@ func RevokeDefault(origin string) {
 // 回调里调 add 逐条登记;回调返回后一次性换上。回调内不要再碰这个 Server。
 func (s *Server) ReplaceAllowlist(fill func(add func(origin string, headers http.Header))) {
 	next := map[string]http.Header{}
+	nextPrefix := map[string]http.Header{}
 	fill(func(origin string, headers http.Header) {
 		o, ok := originOf(origin)
 		if !ok {
@@ -825,8 +882,12 @@ func (s *Server) ReplaceAllowlist(fill func(add func(origin string, headers http
 			headers = http.Header{}
 		}
 		next[o] = headers
+		if pref := prefixOf(origin); pref != "" {
+			nextPrefix[pref] = headers
+		}
 	})
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.allow = next
+	s.allowPrefix = nextPrefix
 }

@@ -57,12 +57,45 @@ type LoginResult struct {
 // reScheme 开头的协议,斜杠**给几个算几个**(零个也认)。
 var reScheme = regexp.MustCompile(`(?i)^(https?):/*`)
 
-// collapseSlashes 折叠路径中的连续斜杠。
+// collapseSlashes 折叠路径中的连续斜杠,但保留通用反代路径里嵌套的 http:// / https://。
 func collapseSlashes(p string) string {
-	for strings.Contains(p, "//") {
-		p = strings.ReplaceAll(p, "//", "/")
+	if !strings.Contains(p, "//") {
+		return p
 	}
-	return p
+	var b strings.Builder
+	b.Grow(len(p))
+	for i := 0; i < len(p); {
+		if p[i] != '/' {
+			b.WriteByte(p[i])
+			i++
+			continue
+		}
+		j := i
+		for j < len(p) && p[j] == '/' {
+			j++
+		}
+		if j-i >= 2 && hasSchemeBefore(b.String()) {
+			b.WriteString("//")
+		} else {
+			b.WriteByte('/')
+		}
+		i = j
+	}
+	return b.String()
+}
+
+// hasSchemeBefore 判断 s 是否以独立协议前缀 http: 或 https: 结尾(位于开头或 '/' 之后)。
+func hasSchemeBefore(s string) bool {
+	ls := strings.ToLower(s)
+	for _, pref := range []string{"https:", "http:"} {
+		if strings.HasSuffix(ls, pref) {
+			pos := len(ls) - len(pref)
+			if pos == 0 || ls[pos-1] == '/' {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // stripWebSuffix 剥离常见 Emby Web 入口尾缀(大小写不敏感,边界对齐到 '/')。
@@ -182,7 +215,7 @@ func BuildServerURL(rawServer, rawPath string) string {
 	return strings.TrimRight(u.String(), "/")
 }
 
-const maxLoginRedirects = 3
+const maxLoginRedirects = 5
 
 func effectivePort(u *url.URL) string {
 	if p := u.Port(); p != "" {
@@ -213,6 +246,46 @@ func sameHostForRedirect(from, to *url.URL) bool {
 	}
 	if fs == "http" && ts == "https" {
 		return (fp == "80" && tp == "443") || fp == tp
+	}
+	return false
+}
+
+// allowLoginRedirect 校验登录重定向目标是否安全:
+// 1. 同 host 重定向(含 http→https 升级)始终允许;
+// 2. 跨 host 重定向仅允许 HTTPS→HTTPS 且目标路径仍指向 Emby 登录端点
+//    (如通用反代入口经 308 调度到优选边缘节点),严禁明文 HTTP 跨站重定向或 HTTPS→HTTP 降级。
+func allowLoginRedirect(from, to *url.URL) bool {
+	if sameHostForRedirect(from, to) {
+		return true
+	}
+	if from == nil || to == nil || to.Host == "" {
+		return false
+	}
+	if !strings.EqualFold(from.Scheme, "https") || !strings.EqualFold(to.Scheme, "https") {
+		return false
+	}
+	lp := strings.ToLower(strings.TrimRight(to.Path, "/"))
+	return strings.HasSuffix(lp, "/users/authenticatebyname")
+}
+
+// shouldRetryEmbyOn404 判断首次 POST /Users/AuthenticateByName 返回 404 时是否应补试 /emby:
+// 根地址或通用反代嵌套根地址(如 /https://emby.example.com)返回 true;显式子路径返回 false。
+func shouldRetryEmbyOn404(rawServer string) bool {
+	u, err := url.Parse(rawServer)
+	if err != nil {
+		return false
+	}
+	p := strings.TrimRight(u.Path, "/")
+	if p == "" {
+		return true
+	}
+	lp := strings.ToLower(p)
+	for _, marker := range []string{"/https://", "/http://"} {
+		if idx := strings.Index(lp, marker); idx >= 0 {
+			embedded := p[idx+1:]
+			eu, err := url.Parse(embedded)
+			return err == nil && eu.Host != "" && strings.TrimRight(eu.Path, "/") == ""
+		}
 	}
 	return false
 }
@@ -280,7 +353,7 @@ func (c *Client) postLoginWithRedirects(ctx context.Context, server string, body
 			if err != nil {
 				return nil, effectiveServer, fmt.Errorf("登录重定向地址无效: %w", err)
 			}
-			if !sameHostForRedirect(req.URL, nextURL) {
+			if !allowLoginRedirect(req.URL, nextURL) {
 				return nil, effectiveServer, fmt.Errorf("登录重定向被拒绝: 目标主机与原服务器不一致")
 			}
 			if idx := strings.Index(strings.ToLower(nextURL.Path), "/users/authenticatebyname"); idx >= 0 {
@@ -313,10 +386,10 @@ func (c *Client) Login(ctx context.Context, server, username, password, deviceID
 		return nil, nil, fmt.Errorf("网络错误: %w", err)
 	}
 
-	// 兜底:原始 server 不含子路径且第一次 POST 返回 404 时,自动尝试一次 server + "/emby"。
+	// 兜底:原始 server(或通用反代内嵌目标)不含子路径且第一次 POST 返回 404 时,自动尝试一次 + "/emby"。
 	if resp.StatusCode == http.StatusNotFound {
-		if u, perr := url.Parse(server); perr == nil && strings.TrimRight(u.Path, "/") == "" {
-			altServer := server + "/emby"
+		if shouldRetryEmbyOn404(finalServer) {
+			altServer := finalServer + "/emby"
 			if resp2, finalAlt, err2 := c.postLoginWithRedirects(ctx, altServer, body, deviceID); err2 == nil {
 				if resp2.StatusCode >= 200 && resp2.StatusCode < 300 {
 					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))

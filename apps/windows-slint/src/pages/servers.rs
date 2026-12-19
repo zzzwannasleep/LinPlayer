@@ -367,20 +367,39 @@ pub fn open_uhd_authorize(ctx: &AppCtx, url: String) {
     });
 }
 
-/// 归一化反代子路径：去首尾空白、折叠连续 `/`、去尾 `/`、非空补前导 `/`。
+/// 归一化反代子路径：去首尾空白、折叠连续 `/`（保留内嵌 `http://` / `https://`）、去尾 `/`、非空补前导 `/`。
 pub fn normalize_subpath(raw_path: &str) -> String {
-    let mut collapsed = String::new();
-    let mut prev_slash = false;
-    for ch in raw_path.trim().chars() {
-        if ch == '/' {
-            if !prev_slash {
-                collapsed.push('/');
-                prev_slash = true;
-            }
-        } else {
+    let trimmed_input = raw_path.trim();
+    let bytes = trimmed_input.as_bytes();
+    let mut collapsed = String::with_capacity(trimmed_input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'/' {
+            let ch = trimmed_input[i..].chars().next().unwrap();
             collapsed.push(ch);
-            prev_slash = false;
+            i += ch.len_utf8();
+            continue;
         }
+        let mut j = i;
+        while j < bytes.len() && bytes[j] == b'/' {
+            j += 1;
+        }
+        let run_len = j - i;
+        let keep_double = run_len >= 2 && {
+            let low = collapsed.to_ascii_lowercase();
+            ["https:", "http:"].iter().any(|pref| {
+                low.ends_with(pref) && {
+                    let pos = low.len() - pref.len();
+                    pos == 0 || low.as_bytes()[pos - 1] == b'/'
+                }
+            })
+        };
+        if keep_double {
+            collapsed.push_str("//");
+        } else {
+            collapsed.push('/');
+        }
+        i = j;
     }
     let trimmed = collapsed.trim_matches('/');
     if trimmed.is_empty() {
