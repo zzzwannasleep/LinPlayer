@@ -296,6 +296,9 @@ func RegisterCommands(version string) {
 		if server == "" || user == "" {
 			return nil, bus.NewErr(bus.EInvalid, "缺少 server 或 username")
 		}
+		if path := str(args, "path"); path != "" {
+			server = BuildServerURL(server, path)
+		}
 		dev := str(args, "device_id")
 		if dev == "" {
 			// 设备 ID 必须**持久**:每次换一个会把服务器的设备列表刷满,续播会话也对不上。

@@ -240,3 +240,27 @@ func Test合集栏默认显示(t *testing.T) {
 		t.Fatal("别的服务器不该被牵连 —— 这个开关的粒度就是服务器")
 	}
 }
+
+func TestUpdateIgnoredVersion往返与清空(t *testing.T) {
+	c := defaults()
+	if c.PrefsOf().UpdateIgnoredVersion != "" {
+		t.Fatal("默认不应忽略任何版本")
+	}
+	p := DefaultPrefs()
+	p.UpdateIgnoredVersion = "v2.0.0-build105"
+	if err := c.SetPrefs(p); err != nil {
+		t.Fatal(err)
+	}
+	got := c.PrefsOf()
+	if got.UpdateIgnoredVersion != "v2.0.0-build105" {
+		t.Fatalf("update_ignored_version 没存上: %q", got.UpdateIgnoredVersion)
+	}
+	// 清空后不得从 rest 复活
+	p.UpdateIgnoredVersion = ""
+	if err := c.SetPrefs(p); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.PrefsOf().UpdateIgnoredVersion; got != "" {
+		t.Fatalf("清空 update_ignored_version 后复活了: %q", got)
+	}
+}

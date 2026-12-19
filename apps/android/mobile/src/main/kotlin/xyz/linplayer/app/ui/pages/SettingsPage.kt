@@ -7,6 +7,10 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,8 +28,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Switch
@@ -40,11 +47,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -53,11 +67,17 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
 import androidx.navigation.toRoute
+import coil3.compose.rememberAsyncImagePainter
+import java.io.ByteArrayOutputStream
+import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import xyz.linplayer.app.core.Logs
@@ -85,15 +105,19 @@ import xyz.linplayer.app.ui.components.LpScaffold
 import xyz.linplayer.app.ui.components.LpSheet
 import xyz.linplayer.app.ui.components.OptRow
 import xyz.linplayer.app.ui.components.PrimaryButton
+import xyz.linplayer.app.ui.components.SegRow
 import xyz.linplayer.app.ui.components.StepperRow
 import xyz.linplayer.app.ui.components.lpGlass
+import xyz.linplayer.app.ui.components.lpMediaGlass
 import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.components.rememberScrolled
 import xyz.linplayer.app.ui.plugin.PhonePluginSections
+import xyz.linplayer.app.ui.theme.Dim
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpIcons
 import xyz.linplayer.app.ui.theme.LpRadius
 import xyz.linplayer.app.ui.theme.Sp
+import xyz.linplayer.app.ui.theme.accentColorFor
 
 // ---------------------------------------------------------------- Monochrome Gallery 设置基础件
 
@@ -214,8 +238,13 @@ internal fun OptionPickerSheet(
     onDismiss: () -> Unit,
     onPick: (String) -> Unit,
 ) {
+    val c = Lp.colors
     LpSheet(onDismiss = onDismiss, title = title) {
-        SettingsGroup {
+        Column(
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(LpRadius.card))
+                .background(c.s2)
+        ) {
             options.forEachIndexed { idx, opt ->
                 if (idx > 0) InsetHairline()
                 OptRow(
@@ -245,7 +274,8 @@ fun SettingsPage(nav: NavController) {
     var danmakuCount by remember { mutableStateOf<Int?>(null) }
     var cacheLabel by remember { mutableStateOf<String?>(null) }
     var syncSummary by remember { mutableStateOf<String?>(null) }
-    var updateVer by remember { mutableStateOf<String?>(null) }
+    val updateCache by UpdateCheckCache.state.collectAsStateWithLifecycle()
+    val updateVer = updateCache.visibleUpdate.str("version")
 
     LaunchedEffect(Unit) {
         launch {
@@ -269,16 +299,10 @@ fun SettingsPage(nav: NavController) {
             val tr = runCatching { app.call("sync.traktAccount") }.getOrNull().obj()
             val bg = runCatching { app.call("sync.bangumiAccount") }.getOrNull().obj()
             val connected = buildList {
-                if (tr != null && tr.isNotEmpty()) add("Trakt")
-                if (bg != null && bg.isNotEmpty()) add("Bangumi")
+                if (tr != null && tr.bool("connected")) add("Trakt")
+                if (bg != null && bg.bool("connected")) add("Bangumi")
             }
             syncSummary = if (connected.isEmpty()) "未连接" else connected.joinToString(" · ")
-        }
-        launch {
-            val r = runCatching { app.call("system.checkUpdate") }.getOrNull().obj()
-            if (r.bool("has_update")) {
-                updateVer = r?.get("update").obj().str("version")
-            }
         }
     }
 
@@ -288,6 +312,10 @@ fun SettingsPage(nav: NavController) {
         "light" -> "浅色"
         else -> "跟随系统"
     }
+    val accentLabel = ACCENT_PRESETS
+        .firstOrNull { it.key == UiPrefs.accent.value && it.key != "default" }
+        ?.label
+    val appearanceSummary = if (accentLabel != null) "$themeLabel · $accentLabel" else themeLabel
     val shotSummary = buildList {
         if (UiPrefs.shotTime.value) add("时间")
         if (UiPrefs.shotLogo.value) add("艺术字")
@@ -339,7 +367,7 @@ fun SettingsPage(nav: NavController) {
                     SettingsRow(
                         label = "外观",
                         icon = LpIcons.sun,
-                        value = themeLabel,
+                        value = appearanceSummary,
                         arrow = true,
                         onClick = { nav.navigate(Route.SettingsSub("appearance")) },
                     )
@@ -417,7 +445,7 @@ internal fun canonicalSettingsGroup(raw: String): String = when (raw) {
     "danmaku" -> "danmaku"
     "shot" -> "shot"
     "appearance" -> "appearance"
-    "sync", "blocked" -> "sync"
+    "sync", "blocked", "cloudsync", "webdav" -> "sync"
     "storage", "backup" -> "storage"
     "about", "update" -> "about"
     else -> "about"
@@ -476,19 +504,41 @@ fun SettingsSubPage(nav: NavController, entry: NavBackStackEntry) {
     }
 }
 
-// ---------------------------------------------------------------- 外观
+// ---------------------------------------------------------------- 外观（实时预览 + 色彩 + 材质 + 壁纸 + 字体）
+
+private data class AccentPreset(val key: String, val label: String)
+
+private val ACCENT_PRESETS = listOf(
+    AccentPreset("default", "原色"),
+    AccentPreset("gold", "香槟金"),
+    AccentPreset("cyan", "极光青"),
+    AccentPreset("blue", "深海蓝"),
+    AccentPreset("purple", "霓虹紫"),
+    AccentPreset("rose", "绯红"),
+)
+
+private val FONT_MIME_TYPES = arrayOf(
+    "font/ttf",
+    "font/otf",
+    "application/x-font-ttf",
+    "application/octet-stream",
+    "*/*",
+)
 
 @Composable
 private fun AppearancePanel() {
     val ctx = LocalContext.current
     val app = LocalApp.current
-    val theme = when (UiPrefs.theme.value) {
-        "dark" -> "深色"
-        "light" -> "浅色"
-        else -> "跟随系统"
-    }
+    val c = Lp.colors
+
+    val themeMode = UiPrefs.theme.value
+    val accentKey = UiPrefs.accent.value
+    val glassStyle = UiPrefs.glassStyle.value
+    val radiusStyle = UiPrefs.radiusStyle.value
+    val showRatingBadge = UiPrefs.showRatingBadge.value
+    val cardTitleLines = UiPrefs.cardTitleLines.value
+    val fontScale = UiPrefs.fontScale.value
     val font = UiPrefs.uiFont.value
-    var pickTheme by remember { mutableStateOf(false) }
 
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -496,35 +546,179 @@ private fun AppearancePanel() {
         if (path == null) app.toast("这个文件不是能用的字体", ToastKind.Error)
         else {
             UiPrefs.setFont(ctx, path)
-            app.toast("字体已换", ToastKind.Ok)
+            app.toast("字体已更换", ToastKind.Ok)
         }
     }
 
+    val currentGlassLabel = if (glassStyle == "tinted") "深邃雾面" else "透明模糊"
+    val currentRadiusLabel = when (radiusStyle) {
+        "sharp" -> "硬朗"
+        "round" -> "圆润"
+        else -> "标准"
+    }
+    val currentTitleLinesLabel = if (cardTitleLines >= 2) "双行" else "单行"
+    val currentFontScaleLabel = when {
+        fontScale <= 0.95f -> "紧凑"
+        fontScale >= 1.05f -> "大号"
+        else -> "标准"
+    }
+    val currentAccentLabel = ACCENT_PRESETS.firstOrNull { it.key == accentKey }?.label ?: "原色"
+
     Column {
-        GroupLabel("主题与壁纸")
+        // 顶部实时外观预览卡
+        AppearanceLivePreview(
+            showRatingBadge = showRatingBadge,
+            cardTitleLines = cardTitleLines,
+            glassStyle = glassStyle,
+            modifier = Modifier.padding(horizontal = Sp.x16, vertical = Sp.x12),
+        )
+
+        // 区块 1：色彩与主题
+        GroupLabel("色彩与主题")
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = Sp.x16),
+            horizontalArrangement = Arrangement.spacedBy(Sp.x10),
+        ) {
+            ThemeModeCard(
+                mode = "system",
+                label = "跟随系统",
+                selected = themeMode != "dark" && themeMode != "light",
+                onClick = { UiPrefs.setTheme(ctx, "system") },
+                modifier = Modifier.weight(1f),
+            )
+            ThemeModeCard(
+                mode = "dark",
+                label = "深色",
+                selected = themeMode == "dark",
+                onClick = { UiPrefs.setTheme(ctx, "dark") },
+                modifier = Modifier.weight(1f),
+            )
+            ThemeModeCard(
+                mode = "light",
+                label = "浅色",
+                selected = themeMode == "light",
+                onClick = { UiPrefs.setTheme(ctx, "light") },
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        Spacer(Modifier.height(Sp.x12))
         SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
-            SettingsRow(
-                label = "颜色模式",
-                sub = "仅影响当前设备，切换即时生效",
-                value = theme,
-                arrow = true,
-                onClick = { pickTheme = true },
+            Column(Modifier.fillMaxWidth().padding(horizontal = Sp.x16, vertical = Sp.x12)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("强调色", color = c.fg, style = Lp.type.body, modifier = Modifier.weight(1f))
+                    Text(currentAccentLabel, color = c.fg2, style = Lp.type.meta)
+                }
+                Spacer(Modifier.height(Sp.x12))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ACCENT_PRESETS.forEach { preset ->
+                        AccentSwatchDot(
+                            preset = preset,
+                            selected = accentKey == preset.key,
+                            isDark = c.isDark,
+                            onClick = { UiPrefs.setAccent(ctx, preset.key) },
+                        )
+                    }
+                }
+            }
+        }
+
+        // 区块 2：界面材质与版式
+        GroupLabel("界面材质与版式")
+        SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
+            SegRow(
+                label = "顶栏与浮层材质",
+                options = listOf("透明模糊", "深邃雾面"),
+                current = currentGlassLabel,
+                onPick = { picked ->
+                    UiPrefs.setGlassStyle(ctx, if (picked == "深邃雾面") "tinted" else "frosted")
+                },
             )
             InsetHairline()
-            ThemePickerCell()
+            SegRow(
+                label = "界面圆角",
+                options = listOf("硬朗", "标准", "圆润"),
+                current = currentRadiusLabel,
+                onPick = { picked ->
+                    UiPrefs.setRadiusStyle(
+                        ctx,
+                        when (picked) {
+                            "硬朗" -> "sharp"
+                            "圆润" -> "round"
+                            else -> "standard"
+                        },
+                    )
+                },
+            )
             InsetHairline()
+            SettingsRow(
+                label = "海报显示评分角标",
+                sub = "控制海报卡片右上角的评分角标",
+                switch = showRatingBadge,
+                onSwitch = { UiPrefs.setShowRatingBadge(ctx, it) },
+            )
+            InsetHairline()
+            SegRow(
+                label = "海报标题行数",
+                options = listOf("单行", "双行"),
+                current = currentTitleLinesLabel,
+                onPick = { picked ->
+                    UiPrefs.setCardTitleLines(ctx, if (picked == "双行") 2 else 1)
+                },
+            )
+        }
+
+        // 区块 3：背景壁纸
+        GroupLabel("背景壁纸")
+        SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
             WallpaperPickerCell()
         }
 
-        GroupLabel("字体")
+        // 区块 4：字体与字号
+        GroupLabel("字体与字号")
         SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
+            SegRow(
+                label = "界面字号",
+                options = listOf("紧凑", "标准", "大号"),
+                current = currentFontScaleLabel,
+                onPick = { picked ->
+                    UiPrefs.setFontScale(
+                        ctx,
+                        when (picked) {
+                            "紧凑" -> 0.92f
+                            "大号" -> 1.10f
+                            else -> 1.0f
+                        },
+                    )
+                },
+            )
+            InsetHairline()
             SettingsRow(
                 label = "界面字体",
                 sub = if (font.isBlank()) "导入 .ttf / .otf 替换全局字体" else font.substringAfterLast('/'),
                 value = if (font.isBlank()) "系统默认" else "自定义",
                 arrow = true,
-                onClick = { pick.launch(arrayOf("*/*")) },
+                onClick = { pick.launch(FONT_MIME_TYPES) },
             )
+            InsetHairline()
+            Column(Modifier.fillMaxWidth().padding(horizontal = Sp.x16, vertical = Sp.x10)) {
+                Text("字体预览", color = c.fg3, style = Lp.type.meta)
+                Spacer(Modifier.height(Sp.x4))
+                Text(
+                    text = "LinPlayer 影音画廊 · 2026",
+                    color = c.fg,
+                    style = Lp.type.section,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             if (font.isNotBlank()) {
                 InsetHairline()
                 SettingsRow(
@@ -538,25 +732,421 @@ private fun AppearancePanel() {
                 )
             }
         }
-    }
 
-    if (pickTheme) {
-        OptionPickerSheet(
-            title = "颜色模式",
-            options = listOf("跟随系统", "深色", "浅色"),
-            current = theme,
-            onDismiss = { pickTheme = false },
-            onPick = { v ->
-                UiPrefs.setTheme(
-                    ctx,
-                    when (v) {
-                        "深色" -> "dark"
-                        "浅色" -> "light"
-                        else -> "system"
-                    },
+        // 区块 5：主题插件（仅安装第三方主题插件时显示）
+        ThemePickerCell()
+    }
+}
+
+@Composable
+private fun AppearanceLivePreview(
+    showRatingBadge: Boolean,
+    cardTitleLines: Int,
+    glassStyle: String,
+    modifier: Modifier = Modifier,
+) {
+    val c = Lp.colors
+    val panelShape = RoundedCornerShape(LpRadius.panel)
+    val cardShape = RoundedCornerShape(LpRadius.card)
+    val pillShape = RoundedCornerShape(LpRadius.pill)
+    val localPath = UiPrefs.localWallpaper.value
+    val localFile = remember(localPath) {
+        localPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.isFile }
+    }
+    val hasDimWall = localFile != null
+
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(136.dp)
+            .clip(panelShape)
+            .background(c.bg)
+            .border(Dim.hairline, c.line, panelShape)
+    ) {
+        // 背景层：有本机壁纸时同步微弱预览，否则呈现当前画布与轻微强调色光晕
+        if (localFile != null) {
+            Image(
+                painter = rememberAsyncImagePainter(localFile),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().alpha(0.32f),
+            )
+            Box(
+                Modifier.fillMaxSize()
+                    .background(c.bg.copy(alpha = if (c.isDark) 0.56f else 0.42f))
+            )
+        } else {
+            Box(
+                Modifier.fillMaxSize()
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(
+                                c.s1,
+                                c.bg,
+                                c.acc.copy(alpha = if (c.isDark) 0.08f else 0.06f),
+                            )
+                        )
+                    )
+            )
+        }
+
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = Sp.x12, vertical = Sp.x10),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            // 模拟悬浮顶栏：左侧透明模糊胶囊 + 右侧搜索圆钮
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    Modifier
+                        .then(
+                            if (glassStyle == "frosted") {
+                                Modifier.lpMediaGlass(shape = pillShape, border = true)
+                            } else {
+                                Modifier.lpGlass(shape = pillShape, alpha = 0.86f, border = true)
+                            }
+                        )
+                        .padding(horizontal = Sp.x10, vertical = Sp.x4),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.size(6.dp).clip(CircleShape).background(c.acc)
+                    )
+                    Spacer(Modifier.width(Sp.x6))
+                    Text(
+                        text = if (glassStyle == "frosted") "透明模糊" else "深邃雾面",
+                        color = c.fg,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+
+                Box(
+                    Modifier.size(26.dp)
+                        .lpGlass(shape = CircleShape, alpha = if (hasDimWall) 0.68f else 0.82f, border = true),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(LpIcons.search, null, Modifier.size(13.dp), tint = c.fg)
+                }
+            }
+
+            // 下方内容预览：左侧 2:3 迷你海报 + 右侧标题/元信息/进度条/主操作胶囊
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(Sp.x12),
+            ) {
+                // 迷你 2:3 海报示意卡
+                Box(
+                    Modifier.size(width = 52.dp, height = 78.dp)
+                        .clip(cardShape)
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    Color(0xFF232B3E),
+                                    Color(0xFF392B47),
+                                    Color(0xFF13151C),
+                                )
+                            )
+                        )
+                        .border(Dim.hairline, c.line, cardShape)
+                ) {
+                    if (showRatingBadge) {
+                        Box(
+                            Modifier.align(Alignment.TopEnd)
+                                .padding(4.dp)
+                                .lpMediaGlass(shape = RoundedCornerShape(LpRadius.tag), border = true)
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = "8.9",
+                                color = Color(0xFFD9AE5F),
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                    // 底部单/双行标题示意条
+                    Column(
+                        Modifier.align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
+                                )
+                            )
+                            .padding(horizontal = 5.dp, vertical = 5.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Box(
+                            Modifier.fillMaxWidth(0.84f)
+                                .height(3.dp)
+                                .clip(pillShape)
+                                .background(Color.White.copy(alpha = 0.90f))
+                        )
+                        if (cardTitleLines >= 2) {
+                            Box(
+                                Modifier.fillMaxWidth(0.56f)
+                                    .height(3.dp)
+                                    .clip(pillShape)
+                                    .background(Color.White.copy(alpha = 0.58f))
+                            )
+                        }
+                    }
+                }
+
+                // 右侧文字与按钮预览
+                Column(
+                    Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(Sp.x6),
+                ) {
+                    Text(
+                        text = "星际穿越",
+                        color = c.fg,
+                        style = Lp.type.body.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "2014 · 科幻 · 4K HDR",
+                        color = c.fg2,
+                        style = Lp.type.meta,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    // 强调色进度条
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .height(3.dp)
+                            .clip(pillShape)
+                            .background(c.s3)
+                    ) {
+                        Box(
+                            Modifier.fillMaxWidth(0.62f)
+                                .height(3.dp)
+                                .clip(pillShape)
+                                .background(c.acc)
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier.clip(pillShape)
+                                .background(c.primaryBg)
+                                .padding(horizontal = Sp.x10, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "立即播放",
+                                color = c.primaryFg,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
+                        Box(
+                            Modifier.clip(pillShape)
+                                .background(c.s2)
+                                .padding(horizontal = Sp.x8, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "收藏",
+                                color = c.fg2,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeModeCard(
+    mode: String,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = Lp.colors
+    val cardShape = RoundedCornerShape(LpRadius.card)
+    Column(
+        modifier = modifier.pressable(onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier.fillMaxWidth()
+                .height(68.dp)
+                .clip(cardShape)
+                .border(
+                    width = if (selected) 2.dp else Dim.hairline,
+                    color = if (selected) c.acc else c.line2,
+                    shape = cardShape,
                 )
-            },
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                when (mode) {
+                    "system" -> {
+                        // 左深右浅双拼迷你画布
+                        drawRect(color = Color(0xFF0A0A0D), topLeft = Offset.Zero, size = Size(w / 2f, h))
+                        drawRect(color = Color(0xFFF3F4F6), topLeft = Offset(w / 2f, 0f), size = Size(w / 2f, h))
+                        // 左侧暗灰卡片示意
+                        drawRect(
+                            color = Color(0xFF1F1F24),
+                            topLeft = Offset(w * 0.10f, h * 0.24f),
+                            size = Size(w * 0.34f, h * 0.56f),
+                        )
+                        // 右侧纯白卡片示意
+                        drawRect(
+                            color = Color.White,
+                            topLeft = Offset(w * 0.56f, h * 0.24f),
+                            size = Size(w * 0.34f, h * 0.56f),
+                        )
+                        // 中线
+                        drawRect(
+                            color = Color(0x33808080),
+                            topLeft = Offset(w / 2f - 0.5f, 0f),
+                            size = Size(1f, h),
+                        )
+                    }
+                    "dark" -> {
+                        drawRect(color = Color(0xFF050507), topLeft = Offset.Zero, size = size)
+                        drawRect(
+                            color = Color(0xFF19191E),
+                            topLeft = Offset(w * 0.12f, h * 0.24f),
+                            size = Size(w * 0.76f, h * 0.56f),
+                        )
+                        drawRect(
+                            color = Color(0xFF3A3A44),
+                            topLeft = Offset(w * 0.20f, h * 0.38f),
+                            size = Size(w * 0.44f, h * 0.08f),
+                        )
+                        drawRect(
+                            color = Color(0xFF2B2B33),
+                            topLeft = Offset(w * 0.20f, h * 0.54f),
+                            size = Size(w * 0.58f, h * 0.06f),
+                        )
+                    }
+                    else -> {
+                        drawRect(color = Color(0xFFF3F4F6), topLeft = Offset.Zero, size = size)
+                        drawRect(
+                            color = Color.White,
+                            topLeft = Offset(w * 0.12f, h * 0.24f),
+                            size = Size(w * 0.76f, h * 0.56f),
+                        )
+                        drawRect(
+                            color = Color(0xFFCBD1DB),
+                            topLeft = Offset(w * 0.20f, h * 0.38f),
+                            size = Size(w * 0.44f, h * 0.08f),
+                        )
+                        drawRect(
+                            color = Color(0xFFDDE2E8),
+                            topLeft = Offset(w * 0.20f, h * 0.54f),
+                            size = Size(w * 0.58f, h * 0.06f),
+                        )
+                    }
+                }
+            }
+            if (selected) {
+                Box(
+                    Modifier.align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(c.acc),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(LpIcons.check, null, Modifier.size(10.dp), tint = c.accFg)
+                }
+            }
+        }
+        Spacer(Modifier.height(Sp.x6))
+        Text(
+            text = label,
+            color = if (selected) c.fg else c.fg2,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
         )
+    }
+}
+
+@Composable
+private fun AccentSwatchDot(
+    preset: AccentPreset,
+    selected: Boolean,
+    isDark: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = Lp.colors
+    val swatchColor = accentColorFor(preset.key, isDark)
+    val ringColor = if (selected) (swatchColor ?: c.fg) else Color.Transparent
+
+    Box(
+        Modifier.size(38.dp)
+            .clip(CircleShape)
+            .then(if (selected) Modifier.border(width = 2.dp, color = ringColor, shape = CircleShape) else Modifier)
+            .pressable(onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (swatchColor == null) {
+            // 原色：左右黑/白半圆示意
+            Canvas(
+                Modifier.size(30.dp)
+                    .clip(CircleShape)
+                    .border(Dim.hairline, c.line2, CircleShape)
+            ) {
+                drawArc(
+                    color = Color(0xFF141518),
+                    startAngle = 90f,
+                    sweepAngle = 180f,
+                    useCenter = true,
+                )
+                drawArc(
+                    color = Color.White,
+                    startAngle = -90f,
+                    sweepAngle = 180f,
+                    useCenter = true,
+                )
+            }
+            if (selected) {
+                Box(
+                    Modifier.size(16.dp).clip(CircleShape).background(c.fg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(LpIcons.check, null, Modifier.size(11.dp), tint = c.bg)
+                }
+            }
+        } else {
+            Box(
+                Modifier.size(30.dp)
+                    .clip(CircleShape)
+                    .background(swatchColor)
+                    .border(Dim.hairline, Color.Black.copy(alpha = 0.08f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    val luma = 0.2126f * swatchColor.red + 0.7152f * swatchColor.green + 0.0722f * swatchColor.blue
+                    Icon(
+                        LpIcons.check,
+                        null,
+                        Modifier.size(14.dp),
+                        tint = if (luma > 0.58f) Color.Black else Color.White,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1159,7 +1749,83 @@ internal fun cornerCode(label: String) = when (label) {
     else -> "tl"
 }
 
-// ---------------------------------------------------------------- 同步与内容（Trakt / Bangumi + 已屏蔽）
+// ---------------------------------------------------------------- 同步与内容（Trakt / Bangumi + 跨服同步 + WebDAV 云同步 + 已屏蔽）
+
+private val WRITEBACK_RANGE_LABELS = listOf("全部服务器", "最早观看", "最近观看")
+
+private fun writebackRangeLabel(code: String): String = when (code) {
+    "first" -> "最早观看"
+    "latest" -> "最近观看"
+    else -> "全部服务器"
+}
+
+private fun writebackRangeCode(label: String): String = when (label) {
+    "最早观看" -> "first"
+    "最近观看" -> "latest"
+    else -> "all"
+}
+
+private fun formatEpochMs(ms: Long): String {
+    if (ms <= 0L) return ""
+    return runCatching {
+        java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
+            .format(java.util.Date(ms))
+    }.getOrDefault("")
+}
+
+private fun formatEpochSec(sec: Long): String = if (sec > 0L) formatEpochMs(sec * 1000L) else ""
+
+private fun isLanHttpEndpoint(raw: String): Boolean {
+    val s = raw.trim().lowercase()
+    if (!s.startsWith("http://")) return false
+    val host = s.removePrefix("http://").substringBefore('/').substringBefore(':').trim('[', ']')
+    if (host == "localhost" || host == "127.0.0.1" || host == "::1" || host.endsWith(".local")) return true
+    val parts = host.split('.')
+    if (parts.size == 4) {
+        val a = parts[0].toIntOrNull()
+        val b = parts[1].toIntOrNull()
+        if (a == 10) return true
+        if (a == 192 && b == 168) return true
+        if (a == 172 && b != null && b in 16..31) return true
+    }
+    return false
+}
+
+private fun webdavStateLabel(state: String): String = when (state.lowercase()) {
+    "idle" -> "已就绪"
+    "checking" -> "检查中…"
+    "merging" -> "合并中…"
+    "uploading" -> "上传中…"
+    "syncing" -> "同步中…"
+    "needs_initial_choice" -> "需选择首次策略"
+    "error" -> "同步出错"
+    "disabled", "" -> "未启用"
+    else -> state
+}
+
+private fun writebackStateLabel(state: String): String = when (state.lowercase()) {
+    "pending" -> "等待中"
+    "running" -> "回传中"
+    "succeeded" -> "已成功"
+    "skipped" -> "已跳过"
+    "failed" -> "失败"
+    "cancelled" -> "已取消"
+    else -> state
+}
+
+private data class WebDavScopeItem(val key: String, val label: String, val defaultOn: Boolean)
+
+private val WEBDAV_SCOPES = listOf(
+    WebDavScopeItem("accounts", "服务器账号与线路（强制端到端加密）", false),
+    WebDavScopeItem("prefs", "偏好设置与搜索历史", true),
+    WebDavScopeItem("credentials", "代理账密与第三方同步令牌（强制加密）", false),
+    WebDavScopeItem("danmaku_sources", "自定义弹幕源", true),
+    WebDavScopeItem("history", "观看历史与进度", true),
+    WebDavScopeItem("sources", "数据源收藏与换源链路", true),
+    WebDavScopeItem("hidden_resume", "隐藏续播屏蔽表", true),
+    WebDavScopeItem("tvbox", "TVBox 订阅与源列表设置", true),
+    WebDavScopeItem("plugins", "插件清单与私有 KV/数据", true),
+)
 
 @Composable
 private fun SyncAndContentPanel() {
@@ -1174,20 +1840,56 @@ private fun SyncAndContentPanel() {
     var bgmUrl by remember { mutableStateOf("") }
     var bgmToken by remember { mutableStateOf("") }
 
+    // 跨服续播与跨服进度回传
+    var crossResume by remember { mutableStateOf(false) }
+    var crossResumeLoaded by remember { mutableStateOf(false) }
+    var wbEnabled by remember { mutableStateOf(false) }
+    var wbRange by remember { mutableStateOf("all") }
+    var wbProgress by remember { mutableStateOf(true) }
+    var wbPrefsLoaded by remember { mutableStateOf(false) }
+    var wbStatus by remember { mutableStateOf<JsonObject?>(null) }
+    var pickWbRange by remember { mutableStateOf(false) }
+    var showWbQueue by remember { mutableStateOf(false) }
+
     var blockedItems by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var blockedLoaded by remember { mutableStateOf(false) }
     var blockedReload by remember { mutableStateOf(0) }
 
+    suspend fun refreshWritebackStatus() {
+        wbStatus = runCatching { app.call("emby.writebackStatus") }.getOrNull().obj()
+    }
+
     LaunchedEffect(reload) {
         loaded = false
-        launch { trakt = runCatching { app.call("sync.traktAccount") }.getOrNull().obj() }
-        launch { bangumi = runCatching { app.call("sync.bangumiAccount") }.getOrNull().obj() }
-        launch {
-            bgmUrl = runCatching { app.call("sync.bangumiAuthorizeUrl") }.getOrNull().let {
-                (it as? JsonPrimitive)?.content ?: it.obj().str("url")
-            } ?: ""
+        coroutineScope {
+            val tDef = async { runCatching { app.call("sync.traktAccount") }.getOrNull().obj() }
+            val bDef = async { runCatching { app.call("sync.bangumiAccount") }.getOrNull().obj() }
+            val uDef = async {
+                runCatching { app.call("sync.bangumiAuthorizeUrl") }.getOrNull().let {
+                    (it as? JsonPrimitive)?.content ?: it.obj().str("url")
+                } ?: ""
+            }
+            trakt = tDef.await()
+            bangumi = bDef.await()
+            bgmUrl = uDef.await()
         }
         loaded = true
+    }
+
+    LaunchedEffect(Unit) {
+        launch {
+            val raw = runCatching { app.call("account.getCrossServerResume") }.getOrNull()
+            crossResume = (raw as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: false
+            crossResumeLoaded = true
+        }
+        launch {
+            val o = runCatching { app.call("prefs.getWritebackSettings") }.getOrNull().obj()
+            wbEnabled = o?.bool("enabled") ?: false
+            wbRange = o.str("range")?.takeIf { it in listOf("all", "first", "latest") } ?: "all"
+            wbProgress = if (o != null && o.containsKey("include_progress")) o.bool("include_progress") else true
+            wbPrefsLoaded = true
+        }
+        launch { refreshWritebackStatus() }
     }
 
     LaunchedEffect(blockedReload) {
@@ -1198,17 +1900,63 @@ private fun SyncAndContentPanel() {
         blockedLoaded = true
     }
 
+    fun pushWritebackPrefs(newEnabled: Boolean, newRange: String, newProgress: Boolean) {
+        if (!wbPrefsLoaded) return
+        val old = Triple(wbEnabled, wbRange, wbProgress)
+        wbEnabled = newEnabled
+        wbRange = newRange
+        wbProgress = newProgress
+        scope.launch {
+            val body = JsonObject(
+                mapOf(
+                    "enabled" to JsonPrimitive(newEnabled),
+                    "range" to JsonPrimitive(newRange),
+                    "include_progress" to JsonPrimitive(newProgress),
+                )
+            )
+            runCatching {
+                app.call("prefs.setWritebackSettings", JsonObject(mapOf("settings" to body)))
+            }.onSuccess {
+                refreshWritebackStatus()
+            }.onFailure {
+                wbEnabled = old.first
+                wbRange = old.second
+                wbProgress = old.third
+                app.report(it)
+            }
+        }
+    }
+
     LaunchedEffect(device) {
         val d = device ?: return@LaunchedEffect
-        var interval = (d.long("interval") ?: 5L) * 1000
+        var interval = ((d.long("interval") ?: 5L).coerceIn(2L, 30L)) * 1000L
+        val expiresSec = (d.long("expires_in") ?: 600L).coerceIn(60L, 600L)
+        val deadlineMs = System.currentTimeMillis() + expiresSec * 1000L
+        var consecutiveErrors = 0
         while (true) {
+            if (System.currentTimeMillis() >= deadlineMs) {
+                device = null
+                app.toast("设备码已过期，请重新点击连接 Trakt", ToastKind.Error)
+                return@LaunchedEffect
+            }
             delay(interval)
-            val r = runCatching {
+            val res = runCatching {
                 app.call("sync.traktPoll", args("device_code" to (d.str("device_code") ?: "")))
-            }.getOrNull().obj()
+            }
+            val r = res.getOrNull().obj()
+            if (res.isFailure || r == null) {
+                consecutiveErrors++
+                if (consecutiveErrors >= 3) {
+                    device = null
+                    app.toast("网络不稳定，Trakt 授权轮询已中断，请重试", ToastKind.Error)
+                    return@LaunchedEffect
+                }
+                continue
+            }
+            consecutiveErrors = 0
             when (r.str("state")) {
                 "pending" -> Unit
-                "slowDown" -> interval += 5000
+                "slowDown" -> interval = (interval + 5_000L).coerceAtMost(30_000L)
                 "authorized" -> {
                     device = null
                     reload++
@@ -1217,17 +1965,21 @@ private fun SyncAndContentPanel() {
                 }
                 "expired" -> {
                     device = null
-                    app.toast("设备码过期了，再点一次连接", ToastKind.Error)
+                    app.toast("设备码已过期，请重新点击连接", ToastKind.Error)
                     return@LaunchedEffect
                 }
                 "denied" -> {
                     device = null
-                    app.toast("在手机上被拒绝了", ToastKind.Error)
+                    app.toast("授权请求已被拒绝", ToastKind.Error)
                     return@LaunchedEffect
                 }
                 else -> {
+                    val detail = r.str("error").orEmpty()
                     device = null
-                    app.toast("Trakt 连接失败", ToastKind.Error)
+                    app.toast(
+                        if (detail.isNotEmpty()) "Trakt 连接失败：$detail" else "Trakt 连接失败",
+                        ToastKind.Error,
+                    )
                     return@LaunchedEffect
                 }
             }
@@ -1238,10 +1990,18 @@ private fun SyncAndContentPanel() {
         GroupLabel("追剧账号同步")
         SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
             val tr = trakt
+            val trConnected = tr != null && tr.bool("connected")
             if (!loaded) {
                 SettingsRow("Trakt", value = "查询中…", arrow = false)
-            } else if (tr != null && tr.isNotEmpty()) {
-                SettingsRow("Trakt", value = tr.str("username") ?: "已连接", arrow = false)
+            } else if (trConnected) {
+                val trNeedsReauth = tr.bool("needs_reauth")
+                SettingsRow(
+                    label = "Trakt",
+                    value = tr.str("username") ?: "已连接",
+                    sub = if (trNeedsReauth) "授权已过期，建议断开后重新连接" else null,
+                    valueColor = if (trNeedsReauth) Lp.colors.warn else null,
+                    arrow = false,
+                )
                 InsetHairline()
                 SettingsRow("断开 Trakt", arrow = false, danger = true) {
                     scope.launch {
@@ -1295,6 +2055,13 @@ private fun SyncAndContentPanel() {
                                 m = Modifier.weight(1f),
                             )
                         }
+                        Spacer(Modifier.height(Sp.x8))
+                        LpButton(
+                            text = "取消授权",
+                            onClick = { device = null },
+                            m = Modifier.fillMaxWidth(),
+                            kind = BtnKind.Secondary,
+                        )
                     }
                 }
             }
@@ -1302,10 +2069,18 @@ private fun SyncAndContentPanel() {
         Spacer(Modifier.height(Sp.x10))
         SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
             val bg = bangumi
+            val bgConnected = bg != null && bg.bool("connected")
             if (!loaded) {
                 SettingsRow("Bangumi", value = "查询中…", arrow = false)
-            } else if (bg != null && bg.isNotEmpty()) {
-                SettingsRow("Bangumi", value = bg.str("username") ?: "已连接", arrow = false)
+            } else if (bgConnected) {
+                val bgNeedsReauth = bg.bool("needs_reauth")
+                SettingsRow(
+                    label = "Bangumi",
+                    value = bg.str("username") ?: "已连接",
+                    sub = if (bgNeedsReauth) "授权已过期，建议断开后重新连接" else null,
+                    valueColor = if (bgNeedsReauth) Lp.colors.warn else null,
+                    arrow = false,
+                )
                 InsetHairline()
                 SettingsRow("断开 Bangumi", arrow = false, danger = true) {
                     scope.launch {
@@ -1355,6 +2130,77 @@ private fun SyncAndContentPanel() {
             maxLines = 3,
         )
 
+        GroupLabel("跨服务器同步")
+        SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
+            SettingsRow(
+                label = "跨服务器续播",
+                sub = "换服播放同一部影片时参考其他服务器的本机进度（默认关闭）",
+                switch = crossResume,
+                onSwitch = { v ->
+                    if (!crossResumeLoaded) return@SettingsRow
+                    val prev = crossResume
+                    crossResume = v
+                    scope.launch {
+                        runCatching {
+                            app.call("account.setCrossServerResume", args("enabled" to v))
+                        }.onFailure {
+                            crossResume = prev
+                            app.report(it)
+                        }
+                    }
+                },
+            )
+            InsetHairline()
+            SettingsRow(
+                label = "跨服务器进度回传",
+                sub = "停播或标记已看后，异步回传强匹配条目到其他服务器",
+                switch = wbEnabled,
+                onSwitch = { v -> pushWritebackPrefs(v, wbRange, wbProgress) },
+            )
+            if (wbEnabled) {
+                InsetHairline()
+                SettingsRow(
+                    label = "回传范围",
+                    value = writebackRangeLabel(wbRange),
+                    arrow = true,
+                    onClick = { pickWbRange = true },
+                )
+                InsetHairline()
+                SettingsRow(
+                    label = "同步播放进度",
+                    sub = "关闭时仅回传「已看完」状态",
+                    switch = wbProgress,
+                    onSwitch = { v -> pushWritebackPrefs(wbEnabled, wbRange, v) },
+                )
+            }
+            InsetHairline()
+            val pending = wbStatus?.long("pending") ?: 0L
+            val running = wbStatus?.long("running") ?: 0L
+            val failed = wbStatus?.long("failed_recent") ?: 0L
+            val succeeded = wbStatus?.long("succeeded_recent") ?: 0L
+            val lastWbErr = wbStatus.str("last_error").orEmpty()
+            val wbSummary = buildString {
+                if (pending + running > 0L) append("待处理 ${pending + running}")
+                else if (failed > 0L) append("失败 $failed")
+                else if (succeeded > 0L) append("已成功 $succeeded")
+                else append("空闲")
+            }
+            SettingsRow(
+                label = "回传队列状态",
+                value = wbSummary,
+                valueColor = if (failed > 0L) Lp.colors.bad else null,
+                sub = lastWbErr.ifEmpty { "查看任务明细、重试失败项或清理已完成记录" },
+                arrow = true,
+                onClick = {
+                    scope.launch { refreshWritebackStatus() }
+                    showWbQueue = true
+                },
+            )
+        }
+
+        // WebDAV 云端自动配置同步（SPEC §4 / P3-3）
+        WebDavCloudSyncSection()
+
         GroupLabel("已屏蔽的内容")
         SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
             if (!blockedLoaded) {
@@ -1387,6 +2233,705 @@ private fun SyncAndContentPanel() {
             }
         }
     }
+
+    if (pickWbRange) {
+        OptionPickerSheet(
+            title = "跨服回传范围",
+            options = WRITEBACK_RANGE_LABELS,
+            current = writebackRangeLabel(wbRange),
+            onDismiss = { pickWbRange = false },
+            onPick = { picked -> pushWritebackPrefs(wbEnabled, writebackRangeCode(picked), wbProgress) },
+        )
+    }
+
+    if (showWbQueue) {
+        WritebackQueueDialog(
+            status = wbStatus,
+            onDismiss = { showWbQueue = false },
+            onRefresh = { scope.launch { refreshWritebackStatus() } },
+            onRetry = { taskId ->
+                scope.launch {
+                    runCatching {
+                        val a = if (taskId.isNullOrBlank()) null else args("task_id" to taskId)
+                        if (a == null) app.call("emby.writebackRetry")
+                        else app.call("emby.writebackRetry", a)
+                    }.onSuccess { res ->
+                        val n = res.obj().long("retried") ?: 0L
+                        app.toast(if (n > 0) "已将 $n 条任务重新加入队列" else "没有可重试的失败任务", ToastKind.Ok)
+                        refreshWritebackStatus()
+                    }.onFailure { app.report(it) }
+                }
+            },
+            onClearFinished = {
+                scope.launch {
+                    runCatching { app.call("emby.writebackClearFinished") }
+                        .onSuccess { res ->
+                            val n = res.obj().long("cleared") ?: 0L
+                            app.toast("已清理 $n 条已结束记录", ToastKind.Ok)
+                            refreshWritebackStatus()
+                        }
+                        .onFailure { app.report(it) }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun WritebackQueueDialog(
+    status: JsonObject?,
+    onDismiss: () -> Unit,
+    onRefresh: () -> Unit,
+    onRetry: (String?) -> Unit,
+    onClearFinished: () -> Unit,
+) {
+    val c = Lp.colors
+    val items = status?.get("items").arr().mapNotNull { it.obj() }
+    val pending = status?.long("pending") ?: 0L
+    val running = status?.long("running") ?: 0L
+    val succeeded = status?.long("succeeded_recent") ?: 0L
+    val failed = status?.long("failed_recent") ?: 0L
+
+    LpDialog(onDismiss = onDismiss, title = "跨服回传队列") {
+        Column(
+            Modifier.fillMaxWidth()
+                .heightIn(max = 420.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(Sp.x10),
+        ) {
+            Text(
+                "等待 $pending · 运行 $running · 成功 $succeeded · 失败 $failed",
+                color = c.fg2,
+                style = Lp.type.metaNum,
+            )
+            if (items.isEmpty()) {
+                Dim3("当前没有回传任务记录。")
+            } else {
+                items.take(40).forEach { tk ->
+                    val taskId = tk.str("task_id").orEmpty()
+                    val state = tk.str("state").orEmpty()
+                    val title = tk.str("title").orEmpty().ifBlank { tk.str("record_id").orEmpty() }
+                    val target = tk.str("target_server").orEmpty()
+                    val err = tk.str("last_error").orEmpty()
+                    val played = tk.bool("played")
+                    val posSec = (tk.long("position_ticks") ?: 0L) / 10_000_000L
+                    val progLabel = if (played) "已看完" else "${posSec / 60}:${"%02d".format(posSec % 60)}"
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(LpRadius.card))
+                            .background(c.s2)
+                            .padding(Sp.x12),
+                        verticalArrangement = Arrangement.spacedBy(Sp.x4),
+                    ) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                title,
+                                color = c.fg,
+                                style = Lp.type.body,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                writebackStateLabel(state),
+                                color = when (state) {
+                                    "succeeded" -> c.ok
+                                    "failed" -> c.bad
+                                    "pending", "running" -> c.acc
+                                    else -> c.fg3
+                                },
+                                style = Lp.type.meta,
+                                modifier = Modifier.padding(start = Sp.x8),
+                            )
+                        }
+                        Text(
+                            "$progLabel → $target",
+                            color = c.fg3,
+                            style = Lp.type.metaNum,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (err.isNotEmpty()) {
+                            Text(err, color = c.bad, style = Lp.type.meta, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (state == "failed" && taskId.isNotEmpty()) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                LpButton(
+                                    text = "重试",
+                                    onClick = { onRetry(taskId) },
+                                    kind = BtnKind.Secondary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(Sp.x12))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.x8)) {
+            LpButton("刷新", onRefresh, Modifier.weight(1f), BtnKind.Secondary)
+            LpButton("清理已结束", onClearFinished, Modifier.weight(1f), BtnKind.Secondary)
+        }
+        Spacer(Modifier.height(Sp.x8))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.x8)) {
+            LpButton("关闭", onDismiss, Modifier.weight(1f), BtnKind.Secondary)
+            PrimaryButton("重试全部失败", { onRetry(null) }, Modifier.weight(1f), enabled = failed > 0L)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- WebDAV 云端自动同步（SPEC §4 / P3-3）
+
+@Composable
+private fun WebDavCloudSyncSection() {
+    val app = LocalApp.current
+    val scope = rememberCoroutineScope()
+
+    var cfg by remember { mutableStateOf<JsonObject?>(null) }
+    var status by remember { mutableStateOf<JsonObject?>(null) }
+    var coreUnavailable by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var showConfigDialog by remember { mutableStateOf(false) }
+    var showChangePassDialog by remember { mutableStateOf(false) }
+    var showDisableDialog by remember { mutableStateOf(false) }
+    var initialChoiceSummary by remember { mutableStateOf<JsonObject?>(null) }
+    var showInitialChoice by remember { mutableStateOf(false) }
+    var testMessage by remember { mutableStateOf<String?>(null) }
+
+    suspend fun refreshAll() {
+        val cfgRes = runCatching { app.call("sync.webdavGetConfig").obj() }
+        val stRes = runCatching { app.call("sync.webdavStatus").obj() }
+        if (cfgRes.isFailure && stRes.isFailure) {
+            coreUnavailable = true
+            return
+        }
+        coreUnavailable = false
+        cfgRes.getOrNull()?.let { cfg = it }
+        stRes.getOrNull()?.let { st ->
+            status = st
+            val state = st.str("state").orEmpty()
+            if (state == "needs_initial_choice") {
+                initialChoiceSummary = st["remote_summary"].obj() ?: st
+                showInitialChoice = true
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        refreshAll()
+        app.core.events.collect { ev ->
+            if (ev.name == "cloudsync.status") {
+                refreshAll()
+            }
+        }
+    }
+
+    val enabled = cfg?.bool("enabled") ?: false
+    val endpoint = cfg.str("endpoint").orEmpty()
+    val username = cfg.str("username").orEmpty()
+    val hasPassword = cfg?.bool("has_password") ?: false
+    val hasPassphrase = cfg?.bool("has_passphrase") ?: false
+    val wifiOnly = if (cfg != null && cfg!!.containsKey("wifi_only")) cfg.bool("wifi_only") else true
+    val etagSupported = if (cfg != null && cfg!!.containsKey("etag_supported")) cfg.bool("etag_supported") else true
+    val curState = status.str("state")?.takeIf { it.isNotBlank() }
+        ?: cfg.str("last_state")?.takeIf { it.isNotBlank() }
+        ?: if (enabled) "idle" else "disabled"
+    val lastError = status.str("last_error")?.takeIf { it.isNotBlank() }
+        ?: cfg.str("last_error").orEmpty()
+    val lastSyncMs = status?.long("last_sync_at") ?: cfg?.long("last_sync_at") ?: 0L
+    val pendingPlugins = status?.get("pending_plugins").arr().mapNotNull { it.obj() }
+
+    val statusColor = when (curState.lowercase()) {
+        "error" -> Lp.colors.bad
+        "needs_initial_choice" -> Lp.colors.warn
+        "idle" -> if (enabled) Lp.colors.ok else Lp.colors.fg2
+        "checking", "merging", "uploading", "syncing" -> Lp.colors.acc
+        else -> Lp.colors.fg2
+    }
+
+    GroupLabel("WebDAV 云同步")
+    SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
+        SettingsRow(
+            label = "同步状态",
+            value = if (coreUnavailable) "核心未就绪" else webdavStateLabel(curState),
+            valueColor = if (coreUnavailable) Lp.colors.fg3 else statusColor,
+            sub = when {
+                coreUnavailable -> "当前核心构建尚未启用 sync.webdav* 命令"
+                lastError.isNotEmpty() -> lastError
+                lastSyncMs > 0L -> "上次同步：${formatEpochMs(lastSyncMs)}"
+                endpoint.isNotEmpty() -> endpoint
+                else -> "端到端加密自动同步配置、历史、收藏与插件数据"
+            },
+            arrow = false,
+        )
+        if (!etagSupported && enabled) {
+            InsetHairline()
+            SettingsRow(
+                label = "并发锁提示",
+                sub = "当前 WebDAV 服务器不支持 ETag/If-Match，已降级为写前校验模式",
+                valueColor = Lp.colors.warn,
+                arrow = false,
+            )
+        }
+        InsetHairline()
+        SettingsRow(
+            label = if (endpoint.isEmpty()) "配置 WebDAV" else "编辑 WebDAV 配置",
+            sub = if (hasPassphrase) "已设置端到端加密口令" else "需设置独立加密口令以保护敏感数据",
+            arrow = true,
+            onClick = { showConfigDialog = true },
+        )
+        InsetHairline()
+        SettingsRow(
+            label = "仅 Wi-Fi 自动同步",
+            sub = "移动端使用蜂窝流量时不自动触发后台同步",
+            switch = wifiOnly,
+            onSwitch = { v ->
+                if (coreUnavailable || endpoint.isEmpty()) {
+                    app.toast("请先配置 WebDAV 服务器", ToastKind.Info)
+                    return@SettingsRow
+                }
+                scope.launch {
+                    val body = JsonObject(
+                        mapOf(
+                            "enabled" to JsonPrimitive(enabled),
+                            "endpoint" to JsonPrimitive(endpoint),
+                            "username" to JsonPrimitive(username),
+                            "wifi_only" to JsonPrimitive(v),
+                        )
+                    )
+                    runCatching { app.call("sync.webdavSetConfig", body) }
+                        .onSuccess { refreshAll() }
+                        .onFailure { app.report(it) }
+                }
+            },
+        )
+        if (endpoint.isNotEmpty()) {
+            InsetHairline()
+            SettingsRow(
+                label = "测试连接",
+                sub = testMessage ?: "检测 WebDAV 连通性、ETag 与云端现有同步库",
+                arrow = true,
+                onClick = {
+                    if (busy) return@SettingsRow
+                    busy = true
+                    scope.launch {
+                        runCatching {
+                            app.call(
+                                "sync.webdavTest",
+                                args("endpoint" to endpoint, "username" to username),
+                            ).obj()
+                        }.onSuccess { r ->
+                            val hasManifest = r?.bool("has_manifest") == true || r?.bool("exists") == true
+                            val etag = r?.bool("etag_supported") == true
+                            val msg = buildString {
+                                append(if (hasManifest) "连接成功，检测到已有云端同步库" else "连接成功，云端为空可新建")
+                                append(if (etag) "（支持 ETag）" else "（不支持 ETag）")
+                            }
+                            testMessage = msg
+                            app.toast(msg, ToastKind.Ok)
+                            if (hasManifest || r.str("state") == "needs_initial_choice") {
+                                initialChoiceSummary = r?.get("remote_summary").obj() ?: r
+                                showInitialChoice = true
+                            }
+                        }.onFailure { err ->
+                            testMessage = err.message ?: "连接失败"
+                            app.report(err)
+                        }
+                        busy = false
+                    }
+                },
+            )
+            InsetHairline()
+            SettingsRow(
+                label = if (busy) "同步中…" else "立即同步",
+                sub = "忽略节流立即执行一次双向同步",
+                arrow = true,
+                onClick = {
+                    if (busy) return@SettingsRow
+                    busy = true
+                    scope.launch {
+                        runCatching {
+                            app.call("sync.webdavSyncNow", args("force_full" to false)).obj()
+                        }.onSuccess { r ->
+                            status = r
+                            if (r.str("state") == "needs_initial_choice") {
+                                initialChoiceSummary = r?.get("remote_summary").obj() ?: r
+                                showInitialChoice = true
+                            } else {
+                                app.toast("云同步已完成", ToastKind.Ok)
+                            }
+                            refreshAll()
+                        }.onFailure { err ->
+                            app.report(err)
+                        }
+                        busy = false
+                    }
+                },
+            )
+            if (curState == "needs_initial_choice") {
+                InsetHairline()
+                SettingsRow(
+                    label = "处理首次接入冲突",
+                    sub = "检测到云端已有同步库，请选择合并或覆盖策略",
+                    value = "去选择",
+                    valueColor = Lp.colors.warn,
+                    arrow = true,
+                    onClick = { showInitialChoice = true },
+                )
+            }
+            if (hasPassphrase) {
+                InsetHairline()
+                SettingsRow(
+                    label = "更改加密口令",
+                    sub = "验证旧口令并全量重加密云端分片",
+                    arrow = true,
+                    onClick = { showChangePassDialog = true },
+                )
+            }
+            InsetHairline()
+            SettingsRow(
+                label = "断开 WebDAV",
+                sub = "停止自动同步，保留云端与本地数据",
+                arrow = false,
+                danger = true,
+                onClick = { showDisableDialog = true },
+            )
+        }
+    }
+    if (pendingPlugins.isNotEmpty()) {
+        Spacer(Modifier.height(Sp.x8))
+        SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
+            SettingsRow(
+                label = "云端插件同步提示",
+                sub = "检测到云端有 ${pendingPlugins.size} 个插件记录，可在「插件」页按需安装",
+                arrow = false,
+            )
+        }
+    }
+    Dim3(
+        "敏感域（账号、偏好、历史、收藏、插件 KV/数据）均采用本地口令派生 AES-256-GCM 端到端加密上传；密钥区（secrets.bin）永不上云。",
+        Modifier.padding(horizontal = Sp.x20, vertical = Sp.x8),
+        maxLines = 3,
+    )
+
+    if (showConfigDialog) {
+        val savedScopes = cfg?.get("scopes").obj()
+        WebDavConfigDialog(
+            initEnabled = enabled,
+            initEndpoint = endpoint,
+            initUsername = username,
+            hasSavedPassword = hasPassword,
+            hasSavedPassphrase = hasPassphrase,
+            initWifiOnly = wifiOnly,
+            initScopes = WEBDAV_SCOPES.associate { item ->
+                item.key to (
+                    if (savedScopes != null && savedScopes.containsKey(item.key)) savedScopes.bool(item.key)
+                    else item.defaultOn
+                )
+            },
+            onDismiss = { showConfigDialog = false },
+            onSave = { en, ep, user, pass, passphrase, wifi, scopesMap ->
+                scope.launch {
+                    val body = buildMap<String, JsonElement> {
+                        put("enabled", JsonPrimitive(en))
+                        put("endpoint", JsonPrimitive(ep))
+                        put("username", JsonPrimitive(user))
+                        if (pass.isNotEmpty()) put("password", JsonPrimitive(pass))
+                        if (passphrase.isNotEmpty()) put("passphrase", JsonPrimitive(passphrase))
+                        put("wifi_only", JsonPrimitive(wifi))
+                        put("scopes", JsonObject(scopesMap.mapValues { JsonPrimitive(it.value) }))
+                    }
+                    runCatching { app.call("sync.webdavSetConfig", JsonObject(body)).obj() }
+                        .onSuccess { res ->
+                            showConfigDialog = false
+                            app.toast("WebDAV 配置已保存", ToastKind.Ok)
+                            refreshAll()
+                            if (res.str("state") == "needs_initial_choice") {
+                                initialChoiceSummary = res?.get("remote_summary").obj() ?: res
+                                showInitialChoice = true
+                            }
+                        }
+                        .onFailure { app.report(it) }
+                }
+            },
+        )
+    }
+
+    if (showInitialChoice) {
+        WebDavInitialChoiceDialog(
+            summary = initialChoiceSummary,
+            onDismiss = { showInitialChoice = false },
+            onSelect = { mode ->
+                showInitialChoice = false
+                busy = true
+                scope.launch {
+                    runCatching {
+                        app.call("sync.webdavResolveInitial", args("mode" to mode)).obj()
+                    }.onSuccess {
+                        app.toast("首次云同步已完成", ToastKind.Ok)
+                        refreshAll()
+                    }.onFailure { app.report(it) }
+                    busy = false
+                }
+            },
+        )
+    }
+
+    if (showChangePassDialog) {
+        WebDavChangePassphraseDialog(
+            onDismiss = { showChangePassDialog = false },
+            onSubmit = { oldPass, newPass ->
+                scope.launch {
+                    runCatching {
+                        app.call(
+                            "sync.webdavChangePassphrase",
+                            args("old_passphrase" to oldPass, "new_passphrase" to newPass),
+                        )
+                    }.onSuccess {
+                        showChangePassDialog = false
+                        app.toast("云同步加密口令已更新并重加密", ToastKind.Ok)
+                        refreshAll()
+                    }.onFailure { app.report(it) }
+                }
+            },
+        )
+    }
+
+    if (showDisableDialog) {
+        LpDialog(onDismiss = { showDisableDialog = false }, title = "断开 WebDAV 云同步") {
+            Dim2("断开后将停止自动同步，云端备份与本机数据都会保留。")
+            Spacer(Modifier.height(Sp.x16))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
+                LpButton("取消", { showDisableDialog = false }, Modifier.weight(1f), BtnKind.Secondary)
+                LpButton(
+                    text = "确认断开",
+                    kind = BtnKind.Danger,
+                    onClick = {
+                        scope.launch {
+                            runCatching { app.call("sync.webdavDisable", args("wipe_local_state" to false)) }
+                                .onSuccess {
+                                    showDisableDialog = false
+                                    app.toast("已断开 WebDAV 云同步", ToastKind.Ok)
+                                    refreshAll()
+                                }
+                                .onFailure { app.report(it) }
+                        }
+                    },
+                    m = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WebDavConfigDialog(
+    initEnabled: Boolean,
+    initEndpoint: String,
+    initUsername: String,
+    hasSavedPassword: Boolean,
+    hasSavedPassphrase: Boolean,
+    initWifiOnly: Boolean,
+    initScopes: Map<String, Boolean>,
+    onDismiss: () -> Unit,
+    onSave: (Boolean, String, String, String, String, Boolean, Map<String, Boolean>) -> Unit,
+) {
+    val c = Lp.colors
+    var enabled by remember { mutableStateOf(initEnabled) }
+    var endpoint by remember { mutableStateOf(initEndpoint) }
+    var username by remember { mutableStateOf(initUsername) }
+    var password by remember { mutableStateOf("") }
+    var passphrase by remember { mutableStateOf("") }
+    var wifiOnly by remember { mutableStateOf(initWifiOnly) }
+    var scopes by remember { mutableStateOf(initScopes) }
+    val showHttpWarn = endpoint.trim().lowercase().startsWith("http://") && !isLanHttpEndpoint(endpoint)
+
+    LpDialog(onDismiss = onDismiss, title = "配置 WebDAV 云同步") {
+        Column(
+            Modifier.fillMaxWidth()
+                .heightIn(max = 460.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(Sp.x10),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("启用自动云同步", color = c.fg, style = Lp.type.body, modifier = Modifier.weight(1f))
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = { enabled = it },
+                    colors = SwitchDefaults.colors(
+                        checkedTrackColor = c.ok,
+                        checkedThumbColor = Color.White,
+                        uncheckedTrackColor = c.s3,
+                        uncheckedThumbColor = c.fg2,
+                        uncheckedBorderColor = Color.Transparent,
+                    ),
+                )
+            }
+            LpField(endpoint, { endpoint = it }, "https://dav.example.com/dav", label = "WebDAV 地址")
+            if (showHttpWarn) {
+                Text(
+                    "检测到非局域网 HTTP 地址，建议改用 HTTPS 以防传输风险。",
+                    color = c.warn,
+                    style = Lp.type.meta,
+                )
+            }
+            LpField(username, { username = it }, "用户名", label = "账号")
+            LpField(
+                value = password,
+                onChange = { password = it },
+                placeholder = if (hasSavedPassword) "留空表示保持已保存密码" else "WebDAV 密码 / 应用密码",
+                label = "密码",
+                password = true,
+            )
+            LpField(
+                value = passphrase,
+                onChange = { passphrase = it },
+                placeholder = if (hasSavedPassphrase) "留空表示保持当前加密口令" else "用于端到端加密的独立口令",
+                label = "端到端加密口令",
+                password = true,
+            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("仅 Wi-Fi 自动同步", color = c.fg, style = Lp.type.body, modifier = Modifier.weight(1f))
+                Switch(
+                    checked = wifiOnly,
+                    onCheckedChange = { wifiOnly = it },
+                    colors = SwitchDefaults.colors(
+                        checkedTrackColor = c.ok,
+                        checkedThumbColor = Color.White,
+                        uncheckedTrackColor = c.s3,
+                        uncheckedThumbColor = c.fg2,
+                        uncheckedBorderColor = Color.Transparent,
+                    ),
+                )
+            }
+            Text("同步范围", color = c.fg2, style = Lp.type.meta)
+            WEBDAV_SCOPES.forEach { item ->
+                val checked = scopes[item.key] ?: item.defaultOn
+                Row(
+                    Modifier.fillMaxWidth()
+                        .pressable({ scopes = scopes + (item.key to !checked) })
+                        .padding(vertical = Sp.x2),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        checked = checked,
+                        onCheckedChange = { scopes = scopes + (item.key to it) },
+                        colors = CheckboxDefaults.colors(checkedColor = c.ok, checkmarkColor = Color.White),
+                    )
+                    Text(item.label, color = c.fg, style = Lp.type.meta, modifier = Modifier.weight(1f))
+                }
+            }
+        }
+        Spacer(Modifier.height(Sp.x12))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
+            LpButton("取消", onDismiss, Modifier.weight(1f), BtnKind.Secondary)
+            PrimaryButton(
+                text = "保存",
+                onClick = {
+                    val ep = endpoint.trim()
+                    if (ep.isEmpty()) return@PrimaryButton
+                    onSave(enabled, ep, username.trim(), password, passphrase, wifiOnly, scopes)
+                },
+                enabled = endpoint.isNotBlank() && (!enabled || hasSavedPassphrase || passphrase.isNotBlank()),
+                m = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun WebDavInitialChoiceDialog(
+    summary: JsonObject?,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit,
+) {
+    val c = Lp.colors
+    var confirmOverwriteCloud by remember { mutableStateOf(false) }
+    val remoteAccounts = summary?.long("accounts") ?: summary?.long("account_count")
+    val remoteHistory = summary?.long("history") ?: summary?.long("history_count")
+    val remoteDevices = summary?.long("devices") ?: summary?.long("device_count")
+    val updatedMs = summary?.long("updated_at_ms") ?: summary?.long("updated_at") ?: 0L
+
+    LpDialog(onDismiss = onDismiss, title = "检测到云端已有同步库") {
+        Column(
+            Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(Sp.x10),
+        ) {
+            Dim2("为避免空状态意外覆盖云端数据，请选择首次接入策略：")
+            val summaryText = buildList {
+                if (remoteAccounts != null) add("账号 $remoteAccounts 个")
+                if (remoteHistory != null) add("历史 $remoteHistory 条")
+                if (remoteDevices != null) add("设备 $remoteDevices 台")
+                if (updatedMs > 0L) add("更新于 ${formatEpochMs(updatedMs)}")
+            }.joinToString(" · ")
+            if (summaryText.isNotEmpty()) {
+                Text(summaryText, color = c.fg2, style = Lp.type.metaNum)
+            }
+            PrimaryButton("合并两端（推荐）", { onSelect("merge") }, Modifier.fillMaxWidth())
+            LpButton(
+                text = "以云端为准（先备份本地）",
+                onClick = { onSelect("pull_overwrite") },
+                m = Modifier.fillMaxWidth(),
+                kind = BtnKind.Secondary,
+            )
+            if (!confirmOverwriteCloud) {
+                LpButton(
+                    text = "以本地为准（覆盖云端）",
+                    onClick = { confirmOverwriteCloud = true },
+                    m = Modifier.fillMaxWidth(),
+                    kind = BtnKind.Danger,
+                )
+            } else {
+                Text(
+                    "将归档旧云端 manifest 后用本机数据覆盖云端，确定继续吗？",
+                    color = c.bad,
+                    style = Lp.type.meta,
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
+                    LpButton("取消覆盖", { confirmOverwriteCloud = false }, Modifier.weight(1f), BtnKind.Secondary)
+                    LpButton("确认覆盖云端", { onSelect("push_overwrite") }, Modifier.weight(1f), BtnKind.Danger)
+                }
+            }
+            LpButton("稍后再说", onDismiss, Modifier.fillMaxWidth(), BtnKind.Secondary)
+        }
+    }
+}
+
+@Composable
+private fun WebDavChangePassphraseDialog(
+    onDismiss: () -> Unit,
+    onSubmit: (String, String) -> Unit,
+) {
+    var oldPass by remember { mutableStateOf("") }
+    var newPass by remember { mutableStateOf("") }
+    var confirmPass by remember { mutableStateOf("") }
+    val mismatch = confirmPass.isNotEmpty() && newPass != confirmPass
+
+    LpDialog(onDismiss = onDismiss, title = "更改同步加密口令") {
+        Column(verticalArrangement = Arrangement.spacedBy(Sp.x10)) {
+            Dim3("修改后会验证旧口令，并把全部云端分片用新口令重新加密上传。")
+            LpField(oldPass, { oldPass = it }, "输入当前加密口令", label = "旧口令", password = true)
+            LpField(newPass, { newPass = it }, "输入新加密口令", label = "新口令", password = true)
+            LpField(
+                value = confirmPass,
+                onChange = { confirmPass = it },
+                placeholder = "再次输入新口令",
+                label = "确认新口令",
+                password = true,
+                error = if (mismatch) "两次输入的新口令不一致" else null,
+            )
+            Spacer(Modifier.height(Sp.x4))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
+                LpButton("取消", onDismiss, Modifier.weight(1f), BtnKind.Secondary)
+                PrimaryButton(
+                    text = "确认修改",
+                    enabled = oldPass.isNotBlank() && newPass.isNotBlank() && newPass == confirmPass,
+                    onClick = { onSubmit(oldPass, newPass) },
+                    m = Modifier.weight(1f),
+                )
+            }
+        }
+    }
 }
 
 private fun copyToClipboard(ctx: Context, label: String, text: String) {
@@ -1408,7 +2953,50 @@ private fun openBrowserUrl(ctx: Context, url: String): Boolean {
     }.isSuccess
 }
 
-// ---------------------------------------------------------------- 数据与存储（缓存 + 备份与还原 + 日志与目录）
+// ---------------------------------------------------------------- 数据与存储（缓存 + 备份与还原 + 口令搬迁 + 日志与目录）
+
+private const val MAX_BACKUP_BYTES = 16 * 1024 * 1024
+
+private fun strippedSecretLabel(key: String): String = when (key) {
+    "trakt_token" -> "Trakt 令牌"
+    "bangumi_token" -> "Bangumi 令牌"
+    "proxy_credentials" -> "代理账密"
+    "ai_api_key" -> "AI API Key"
+    "calendar_unlock_order" -> "爱发电订单号"
+    "uhd_danmaku_token" -> "UHD 弹幕源 Token"
+    else -> key
+}
+
+private fun readTextWithLimit(ctx: Context, uri: Uri, maxBytes: Int): String {
+    val input = ctx.contentResolver.openInputStream(uri) ?: error("无法打开目标文件")
+    input.use { stream ->
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val n = stream.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) {
+                error("文件超过安全上限（${maxBytes / (1024 * 1024)}MB）")
+            }
+            out.write(buf, 0, n)
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
+    }
+}
+
+private fun readClipboardText(ctx: Context): String = runCatching {
+    val cm = ctx.getSystemService(ClipboardManager::class.java) ?: return@runCatching ""
+    val item = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0) ?: return@runCatching ""
+    item.coerceToText(ctx)?.toString().orEmpty()
+}.getOrDefault("")
+
+private data class PendingBackupImport(
+    val content: String,
+    val preview: JsonObject,
+    val sourceLabel: String,
+)
 
 @Composable
 private fun StorageAndBackupPanel() {
@@ -1422,6 +3010,11 @@ private fun StorageAndBackupPanel() {
     var withAccounts by remember { mutableStateOf(true) }
     var withSettings by remember { mutableStateOf(true) }
     var backupNote by remember { mutableStateOf<String?>(null) }
+    var pendingImport by remember { mutableStateOf<PendingBackupImport?>(null) }
+
+    // 口令搬迁（LPSYNC1:）
+    var exportedTransfer by remember { mutableStateOf<JsonObject?>(null) }
+    var showImportTransfer by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         launch { paths = runCatching { app.call("system.dataPaths") }.getOrNull().obj().str("root") }
@@ -1429,6 +3022,12 @@ private fun StorageAndBackupPanel() {
             size = runCatching { app.call("system.cacheSize") }.getOrNull().obj()
                 .long("bytes")?.let { "%.1f MB".format(it / 1024.0 / 1024.0) }
         }
+    }
+
+    suspend fun previewAndConfirm(content: String, sourceLabel: String) {
+        val pv = app.call("prefs.backupPreview", args("content" to content)).obj()
+            ?: error("备份预览失败，无法解析内容")
+        pendingImport = PendingBackupImport(content = content, preview = pv, sourceLabel = sourceLabel)
     }
 
     val saveBackup = rememberLauncherForActivityResult(
@@ -1440,13 +3039,28 @@ private fun StorageAndBackupPanel() {
                 val r = app.call(
                     "prefs.backupExport",
                     args("accounts" to withAccounts, "settings" to withSettings),
-                ).obj()
+                ).obj() ?: error("核心层没有返回导出结果")
                 val text = r.str("content") ?: error("核心层没有给出内容")
                 withContext(Dispatchers.IO) {
-                    ctx.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
+                    val out = ctx.contentResolver.openOutputStream(uri)
+                        ?: error("无法打开目标文件进行写入")
+                    out.use { it.write(text.toByteArray(Charsets.UTF_8)) }
                 }
-                backupNote = "已导出 ${r.long("bytes") ?: 0} 字节。" + (r.str("warning") ?: "")
-            }.onSuccess { app.toast("备份已导出", ToastKind.Ok) }.onFailure { app.report(it) }
+                val stripped = r.strList("stripped_secrets")
+                val warn = r.str("warning").orEmpty()
+                backupNote = buildString {
+                    append("已导出 ${r.long("bytes") ?: 0} 字节。")
+                    if (warn.isNotEmpty()) append("\n$warn")
+                    if (stripped.isNotEmpty()) {
+                        append("\n已自动剥离敏感项：")
+                        append(stripped.joinToString("、") { strippedSecretLabel(it) })
+                    }
+                }
+            }.onSuccess {
+                app.toast("备份已导出", ToastKind.Ok)
+            }.onFailure {
+                app.report(it)
+            }
         }
     }
 
@@ -1455,24 +3069,10 @@ private fun StorageAndBackupPanel() {
         scope.launch {
             runCatching {
                 val text = withContext(Dispatchers.IO) {
-                    ctx.contentResolver.openInputStream(uri)?.use {
-                        String(
-                            it.readBytes().let { b ->
-                                if (b.size > 4 * 1024 * 1024) error("这个文件太大，不像备份文件") else b
-                            }
-                        )
-                    }
-                } ?: error("读不出这个文件")
-                val pv = app.call("prefs.backupPreview", args("content" to text)).obj()
-                val r = app.call(
-                    "prefs.backupImport",
-                    args("content" to text, "accounts" to withAccounts, "settings" to withSettings),
-                ).obj()
-                backupNote = "这份备份来自 ${pv.str("from") ?: "?"}；还原 ${r.long("imported") ?: 0} 台，" +
-                    "现在共 ${r.long("total") ?: 0} 台。" +
-                    if (r.bool("settings_restored")) "软件设置已还原，重启后全部生效。"
-                    else "这份备份里没有软件设置。"
-            }.onSuccess { app.toast("已还原", ToastKind.Ok) }.onFailure { app.report(it) }
+                    readTextWithLimit(ctx, uri, MAX_BACKUP_BYTES)
+                }
+                previewAndConfirm(text, "备份文件")
+            }.onFailure { app.report(it) }
         }
     }
 
@@ -1483,7 +3083,9 @@ private fun StorageAndBackupPanel() {
                 val diag = runCatching { app.call("system.exportDiagnostics") }.getOrNull()
                 val text = "== 诊断 ==\n" + (diag?.toString() ?: "取不到") + "\n\n" + Logs.dump()
                 withContext(Dispatchers.IO) {
-                    ctx.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
+                    val out = ctx.contentResolver.openOutputStream(uri)
+                        ?: error("无法打开日志文件进行写入")
+                    out.use { it.write(text.toByteArray(Charsets.UTF_8)) }
                 }
             }.onSuccess { app.toast("日志已导出", ToastKind.Ok) }.onFailure { app.report(it) }
         }
@@ -1519,25 +3121,54 @@ private fun StorageAndBackupPanel() {
             InsetHairline()
             SettingsRow(
                 label = "导出到文件",
-                sub = "PC 端可直接读取同一份备份文件",
+                sub = "PC 与 TV 端可直接读取同一份 .lpbak 备份文件",
                 arrow = true,
-                onClick = { saveBackup.launch("LinPlayer-备份-" + System.currentTimeMillis() + ".lpbak") },
+                onClick = {
+                    if (!withAccounts && !withSettings) {
+                        app.toast("请至少勾选一项要导出的内容", ToastKind.Info)
+                        return@SettingsRow
+                    }
+                    saveBackup.launch("LinPlayer-备份-" + System.currentTimeMillis() + ".lpbak")
+                },
             )
             InsetHairline()
             SettingsRow(
                 label = "从文件还原",
-                sub = "合并导入，原有服务器保留",
+                sub = "先预览并勾选要还原的分区，再安全合并导入",
                 arrow = true,
                 onClick = { openBackup.launch(arrayOf("*/*")) },
             )
         }
         Dim3(
-            "包含账号的备份文件带有服务器登录凭据（仅做混淆），请勿公开分享。",
+            "包含账号的备份文件带有服务器登录凭据（仅做混淆），请勿公开分享；仅导出设置会自动剥离 6 类敏感凭据。",
             Modifier.padding(horizontal = Sp.x20, vertical = Sp.x8),
             maxLines = 3,
         )
         backupNote?.let {
-            Dim2(it, Modifier.padding(horizontal = Sp.x20, vertical = Sp.x4))
+            Dim2(it, Modifier.padding(horizontal = Sp.x20, vertical = Sp.x4), maxLines = 6)
+        }
+
+        GroupLabel("口令搬迁（LPSYNC1）")
+        SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
+            SettingsRow(
+                label = "导出搬迁口令",
+                sub = "生成包含服务器账号的文本口令，方便粘贴至其他设备",
+                arrow = true,
+                onClick = {
+                    scope.launch {
+                        runCatching { app.call("prefs.configExportQr").obj() ?: error("未返回口令") }
+                            .onSuccess { exportedTransfer = it }
+                            .onFailure { app.report(it) }
+                    }
+                },
+            )
+            InsetHairline()
+            SettingsRow(
+                label = "导入搬迁口令",
+                sub = "粘贴 LPSYNC1: 口令，先预览账号后再确认合并",
+                arrow = true,
+                onClick = { showImportTransfer = true },
+            )
         }
 
         GroupLabel("诊断与目录")
@@ -1553,6 +3184,279 @@ private fun StorageAndBackupPanel() {
             SettingsRow("数据目录", sub = paths ?: "读取中…", arrow = false)
             InsetHairline()
             SettingsRow("日志目录", sub = Logs.dirPath.ifEmpty { "未初始化" }, arrow = false)
+        }
+    }
+
+    pendingImport?.let { pending ->
+        BackupPreviewDialog(
+            preview = pending.preview,
+            sourceLabel = pending.sourceLabel,
+            onDismiss = { pendingImport = null },
+            onConfirm = { sections ->
+                pendingImport = null
+                scope.launch {
+                    runCatching {
+                        val anyAccounts = sections["accounts"] == true
+                        val anySettings = sections.entries.any { it.key != "accounts" && it.value }
+                        val sectionsJson = JsonObject(sections.mapValues { JsonPrimitive(it.value) })
+                        val req = JsonObject(
+                            mapOf(
+                                "content" to JsonPrimitive(pending.content),
+                                "accounts" to JsonPrimitive(anyAccounts),
+                                "settings" to JsonPrimitive(anySettings),
+                                "sections" to sectionsJson,
+                            )
+                        )
+                        app.call("prefs.backupImport", req).obj() ?: error("导入未返回结果")
+                    }.onSuccess { r ->
+                        val pv = pending.preview
+                        val skipped = r.long("skipped") ?: 0L
+                        backupNote = buildString {
+                            append("来源：${pv.str("from") ?: pending.sourceLabel}；")
+                            append("合并 ${r.long("imported") ?: 0} 台")
+                            if (skipped > 0L) append("（跳过损坏 $skipped 台）")
+                            append("，当前共 ${r.long("total") ?: 0} 台。")
+                            if (r.bool("settings_restored")) append("所选设置已还原，重启后全部生效。")
+                            else append("未还原设置项。")
+                        }
+                        app.toast("已安全合并导入", ToastKind.Ok)
+                    }.onFailure { app.report(it) }
+                }
+            },
+        )
+    }
+
+    exportedTransfer?.let { exp ->
+        val payload = exp.str("payload").orEmpty()
+        val count = exp.long("count") ?: 0L
+        val warning = exp.str("warning").orEmpty().ifBlank {
+            "这段口令包含你所有服务器的登录凭据，请勿公开分享。"
+        }
+        LpDialog(onDismiss = { exportedTransfer = null }, title = "搬迁口令（$count 台服务器）") {
+            Column(verticalArrangement = Arrangement.spacedBy(Sp.x10)) {
+                Text(warning, color = Lp.colors.warn, style = Lp.type.meta)
+                Column(
+                    Modifier.fillMaxWidth()
+                        .heightIn(max = 160.dp)
+                        .clip(RoundedCornerShape(LpRadius.card))
+                        .background(Lp.colors.s2)
+                        .verticalScroll(rememberScrollState())
+                        .padding(Sp.x10),
+                ) {
+                    Text(
+                        text = if (payload.length > 600) payload.take(600) + "…" else payload,
+                        color = Lp.colors.fg2,
+                        style = Lp.type.meta,
+                    )
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
+                    LpButton("关闭", { exportedTransfer = null }, Modifier.weight(1f), BtnKind.Secondary)
+                    PrimaryButton(
+                        text = "复制口令",
+                        onClick = {
+                            copyToClipboard(ctx, "LinPlayer 搬迁口令", payload)
+                            app.toast("搬迁口令已复制", ToastKind.Ok)
+                        },
+                        m = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+
+    if (showImportTransfer) {
+        var draft by remember { mutableStateOf("") }
+        var previewing by remember { mutableStateOf(false) }
+        LpDialog(onDismiss = { if (!previewing) showImportTransfer = false }, title = "导入搬迁口令") {
+            Column(verticalArrangement = Arrangement.spacedBy(Sp.x10)) {
+                Dim3("粘贴以 LPSYNC1: 开头的搬迁口令，预览确认后才会合并账号。")
+                LpField(draft, { draft = it }, "LPSYNC1:...", lines = 4)
+                LpButton(
+                    text = "从剪贴板粘贴",
+                    onClick = {
+                        val pasted = readClipboardText(ctx).trim()
+                        if (pasted.isEmpty()) app.toast("剪贴板是空的", ToastKind.Info)
+                        else draft = pasted
+                    },
+                    m = Modifier.fillMaxWidth(),
+                    kind = BtnKind.Secondary,
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
+                    LpButton("取消", { showImportTransfer = false }, Modifier.weight(1f), BtnKind.Secondary, enabled = !previewing)
+                    PrimaryButton(
+                        text = "预览导入",
+                        loading = previewing,
+                        enabled = !previewing && draft.isNotBlank(),
+                        onClick = {
+                            val text = draft.trim()
+                            previewing = true
+                            scope.launch {
+                                runCatching {
+                                    previewAndConfirm(text, "搬迁口令")
+                                }.onSuccess {
+                                    showImportTransfer = false
+                                }.onFailure {
+                                    app.report(it)
+                                }
+                                previewing = false
+                            }
+                        },
+                        m = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BackupPreviewDialog(
+    preview: JsonObject,
+    sourceLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: (Map<String, Boolean>) -> Unit,
+) {
+    val c = Lp.colors
+    val from = preview.str("from")?.takeIf { it.isNotBlank() } ?: sourceLabel
+    val exportTime = preview.long("export_time") ?: 0L
+    val accountCount = preview.long("accounts") ?: 0L
+    val accountNames = preview.strList("account_names")
+    val skippedAccounts = preview.long("skipped_accounts") ?: 0L
+    val warnings = preview.strList("warnings")
+
+    val hasAccounts = preview.bool("has_accounts") || accountCount > 0L
+    val hasPrefs = preview.bool("has_prefs")
+    val hasDanmaku = preview.bool("has_danmaku")
+    val hasProxy = preview.bool("has_proxy")
+    val hasSyncAccounts = preview.bool("has_sync_accounts")
+    val hasCompanion = preview.bool("has_companion")
+    val hasTheme = preview.bool("has_theme")
+
+    var selAccounts by remember { mutableStateOf(hasAccounts) }
+    var selPrefs by remember { mutableStateOf(hasPrefs) }
+    var selDanmaku by remember { mutableStateOf(hasDanmaku) }
+    var selProxy by remember { mutableStateOf(hasProxy) }
+    var selSyncAccounts by remember { mutableStateOf(hasSyncAccounts) }
+    var selCompanion by remember { mutableStateOf(hasCompanion) }
+    var selTheme by remember { mutableStateOf(hasTheme) }
+
+    val availableSections = buildList {
+        if (hasAccounts) add("accounts" to "服务器账号（$accountCount 台）")
+        if (hasPrefs) add("prefs" to "偏好设置")
+        if (hasDanmaku) add("danmaku_sources" to "自定义弹幕源")
+        if (hasProxy) add("proxy" to "网络代理配置")
+        if (hasSyncAccounts) add("sync_accounts" to "第三方同步账号（Trakt / Bangumi）")
+        if (hasCompanion) add("companion" to "电视扫码遥控开关")
+        if (hasTheme) add("theme" to "主题设置")
+    }
+
+    val selectedMap = mapOf(
+        "accounts" to (hasAccounts && selAccounts),
+        "prefs" to (hasPrefs && selPrefs),
+        "danmaku_sources" to (hasDanmaku && selDanmaku),
+        "proxy" to (hasProxy && selProxy),
+        "sync_accounts" to (hasSyncAccounts && selSyncAccounts),
+        "companion" to (hasCompanion && selCompanion),
+        "theme" to (hasTheme && selTheme),
+    )
+    val anySelected = selectedMap.values.any { it }
+
+    LpDialog(onDismiss = onDismiss, title = "确认导入预览") {
+        Column(
+            Modifier.fillMaxWidth()
+                .heightIn(max = 460.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(Sp.x10),
+        ) {
+            Column(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(LpRadius.card))
+                    .background(c.s2)
+                    .padding(Sp.x12),
+                verticalArrangement = Arrangement.spacedBy(Sp.x4),
+            ) {
+                Text("来源：$from", color = c.fg, style = Lp.type.body)
+                if (exportTime > 0L) {
+                    Text("导出时间：${formatEpochSec(exportTime)}", color = c.fg2, style = Lp.type.metaNum)
+                }
+                if (skippedAccounts > 0L) {
+                    Text("检测到 $skippedAccounts 条损坏账号将被跳过", color = c.warn, style = Lp.type.meta)
+                }
+                if (accountNames.isNotEmpty()) {
+                    val more = if (accountCount > accountNames.size) " 等共 $accountCount 台" else ""
+                    Text(
+                        "包含服务器：${accountNames.joinToString("、")}$more",
+                        color = c.fg2,
+                        style = Lp.type.meta,
+                    )
+                }
+            }
+
+            if (warnings.isNotEmpty()) {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(LpRadius.card))
+                        .background(c.s2)
+                        .padding(Sp.x12),
+                    verticalArrangement = Arrangement.spacedBy(Sp.x4),
+                ) {
+                    warnings.forEach { w ->
+                        Text("⚠ $w", color = c.warn, style = Lp.type.meta)
+                    }
+                }
+            }
+
+            if (availableSections.isEmpty()) {
+                Dim3("这份内容不包含可导入的账号或设置项。")
+            } else {
+                Text("选择要合并导入的项目（本机已有服务器和活跃项不会被覆盖）：", color = c.fg2, style = Lp.type.meta)
+                availableSections.forEach { (key, label) ->
+                    val checked = when (key) {
+                        "accounts" -> selAccounts
+                        "prefs" -> selPrefs
+                        "danmaku_sources" -> selDanmaku
+                        "proxy" -> selProxy
+                        "sync_accounts" -> selSyncAccounts
+                        "companion" -> selCompanion
+                        "theme" -> selTheme
+                        else -> false
+                    }
+                    fun toggle(v: Boolean) {
+                        when (key) {
+                            "accounts" -> selAccounts = v
+                            "prefs" -> selPrefs = v
+                            "danmaku_sources" -> selDanmaku = v
+                            "proxy" -> selProxy = v
+                            "sync_accounts" -> selSyncAccounts = v
+                            "companion" -> selCompanion = v
+                            "theme" -> selTheme = v
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .pressable({ toggle(!checked) })
+                            .padding(vertical = Sp.x2),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = checked,
+                            onCheckedChange = { toggle(it) },
+                            colors = CheckboxDefaults.colors(checkedColor = c.ok, checkmarkColor = Color.White),
+                        )
+                        Text(label, color = c.fg, style = Lp.type.meta, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(Sp.x12))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
+            LpButton("取消", onDismiss, Modifier.weight(1f), BtnKind.Secondary)
+            PrimaryButton(
+                text = "确认合并导入",
+                enabled = anySelected,
+                onClick = { onConfirm(selectedMap) },
+                m = Modifier.weight(1f),
+            )
         }
     }
 }
@@ -1573,11 +3477,13 @@ internal fun proxyLabel(url: String) =
 @Composable
 private fun AboutAndUpdatePanel() {
     val app = LocalApp.current
+    val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val caps by app.caps.collectAsStateWithLifecycle()
+    val updateCache by UpdateCheckCache.state.collectAsStateWithLifecycle()
+    val pendingApk by PendingInstallState.path.collectAsStateWithLifecycle()
 
-    var newest by remember { mutableStateOf<JsonObject?>(null) }
-    var checked by remember { mutableStateOf(false) }
+    var checking by remember { mutableStateOf(false) }
     var offer by remember { mutableStateOf<JsonObject?>(null) }
 
     var channel by remember { mutableStateOf("stable") }
@@ -1585,30 +3491,51 @@ private fun AboutAndUpdatePanel() {
     var proxy by remember { mutableStateOf("") }
     var proxies by remember { mutableStateOf<List<String>>(emptyList()) }
     var version by remember { mutableStateOf("") }
+    var ignoredVersion by remember { mutableStateOf("") }
     var pickChannel by remember { mutableStateOf(false) }
     var editingProxy by remember { mutableStateOf(false) }
 
-    suspend fun check(): JsonObject? {
-        val r = runCatching { app.call("system.checkUpdate") }.getOrNull().obj()
-        checked = true
-        newest = if (r.bool("has_update")) r?.get("update").obj() else null
-        return newest
+    val displayVersion = version.ifEmpty { caps.version }
+    val newest = updateCache.update
+    val checkError = updateCache.error
+    val checked = updateCache.checked
+    val isIgnored = updateCache.ignored ||
+        (ignoredVersion.isNotBlank() && newest.str("tag") == ignoredVersion)
+
+    fun runManualCheck() {
+        if (checking) return
+        checking = true
+        scope.launch {
+            val res = checkUpdateNow(app, force = true)
+            checking = false
+            res.onSuccess { r ->
+                val hasUpd = r.bool("has_update")
+                val u = r["update"].obj()
+                if (hasUpd && u != null) {
+                    offer = u
+                } else {
+                    app.toast("已经是最新版本（$displayVersion）")
+                }
+            }.onFailure { err ->
+                val msg = formatUpdateError(err, "检查更新失败")
+                app.toast("检查失败：$msg", ToastKind.Error)
+            }
+        }
     }
 
     LaunchedEffect(Unit) {
-        launch { check() }
-        launch {
-            val o = runCatching { app.call("prefs.getUpdateSettings") }.getOrNull().obj()
-            channel = o.str("channel") ?: "stable"
-            auto = o.bool("auto_check")
-            proxy = o.str("proxy") ?: ""
-            proxies = o.strList("proxies")
-            version = o.str("current_version") ?: ""
-        }
+        val o = runCatching { app.call("prefs.getUpdateSettings") }.getOrNull().obj()
+        channel = o.str("channel") ?: "stable"
+        auto = o.bool("auto_check")
+        proxy = o.str("proxy") ?: ""
+        proxies = o.strList("proxies")
+        version = o.str("current_version") ?: ""
+        ignoredVersion = o.str("ignored_version") ?: ""
     }
 
     fun pushUpdatePrefs(ch: String, on: Boolean, px: String) {
         val undo = Triple(channel, auto, proxy)
+        val invalidate = ch != channel || px.trimEnd('/') != proxy.trimEnd('/')
         channel = ch; auto = on; proxy = px
         scope.launch {
             runCatching {
@@ -1616,6 +3543,8 @@ private fun AboutAndUpdatePanel() {
                     "prefs.setUpdateSettings",
                     args("channel" to ch, "auto_check" to on, "proxy" to px),
                 )
+            }.onSuccess {
+                if (invalidate) UpdateCheckCache.reset()
             }.onFailure {
                 channel = undo.first; auto = undo.second; proxy = undo.third
                 app.report(it)
@@ -1623,7 +3552,29 @@ private fun AboutAndUpdatePanel() {
         }
     }
 
-    val displayVersion = version.ifEmpty { caps.version }
+    val checkStatusText = when {
+        checking -> "检查中…"
+        checkError != null -> "检查失败"
+        newest != null && !isIgnored -> "有新版 ${newest.str("version").orEmpty()}"
+        newest != null && isIgnored -> "已忽略 ${newest.str("version").orEmpty()}"
+        checked -> "已是最新"
+        else -> "轻点检查"
+    }
+    val checkStatusColor = when {
+        checking -> null
+        checkError != null -> Lp.colors.bad
+        newest != null && !isIgnored -> Lp.colors.ok
+        newest != null && isIgnored -> Lp.colors.fg3
+        else -> null
+    }
+    val checkSubText = when {
+        checking -> "正在连接发布服务器…"
+        checkError != null -> "$checkError（轻点重试）"
+        newest != null && !isIgnored -> "轻点重新检查"
+        newest != null && isIgnored -> "当前版本已被忽略，轻点可重新检查"
+        checked -> "轻点重新检查更新"
+        else -> "仅在你点击时联网检查"
+    }
 
     Column {
         GroupLabel("版本")
@@ -1632,17 +3583,43 @@ private fun AboutAndUpdatePanel() {
             InsetHairline()
             SettingsRow(
                 label = "检查更新",
-                value = newest.str("version")?.let { "有新版 $it" } ?: if (checked) "已是最新" else "检查中…",
-                valueColor = if (newest != null) Lp.colors.ok else null,
-                sub = newest?.let { "轻点查看更新说明并下载安装" },
+                value = checkStatusText,
+                valueColor = checkStatusColor,
+                sub = checkSubText,
                 arrow = true,
-                onClick = {
-                    scope.launch {
-                        val u = check()
-                        if (u == null) app.toast("已经是最新版本（$displayVersion）") else offer = u
-                    }
-                },
+                onClick = { runManualCheck() },
             )
+            if (newest != null) {
+                InsetHairline()
+                SettingsRow(
+                    label = "查看新版本 ${newest.str("version").orEmpty()}",
+                    sub = if (isIgnored) "已忽略此版本，仍可查看说明或安装" else "轻点查看更新说明并下载安装",
+                    value = if (newest.str("asset_url").isNullOrBlank()) "前往发布页" else "可更新",
+                    valueColor = if (isIgnored) Lp.colors.fg3 else Lp.colors.ok,
+                    arrow = true,
+                    onClick = { offer = newest },
+                )
+            }
+            if (pendingApk != null) {
+                InsetHairline()
+                SettingsRow(
+                    label = "待安装更新",
+                    sub = "安装包已就绪，允许安装未知应用后点此继续",
+                    value = "重新安装",
+                    valueColor = Lp.colors.ok,
+                    arrow = true,
+                    onClick = {
+                        pendingApk?.let { p ->
+                            installApkOrRequestPermission(
+                                ctx = ctx,
+                                path = p,
+                                say = { app.toast(it, ToastKind.Info) },
+                                onError = { app.toast(it, ToastKind.Error) },
+                            )
+                        }
+                    },
+                )
+            }
         }
 
         GroupLabel("更新设置")
@@ -1669,10 +3646,33 @@ private fun AboutAndUpdatePanel() {
                 arrow = true,
                 onClick = { editingProxy = true },
             )
+            if (ignoredVersion.isNotBlank()) {
+                InsetHairline()
+                SettingsRow(
+                    label = "已忽略版本",
+                    value = ignoredVersion.removePrefix("v").removePrefix("V"),
+                    sub = "轻点恢复此版本的更新提醒",
+                    arrow = true,
+                    onClick = {
+                        scope.launch {
+                            ignoreUpdateVersion(app, "")
+                                .onSuccess {
+                                    ignoredVersion = ""
+                                    app.toast("已恢复更新提醒", ToastKind.Ok)
+                                }
+                                .onFailure { app.report(it) }
+                        }
+                    },
+                )
+            }
         }
     }
 
-    UpdateFlow(offer) { offer = null }
+    UpdateFlow(
+        u = offer,
+        onClose = { offer = null },
+        onIgnored = { tag -> ignoredVersion = tag },
+    )
 
     if (pickChannel) {
         OptionPickerSheet(
@@ -1693,15 +3693,69 @@ private fun AboutAndUpdatePanel() {
 }
 
 @Composable
-internal fun UpdateFlow(u: JsonObject?, onClose: () -> Unit) {
+internal fun UpdateFlow(
+    u: JsonObject?,
+    onIgnored: (String) -> Unit = {},
+    onClose: () -> Unit,
+) {
     if (u == null) return
     val app = LocalApp.current
     val ctx = LocalContext.current
     var prog by remember(u) { mutableStateOf<JsonObject?>(null) }
     var downloading by remember(u) { mutableStateOf(false) }
+    var waitingPermission by remember(u) { mutableStateOf(false) }
+    val pendingApk by PendingInstallState.path.collectAsStateWithLifecycle()
+
+    LaunchedEffect(waitingPermission, pendingApk) {
+        if (waitingPermission && pendingApk == null) {
+            waitingPermission = false
+            onClose()
+        }
+    }
+
+    val awaitingPerm = waitingPermission && pendingApk != null
+    if (awaitingPerm) {
+        val stillAwaiting = PendingInstallState.isAwaitingPermission()
+        LpDialog({
+            PendingInstallState.clear()
+            waitingPermission = false
+            onClose()
+        }, "等待安装权限") {
+            Dim2(
+                if (stillAwaiting) "请先在系统设置中允许 LinPlayer 安装未知应用，授权返回后将自动继续安装。"
+                else "尚未获得「安装未知应用」权限，请前往系统设置开启后再点击「重新安装」。"
+            )
+            Spacer(Modifier.height(Sp.x16))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
+                LpButton("关闭", {
+                    PendingInstallState.clear()
+                    waitingPermission = false
+                    onClose()
+                }, Modifier.weight(1f), BtnKind.Secondary)
+                PrimaryButton("重新安装", {
+                    val p = pendingApk ?: return@PrimaryButton
+                    val ok = installApkOrRequestPermission(
+                        ctx = ctx,
+                        path = p,
+                        say = { app.toast(it, ToastKind.Info) },
+                        onError = { app.toast(it, ToastKind.Error) },
+                    )
+                    if (ok && PendingInstallState.peek() == null) {
+                        waitingPermission = false
+                        onClose()
+                    }
+                }, Modifier.weight(1f))
+            }
+        }
+        return
+    }
 
     if (!downloading) {
         val mb = (u.long("asset_size") ?: 0L) / 1048576.0
+        val tag = u.str("tag")?.trim().orEmpty()
+        val assetUrl = u.str("asset_url")?.trim().orEmpty()
+        val htmlUrl = u.str("html_url")?.trim().orEmpty()
+        val hasAsset = assetUrl.isNotEmpty()
         LpDialog(onClose, "新版本 " + (u.str("version") ?: "")) {
             Column(
                 Modifier
@@ -1712,40 +3766,88 @@ internal fun UpdateFlow(u: JsonObject?, onClose: () -> Unit) {
             }
             Spacer(Modifier.height(Sp.x12))
             Dim2(
-                if (mb > 0) "安装包 %.1f MB，下完会跳到系统安装界面。".format(mb)
-                else "下完会跳到系统安装界面。"
+                when {
+                    !hasAsset -> "当前版本暂无适合本机的安装包，可前往发布页手动下载。"
+                    mb > 0 -> "安装包 %.1f MB，下完会跳到系统安装界面。".format(mb)
+                    else -> "下完会跳到系统安装界面。"
+                }
             )
             Spacer(Modifier.height(Sp.x16))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
                 LpButton("取消", onClose, Modifier.weight(1f), BtnKind.Secondary)
-                PrimaryButton("下载并安装", {
-                    downloading = true
-                    app.bg.launch { runUpdate(app, ctx) { prog = it }; onClose() }
-                }, Modifier.weight(1f))
+                if (hasAsset) {
+                    PrimaryButton("下载并安装", {
+                        downloading = true
+                        app.bg.launch {
+                            runUpdateWithTag(app, ctx, tag = tag.ifEmpty { null }) { prog = it }
+                            downloading = false
+                            if (PendingInstallState.peek() != null) {
+                                waitingPermission = true
+                            } else {
+                                onClose()
+                            }
+                        }
+                    }, Modifier.weight(1f))
+                } else {
+                    PrimaryButton("前往发布页下载", {
+                        val opened = openReleasePage(ctx, htmlUrl) { app.toast(it, ToastKind.Error) }
+                        if (opened) onClose()
+                    }, Modifier.weight(1f))
+                }
+            }
+            if (tag.isNotEmpty()) {
+                Spacer(Modifier.height(Sp.x8))
+                LpButton(
+                    text = "忽略此版本",
+                    onClick = {
+                        app.bg.launch {
+                            ignoreUpdateVersion(app, tag)
+                                .onSuccess {
+                                    onIgnored(tag)
+                                    app.toast("已忽略此版本，可在「关于与更新」中恢复", ToastKind.Info)
+                                    onClose()
+                                }
+                                .onFailure { app.report(it) }
+                        }
+                    },
+                    m = Modifier.fillMaxWidth(),
+                    kind = BtnKind.Secondary,
+                )
             }
         }
         return
     }
 
-    val got = prog.long("downloaded") ?: 0L
-    val total = prog.long("total") ?: 0L
-    LpDialog({}, "正在更新") {
-        if (total > 0) LinearProgressIndicator(
-            progress = { (got.toFloat() / total).coerceIn(0f, 1f) },
-            modifier = Modifier.fillMaxWidth(),
-        ) else LinearProgressIndicator(Modifier.fillMaxWidth())
-        Spacer(Modifier.height(Sp.x12))
-        Text(
-            text = if (total > 0) "%.1f MB / %.1f MB".format(got / 1048576.0, total / 1048576.0)
-            else "%.1f MB".format(got / 1048576.0),
-            color = Lp.colors.fg2,
-            style = Lp.type.metaNum,
-        )
+    val display = parseUpdateProgress(prog)
+    val c = Lp.colors
+    LpDialog({}, display.label) {
+        if (display.phase == "downloading" && display.percent in 0..100) {
+            LinearProgressIndicator(
+                progress = { display.percent / 100f },
+                modifier = Modifier.fillMaxWidth(),
+                color = c.acc,
+                trackColor = c.s3,
+            )
+        } else {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth(),
+                color = c.acc,
+                trackColor = c.s3,
+            )
+        }
+        if (display.detail.isNotEmpty()) {
+            Spacer(Modifier.height(Sp.x12))
+            Text(
+                text = display.detail,
+                color = Lp.colors.fg2,
+                style = Lp.type.metaNum,
+            )
+        }
         Spacer(Modifier.height(Sp.x16))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             LpButton(
                 "取消",
-                { app.bg.launch { runCatching { app.call("system.cancelUpdate") } } },
+                { app.bg.launch { cancelUpdate(app) } },
                 kind = BtnKind.Secondary,
             )
         }

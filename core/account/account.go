@@ -13,6 +13,7 @@ package account
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -315,14 +316,15 @@ func RegisterCommands(version string) {
 		if acc.IsUHD() && SyncLinesHook != nil {
 			added, err := SyncLinesHook(ctx, acc)
 			if err != nil {
-				return nil, &bus.Err{Code: bus.EAuth, Msg: err.Error()}
+				return nil, classifySyncLinesErr(err)
 			}
 			if err := commit(c); err != nil {
 				return nil, err
 			}
 			return map[string]any{"added": added, "accounts": listOf(c)}, nil
 		}
-		s := &emby.Session{Server: acc.Server, Token: acc.Token, UserID: acc.UserID, DeviceID: c.DeviceID}
+		// 走当前生效线路而非裸 acc.Server，确保主线被墙切备用线后仍能同步新线路。
+		s := &emby.Session{Server: acc.ActiveLineURL(), Token: acc.Token, UserID: acc.UserID, DeviceID: c.DeviceID}
 		remote, err := client.ExtDomains(ctx, s)
 		if err != nil {
 			// 只有 401 会走到这:token 失效,用户能采取行动,该报出来
@@ -350,6 +352,9 @@ func RegisterCommands(version string) {
 		server := str(a, "server")
 		if server == "" {
 			return nil, bus.NewErr(bus.EInvalid, "缺少 server")
+		}
+		if path := str(a, "path"); path != "" {
+			server = emby.BuildServerURL(server, path)
 		}
 		info, probeErr := client.ProbeServer(ctx, server)
 		user := str(a, "username")
@@ -398,6 +403,24 @@ type TestResult struct {
 	LoggedIn bool   `json:"logged_in"`
 }
 
+func classifySyncLinesErr(err error) *bus.Err {
+	var be *bus.Err
+	if errors.As(err, &be) {
+		return be
+	}
+	switch code := emby.StatusOf(err); {
+	case code == http.StatusUnauthorized || code == http.StatusForbidden:
+		return &bus.Err{Code: bus.EAuth, Msg: err.Error()}
+	case code == http.StatusNotFound:
+		return &bus.Err{Code: bus.ENotFound, Msg: err.Error()}
+	case code >= 500 || code == http.StatusTooManyRequests:
+		return &bus.Err{Code: bus.EUpstream, Msg: err.Error(), Retryable: true}
+	case code != 0:
+		return &bus.Err{Code: bus.EUpstream, Msg: err.Error()}
+	}
+	return &bus.Err{Code: bus.ENetwork, Msg: err.Error(), Retryable: true}
+}
+
 func deviceIDOf(a map[string]any) string {
 	if d := str(a, "device_id"); d != "" {
 		return d
@@ -441,11 +464,15 @@ func parseLines(v any) ([]config.ServerLine, error) {
 		if !ok {
 			continue
 		}
-		u := config.NormLineURL(str(m, "url"))
+		rawURL := str(m, "url")
+		u := config.NormLineURL(rawURL)
 		if u == "" {
 			continue // 空 url 的线路留着只会在切过去的时候连不上
 		}
-		l := config.ServerLine{ID: str(m, "id"), Name: str(m, "name"), URL: str(m, "url")}
+		if norm, err := emby.NormServer(rawURL); err == nil && norm != "" {
+			u = norm
+		}
+		l := config.ServerLine{ID: str(m, "id"), Name: str(m, "name"), URL: u}
 		if l.ID == "" {
 			l.ID = u // id 用 url:序号会随表变动,url 是这条线路的天然身份
 		}

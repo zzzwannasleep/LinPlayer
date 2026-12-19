@@ -97,3 +97,22 @@ func TestProbeOne_带LinPlayer的UA(t *testing.T) {
 		t.Fatal("按 UA 拉黑的服上,测速请求被 403 了 —— 没带 LinPlayer/ 的 UA")
 	}
 }
+
+func TestProbeOne_SubpathAndAuthHeader(t *testing.T) {
+	var gotPath, gotAuth string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("X-Emby-Authorization")
+	}))
+	defer up.Close()
+
+	if got := probeOne(context.Background(), up.Client(), up.URL+"/emby/web/index.html#!/home"); got == nil {
+		t.Fatal("规范化后应能探测成功")
+	}
+	if gotPath != "/emby/System/Info/Public" {
+		t.Fatalf("got path %q, want /emby/System/Info/Public", gotPath)
+	}
+	if !strings.Contains(gotAuth, `MediaBrowser Client="LinPlayer"`) {
+		t.Fatalf("missing X-Emby-Authorization header, got %q", gotAuth)
+	}
+}

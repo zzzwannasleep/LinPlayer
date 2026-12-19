@@ -5,9 +5,13 @@ plugins {
 }
 
 val repoRoot = rootDir.parentFile.parentFile
-val lpVersion = Regex("""^version\s*=\s*"([^"]+)"""", RegexOption.MULTILINE)
+val cargoVersion = Regex("""^version\s*=\s*"([^"]+)"""", RegexOption.MULTILINE)
     .find(File(repoRoot, "apps/windows-slint/Cargo.toml").readText())
     ?.groupValues?.get(1)?.trim() ?: "2.0.0"
+val lpVersion = ((findProperty("lp.version") as String?)?.takeIf { it.isNotBlank() }
+    ?: System.getenv("LP_VERSION")?.takeIf { it.isNotBlank() }
+    ?: cargoVersion).trim()
+val lpVersionLiteral = lpVersion.replace("\\", "\\\\").replace("\"", "\\\"")
 
 // 生成的 Kotlin 绑定(bindings/kotlin/Commands.g.kt)拉进来编。
 val bindingsDir = layout.buildDirectory.dir("generated/bindings").get().asFile
@@ -27,7 +31,8 @@ android {
     defaultConfig {
         minSdk = 24
         buildConfigField("String", "SENTRY_DSN", "\"${System.getenv("SENTRY_DSN") ?: ""}\"")
-        buildConfigField("String", "VERSION_NAME", "\"$lpVersion\"")
+        buildConfigField("String", "VERSION_NAME", "\"$lpVersionLiteral\"")
+        buildConfigField("String", "APP_VARIANT", "\"\"")
         consumerProguardFiles("proguard-rules.pro")
     }
 
@@ -90,6 +95,8 @@ dependencies {
     api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
     api("io.coil-kt.coil3:coil-compose:3.6.2")
     api("io.coil-kt.coil3:coil-network-okhttp:3.6.2")
+    implementation("dev.chrisbanes.haze:haze:2.2.0")
+    implementation("dev.chrisbanes.haze:haze-blur:2.2.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.17")

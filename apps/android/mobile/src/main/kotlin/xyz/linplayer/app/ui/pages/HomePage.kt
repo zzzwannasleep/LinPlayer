@@ -1,6 +1,17 @@
 package xyz.linplayer.app.ui.pages
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -17,17 +28,22 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -35,6 +51,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -50,20 +67,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImagePainter
 import coil3.compose.rememberAsyncImagePainter
 import kotlinx.coroutines.launch
@@ -77,6 +95,7 @@ import xyz.linplayer.app.data.ToastKind
 import xyz.linplayer.app.data.View
 import xyz.linplayer.app.data.arr
 import xyz.linplayer.app.data.block
+import xyz.linplayer.app.data.bool
 import xyz.linplayer.app.data.keepState
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
@@ -86,16 +105,22 @@ import xyz.linplayer.app.ui.components.EmptyState
 import xyz.linplayer.app.ui.components.ErrorState
 import xyz.linplayer.app.ui.components.Hairline
 import xyz.linplayer.app.ui.components.LocalChromeVisible
+import xyz.linplayer.app.ui.components.LocalLpHazeState
 import xyz.linplayer.app.ui.components.LocalTabClearance
 import xyz.linplayer.app.ui.components.LocalTabReselect
-import xyz.linplayer.app.ui.components.LpMenu
-import xyz.linplayer.app.ui.components.LpMenuItem
 import xyz.linplayer.app.ui.components.LpRow
 import xyz.linplayer.app.ui.components.LpRowSkeleton
 import xyz.linplayer.app.ui.components.SectionTitle
 import xyz.linplayer.app.ui.components.Skeleton
-import xyz.linplayer.app.ui.components.lpGlass
+import xyz.linplayer.app.ui.components.UhdBrandIcon
+import xyz.linplayer.app.ui.components.lpClearGlass
+import xyz.linplayer.app.ui.components.lpHazeSource
+import xyz.linplayer.app.ui.components.lpMediaGlass
+import xyz.linplayer.app.ui.components.pressable
+import xyz.linplayer.app.ui.components.rememberLpHazeState
+import xyz.linplayer.app.ui.components.uhdMarqueeBorder
 import xyz.linplayer.app.ui.theme.Dim
+import xyz.linplayer.app.ui.theme.LocalMotionScale
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpDuration
 import xyz.linplayer.app.ui.theme.LpEasing
@@ -147,6 +172,7 @@ fun HomePage(nav: NavController) {
     }
 
     var pickServer by remember { mutableStateOf(false) }
+    val wp by app.watchParty.collectAsStateWithLifecycle()
 
     // 每一块自己一个 launch:一块回来就画一块,谁也不等谁。
     LaunchedEffect(reload) {
@@ -154,7 +180,11 @@ fun HomePage(nav: NavController) {
             refreshing = false
             return@LaunchedEffect
         }
-        launch { hero = app.block("emby.listRandom", args("limit" to 5)).map { Item.list(it) } }
+        launch {
+            hero = app.block("emby.listRandom", args("limit" to 5)).map {
+                Item.list(it).sortedByDescending { item -> !item.backdropUrl.isNullOrBlank() }
+            }
+        }
         launch { resume = app.block("emby.listResume", args("limit" to 12)).map { Item.list(it) } }
         launch { nextUp = app.block("emby.listNextUp", args("limit" to 20)).map { Item.list(it) } }
         launch { collections = app.block("emby.listCollections").map { Item.list(it) } }
@@ -224,7 +254,7 @@ fun HomePage(nav: NavController) {
         }
     }
 
-    // 滚动越过 Hero 区域后，悬浮顶栏平滑过渡到半透明玻璃底；下滑渐隐顶底栏，上滑/回顶渐显
+    // 滚动越过 Hero 区域后，下滑渐隐顶底栏，上滑/回顶渐显（悬浮按钮始终保持独立玻璃胶囊，无全宽背景遮罩）
     val heroThresholdPx = with(LocalDensity.current) { (heroHeight() * 0.68f).toPx() }
     val pastHero by remember(list, heroThresholdPx) {
         derivedStateOf {
@@ -262,143 +292,139 @@ fun HomePage(nav: NavController) {
         LocalTabClearance.current + Sp.x12
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val pullState = rememberPullToRefreshState()
+    val haze = rememberLpHazeState()
 
-    Box(Modifier.fillMaxSize().background(xyz.linplayer.app.ui.plugin.pageBg(c.bg)).nestedScroll(chromeNestedScroll)) {
-        val v = views
-        if (v is Block.Fail && !v.isSilent) {
-            ErrorState(v.message, { reload++ }, Modifier.fillMaxSize().padding(top = statusTop + Dim.topBar + Sp.x34))
-        } else {
-            PullToRefreshBox(
-                isRefreshing = refreshing,
-                onRefresh = {
-                    refreshing = true
-                    reload++
-                },
-                state = pullState,
-                modifier = Modifier.fillMaxSize(),
-                indicator = {
-                    PullToRefreshDefaults.Indicator(
-                        state = pullState,
-                        isRefreshing = refreshing,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = statusTop + Dim.topBar + Sp.x8),
-                        containerColor = c.s2,
-                        color = c.fg,
-                    )
-                },
-            ) {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    state = list,
-                    contentPadding = PaddingValues(bottom = bottomInset),
+    CompositionLocalProvider(LocalLpHazeState provides haze) {
+        Box(Modifier.fillMaxSize().background(xyz.linplayer.app.ui.plugin.pageBg(c.bg)).nestedScroll(chromeNestedScroll)) {
+            val v = views
+            if (v is Block.Fail && !v.isSilent) {
+                ErrorState(
+                    v.message,
+                    { reload++ },
+                    Modifier.fillMaxSize().lpHazeSource(haze).padding(top = statusTop + Dim.topBar + Sp.x34),
+                )
+            } else {
+                PullToRefreshBox(
+                    isRefreshing = refreshing,
+                    onRefresh = {
+                        refreshing = true
+                        reload++
+                    },
+                    state = pullState,
+                    modifier = Modifier.fillMaxSize().lpHazeSource(haze),
+                    indicator = {
+                        PullToRefreshDefaults.Indicator(
+                            state = pullState,
+                            isRefreshing = refreshing,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = statusTop + Dim.topBar + Sp.x8),
+                            containerColor = c.s2,
+                            color = c.fg,
+                        )
+                    },
                 ) {
-                    item("hero") {
-                        when (val h = hero) {
-                            is Block.Loading -> Skeleton(Modifier.fillMaxWidth().height(heroHeight()), LpRadius.none)
-                            is Block.Fail -> Spacer(Modifier.height(statusTop + Dim.topBar + Sp.x8))
-                            is Block.Ok -> if (h.value.isNotEmpty()) {
-                                Hero3DShelfMobile(h.value, list, open)
-                            } else {
-                                Spacer(Modifier.height(statusTop + Dim.topBar + Sp.x8))
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        state = list,
+                        contentPadding = PaddingValues(bottom = bottomInset),
+                    ) {
+                        item("hero") {
+                            when (val h = hero) {
+                                is Block.Loading -> Skeleton(Modifier.fillMaxWidth().height(heroHeight()), LpRadius.none)
+                                is Block.Fail -> Spacer(Modifier.height(statusTop + Dim.topBar + Sp.x8))
+                                is Block.Ok -> if (h.value.isNotEmpty()) {
+                                    Hero3DShelfMobile(h.value, list, open)
+                                } else {
+                                    Spacer(Modifier.height(statusTop + Dim.topBar + Sp.x8))
+                                }
                             }
                         }
-                    }
 
-                    // 继续观看（已合并接下来看，16:9 横版卡 + 进度条）
-                    item("resume") {
-                        RowBlock("继续观看", continueWatching, thumb = true, app = app, open = open, menu = resumeMenu)
-                    }
-
-                    // 媒体库（16:9 横向封面卡 + 下方名称）
-                    item("views") {
-                        when (v) {
-                            is Block.Loading -> ViewsCoverSkeleton()
-                            is Block.Ok -> if (v.value.isEmpty()) EmptyState(
-                                "这个账号下没有媒体库", "在服务器上建一个库,或者换一台服务器试试。",
-                            ) else ViewsCoverRow(v.value, app, nav)
-                            is Block.Fail -> Unit
+                        // 继续观看（已合并接下来看，16:9 横版卡 + 进度条）
+                        item("resume") {
+                            RowBlock("继续观看", continueWatching, thumb = true, app = app, open = open, menu = resumeMenu)
                         }
-                    }
 
-                    // 合集
-                    item("collections") {
-                        RowBlock("合集", collections, thumb = false, app = app, open = open, menu = menu)
-                    }
-
-                    // 每个媒体库一条「最新」2:3 竖版海报轨
-                    v.valueOrNull.orEmpty().forEach { view ->
-                        item("latest-${view.id}") {
-                            val items = latest[view.id]
-                            if (items == null) LpRowSkeleton(view.name, thumb = false)
-                            else if (items.isNotEmpty()) LpRow(
-                                view.name, items,
-                                { app.imageUrl(it.id, "Primary", 330) }, open, thumb = false, menu = menu,
-                                onMore = { nav.navigate(Route.Library(view.id, view.name)) },
-                            )
+                        // 媒体库（16:9 横向封面卡 + 下方名称）
+                        item("views") {
+                            when (v) {
+                                is Block.Loading -> ViewsCoverSkeleton()
+                                is Block.Ok -> if (v.value.isEmpty()) EmptyState(
+                                    "这个账号下没有媒体库", "在服务器上建一个库,或者换一台服务器试试。",
+                                ) else ViewsCoverRow(v.value, app, nav)
+                                is Block.Fail -> Unit
+                            }
                         }
-                    }
 
-                    // 插件栏目排在官方栏目后面（D156）
-                    items(pluginSections, key = { "ps:" + it.str("plugin_id") + ":" + it.str("id") }) { sec ->
-                        PluginHomeSection(sec, nav)
+                        // 合集
+                        item("collections") {
+                            RowBlock("合集", collections, thumb = false, app = app, open = open, menu = menu)
+                        }
+
+                        // 每个媒体库一条「最新」2:3 竖版海报轨
+                        v.valueOrNull.orEmpty().forEach { view ->
+                            item("latest-${view.id}") {
+                                val items = latest[view.id]
+                                if (items == null) LpRowSkeleton(view.name, thumb = false)
+                                else if (items.isNotEmpty()) LpRow(
+                                    view.name, items,
+                                    { app.itemImageUrl(it, "Primary", 330) }, open, thumb = false, menu = menu,
+                                    onMore = { nav.navigate(Route.Library(view.id, view.name)) },
+                                )
+                            }
+                        }
+
+                        // 插件栏目排在官方栏目后面（D156）
+                        items(pluginSections, key = { "ps:" + it.str("plugin_id") + ":" + it.str("id") }) { sec ->
+                            PluginHomeSection(sec, nav)
+                        }
+                        item("tail") { Spacer(Modifier.height(Sp.x26)) }
                     }
-                    item("tail") { Spacer(Modifier.height(Sp.x26)) }
                 }
             }
-        }
 
-        // 悬浮顶栏：Hero 上方透明，越过 Hero 后过渡为半透明玻璃底 + 0.5dp 发丝底线；下滑渐隐、上滑渐显
-        HomeFloatingTopBar(
-            visible = chromeVisible || pickServer,
-            scrolled = pastHero,
-            accounts = accounts,
-            pickServer = pickServer,
-            onToggleServer = { pickServer = !pickServer },
-            onCloseServer = { pickServer = false },
-            onPickServer = { a -> pickServer = false; switchServer(a) },
-            onManageServers = { pickServer = false; nav.navigate(Route.Servers) },
-            onAddServer = { pickServer = false; nav.navigate(Route.AddServer) },
-            onSearch = { nav.navigate(Route.Search()) },
-            onSettings = { nav.navigate(Route.Settings) },
-        )
+            val activeAccount = accounts.firstOrNull { it.isActive }
+            // 悬浮顶栏：仅浮动按钮（无全宽遮罩/底线）；下滑渐隐、上滑渐显
+            HomeFloatingTopBar(
+                visible = chromeVisible || pickServer,
+                activeAccount = activeAccount,
+                watchParty = wp,
+                onToggleServer = { pickServer = !pickServer },
+                onSearch = { nav.navigate(Route.Search()) },
+                onSettings = { nav.navigate(Route.Settings) },
+            )
+
+            // 窗口内服务器切换浮层（位于 LocalLpHazeState 作用域内，可实时模糊背后内容）
+            ServerMenu(
+                open = pickServer,
+                statusTop = statusTop,
+                accounts = accounts,
+                activeAccount = activeAccount,
+                watchParty = wp,
+                onClose = { pickServer = false },
+                onOpenUhd = { pickServer = false; nav.navigate(Route.Uhd) },
+                onPick = { a -> pickServer = false; switchServer(a) },
+                onManage = { pickServer = false; nav.navigate(Route.Servers) },
+            )
+        }
     }
 }
 
 @Composable
 private fun HomeFloatingTopBar(
     visible: Boolean,
-    scrolled: Boolean,
-    accounts: List<Account>,
-    pickServer: Boolean,
+    activeAccount: Account?,
+    watchParty: JsonObject?,
     onToggleServer: () -> Unit,
-    onCloseServer: () -> Unit,
-    onPickServer: (Account) -> Unit,
-    onManageServers: () -> Unit,
-    onAddServer: () -> Unit,
     onSearch: () -> Unit,
     onSettings: () -> Unit,
 ) {
-    val c = Lp.colors
     val barAlpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
         animationSpec = lpTween(LpDuration.med, LpEasing.standard),
         label = "homeBarVis",
     )
-    val glassAlpha by animateFloatAsState(
-        targetValue = if (scrolled) 1f else 0f,
-        animationSpec = lpTween(LpDuration.med, LpEasing.standard),
-        label = "homeBarGlass",
-    )
-    val barBg = if (glassAlpha > 0.01f) {
-        val top = if (c.isDark) Color(0xFF1B1B1F).copy(alpha = 0.84f * glassAlpha)
-        else Color(0xFFFFFFFF).copy(alpha = 0.90f * glassAlpha)
-        val bottom = if (c.isDark) Color(0xFF0B0B0D).copy(alpha = 0.88f * glassAlpha)
-        else Color(0xFFF3F3F6).copy(alpha = 0.86f * glassAlpha)
-        Modifier.background(Brush.verticalGradient(listOf(top, bottom)))
-    } else {
-        Modifier
-    }
 
     val slideShiftPx = with(LocalDensity.current) { 18.dp.toPx() }
     Column(
@@ -407,8 +433,7 @@ private fun HomeFloatingTopBar(
             .graphicsLayer {
                 alpha = barAlpha
                 translationY = -slideShiftPx * (1f - barAlpha)
-            }
-            .then(barBg),
+            },
     ) {
         Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
         Row(
@@ -419,43 +444,22 @@ private fun HomeFloatingTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Sp.x8),
         ) {
-            var anchorH by remember { mutableStateOf(0) }
-            Box(Modifier.weight(1f).onSizeChanged { anchorH = it.height }) {
+            Box(Modifier.weight(1f)) {
                 ServerChip(
-                    account = accounts.firstOrNull { it.isActive },
-                    scrolled = scrolled,
+                    account = activeAccount,
+                    watchParty = watchParty,
                     onClick = onToggleServer,
-                )
-                ServerMenu(
-                    open = pickServer,
-                    anchorH = anchorH,
-                    accounts = accounts,
-                    onClose = onCloseServer,
-                    onPick = onPickServer,
-                    onManage = onManageServers,
-                    onAdd = onAddServer,
                 )
             }
             TopBarCapsuleIcon(
                 icon = LpIcons.search,
                 desc = "搜索",
-                scrolled = scrolled,
                 onClick = onSearch,
             )
             TopBarCapsuleIcon(
                 icon = LpIcons.settings,
                 desc = "设置",
-                scrolled = scrolled,
                 onClick = onSettings,
-            )
-        }
-        if (glassAlpha > 0.01f) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(Dim.hairline)
-                    .graphicsLayer { alpha = glassAlpha }
-                    .background(c.line2)
             )
         }
     }
@@ -465,22 +469,16 @@ private fun HomeFloatingTopBar(
 private fun TopBarCapsuleIcon(
     icon: ImageVector,
     desc: String,
-    scrolled: Boolean,
     onClick: () -> Unit,
 ) {
     val c = Lp.colors
     val shape = RoundedCornerShape(LpRadius.pill)
     val src = remember { MutableInteractionSource() }
-    val surfaceMod = if (scrolled) {
-        Modifier.clip(shape)
-    } else {
-        Modifier.lpGlass(shape = shape, alpha = 0.72f, border = true)
-    }
     Box(
         Modifier
             .size(42.dp)
             .lpPressScale(src)
-            .then(surfaceMod)
+            .lpMediaGlass(shape = shape, border = true, blurRadius = 18.dp)
             .clickable(interactionSource = src, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -492,44 +490,75 @@ private fun TopBarCapsuleIcon(
  * 顶栏服务器胶囊。名字那一段 `weight(1f, fill = false)`：能省略，但不占满。
  */
 @Composable
-private fun ServerChip(account: Account?, scrolled: Boolean, onClick: () -> Unit) {
+private fun ServerChip(
+    account: Account?,
+    watchParty: JsonObject?,
+    onClick: () -> Unit,
+) {
     val c = Lp.colors
-    val icon = account?.id?.let { rememberServerIcon(it) }
+    val isUhd = account?.isUhd == true
+    val wpConnected = isUhd && watchParty?.bool("connected") == true
+    val icon = if (isUhd) null else account?.id?.let { rememberServerIcon(it) }
     val shape = RoundedCornerShape(LpRadius.pill)
     val src = remember { MutableInteractionSource() }
-    val surfaceMod = if (scrolled) {
-        Modifier.clip(shape).background(c.s1.copy(alpha = 0.65f))
+    val fgColor = c.fg
+    val chevColor = c.fg2
+    val motionScale = LocalMotionScale.current
+    val pulseAlpha = if (wpConnected && motionScale > 0f) {
+        val inf = rememberInfiniteTransition(label = "serverChipWpPulse")
+        val a by inf.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(950), RepeatMode.Reverse),
+            label = "serverChipWpDot",
+        )
+        a
     } else {
-        Modifier.lpGlass(shape = shape, alpha = 0.72f, border = true)
+        1f
     }
     Row(
         Modifier
             .height(42.dp)
             .lpPressScale(src)
-            .then(surfaceMod)
+            .uhdMarqueeBorder(shape = shape, strokeWidth = 1.35.dp, enabled = isUhd)
+            .lpMediaGlass(shape = shape, border = !isUhd, blurRadius = 18.dp)
             .clickable(interactionSource = src, indication = null, onClick = onClick)
-            .padding(start = 6.dp, end = Sp.x12),
+            .padding(start = if (isUhd) 5.dp else 6.dp, end = if (isUhd) Sp.x10 else Sp.x12),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
-            if (icon != null) Image(
-                icon, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
-            ) else Icon(LpIcons.server, null, Modifier.size(19.dp), tint = c.fg)
+        Box(Modifier.size(if (isUhd) 30.dp else 28.dp), contentAlignment = Alignment.Center) {
+            when {
+                isUhd -> UhdBrandIcon(size = 28.dp)
+                icon != null -> Image(
+                    icon, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
+                )
+                else -> Icon(LpIcons.server, null, Modifier.size(19.dp), tint = fgColor)
+            }
         }
         Spacer(Modifier.width(Sp.x8))
         Text(
-            text = account?.name ?: "服务器",
+            text = if (isUhd) "UHD 中心" else (account?.name ?: "服务器"),
             modifier = Modifier.weight(1f, fill = false),
-            color = c.fg,
+            color = fgColor,
             style = Lp.type.body.copy(fontWeight = FontWeight.Medium),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (wpConnected) {
+            Spacer(Modifier.width(Sp.x6))
+            Box(
+                Modifier
+                    .size(6.dp)
+                    .graphicsLayer { alpha = pulseAlpha }
+                    .clip(CircleShape)
+                    .background(c.ok)
+            )
+        }
         Icon(
             LpIcons.chevD,
             null,
             Modifier.padding(start = Sp.x4).size(14.dp),
-            tint = c.fg2,
+            tint = chevColor,
         )
     }
 }
@@ -537,24 +566,256 @@ private fun ServerChip(account: Account?, scrolled: Boolean, onClick: () -> Unit
 @Composable
 private fun ServerMenu(
     open: Boolean,
-    anchorH: Int,
+    statusTop: Dp,
     accounts: List<Account>,
+    activeAccount: Account?,
+    watchParty: JsonObject?,
     onClose: () -> Unit,
+    onOpenUhd: () -> Unit,
     onPick: (Account) -> Unit,
     onManage: () -> Unit,
-    onAdd: () -> Unit,
 ) {
-    LpMenu(open, onClose, Alignment.TopStart, IntOffset(0, anchorH + 8)) {
-        accounts.forEach { a ->
-            LpMenuItem(
-                a.name, { onPick(a) },
-                sub = a.remark?.takeIf { it.isNotBlank() } ?: a.userName,
-                selected = a.isActive,
+    val c = Lp.colors
+    val isUhd = activeAccount?.isUhd == true
+    val wpConnected = isUhd && watchParty?.bool("connected") == true
+    val switchAccounts = remember(accounts, activeAccount, isUhd) {
+        if (isUhd && activeAccount != null) {
+            accounts.filterNot { it.isUhd && it.id == activeAccount.id }
+        } else {
+            accounts
+        }
+    }
+    val uhdCount = remember(accounts) { accounts.count { it.isUhd } }
+    val motionScale = LocalMotionScale.current
+    val pulseAlpha = if (wpConnected && motionScale > 0f) {
+        val inf = rememberInfiniteTransition(label = "serverMenuWpPulse")
+        val a by inf.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(950), RepeatMode.Reverse),
+            label = "serverMenuWpDot",
+        )
+        a
+    } else {
+        1f
+    }
+
+    BackHandler(enabled = open, onBack = onClose)
+
+    Box(Modifier.fillMaxSize()) {
+        if (open) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onClose,
+                    ),
             )
         }
-        if (accounts.isNotEmpty()) Hairline(Modifier.padding(vertical = Sp.x6))
-        LpMenuItem("管理服务器…", onManage)
-        LpMenuItem("添加服务器…", onAdd)
+
+        AnimatedVisibility(
+            visible = open,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(top = statusTop + Dim.topBar + 2.dp, start = Sp.x12),
+            enter = fadeIn(
+                animationSpec = if (motionScale <= 0f) tween(0) else lpTween(LpDuration.fast, LpEasing.standardDecelerate),
+            ) + scaleIn(
+                initialScale = 0.92f,
+                transformOrigin = TransformOrigin(0f, 0f),
+                animationSpec = if (motionScale <= 0f) tween(0) else lpTween(LpDuration.fast, LpEasing.standardDecelerate),
+            ),
+            exit = fadeOut(
+                animationSpec = if (motionScale <= 0f) tween(0) else lpTween(LpDuration.fast, LpEasing.standard),
+            ) + scaleOut(
+                targetScale = 0.94f,
+                transformOrigin = TransformOrigin(0f, 0f),
+                animationSpec = if (motionScale <= 0f) tween(0) else lpTween(LpDuration.fast, LpEasing.standard),
+            ),
+        ) {
+            val panelShape = RoundedCornerShape(LpRadius.panel)
+            val panelTapSource = remember { MutableInteractionSource() }
+            Column(
+                Modifier
+                    .widthIn(min = 148.dp, max = 186.dp)
+                    .heightIn(max = 280.dp)
+                    .lpClearGlass(
+                        shape = panelShape,
+                        border = true,
+                        blurRadius = 24.dp,
+                    )
+                    .clickable(interactionSource = panelTapSource, indication = null) {}
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = Sp.x4),
+            ) {
+                if (isUhd) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 40.dp)
+                            .pressable(onOpenUhd)
+                            .padding(horizontal = Sp.x10, vertical = Sp.x4),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        UhdBrandIcon(size = 26.dp)
+                        Spacer(Modifier.width(Sp.x8))
+                        Text(
+                            text = "UHD 中心",
+                            modifier = Modifier.weight(1f),
+                            color = c.fg,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (wpConnected) {
+                            Box(
+                                Modifier
+                                    .padding(start = Sp.x6)
+                                    .size(6.dp)
+                                    .graphicsLayer { alpha = pulseAlpha }
+                                    .clip(CircleShape)
+                                    .background(c.ok)
+                            )
+                        }
+                    }
+                    if (switchAccounts.isNotEmpty()) {
+                        Hairline(Modifier.padding(vertical = Sp.x2))
+                    }
+                }
+                switchAccounts.forEach { a ->
+                    androidx.compose.runtime.key(a.id) {
+                        if (a.isUhd) {
+                            val sub = if (uhdCount > 1) {
+                                a.remark?.takeIf { it.isNotBlank() } ?: a.name
+                            } else {
+                                null
+                            }
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 36.dp)
+                                    .pressable({ onPick(a) })
+                                    .padding(horizontal = Sp.x10, vertical = Sp.x2),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+                                    UhdBrandIcon(size = 22.dp)
+                                }
+                                Spacer(Modifier.width(Sp.x8))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = "UHD",
+                                        color = if (a.isActive) c.acc else c.fg,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (!sub.isNullOrBlank()) {
+                                        Text(
+                                            text = sub,
+                                            color = c.fg3,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                if (a.isActive) {
+                                    Icon(
+                                        LpIcons.check,
+                                        contentDescription = null,
+                                        modifier = Modifier.padding(start = Sp.x6).size(15.dp),
+                                        tint = c.acc,
+                                    )
+                                }
+                            }
+                        } else {
+                            val icon = rememberServerIcon(a.id)
+                            val sub = a.remark?.takeIf { it.isNotBlank() } ?: a.userName
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 36.dp)
+                                    .pressable({ onPick(a) })
+                                    .padding(horizontal = Sp.x10, vertical = Sp.x2),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+                                    if (icon != null) {
+                                        Image(
+                                            icon,
+                                            contentDescription = null,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(RoundedCornerShape(5.dp)),
+                                            contentScale = ContentScale.Fit,
+                                        )
+                                    } else {
+                                        Icon(
+                                            LpIcons.server,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(17.dp),
+                                            tint = if (a.isActive) c.acc else c.fg2,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(Sp.x8))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = a.name,
+                                        color = if (a.isActive) c.acc else c.fg,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (!sub.isNullOrBlank()) {
+                                        Text(
+                                            text = sub,
+                                            color = c.fg3,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                if (a.isActive) {
+                                    Icon(
+                                        LpIcons.check,
+                                        contentDescription = null,
+                                        modifier = Modifier.padding(start = Sp.x6).size(15.dp),
+                                        tint = c.acc,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                if (isUhd || switchAccounts.isNotEmpty()) {
+                    Hairline(Modifier.padding(vertical = Sp.x2))
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 34.dp)
+                        .pressable(onManage)
+                        .padding(horizontal = Sp.x10, vertical = Sp.x2),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "管理服务器",
+                        color = c.fg,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -571,7 +832,10 @@ private fun RowBlock(
         is Block.Loading -> LpRowSkeleton(title, thumb)
         is Block.Ok -> if (block.value.isNotEmpty()) LpRow(
             title, block.value,
-            { app.imageUrl(it.id, "Primary", if (thumb) 220 else 330) },
+            {
+                if (thumb && !it.backdropUrl.isNullOrEmpty()) app.itemImageUrl(it, "Backdrop", 330)
+                else app.itemImageUrl(it, "Primary", if (thumb) 220 else 330)
+            },
             open, thumb = thumb, menu = menu,
         )
         is Block.Fail -> Unit
@@ -605,7 +869,7 @@ private fun ViewsCoverRow(views: List<View>, app: AppState, nav: NavController) 
                             onClick = { nav.navigate(Route.Library(v.id, v.name)) },
                         ),
                 ) {
-                    val imgUrl = v.posterUrl ?: app.imageUrl(v.id, "Primary", 360)
+                    val imgUrl = app.viewImageUrl(v, 360)
                     Box(
                         Modifier
                             .fillMaxWidth()

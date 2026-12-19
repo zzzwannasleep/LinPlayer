@@ -8,6 +8,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -89,9 +91,11 @@ import xyz.linplayer.app.ui.components.LpIconButton
 import xyz.linplayer.app.ui.components.LpScaffold
 import xyz.linplayer.app.ui.components.LpSheet
 import xyz.linplayer.app.ui.components.LpTag
+import xyz.linplayer.app.ui.components.UhdBrandIcon
 import xyz.linplayer.app.ui.components.lpGlass
 import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.components.rememberScrolled
+import xyz.linplayer.app.ui.components.uhdMarqueeBorder
 import xyz.linplayer.app.ui.theme.Dim
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpDuration
@@ -175,6 +179,23 @@ fun ServersPage(nav: NavController) {
         }
     }
 
+    val openUhdCenter: (Account) -> Unit = { a ->
+        if (a.isActive) {
+            nav.navigate(Route.Uhd)
+        } else {
+            scope.launch {
+                runCatching { app.call("account.setActiveServer", args("server_id" to a.id)) }
+                    .onSuccess {
+                        app.refreshSession()
+                        reload++
+                        nav.navigate(Route.Uhd)
+                    }
+                    .onFailure { app.report(it) }
+            }
+        }
+    }
+
+    val hasUhd = remember(accounts) { accounts.any { it.isUhd } }
     val scrolled = if (gridMode) rememberScrolled(grid) else rememberScrolled(list)
 
     LpScaffold(
@@ -221,6 +242,11 @@ fun ServersPage(nav: NavController) {
                     horizontalArrangement = Arrangement.spacedBy(Sp.x10),
                     verticalArrangement = Arrangement.spacedBy(Sp.x10),
                 ) {
+                    if (!hasUhd) {
+                        item("uhd-login-card") {
+                            UhdLoginGridCard(onClick = { nav.navigate(Route.AddUhdServer) })
+                        }
+                    }
                     gridItems(accounts, key = { it.id }) { a ->
                         val (lineName, lineCount) = lineSummary[a.id] ?: ("主线路" to 1)
                         ServerGridCard(
@@ -230,6 +256,7 @@ fun ServersPage(nav: NavController) {
                             health = status[a.id],
                             active = a.isActive,
                             onTap = { if (!a.isActive) switchTo(a) },
+                            onOpenUhd = if (a.isUhd) ({ openUhdCenter(a) }) else null,
                             onLongPress = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 sheetFor = a
@@ -255,6 +282,11 @@ fun ServersPage(nav: NavController) {
                     ),
                     verticalArrangement = Arrangement.spacedBy(Sp.x10),
                 ) {
+                    if (!hasUhd) {
+                        item("uhd-login-row") {
+                            UhdLoginListCard(onClick = { nav.navigate(Route.AddUhdServer) })
+                        }
+                    }
                     items(accounts, key = { it.id }) { a ->
                         val (lineName, lineCount) = lineSummary[a.id] ?: ("主线路" to 1)
                         ServerCard(
@@ -263,6 +295,7 @@ fun ServersPage(nav: NavController) {
                             health = status[a.id],
                             active = a.isActive,
                             onTap = { if (!a.isActive) switchTo(a) },
+                            onOpenUhd = if (a.isUhd) ({ openUhdCenter(a) }) else null,
                             onLongPress = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 sheetFor = a
@@ -290,10 +323,23 @@ fun ServersPage(nav: NavController) {
                 style = Lp.type.metaNum,
                 modifier = Modifier.padding(bottom = Sp.x12),
             )
+            val sheetCardShape = RoundedCornerShape(LpRadius.card)
             Column(
                 Modifier.fillMaxWidth()
-                    .lpGlass(shape = RoundedCornerShape(LpRadius.panel), alpha = 0.78f, border = true)
+                    .clip(sheetCardShape)
+                    .background(Lp.colors.s2)
+                    .border(Dim.hairline, Lp.colors.line, sheetCardShape)
             ) {
+                if (a.isUhd) {
+                    UhdSheetActionRow(
+                        label = "UHD 中心",
+                        trailing = "概览 · 同看",
+                    ) {
+                        sheetFor = null
+                        openUhdCenter(a)
+                    }
+                    SheetHairline()
+                }
                 if (!a.isActive) {
                     SheetActionRow("设为当前服务器", LpIcons.check) {
                         sheetFor = null
@@ -328,7 +374,9 @@ fun ServersPage(nav: NavController) {
             Spacer(Modifier.height(Sp.x10))
             Column(
                 Modifier.fillMaxWidth()
-                    .lpGlass(shape = RoundedCornerShape(LpRadius.panel), alpha = 0.78f, border = true)
+                    .clip(sheetCardShape)
+                    .background(Lp.colors.s2)
+                    .border(Dim.hairline, Lp.colors.line, sheetCardShape)
             ) {
                 SheetActionRow("删除服务器", LpIcons.trash, danger = true) {
                     sheetFor = null
@@ -362,81 +410,32 @@ fun ServersPage(nav: NavController) {
 }
 
 @Composable
-private fun ServerCard(
-    account: Account,
-    lineSubtitle: String,
-    health: String?,
-    active: Boolean,
-    onTap: () -> Unit,
-    onLongPress: () -> Unit,
-) {
+private fun UhdLoginListCard(onClick: () -> Unit) {
     val c = Lp.colors
-    val icon = rememberServerIcon(account.id)
     val interaction = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(LpRadius.card)
-
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .lpPressScale(interaction, pressedScale = 0.97f, pressedAlpha = 0.90f)
-            .lpGlass(shape = shape, alpha = if (active) 0.90f else 0.72f, border = true)
-            .combinedClickable(
-                interactionSource = interaction,
-                indication = null,
-                onClick = onTap,
-                onLongClick = onLongPress,
-            )
+            .lpGlass(shape = shape, alpha = 0.72f, border = true)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = Sp.x16, vertical = Sp.x16),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 仅服务器图标（无封面图）
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(LpRadius.card))
-                .background(if (icon != null) Color.Transparent else if (active) c.s3 else c.s2),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (icon != null) {
-                Image(
-                    bitmap = icon,
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Fit,
-                )
-            } else {
-                Icon(
-                    imageVector = serverKindIcon(account.kind),
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp),
-                    tint = if (active) c.fg else c.fg2,
-                )
-            }
-        }
+        UhdBrandIcon(size = 40.dp, grayscale = true)
         Spacer(Modifier.width(Sp.x12))
         Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = account.name,
-                    color = c.fg,
-                    style = Lp.type.body.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (active) {
-                    Spacer(Modifier.width(Sp.x8))
-                    Box(
-                        Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(c.ok)
-                    )
-                }
-            }
+            Text(
+                text = "UHD",
+                color = c.fg2,
+                style = Lp.type.body.copy(fontWeight = FontWeight.Medium),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Spacer(Modifier.height(Sp.x2))
             Text(
-                text = lineSubtitle,
+                text = "未登录 · 点击登录",
                 color = c.fg3,
                 style = Lp.type.metaNum,
                 maxLines = 1,
@@ -444,20 +443,188 @@ private fun ServerCard(
             )
         }
         Spacer(Modifier.width(Sp.x12))
-        if (active) {
-            Icon(
-                imageVector = LpIcons.check,
-                contentDescription = "当前服务器",
-                modifier = Modifier.size(18.dp),
-                tint = c.ok,
-            )
-        } else if (health == "down") {
-            Box(
-                Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(c.bad)
-            )
+        Icon(LpIcons.chevR, null, Modifier.size(16.dp), tint = c.fg3)
+    }
+}
+
+@Composable
+private fun UhdLoginGridCard(onClick: () -> Unit) {
+    val c = Lp.colors
+    val interaction = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(LpRadius.card)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .lpPressScale(interaction, pressedScale = 0.96f, pressedAlpha = 0.90f)
+            .lpGlass(shape = shape, alpha = 0.72f, border = true)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(Sp.x16),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            UhdBrandIcon(size = 40.dp, grayscale = true)
+            Icon(LpIcons.chevR, null, Modifier.size(16.dp), tint = c.fg3)
+        }
+        Spacer(Modifier.height(Sp.x12))
+        Text(
+            text = "UHD",
+            color = c.fg2,
+            style = Lp.type.body.copy(fontWeight = FontWeight.Medium),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(Sp.x4))
+        Text(
+            text = "未登录 · 点击登录",
+            color = c.fg3,
+            style = Lp.type.metaNum,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun ServerCard(
+    account: Account,
+    lineSubtitle: String,
+    health: String?,
+    active: Boolean,
+    onTap: () -> Unit,
+    onOpenUhd: (() -> Unit)? = null,
+    onLongPress: () -> Unit,
+) {
+    val c = Lp.colors
+    val isUhd = account.isUhd
+    val icon = if (isUhd) null else rememberServerIcon(account.id)
+    val interaction = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(LpRadius.card)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .lpPressScale(interaction, pressedScale = 0.97f, pressedAlpha = 0.90f)
+            .uhdMarqueeBorder(shape = shape, strokeWidth = 1.25.dp, enabled = isUhd)
+            .lpGlass(shape = shape, alpha = if (active) 0.90f else 0.72f, border = !isUhd),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .combinedClickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    onClick = onTap,
+                    onLongClick = onLongPress,
+                )
+                .padding(
+                    start = Sp.x16,
+                    top = Sp.x16,
+                    bottom = Sp.x16,
+                    end = if (onOpenUhd != null) Sp.x8 else Sp.x16,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (isUhd) {
+                UhdBrandIcon(size = 40.dp, grayscale = false)
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(LpRadius.card))
+                        .background(if (icon != null) Color.Transparent else if (active) c.s3 else c.s2),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (icon != null) {
+                        Image(
+                            bitmap = icon,
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Fit,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = serverKindIcon(account.kind),
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                            tint = if (active) c.fg else c.fg2,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.width(Sp.x12))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = account.name,
+                        color = c.fg,
+                        style = Lp.type.body.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (active) {
+                        Spacer(Modifier.width(Sp.x8))
+                        Box(
+                            Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(c.ok)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(Sp.x2))
+                Text(
+                    text = lineSubtitle,
+                    color = c.fg3,
+                    style = Lp.type.metaNum,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (onOpenUhd == null) {
+                Spacer(Modifier.width(Sp.x12))
+                if (active) {
+                    Icon(
+                        imageVector = LpIcons.check,
+                        contentDescription = "当前服务器",
+                        modifier = Modifier.size(18.dp),
+                        tint = c.ok,
+                    )
+                } else if (health == "down") {
+                    Box(
+                        Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(c.bad)
+                    )
+                }
+            }
+        }
+        if (onOpenUhd != null) {
+            val pillSrc = remember { MutableInteractionSource() }
+            Row(
+                modifier = Modifier
+                    .padding(end = Sp.x12)
+                    .lpPressScale(pillSrc, pressedScale = 0.94f, pressedAlpha = 0.85f)
+                    .lpGlass(shape = RoundedCornerShape(LpRadius.pill), alpha = 0.86f, border = true)
+                    .clickable(interactionSource = pillSrc, indication = null, onClick = onOpenUhd)
+                    .padding(horizontal = Sp.x12, vertical = Sp.x6),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Sp.x4),
+            ) {
+                Text(
+                    text = "UHD 中心",
+                    color = c.fg,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+                Icon(LpIcons.chevR, null, Modifier.size(13.dp), tint = c.fg2)
+            }
         }
     }
 }
@@ -470,10 +637,12 @@ private fun ServerGridCard(
     health: String?,
     active: Boolean,
     onTap: () -> Unit,
+    onOpenUhd: (() -> Unit)? = null,
     onLongPress: () -> Unit,
 ) {
     val c = Lp.colors
-    val icon = rememberServerIcon(account.id)
+    val isUhd = account.isUhd
+    val icon = if (isUhd) null else rememberServerIcon(account.id)
     val interaction = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(LpRadius.card)
 
@@ -481,86 +650,160 @@ private fun ServerGridCard(
         modifier = Modifier
             .fillMaxWidth()
             .lpPressScale(interaction, pressedScale = 0.96f, pressedAlpha = 0.90f)
-            .lpGlass(shape = shape, alpha = if (active) 0.90f else 0.72f, border = true)
-            .combinedClickable(
-                interactionSource = interaction,
-                indication = null,
-                onClick = onTap,
-                onLongClick = onLongPress,
-            )
-            .padding(Sp.x16),
+            .uhdMarqueeBorder(shape = shape, strokeWidth = 1.25.dp, enabled = isUhd)
+            .lpGlass(shape = shape, alpha = if (active) 0.90f else 0.72f, border = !isUhd),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    onClick = onTap,
+                    onLongClick = onLongPress,
+                )
+                .padding(
+                    start = Sp.x16,
+                    top = Sp.x16,
+                    end = Sp.x16,
+                    bottom = if (onOpenUhd != null) Sp.x10 else Sp.x16,
+                ),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(LpRadius.card))
-                    .background(if (icon != null) Color.Transparent else if (active) c.s3 else c.s2),
-                contentAlignment = Alignment.Center,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                if (icon != null) {
-                    Image(
-                        bitmap = icon,
-                        contentDescription = null,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Fit,
-                    )
+                if (isUhd) {
+                    UhdBrandIcon(size = 40.dp, grayscale = false)
                 } else {
-                    Icon(
-                        imageVector = serverKindIcon(account.kind),
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                        tint = if (active) c.fg else c.fg2,
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(LpRadius.card))
+                            .background(if (icon != null) Color.Transparent else if (active) c.s3 else c.s2),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (icon != null) {
+                            Image(
+                                bitmap = icon,
+                                contentDescription = null,
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Fit,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = serverKindIcon(account.kind),
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                                tint = if (active) c.fg else c.fg2,
+                            )
+                        }
+                    }
+                }
+                when {
+                    active -> Icon(
+                        imageVector = LpIcons.check,
+                        contentDescription = "当前服务器",
+                        modifier = Modifier.size(18.dp),
+                        tint = c.ok,
+                    )
+                    health == "down" -> Box(
+                        Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(c.bad)
                     )
                 }
             }
-            when {
-                active -> Icon(
-                    imageVector = LpIcons.check,
-                    contentDescription = "当前服务器",
-                    modifier = Modifier.size(18.dp),
-                    tint = c.ok,
+            Spacer(Modifier.height(Sp.x12))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = account.name,
+                    color = c.fg,
+                    style = Lp.type.body.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
-                health == "down" -> Box(
-                    Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(c.bad)
-                )
+                if (active) {
+                    Spacer(Modifier.width(Sp.x6))
+                    Box(
+                        Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(c.ok)
+                    )
+                }
             }
-        }
-        Spacer(Modifier.height(Sp.x12))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.height(Sp.x4))
             Text(
-                text = account.name,
-                color = c.fg,
-                style = Lp.type.body.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
+                text = "$lineName · $lineCount 条线路",
+                color = c.fg3,
+                style = Lp.type.metaNum,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
             )
-            if (active) {
-                Spacer(Modifier.width(Sp.x6))
-                Box(
-                    Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(c.ok)
+        }
+        if (onOpenUhd != null) {
+            Hairline()
+            val stripSrc = remember { MutableInteractionSource() }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(if (c.isDark) Color.White.copy(alpha = 0.05f) else c.s2.copy(alpha = 0.72f))
+                    .lpPressScale(stripSrc, pressedScale = 0.97f, pressedAlpha = 0.80f)
+                    .clickable(interactionSource = stripSrc, indication = null, onClick = onOpenUhd)
+                    .padding(horizontal = Sp.x12, vertical = Sp.x10),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "进入 UHD 中心 →",
+                    color = c.fg,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        Spacer(Modifier.height(Sp.x4))
+    }
+}
+
+@Composable
+private fun UhdSheetActionRow(
+    label: String,
+    trailing: String? = null,
+    onClick: () -> Unit,
+) {
+    val c = Lp.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .pressable(onClick)
+            .padding(horizontal = Sp.x16),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        UhdBrandIcon(size = 20.dp)
+        Spacer(Modifier.width(Sp.x12))
         Text(
-            text = "$lineName · $lineCount 条线路",
-            color = c.fg3,
-            style = Lp.type.metaNum,
+            text = label,
+            color = c.fg,
+            style = Lp.type.body.copy(fontWeight = FontWeight.Medium),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
+        if (trailing != null) {
+            Text(
+                text = trailing,
+                color = c.fg3,
+                style = Lp.type.metaNum,
+                modifier = Modifier.padding(end = Sp.x6),
+            )
+        }
+        Icon(LpIcons.chevR, null, Modifier.size(16.dp), tint = c.fg3)
     }
 }
 
@@ -872,9 +1115,12 @@ fun LinesPage(nav: NavController, entry: NavBackStackEntry) {
 
     sheetFor?.let { l ->
         LpSheet(onDismiss = { sheetFor = null }, title = l.name) {
+            val sheetCardShape = RoundedCornerShape(LpRadius.card)
             Column(
                 Modifier.fillMaxWidth()
-                    .lpGlass(shape = RoundedCornerShape(LpRadius.panel), alpha = 0.78f, border = true)
+                    .clip(sheetCardShape)
+                    .background(Lp.colors.s2)
+                    .border(Dim.hairline, Lp.colors.line, sheetCardShape)
             ) {
                 SheetActionRow("编辑线路", LpIcons.pencil) {
                     sheetFor = null
@@ -912,7 +1158,7 @@ fun LinesPage(nav: NavController, entry: NavBackStackEntry) {
                         val updated = lines.map {
                             if (it.index == l.index) it.copy(
                                 name = newName.ifBlank { it.name },
-                                url = withScheme(newUrl),
+                                url = composeServerUrl(newUrl),
                             ) else it
                         }
                         saveLines(updated)
@@ -933,7 +1179,7 @@ fun LinesPage(nav: NavController, entry: NavBackStackEntry) {
             initUrl = "",
             onClose = { addingLine = false },
             onSave = { newName, newUrl ->
-                val url = withScheme(newUrl)
+                val url = composeServerUrl(newUrl)
                 if (url.isBlank()) return@LineEditorDialog
                 scope.launch {
                     runCatching {
@@ -1062,11 +1308,14 @@ private fun LineEditorDialog(
     LpDialog(onClose, title) {
         LpField(name, { name = it }, "例如：主线路 / 备用线路", label = "线路名称")
         Spacer(Modifier.height(Sp.x10))
-        LpField(url, { url = it }, "https://example.com:8096", label = "线路地址")
+        LpField(url, { url = it }, "https://example.com/emby", label = "线路地址")
         Spacer(Modifier.height(Sp.x16))
         Row(horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
             LpButton("取消", onClose, Modifier.weight(1f), BtnKind.Secondary)
-            LpButton("保存", { if (url.isNotBlank()) onSave(name.trim(), url.trim()) }, Modifier.weight(1f))
+            LpButton("保存", {
+                val composed = composeServerUrl(url)
+                if (composed.isNotBlank()) onSave(name.trim(), composed)
+            }, Modifier.weight(1f))
         }
     }
 }

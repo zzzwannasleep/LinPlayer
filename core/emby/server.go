@@ -84,7 +84,11 @@ func (c *Client) ExtDomains(ctx context.Context, s *Session) ([]ExtDomain, error
 	if err != nil {
 		return nil, err
 	}
-	origin := strings.TrimSuffix(base, "/emby")
+	// 大小写不敏感剥离结尾的 /emby,保留前面的自定义子路径(如 /xxx/emby → /xxx/emby/System/Ext/ServerDomains)
+	origin := base
+	if strings.HasSuffix(strings.ToLower(base), "/emby") {
+		origin = base[:len(base)-len("/emby")]
+	}
 	u := origin + "/emby/System/Ext/ServerDomains"
 
 	// 上游每次都要回源校验 token(不缓存),给 10s

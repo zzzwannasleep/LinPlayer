@@ -167,3 +167,227 @@ func Test备份_也认二维码那种字符串(t *testing.T) {
 		t.Fatalf("从二维码文本里没解出账号")
 	}
 }
+
+func TestEncodeBackup_SettingsOnlyStripsAll6Secrets(t *testing.T) {
+	c := backupCfg()
+	c.SyncTrakt = json.RawMessage(`{"access_token":"trakt-access-secret","refresh_token":"trakt-refresh-secret"}`)
+	c.SyncBangumi = json.RawMessage(`{"access_token":"bgm-access-secret","refresh_token":"bgm-refresh-secret"}`)
+	c.SetProxyConf(ProxyConfig{
+		Type: "http", Host: "127.0.0.1", Port: 7890,
+		Username: "proxy-user-secret", Password: "proxy-pass-secret", ProxyMedia: true,
+	})
+	p := DefaultPrefs()
+	p.CalendarUnlockOrder = "afdian-order-secret-999"
+	ai := DefaultAITranslatePrefs()
+	ai.APIKey = "sk-ai-key-secret"
+	p.AITranslate = &ai
+	p.SubScale = 1.8
+	_ = c.SetPrefs(p)
+	c.DanmakuSources = json.RawMessage(`[
+		{"id":"uhd-builtin","name":"UHD","api_url":"https://uhd.example/api/v1/danmu/uhd-tok-secret"},
+		{"id":"custom-path","name":"Path","api_url":"https://danmu.example/api/v1/danmu/path-tok-secret"},
+		{"id":"custom-query","name":"Query","api_url":"https://danmu.example/search?token=query-tok-secret"},
+		{"id":"public","name":"公共源","api_url":"https://public.danmu.example"}
+	]`)
+
+	// 1. withAccounts=false：必须剥离全部 6 类凭据
+	shareBytes, stripped, err := EncodeBackupWithReport(c, 100, false, true)
+	if err != nil {
+		t.Fatalf("仅设置导出失败: %v", err)
+	}
+	shareStr := string(shareBytes)
+	for _, secret := range []string{
+		"trakt-access-secret", "trakt-refresh-secret",
+		"bgm-access-secret", "bgm-refresh-secret",
+		"proxy-user-secret", "proxy-pass-secret",
+		"sk-ai-key-secret",
+		"afdian-order-secret-999",
+		"uhd-builtin", "uhd-tok-secret", "path-tok-secret", "query-tok-secret",
+		"/api/v1/danmu/",
+	} {
+		if strings.Contains(shareStr, secret) {
+			t.Fatalf("仅导出设置泄露了敏感内容 %q:\n%s", secret, shareStr)
+		}
+	}
+	// 非敏感设置必须保留
+	if !strings.Contains(shareStr, `"127.0.0.1"`) || !strings.Contains(shareStr, `"https://public.danmu.example"`) || !strings.Contains(shareStr, `"sub_scale":1.8`) {
+		// 缩进后 JSON 嵌套为字符串或对象，再解析校验
+		var m map[string]any
+		_ = json.Unmarshal(shareBytes, &m)
+		stBytes, _ := json.Marshal(m[backupSettingsKey])
+		var st backupSettings
+		_ = json.Unmarshal(stBytes, &st)
+		pc := ParseProxy(st.Proxy)
+		if pc.Host != "127.0.0.1" || pc.Port != 7890 || pc.Username != "" || pc.Password != "" {
+			t.Fatalf("代理脱敏结果异常: %+v", pc)
+		}
+		if !strings.Contains(string(st.DanmakuSources), "https://public.danmu.example") {
+			t.Fatalf("公共弹幕源不应被误删: %s", st.DanmakuSources)
+		}
+		if !strings.Contains(string(st.Prefs), "1.8") {
+			t.Fatalf("非敏感偏好 sub_scale 不应丢失: %s", st.Prefs)
+		}
+	}
+	gotStripped := map[string]bool{}
+	for _, k := range stripped {
+		gotStripped[k] = true
+	}
+	for _, want := range []string{
+		"trakt_token", "bangumi_token", "proxy_credentials",
+		"ai_api_key", "calendar_unlock_order", "uhd_danmaku_token",
+	} {
+		if !gotStripped[want] {
+			t.Fatalf("stripped_secrets 缺少 %q，实得 %v", want, stripped)
+		}
+	}
+
+	// 2. withAccounts=true：完整保留凭据且 stripped 为空
+	fullBytes, fullStripped, err := EncodeBackupWithReport(c, 100, true, true)
+	if err != nil {
+		t.Fatalf("完整导出失败: %v", err)
+	}
+	if len(fullStripped) != 0 {
+		t.Fatalf("完整导出不应剥离凭据，实得 %v", fullStripped)
+	}
+	fullStr := string(fullBytes)
+	for _, want := range []string{"trakt-access-secret", "bgm-access-secret", "sk-ai-key-secret", "afdian-order-secret-999"} {
+		if !strings.Contains(fullStr, want) {
+			t.Fatalf("完整导出缺少设置段凭据 %q", want)
+		}
+	}
+}
+
+func TestVerifyNoLeakedSecrets_DetectsLeak(t *testing.T) {
+	bad := []byte(`{"linplayer_settings":{"sync_trakt":{"access_token":"leak"}}}`)
+	if err := VerifyNoLeakedSecrets(bad); err == nil {
+		t.Fatal("应当拦截残留的 access_token")
+	}
+	badDanmu := []byte(`{"api_url":"https://u.example/api/v1/danmu/abc123"}`)
+	if err := VerifyNoLeakedSecrets(badDanmu); err == nil {
+		t.Fatal("应当拦截残留的 /api/v1/danmu/ 路径")
+	}
+}
+
+func TestApplyBackup_NoBlindOverwriteAndAnchorActive(t *testing.T) {
+	remark := "本地主力"
+	accA := Account{Server: "https://a.example", Token: "tok-a", UserID: "u1", UserName: "a", Name: "服A", Remark: &remark}
+	accA.SetRestValue("uhd_mode", "anime")
+	accB := Account{Server: "https://b.example", Token: "tok-b", UserID: "u2", UserName: "b", Name: "服B"}
+
+	idxB := 1
+	local := &AppConfig{
+		Theme:            "dark",
+		CompanionEnabled: true,
+		AccountList:      []Account{accA, accB},
+		Active:           &idxB,
+		Prefs:            json.RawMessage(`{"default_speed":1.25,"local_only_key":"keep-me","sub_scale":1.5}`),
+		DanmakuSources:   json.RawMessage(`[{"id":"d1","name":"D1","api_url":"https://d1.example"}]`),
+		Proxy:            json.RawMessage(`{"type":"http","host":"127.0.0.1","port":7890}`),
+		SyncTrakt:        json.RawMessage(`{"access_token":"keep-trakt"}`),
+		SyncBangumi:      json.RawMessage(`{"access_token":"keep-bgm"}`),
+	}
+
+	// 构造一份旧/残缺备份：
+	// - 缺 companion_enabled
+	// - proxy / sync_trakt / sync_bangumi / danmaku_sources 显式为 JSON null
+	// - prefs 仅含 sub_scale=2.0
+	// - 账号列表包含同服（大小写+尾斜杠变体）且缺少 remark/uhd_mode，外加一台新服务器
+	incA := Account{Server: "https://A.Example/", Token: "tok-a-new", UserID: "u1", UserName: "a-new"}
+	incC := Account{Server: "https://c.example", Token: "tok-c", UserID: "u3", UserName: "c"}
+	container := buildContainer([]Account{incA, incC}, 200)
+	container[backupSettingsKey] = json.RawMessage(`{
+		"prefs": {"sub_scale": 2.0},
+		"proxy": null,
+		"danmaku_sources": null,
+		"sync_trakt": null,
+		"sync_bangumi": null
+	}`)
+
+	p := PreviewBackup(container)
+	if !p.HasAccounts || p.Accounts != 2 || len(p.AccountNames) != 2 {
+		t.Fatalf("PreviewBackup 账号信息异常: %+v", p)
+	}
+	if !p.HasPrefs || p.HasProxy || p.HasDanmaku || p.HasSyncAccounts || p.HasCompanion || p.HasTheme {
+		t.Fatalf("PreviewBackup 各段存在性异常: %+v", p)
+	}
+
+	res := ApplyBackupWithSections(local, container, true, true, BackupSections{})
+	if res.Imported != 2 || !res.SettingsRestored {
+		t.Fatalf("ApplyBackup 结果异常: %+v", res)
+	}
+	if !local.CompanionEnabled {
+		t.Fatal("缺 companion_enabled 时不应静默关闭本地遥控器")
+	}
+	if local.Theme != "dark" {
+		t.Fatalf("缺 theme 时不应覆盖本地主题: %q", local.Theme)
+	}
+	if !strings.Contains(string(local.Proxy), "7890") {
+		t.Fatalf("JSON null 不应清空本地代理: %s", local.Proxy)
+	}
+	if !strings.Contains(string(local.SyncTrakt), "keep-trakt") || !strings.Contains(string(local.SyncBangumi), "keep-bgm") {
+		t.Fatalf("JSON null 不应清空本地同步账号: trakt=%s bgm=%s", local.SyncTrakt, local.SyncBangumi)
+	}
+	if !strings.Contains(string(local.DanmakuSources), "https://d1.example") {
+		t.Fatalf("JSON null 不应清空本地弹幕源: %s", local.DanmakuSources)
+	}
+
+	// Prefs 段级 merge：sub_scale 更新，local_only_key 与 default_speed 保留
+	var prefsMap map[string]any
+	if err := json.Unmarshal(local.Prefs, &prefsMap); err != nil {
+		t.Fatal(err)
+	}
+	if prefsMap["sub_scale"] != 2.0 || prefsMap["default_speed"] != 1.25 || prefsMap["local_only_key"] != "keep-me" {
+		t.Fatalf("Prefs 未执行字段级 merge: %s", local.Prefs)
+	}
+
+	// 账号原位合并与元数据/rest 保留 + Active 锚定
+	if len(local.AccountList) != 3 {
+		t.Fatalf("合并后应有 3 台账号，实得 %d", len(local.AccountList))
+	}
+	if local.ActiveAccount() == nil || local.ActiveAccount().Server != "https://b.example" {
+		t.Fatalf("合并后 Active 锚定漂移: active=%v acc=%+v", local.Active, local.ActiveAccount())
+	}
+	gotA := local.AccountList[0]
+	if gotA.Token != "tok-a-new" || gotA.Name != "服A" || gotA.Remark == nil || *gotA.Remark != "本地主力" {
+		t.Fatalf("同服原位合并失败: %+v", gotA)
+	}
+	var uhdMode string
+	_ = json.Unmarshal(gotA.RestValue("uhd_mode"), &uhdMode)
+	if uhdMode != "anime" {
+		t.Fatalf("旧备份缺少 uhd_mode 不应抹掉本地值，实得 %q", uhdMode)
+	}
+}
+
+func TestApplyBackupWithSections_GranularSelection(t *testing.T) {
+	local := &AppConfig{
+		Theme:            "dark",
+		CompanionEnabled: true,
+		Prefs:            json.RawMessage(`{"sub_scale":1.0}`),
+		Proxy:            json.RawMessage(`{"type":"none","proxy_media":true}`),
+	}
+	container := buildContainer(nil, 200)
+	container[backupSettingsKey] = json.RawMessage(`{
+		"theme": "light",
+		"companion_enabled": false,
+		"prefs": {"sub_scale": 2.0},
+		"proxy": {"type": "http", "host": "10.0.0.1", "port": 8080}
+	}`)
+
+	onlyProxy := true
+	off := false
+	res := ApplyBackupWithSections(local, container, false, true, BackupSections{
+		Theme:     &off,
+		Companion: &off,
+		Prefs:     &off,
+		Proxy:     &onlyProxy,
+	})
+	if !res.SettingsRestored {
+		t.Fatal("勾选了 proxy，SettingsRestored 应为 true")
+	}
+	if local.Theme != "dark" || !local.CompanionEnabled || !strings.Contains(string(local.Prefs), "1.0") {
+		t.Fatalf("未勾选的段不应被修改: theme=%q companion=%v prefs=%s", local.Theme, local.CompanionEnabled, local.Prefs)
+	}
+	if !strings.Contains(string(local.Proxy), "10.0.0.1") {
+		t.Fatalf("勾选的 proxy 应被导入: %s", local.Proxy)
+	}
+}

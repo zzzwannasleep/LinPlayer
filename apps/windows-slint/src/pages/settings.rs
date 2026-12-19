@@ -1,17 +1,21 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use linplayer_core::LinPlayerCommands;
 use serde_json::{Value, json};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::{
     BlockedItemRow, CfSpeedResultRow, DanmakuSourceRow, HomeServerToggleRow, InterpLevelData,
-    NetworkLineRow, ShaderLevelData, ShortcutRowData, Theme, WatchHistoryRow, win_chrome,
+    NetworkLineRow, RestoreCandidateRow, ShaderLevelData, ShortcutRowData, Theme, WatchHistoryRow,
+    WritebackTaskRow, win_chrome,
 };
 
-use super::{AppCtx, servers, str_field};
+use super::{AppCtx, UpdateInfoCache, servers, str_field};
 
 #[derive(Clone)]
 struct ShaderLevelDto {
@@ -60,7 +64,7 @@ pub fn tab_matches(tab_id: i32, query: &str) -> bool {
         2 => "画质 增强 超分 着色器 anime4k 清晰 补帧 帧率 显卡 gpu 插帧 shader upscale interp",
         3 => "弹幕 透明 不透明度 区域 字号 速度 行数 置顶 置底 合并 加粗 热力图 弹幕源 弹弹play 屏蔽词 缓存 danmaku",
         4 => "网络 加速 代理 http socks5 多线程 预取 缓存 线程 预加载 预热 片头 cf cloudflare 优选 ip 测速 proxy prefetch preload",
-        5 => "同步 账号 跨服 续播 回传 trakt bangumi 番组 观看 记录 历史 恢复 屏蔽 解除 sync history blocked",
+        5 => "同步 账号 跨服 续播 回传 trakt bangumi 番组 观看 记录 历史 恢复 屏蔽 解除 webdav 云同步 cloud sync history blocked",
         6 => "快捷键 键位 改键 鼠标 手势 冲突 shortcut hotkey mouse",
         7 => "存储 数据 目录 缓存 清理 快捷方式 备份 导出 导入 口令 搬迁 更新 检查 镜像 诊断 反馈 版本 关于 storage cache backup update diagnostics about",
         _ => "",
@@ -2008,7 +2012,1012 @@ pub fn save_proxy(ctx: &AppCtx, ptype: String, host: String, port_str: String, u
     });
 }
 
-// ── 9. 同步记录 · 跨服回传 · Trakt & Bangumi · 观看历史 ─────────────────
+// ── 9. 同步记录 · 跨服回传 · Trakt & Bangumi · 观看历史 · WebDAV 云同步 ──
+const TICKS_PER_SEC: f64 = 10_000_000.0;
+const RESTORE_SCAN_PAGE_LIMIT: i64 = 15;
+const TRAKT_MAX_TRANSIENT_ERRORS: u32 = 6;
+
+static TRAKT_POLL_GEN: AtomicU64 = AtomicU64::new(0);
+static RESTORE_CANDIDATE_RAW: LazyLock<Mutex<Vec<Value>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+static PENDING_BACKUP_IMPORT: LazyLock<Mutex<Option<PendingImportSource>>> =
+    LazyLock::new(|| Mutex::new(None));
+static WEBDAV_PRESERVED_SCOPES: LazyLock<Mutex<HashMap<String, bool>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[derive(Clone, Debug)]
+enum PendingImportSource {
+    Path(String),
+    Content(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct WritebackStatusDto {
+    enabled: bool,
+    pending: i32,
+    running: i32,
+    succeeded_recent: i32,
+    failed_recent: i32,
+    last_error: String,
+    items: Vec<WritebackTaskDto>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct WritebackTaskDto {
+    task_id: String,
+    title: String,
+    target_server: String,
+    state: String,
+    state_label: String,
+    progress_text: String,
+    attempts: i32,
+    last_error: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct RestoreCandidateDto {
+    index: i32,
+    record_id: String,
+    source_title: String,
+    matched_title: String,
+    confidence: String,
+    confidence_label: String,
+    reason: String,
+    progress_text: String,
+    raw: Value,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct RestoreReportDto {
+    scanned: i32,
+    total_records: i32,
+    offset: i32,
+    next_offset: i32,
+    truncated: bool,
+    auto_restored: i32,
+    updated_records: i32,
+    errors: Vec<String>,
+    prompt_candidates: Vec<RestoreCandidateDto>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct BackupPreviewDto {
+    from: String,
+    export_time: i64,
+    accounts: i32,
+    has_accounts: bool,
+    account_names: Vec<String>,
+    has_prefs: bool,
+    has_danmaku: bool,
+    has_proxy: bool,
+    has_sync_accounts: bool,
+    has_companion: bool,
+    has_theme: bool,
+    warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct WebdavConfigDto {
+    enabled: bool,
+    endpoint: String,
+    username: String,
+    has_password: bool,
+    has_passphrase: bool,
+    etag_supported: bool,
+    state: String,
+    last_sync_at: String,
+    last_error: String,
+    pending_plugins: String,
+    scope_accounts: bool,
+    scope_prefs: bool,
+    scope_history: bool,
+    scope_favorites: bool,
+    scope_hidden_resume: bool,
+    scope_credentials: bool,
+    extra_scopes: HashMap<String, bool>,
+    initial_summary: String,
+}
+
+fn format_local_filename_timestamp() -> String {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::SystemInformation::GetLocalTime;
+        let st = GetLocalTime();
+        return format!(
+            "{:04}{:02}{:02}-{:02}{:02}{:02}",
+            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        format!("{secs}")
+    }
+}
+
+/// 将 epoch 秒或毫秒格式化为可读日期时间（UTC+0 / 简易 Gregorian 转换，无需引入 chrono）
+fn format_epoch_ts(raw: i64) -> String {
+    if raw <= 0 {
+        return String::new();
+    }
+    let secs = if raw >= 100_000_000_000 { raw / 1000 } else { raw };
+    let secs = secs.saturating_add(8 * 3600); // 本地展示统一按东八区（UTC+8）近似偏移，避免错位一天
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let hour = rem / 3600;
+    let min = (rem % 3600) / 60;
+    // Civil date from days since 1970-01-01 (Howard Hinnant algorithm)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02} {hour:02}:{min:02}")
+}
+
+fn format_duration_ticks(ticks: i64) -> String {
+    if ticks <= 0 {
+        return String::new();
+    }
+    let total_secs = (ticks as f64 / TICKS_PER_SEC).round() as i64;
+    let h = total_secs / 3600;
+    let m = (total_secs % 3600) / 60;
+    let s = total_secs % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
+
+fn format_progress_text(played: bool, pos_ticks: i64, runtime_ticks: Option<i64>) -> String {
+    if played {
+        return "已看完".into();
+    }
+    if let Some(dur) = runtime_ticks
+        && dur > 0
+        && pos_ticks > 0
+    {
+        let pct = ((pos_ticks as f64 / dur as f64) * 100.0).clamp(0.0, 100.0);
+        return format!("{pct:.0}%");
+    }
+    if pos_ticks > 0 {
+        return format!("已看 {}", format_duration_ticks(pos_ticks));
+    }
+    "已记录".into()
+}
+
+fn parse_cross_server_resume(v: &Value) -> bool {
+    v.as_bool()
+        .or_else(|| v.get("enabled").and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+fn parse_writeback_settings(wb: &Value) -> (bool, String, bool) {
+    let enabled = wb.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+    let range = {
+        let r = str_field(wb, "range");
+        if r.is_empty() { "all".into() } else { r }
+    };
+    let include_progress = wb
+        .get("include_progress")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    (enabled, range, include_progress)
+}
+
+fn parse_sync_account(v: &Value) -> (bool, String, bool) {
+    let connected = v.get("connected").and_then(Value::as_bool).unwrap_or(false);
+    let needs_reauth = v.get("needs_reauth").and_then(Value::as_bool).unwrap_or(false);
+    let username = str_field(v, "username");
+    let display = if !username.is_empty() {
+        username
+    } else {
+        str_field(v, "user_id")
+    };
+    (connected, display, needs_reauth)
+}
+
+fn server_from_scope(scope_key: &str) -> &str {
+    scope_key
+        .rsplit_once(':')
+        .map(|(srv, _)| srv)
+        .unwrap_or(scope_key)
+}
+
+fn parse_watch_history_row(r: &Value) -> WatchHistoryRow {
+    let record_id = str_field(r, "record_id");
+    let item_id = str_field(r, "last_emby_item_id");
+    let raw_title = str_field(r, "title");
+    let series = str_field(r, "series_title");
+    let title = if series.is_empty() {
+        if raw_title.is_empty() {
+            "未知影片".into()
+        } else {
+            raw_title
+        }
+    } else if raw_title.is_empty() {
+        series
+    } else {
+        format!("{series} · {raw_title}")
+    };
+
+    let media_kind = str_field(r, "media_kind");
+    let kind_label = match media_kind.as_str() {
+        "movie" => "电影",
+        "episode" => "剧集",
+        other => other,
+    };
+    let s_no = r.get("season_number").and_then(Value::as_i64);
+    let e_no = r.get("episode_number").and_then(Value::as_i64);
+    let subtitle = match (s_no, e_no) {
+        (Some(s), Some(e)) if !kind_label.is_empty() => format!("{kind_label} S{s:02}E{e:02}"),
+        (Some(s), Some(e)) => format!("S{s:02}E{e:02}"),
+        _ => kind_label.into(),
+    };
+
+    let removed = r.get("removed").and_then(Value::as_bool).unwrap_or(false);
+    let raw_srv = str_field(r, "server_name");
+    let scope_key = str_field(r, "scope_key");
+    let server_name = if !raw_srv.is_empty() {
+        if removed && !raw_srv.contains("已移除") {
+            format!("{raw_srv}（已移除）")
+        } else {
+            raw_srv
+        }
+    } else if removed {
+        "已移除服务器".into()
+    } else {
+        server_from_scope(&scope_key).to_string()
+    };
+
+    let played = r.get("played").and_then(Value::as_bool).unwrap_or(false);
+    let pos_ticks = r.get("last_position_ticks").and_then(Value::as_i64).unwrap_or(0);
+    let runtime_ticks = r.get("run_time_ticks").and_then(Value::as_i64);
+    let progress_text = format_progress_text(played, pos_ticks, runtime_ticks);
+
+    let watched_at = r
+        .get("last_played_at")
+        .and_then(Value::as_i64)
+        .map(format_epoch_ts)
+        .unwrap_or_default();
+
+    WatchHistoryRow {
+        id: SharedString::from(record_id),
+        item_id: SharedString::from(item_id),
+        title: SharedString::from(title),
+        subtitle: SharedString::from(subtitle),
+        server_name: SharedString::from(server_name),
+        progress_text: SharedString::from(progress_text),
+        watched_at: SharedString::from(watched_at),
+    }
+}
+
+fn parse_watch_history_list(v: &Value) -> Vec<WatchHistoryRow> {
+    v.as_array()
+        .map(|arr| arr.iter().take(60).map(parse_watch_history_row).collect())
+        .unwrap_or_default()
+}
+
+fn writeback_state_label(state: &str) -> &'static str {
+    match state {
+        "pending" => "待执行",
+        "running" => "执行中",
+        "succeeded" => "已回传",
+        "skipped" => "已跳过",
+        "failed" => "失败",
+        "cancelled" => "已取消",
+        _ => "未知",
+    }
+}
+
+fn parse_writeback_status(v: &Value) -> WritebackStatusDto {
+    let enabled = v.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+    let pending = v.get("pending").and_then(Value::as_i64).unwrap_or(0) as i32;
+    let running = v.get("running").and_then(Value::as_i64).unwrap_or(0) as i32;
+    let succeeded_recent = v.get("succeeded_recent").and_then(Value::as_i64).unwrap_or(0) as i32;
+    let failed_recent = v.get("failed_recent").and_then(Value::as_i64).unwrap_or(0) as i32;
+    let last_error = str_field(v, "last_error");
+    let items = v
+        .get("items")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .take(20)
+                .map(|it| {
+                    let state = str_field(it, "state");
+                    let played = it.get("played").and_then(Value::as_bool).unwrap_or(false);
+                    let pos = it.get("position_ticks").and_then(Value::as_i64).unwrap_or(0);
+                    let rt = it.get("run_time_ticks").and_then(Value::as_i64);
+                    WritebackTaskDto {
+                        task_id: str_field(it, "task_id"),
+                        title: {
+                            let t = str_field(it, "title");
+                            if t.is_empty() { "未命名条目".into() } else { t }
+                        },
+                        target_server: str_field(it, "target_server"),
+                        state_label: writeback_state_label(&state).into(),
+                        state,
+                        progress_text: format_progress_text(played, pos, rt),
+                        attempts: it.get("attempts").and_then(Value::as_i64).unwrap_or(0) as i32,
+                        last_error: str_field(it, "last_error"),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    WritebackStatusDto {
+        enabled,
+        pending,
+        running,
+        succeeded_recent,
+        failed_recent,
+        last_error,
+        items,
+    }
+}
+
+fn confidence_label(conf: &str) -> &'static str {
+    match conf {
+        "strong" => "强匹配",
+        "possible" => "可能匹配",
+        "weak" => "弱匹配",
+        _ => "未匹配",
+    }
+}
+
+fn parse_restore_report(v: &Value) -> RestoreReportDto {
+    let scanned = v.get("scanned").and_then(Value::as_i64).unwrap_or(0) as i32;
+    let total_records = v.get("total_records").and_then(Value::as_i64).unwrap_or(0) as i32;
+    let offset = v.get("offset").and_then(Value::as_i64).unwrap_or(0) as i32;
+    let next_offset = v
+        .get("next_offset")
+        .and_then(Value::as_i64)
+        .unwrap_or((offset + scanned) as i64) as i32;
+    let truncated = v.get("truncated").and_then(Value::as_bool).unwrap_or(false);
+    let auto_restored = v.get("auto_restored").and_then(Value::as_i64).unwrap_or(0) as i32;
+    let updated_records = v.get("updated_records").and_then(Value::as_i64).unwrap_or(0) as i32;
+    let errors = v
+        .get("errors")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let prompt_candidates = v
+        .get("prompt_candidates")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .enumerate()
+                .map(|(idx, c)| {
+                    let rec = c.get("record").unwrap_or(&Value::Null);
+                    let item = c.get("matched_item").unwrap_or(&Value::Null);
+                    let series = str_field(rec, "series_title");
+                    let title = str_field(rec, "title");
+                    let source_title = if series.is_empty() {
+                        title
+                    } else if title.is_empty() {
+                        series
+                    } else {
+                        format!("{series} · {title}")
+                    };
+                    let item_series = str_field(item, "series_name");
+                    let item_name = str_field(item, "name");
+                    let matched_title = if item_series.is_empty() {
+                        item_name
+                    } else if item_name.is_empty() {
+                        item_series
+                    } else {
+                        format!("{item_series} · {item_name}")
+                    };
+                    let conf = str_field(c, "confidence");
+                    let played = rec.get("played").and_then(Value::as_bool).unwrap_or(false);
+                    let pos = rec.get("last_position_ticks").and_then(Value::as_i64).unwrap_or(0);
+                    let rt = rec.get("run_time_ticks").and_then(Value::as_i64);
+                    RestoreCandidateDto {
+                        index: idx as i32,
+                        record_id: str_field(rec, "record_id"),
+                        source_title,
+                        matched_title,
+                        confidence_label: confidence_label(&conf).into(),
+                        confidence: conf,
+                        reason: str_field(c, "reason"),
+                        progress_text: format_progress_text(played, pos, rt),
+                        raw: c.clone(),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    RestoreReportDto {
+        scanned,
+        total_records,
+        offset,
+        next_offset,
+        truncated,
+        auto_restored,
+        updated_records,
+        errors,
+        prompt_candidates,
+    }
+}
+
+fn secret_label(key: &str) -> &str {
+    match key {
+        "trakt_token" => "Trakt 令牌",
+        "bangumi_token" => "Bangumi 令牌",
+        "proxy_credentials" => "代理账密",
+        "ai_api_key" => "AI API Key",
+        "calendar_unlock_order" => "爱发电订单号",
+        "uhd_danmaku_token" => "UHD 弹幕源 Token",
+        other => other,
+    }
+}
+
+fn format_stripped_secrets(items: &[String]) -> String {
+    items
+        .iter()
+        .map(|s| secret_label(s))
+        .collect::<Vec<_>>()
+        .join("、")
+}
+
+fn parse_backup_preview(v: &Value) -> BackupPreviewDto {
+    let accounts = v.get("accounts").and_then(Value::as_i64).unwrap_or(0) as i32;
+    let has_accounts = v
+        .get("has_accounts")
+        .and_then(Value::as_bool)
+        .unwrap_or(accounts > 0);
+    let account_names = v
+        .get("account_names")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    let warnings = v
+        .get("warnings")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    BackupPreviewDto {
+        from: str_field(v, "from"),
+        export_time: v.get("export_time").and_then(Value::as_i64).unwrap_or(0),
+        accounts,
+        has_accounts,
+        account_names,
+        has_prefs: v.get("has_prefs").and_then(Value::as_bool).unwrap_or(false),
+        has_danmaku: v.get("has_danmaku").and_then(Value::as_bool).unwrap_or(false),
+        has_proxy: v.get("has_proxy").and_then(Value::as_bool).unwrap_or(false),
+        has_sync_accounts: v
+            .get("has_sync_accounts")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        has_companion: v
+            .get("has_companion")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        has_theme: v.get("has_theme").and_then(Value::as_bool).unwrap_or(false),
+        warnings,
+    }
+}
+
+fn webdav_state_label(state: &str) -> &'static str {
+    match state {
+        "disabled" | "" => "未启用",
+        "idle" => "空闲",
+        "checking" => "检查中",
+        "merging" => "合并中",
+        "uploading" => "上传中",
+        "syncing" => "同步中",
+        "needs_initial_choice" => "待选择初始化",
+        "error" => "同步出错",
+        _ => "状态未知",
+    }
+}
+
+fn format_webdav_initial_summary(v: &Value) -> String {
+    let summary = v.get("summary").or_else(|| v.get("remote_summary")).unwrap_or(v);
+    let mut parts = Vec::new();
+    if let Some(n) = summary.get("accounts").and_then(Value::as_i64) {
+        parts.push(format!("账号 {n} 个"));
+    }
+    if let Some(n) = summary.get("history_count").or_else(|| summary.get("history")).and_then(Value::as_i64) {
+        parts.push(format!("历史 {n} 条"));
+    }
+    if let Some(n) = summary.get("devices").and_then(Value::as_i64) {
+        parts.push(format!("设备 {n} 台"));
+    }
+    if let Some(ts) = summary.get("prefs_updated_at").or_else(|| summary.get("updated_at_ms")).and_then(Value::as_i64) {
+        let fmt = format_epoch_ts(ts);
+        if !fmt.is_empty() {
+            parts.push(format!("最近更新 {fmt}"));
+        }
+    }
+    if parts.is_empty() {
+        "云端已存在同步库，请选择首次接入策略。".into()
+    } else {
+        format!("云端摘要：{}。请选择首次接入策略。", parts.join(" · "))
+    }
+}
+
+fn parse_webdav_config(v: &Value) -> WebdavConfigDto {
+    let scopes_obj = v.get("scopes").and_then(Value::as_object);
+    let get_scope = |k: &str, def: bool| -> bool {
+        scopes_obj
+            .and_then(|m| m.get(k))
+            .and_then(Value::as_bool)
+            .unwrap_or(def)
+    };
+    let mut extra_scopes = HashMap::new();
+    if let Some(m) = scopes_obj {
+        for (k, val) in m {
+            if !matches!(
+                k.as_str(),
+                "accounts" | "prefs" | "history" | "favorites" | "hidden_resume" | "credentials"
+            ) && let Some(b) = val.as_bool()
+            {
+                extra_scopes.insert(k.clone(), b);
+            }
+        }
+    }
+    let enabled = v.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+    let raw_state = {
+        let s = str_field(v, "state");
+        if s.is_empty() {
+            str_field(v, "last_state")
+        } else {
+            s
+        }
+    };
+    let state = if raw_state.is_empty() {
+        if enabled { "idle".into() } else { "disabled".into() }
+    } else {
+        raw_state
+    };
+    let last_sync_at = v
+        .get("last_sync_at")
+        .and_then(Value::as_i64)
+        .map(format_epoch_ts)
+        .unwrap_or_else(|| str_field(v, "last_sync_at"));
+    let pending_plugins = v
+        .get("pending_plugins")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            let names: Vec<String> = arr
+                .iter()
+                .filter_map(|p| p.get("name").or_else(|| p.get("id")).and_then(Value::as_str))
+                .map(|s| s.to_string())
+                .collect();
+            if names.is_empty() {
+                String::new()
+            } else {
+                format!("可安装 {} 个插件（{}）", names.len(), names.join("、"))
+            }
+        })
+        .unwrap_or_default();
+
+    let initial_summary = if state == "needs_initial_choice" {
+        format_webdav_initial_summary(v)
+    } else {
+        String::new()
+    };
+
+    WebdavConfigDto {
+        enabled,
+        endpoint: str_field(v, "endpoint"),
+        username: str_field(v, "username"),
+        has_password: v.get("has_password").and_then(Value::as_bool).unwrap_or(false),
+        has_passphrase: v.get("has_passphrase").and_then(Value::as_bool).unwrap_or(false),
+        etag_supported: v.get("etag_supported").and_then(Value::as_bool).unwrap_or(true),
+        state,
+        last_sync_at,
+        last_error: str_field(v, "last_error"),
+        pending_plugins,
+        scope_accounts: get_scope("accounts", false),
+        scope_prefs: get_scope("prefs", true),
+        scope_history: get_scope("history", true),
+        scope_favorites: get_scope("favorites", true),
+        scope_hidden_resume: get_scope("hidden_resume", true),
+        scope_credentials: get_scope("credentials", false),
+        extra_scopes,
+        initial_summary,
+    }
+}
+
+fn is_non_lan_http_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("http://") else {
+        return false;
+    };
+    let host_port = rest.split('/').next().unwrap_or("");
+    let host = if let Some(h) = host_port.strip_prefix('[') {
+        h.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    if host == "localhost" || host == "::1" || host.ends_with(".local") {
+        return false;
+    }
+    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+        return !(ip.is_loopback() || ip.is_private() || ip.is_link_local());
+    }
+    true
+}
+
+fn apply_writeback_status_to_ui(ui: &crate::MainWindow, dto: WritebackStatusDto) {
+    let summary = format!(
+        "待执行 {} · 执行中 {} · 成功 {} · 失败 {}",
+        dto.pending, dto.running, dto.succeeded_recent, dto.failed_recent
+    );
+    let rows: Vec<WritebackTaskRow> = dto
+        .items
+        .into_iter()
+        .map(|it| WritebackTaskRow {
+            task_id: SharedString::from(it.task_id),
+            title: SharedString::from(it.title),
+            target_server: SharedString::from(it.target_server),
+            state: SharedString::from(it.state),
+            state_label: SharedString::from(it.state_label),
+            progress_text: SharedString::from(it.progress_text),
+            attempts: it.attempts,
+            last_error: SharedString::from(it.last_error),
+        })
+        .collect();
+    ui.set_pref_wb_pending(dto.pending);
+    ui.set_pref_wb_running(dto.running);
+    ui.set_pref_wb_succeeded(dto.succeeded_recent);
+    ui.set_pref_wb_failed(dto.failed_recent);
+    ui.set_pref_wb_status_summary(summary.into());
+    ui.set_pref_wb_last_error(dto.last_error.into());
+    ui.set_pref_wb_tasks(ModelRc::from(Rc::new(VecModel::from(rows))));
+}
+
+fn apply_webdav_status_to_ui(ui: &crate::MainWindow, v: &Value, update_inputs: bool) {
+    let dto = parse_webdav_config(v);
+    if update_inputs {
+        if !dto.endpoint.is_empty() {
+            ui.set_pref_webdav_endpoint(dto.endpoint.clone().into());
+        }
+        if !dto.username.is_empty() {
+            ui.set_pref_webdav_username(dto.username.clone().into());
+        }
+        ui.set_pref_webdav_has_password(dto.has_password);
+        ui.set_pref_webdav_has_passphrase(dto.has_passphrase);
+        ui.set_pref_webdav_scope_accounts(dto.scope_accounts);
+        ui.set_pref_webdav_scope_prefs(dto.scope_prefs);
+        ui.set_pref_webdav_scope_history(dto.scope_history);
+        ui.set_pref_webdav_scope_favorites(dto.scope_favorites);
+        ui.set_pref_webdav_scope_hidden_resume(dto.scope_hidden_resume);
+        ui.set_pref_webdav_scope_credentials(dto.scope_credentials);
+        if let Ok(mut guard) = WEBDAV_PRESERVED_SCOPES.lock() {
+            *guard = dto.extra_scopes.clone();
+        }
+    }
+    if v.get("enabled").is_some() {
+        ui.set_pref_webdav_enabled(dto.enabled);
+    }
+    ui.set_pref_webdav_etag_supported(dto.etag_supported);
+    ui.set_pref_webdav_state_label(webdav_state_label(&dto.state).into());
+    ui.set_pref_webdav_state(dto.state.clone().into());
+    if !dto.last_sync_at.is_empty() {
+        ui.set_pref_webdav_last_sync_at(dto.last_sync_at.into());
+    }
+    ui.set_pref_webdav_last_error(dto.last_error.into());
+    ui.set_pref_webdav_pending_plugins(dto.pending_plugins.into());
+    if dto.state == "needs_initial_choice" {
+        let local_empty = ui.get_pref_watch_history().row_count() == 0
+            && ui.get_pref_home_servers().row_count() == 0;
+        ui.set_pref_webdav_local_empty(local_empty);
+        ui.set_pref_webdav_initial_summary(dto.initial_summary.into());
+        ui.set_pref_webdav_initial_visible(true);
+    }
+}
+
+pub fn apply_cloudsync_event(ctx: &AppCtx, data: &Value) {
+    let payload = data.clone();
+    let ui_weak = ctx.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            apply_webdav_status_to_ui(&ui, &payload, false);
+        }
+    });
+}
+
+pub fn refresh_writeback_status(ctx: &AppCtx) {
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        if let Ok(v) = ctx.core.call("emby.writebackStatus", json!({})) {
+            let dto = parse_writeback_status(&v);
+            let ui_weak = ctx.ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    apply_writeback_status_to_ui(&ui, dto);
+                }
+            });
+        }
+    });
+}
+
+pub fn retry_writeback(ctx: &AppCtx, task_id: String) {
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let args = if task_id.trim().is_empty() {
+            json!({})
+        } else {
+            json!({ "task_id": task_id.trim() })
+        };
+        match ctx.core.call("emby.writebackRetry", args) {
+            Ok(v) => {
+                let n = v.get("retried").and_then(Value::as_i64).unwrap_or(0);
+                ctx.toast(format!("已将 {n} 条失败任务重新加入回传队列"), false);
+                refresh_writeback_status(&ctx);
+            }
+            Err(e) => ctx.toast(e.advice(), true),
+        }
+    });
+}
+
+pub fn clear_finished_writeback(ctx: &AppCtx) {
+    let ctx = ctx.clone();
+    std::thread::spawn(move || match ctx.core.call("emby.writebackClearFinished", json!({})) {
+        Ok(v) => {
+            let n = v.get("cleared").and_then(Value::as_i64).unwrap_or(0);
+            ctx.toast(format!("已清理 {n} 条已结束的回传记录"), false);
+            refresh_writeback_status(&ctx);
+        }
+        Err(e) => ctx.toast(e.advice(), true),
+    });
+}
+
+pub fn refresh_webdav(ctx: &AppCtx) {
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let cfg_res = ctx.core.call("sync.webdavGetConfig", json!({}));
+        let st_res = ctx.core.call("sync.webdavStatus", json!({}));
+        let ui_weak = ctx.ui.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                if let Ok(cfg) = cfg_res {
+                    apply_webdav_status_to_ui(&ui, &cfg, true);
+                }
+                if let Ok(st) = st_res {
+                    apply_webdav_status_to_ui(&ui, &st, false);
+                }
+            }
+        });
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn webdav_save_config(
+    ctx: &AppCtx,
+    endpoint: String,
+    username: String,
+    password: String,
+    passphrase: String,
+    scope_accounts: bool,
+    scope_prefs: bool,
+    scope_history: bool,
+    scope_favorites: bool,
+    scope_hidden_resume: bool,
+    scope_credentials: bool,
+) {
+    let ep = endpoint.trim().to_string();
+    if ep.is_empty() {
+        ctx.toast("请填写 WebDAV 服务地址", true);
+        return;
+    }
+    if is_non_lan_http_url(&ep) {
+        ctx.toast("警告：非局域网建议使用 HTTPS，避免明文传输账号与请求头", true);
+    }
+    let mut scopes = serde_json::Map::new();
+    if let Ok(extra) = WEBDAV_PRESERVED_SCOPES.lock() {
+        for (k, v) in extra.iter() {
+            scopes.insert(k.clone(), Value::Bool(*v));
+        }
+    }
+    scopes.insert("accounts".into(), Value::Bool(scope_accounts));
+    scopes.insert("prefs".into(), Value::Bool(scope_prefs));
+    scopes.insert("history".into(), Value::Bool(scope_history));
+    scopes.insert("favorites".into(), Value::Bool(scope_favorites));
+    scopes.insert("hidden_resume".into(), Value::Bool(scope_hidden_resume));
+    scopes.insert("credentials".into(), Value::Bool(scope_credentials));
+
+    let mut payload = json!({
+        "enabled": true,
+        "endpoint": ep,
+        "username": username.trim(),
+        "scopes": Value::Object(scopes),
+    });
+    if !password.is_empty() {
+        payload["password"] = Value::String(password);
+    }
+    if !passphrase.is_empty() {
+        payload["passphrase"] = Value::String(passphrase);
+    }
+
+    let ctx = ctx.clone();
+    std::thread::spawn(move || match ctx.core.call("sync.webdavSetConfig", payload) {
+        Ok(v) => {
+            ctx.toast("WebDAV 云同步配置已保存", false);
+            apply_cloudsync_event(&ctx, &v);
+            refresh_webdav(&ctx);
+        }
+        Err(e) => ctx.toast(e.advice(), true),
+    });
+}
+
+pub fn webdav_test_connection(ctx: &AppCtx, endpoint: String, username: String, password: String) {
+    let ep = endpoint.trim().to_string();
+    if ep.is_empty() {
+        ctx.toast("请先填写 WebDAV 服务地址", true);
+        return;
+    }
+    if is_non_lan_http_url(&ep) {
+        ctx.toast("警告：非局域网建议使用 HTTPS 连接 WebDAV", true);
+    }
+    let mut payload = json!({
+        "endpoint": ep,
+        "username": username.trim(),
+    });
+    if !password.is_empty() {
+        payload["password"] = Value::String(password);
+    }
+    let ctx = ctx.clone();
+    std::thread::spawn(move || match ctx.core.call("sync.webdavTest", payload) {
+        Ok(v) => {
+            let has_manifest = v
+                .get("manifest_exists")
+                .or_else(|| v.get("exists"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let etag_ok = v.get("etag_supported").and_then(Value::as_bool).unwrap_or(true);
+            let state = str_field(&v, "state");
+            let hint = if has_manifest {
+                format!(
+                    "连接成功：检测到已有云端同步库（ETag 乐观锁：{}）",
+                    if etag_ok { "支持" } else { "不支持，将降级校验" }
+                )
+            } else {
+                format!(
+                    "连接成功：目录可读写，尚未初始化同步库（ETag：{}）",
+                    if etag_ok { "支持" } else { "不支持，将降级校验" }
+                )
+            };
+            ctx.toast(&hint, false);
+            let summary = if has_manifest || state == "needs_initial_choice" {
+                Some(format_webdav_initial_summary(&v))
+            } else {
+                None
+            };
+            let ui_weak = ctx.ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_pref_webdav_test_hint(hint.into());
+                    ui.set_pref_webdav_etag_supported(etag_ok);
+                    if let Some(s) = summary
+                        && state == "needs_initial_choice"
+                    {
+                        let local_empty = ui.get_pref_watch_history().row_count() == 0
+                            && ui.get_pref_home_servers().row_count() == 0;
+                        ui.set_pref_webdav_local_empty(local_empty);
+                        ui.set_pref_webdav_initial_summary(s.into());
+                        ui.set_pref_webdav_initial_visible(true);
+                    }
+                }
+            });
+        }
+        Err(e) => {
+            let msg = e.advice();
+            ctx.toast(&msg, true);
+            let ui_weak = ctx.ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_pref_webdav_test_hint(format!("连接测试失败：{msg}").into());
+                }
+            });
+        }
+    });
+}
+
+pub fn webdav_sync_now(ctx: &AppCtx) {
+    let ctx = ctx.clone();
+    std::thread::spawn(move || match ctx.core.call("sync.webdavSyncNow", json!({})) {
+        Ok(v) => {
+            let st = str_field(&v, "state");
+            if st == "needs_initial_choice" {
+                ctx.toast("检测到云端已有同步库，请选择首次同步策略", false);
+            } else if st == "error" {
+                let err = str_field(&v, "last_error");
+                ctx.toast(if err.is_empty() { "同步失败" } else { &err }, true);
+            } else {
+                ctx.toast("WebDAV 同步完成", false);
+            }
+            apply_cloudsync_event(&ctx, &v);
+        }
+        Err(e) => ctx.toast(e.advice(), true),
+    });
+}
+
+pub fn webdav_disable(ctx: &AppCtx) {
+    let ctx = ctx.clone();
+    std::thread::spawn(move || match ctx.core.call("sync.webdavDisable", json!({})) {
+        Ok(_) => {
+            ctx.toast("已断开 WebDAV 云同步（保留本地与云端数据）", false);
+            let ui_weak = ctx.ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_pref_webdav_enabled(false);
+                    ui.set_pref_webdav_state("disabled".into());
+                    ui.set_pref_webdav_state_label("未启用".into());
+                    ui.set_pref_webdav_initial_visible(false);
+                }
+            });
+        }
+        Err(e) => ctx.toast(e.advice(), true),
+    });
+}
+
+pub fn webdav_resolve_initial(ctx: &AppCtx, mode: String) {
+    let mode_norm = match mode.as_str() {
+        "merge" | "pull_overwrite" | "push_overwrite" => mode,
+        _ => {
+            ctx.toast("未知的初始化同步策略", true);
+            return;
+        }
+    };
+    let ctx = ctx.clone();
+    std::thread::spawn(move || match ctx
+        .core
+        .call("sync.webdavResolveInitial", json!({ "mode": mode_norm }))
+    {
+        Ok(v) => {
+            let ui_weak = ctx.ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_pref_webdav_initial_visible(false);
+                }
+            });
+            apply_cloudsync_event(&ctx, &v);
+            ctx.toast("首次同步策略已执行", false);
+            refresh_sync_and_history(&ctx);
+        }
+        Err(e) => ctx.toast(e.advice(), true),
+    });
+}
+
+pub fn webdav_dismiss_initial(ctx: &AppCtx) {
+    let ui_weak = ctx.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_pref_webdav_initial_visible(false);
+        }
+    });
+}
+
 pub fn refresh_sync_and_history(ctx: &AppCtx) {
     let ctx = ctx.clone();
     std::thread::spawn(move || {
@@ -2016,84 +3025,43 @@ pub fn refresh_sync_and_history(ctx: &AppCtx) {
             .core
             .account_get_cross_server_resume(json!({}))
             .ok()
-            .and_then(|v| v.as_bool().or_else(|| v.get("enabled").and_then(Value::as_bool)))
-            .unwrap_or(true);
+            .map(|v| parse_cross_server_resume(&v))
+            .unwrap_or(false);
 
         let wb = ctx
             .core
             .prefs_get_writeback_settings(json!({}))
             .unwrap_or(Value::Null);
-        let wb_en = wb.get("enabled").and_then(Value::as_bool).unwrap_or(false);
-        let wb_range = {
-            let r = str_field(&wb, "range");
-            if r.is_empty() { "all".into() } else { r }
-        };
-        let wb_prog = wb
-            .get("include_progress")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let (wb_en, wb_range, wb_prog) = parse_writeback_settings(&wb);
 
-        let trakt_user = ctx
+        let wb_status = ctx
+            .core
+            .call("emby.writebackStatus", json!({}))
+            .ok()
+            .map(|v| parse_writeback_status(&v));
+
+        let (trakt_connected, trakt_user, trakt_needs_reauth) = ctx
             .core
             .sync_trakt_account(json!({}))
             .ok()
-            .and_then(|v| {
-                let u = str_field(&v, "username");
-                if u.is_empty() { None } else { Some(u) }
-            })
-            .unwrap_or_default();
-        let bgm_user = ctx
+            .map(|v| parse_sync_account(&v))
+            .unwrap_or((false, String::new(), false));
+        let (bgm_connected, bgm_user, bgm_needs_reauth) = ctx
             .core
             .sync_bangumi_account(json!({}))
             .ok()
-            .and_then(|v| {
-                let u = str_field(&v, "username");
-                if u.is_empty() { None } else { Some(u) }
-            })
-            .unwrap_or_default();
+            .map(|v| parse_sync_account(&v))
+            .unwrap_or((false, String::new(), false));
 
         let history: Vec<WatchHistoryRow> = ctx
             .core
             .emby_watch_history_list(json!({ "current_only": false }))
             .ok()
-            .and_then(|v| {
-                v.as_array().map(|arr| {
-                    arr.iter()
-                        .take(40)
-                        .map(|r| {
-                            let id = str_field(r, "id");
-                            let item_id = str_field(r, "item_id");
-                            let title = {
-                                let t = str_field(r, "title");
-                                if t.is_empty() { str_field(r, "name") } else { t }
-                            };
-                            let series = str_field(r, "series_name");
-                            let srv = str_field(r, "server_name");
-                            let pos = r.get("position_secs").and_then(Value::as_f64).unwrap_or(0.0);
-                            let dur = r.get("duration_secs").and_then(Value::as_f64).unwrap_or(0.0);
-                            let pct = if dur > 0.0 {
-                                format!("{:.0}%", (pos / dur * 100.0).clamp(0.0, 100.0))
-                            } else {
-                                "已记录".into()
-                            };
-                            WatchHistoryRow {
-                                id: SharedString::from(id),
-                                item_id: SharedString::from(item_id),
-                                title: SharedString::from(if series.is_empty() {
-                                    title
-                                } else {
-                                    format!("{series} · {title}")
-                                }),
-                                subtitle: SharedString::from(str_field(r, "type_")),
-                                server_name: SharedString::from(srv),
-                                progress_text: SharedString::from(pct),
-                                watched_at: SharedString::from(str_field(r, "updated_at")),
-                            }
-                        })
-                        .collect()
-                })
-            })
+            .map(|v| parse_watch_history_list(&v))
             .unwrap_or_default();
+
+        let webdav_cfg = ctx.core.call("sync.webdavGetConfig", json!({})).ok();
+        let webdav_st = ctx.core.call("sync.webdavStatus", json!({})).ok();
 
         let ui_weak = ctx.ui.clone();
         let _ = slint::invoke_from_event_loop(move || {
@@ -2102,9 +3070,22 @@ pub fn refresh_sync_and_history(ctx: &AppCtx) {
                 ui.set_pref_writeback_enabled(wb_en);
                 ui.set_pref_writeback_range(wb_range.into());
                 ui.set_pref_writeback_progress(wb_prog);
+                if let Some(st) = wb_status {
+                    apply_writeback_status_to_ui(&ui, st);
+                }
+                ui.set_pref_trakt_connected(trakt_connected);
+                ui.set_pref_trakt_needs_reauth(trakt_needs_reauth);
                 ui.set_pref_trakt_user(trakt_user.into());
+                ui.set_pref_bangumi_connected(bgm_connected);
+                ui.set_pref_bangumi_needs_reauth(bgm_needs_reauth);
                 ui.set_pref_bangumi_user(bgm_user.into());
                 ui.set_pref_watch_history(ModelRc::from(Rc::new(VecModel::from(history))));
+                if let Some(cfg) = webdav_cfg {
+                    apply_webdav_status_to_ui(&ui, &cfg, true);
+                }
+                if let Some(st) = webdav_st {
+                    apply_webdav_status_to_ui(&ui, &st, false);
+                }
             }
         });
     });
@@ -2148,14 +3129,44 @@ pub fn save_writeback(ctx: &AppCtx, enabled: bool, range: String, include_progre
     });
 }
 
+fn clear_trakt_hint(ctx: &AppCtx) {
+    let ui_w = ctx.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_w.upgrade() {
+            ui.set_pref_trakt_code_hint("".into());
+            ui.set_pref_trakt_auth_pending(false);
+        }
+    });
+}
+
+pub fn cancel_trakt_auth(ctx: &AppCtx) {
+    TRAKT_POLL_GEN.fetch_add(1, Ordering::SeqCst);
+    clear_trakt_hint(ctx);
+    ctx.toast("已取消 Trakt 授权等待", false);
+}
+
 pub fn start_trakt_auth(ctx: &AppCtx) {
+    let my_gen = TRAKT_POLL_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let ctx = ctx.clone();
     std::thread::spawn(move || match ctx.core.sync_trakt_device_code(json!({})) {
         Ok(v) => {
+            if TRAKT_POLL_GEN.load(Ordering::SeqCst) != my_gen {
+                return;
+            }
             let user_code = str_field(&v, "user_code");
             let dev_code = str_field(&v, "device_code");
             let url = str_field(&v, "verification_url");
-            let interval = v.get("interval").and_then(Value::as_u64).unwrap_or(5).max(3);
+            let mut interval = v
+                .get("interval")
+                .and_then(Value::as_u64)
+                .unwrap_or(5)
+                .clamp(3, 30);
+            let expires_in = v
+                .get("expires_in")
+                .and_then(Value::as_u64)
+                .unwrap_or(600)
+                .clamp(30, 600);
+            let deadline = Instant::now() + Duration::from_secs(expires_in);
             if !url.is_empty() {
                 win_chrome::open_external(&url);
             }
@@ -2165,44 +3176,106 @@ pub fn start_trakt_auth(ctx: &AppCtx) {
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
                     ui.set_pref_trakt_code_hint(note.into());
+                    ui.set_pref_trakt_auth_pending(true);
                 }
             });
-            // 后台轮询授权(最多 24 次)
-            for _ in 0..24 {
-                std::thread::sleep(std::time::Duration::from_secs(interval));
-                let Ok(p) = ctx.core.sync_trakt_poll(json!({ "device_code": dev_code })) else {
-                    break;
+
+            let mut consecutive_errors: u32 = 0;
+            while Instant::now() < deadline {
+                // 500ms 切片休眠，确保取消或重新授权时立刻退出
+                let sleep_until = (Instant::now() + Duration::from_secs(interval)).min(deadline);
+                while Instant::now() < sleep_until {
+                    if TRAKT_POLL_GEN.load(Ordering::SeqCst) != my_gen {
+                        return;
+                    }
+                    let remain = sleep_until.saturating_duration_since(Instant::now());
+                    std::thread::sleep(remain.min(Duration::from_millis(500)));
+                }
+                if TRAKT_POLL_GEN.load(Ordering::SeqCst) != my_gen {
+                    return;
+                }
+
+                let p = match ctx.core.sync_trakt_poll(json!({ "device_code": dev_code })) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        consecutive_errors += 1;
+                        if consecutive_errors >= TRAKT_MAX_TRANSIENT_ERRORS {
+                            clear_trakt_hint(&ctx);
+                            ctx.toast("Trakt 轮询连续网络失败，请检查网络后重试", true);
+                            return;
+                        }
+                        continue;
+                    }
                 };
+                if TRAKT_POLL_GEN.load(Ordering::SeqCst) != my_gen {
+                    return;
+                }
+
                 match str_field(&p, "state").as_str() {
                     "authorized" => {
+                        clear_trakt_hint(&ctx);
                         ctx.toast("Trakt 账号连接成功", false);
-                        let ui_w = ctx.ui.clone();
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(ui) = ui_w.upgrade() {
-                                ui.set_pref_trakt_code_hint("".into());
-                            }
-                        });
                         refresh_sync_and_history(&ctx);
                         return;
                     }
+                    "slowDown" => {
+                        consecutive_errors = 0;
+                        interval = (interval + 5).min(30);
+                    }
+                    "pending" => {
+                        consecutive_errors = 0;
+                    }
                     "expired" | "denied" => {
-                        ctx.toast("Trakt 授权已过期或被取消", true);
-                        break;
+                        clear_trakt_hint(&ctx);
+                        ctx.toast("Trakt 授权已过期或被拒绝", true);
+                        return;
+                    }
+                    "error" => {
+                        consecutive_errors += 1;
+                        if consecutive_errors >= TRAKT_MAX_TRANSIENT_ERRORS {
+                            clear_trakt_hint(&ctx);
+                            let err = str_field(&p, "error");
+                            ctx.toast(
+                                if err.is_empty() {
+                                    "Trakt 授权出错，请重试".to_string()
+                                } else {
+                                    format!("Trakt 授权出错：{err}")
+                                },
+                                true,
+                            );
+                            return;
+                        }
                     }
                     _ => {}
                 }
             }
+            if TRAKT_POLL_GEN.load(Ordering::SeqCst) == my_gen {
+                clear_trakt_hint(&ctx);
+                ctx.toast("Trakt 授权已超时，请重新发起", true);
+            }
         }
-        Err(e) => ctx.toast(e.advice(), true),
+        Err(e) => {
+            if TRAKT_POLL_GEN.load(Ordering::SeqCst) == my_gen {
+                clear_trakt_hint(&ctx);
+                ctx.toast(e.advice(), true);
+            }
+        }
     });
 }
 
 pub fn logout_trakt(ctx: &AppCtx) {
+    TRAKT_POLL_GEN.fetch_add(1, Ordering::SeqCst);
+    clear_trakt_hint(ctx);
     let ctx = ctx.clone();
-    std::thread::spawn(move || {
-        let _ = ctx.core.sync_trakt_logout(json!({}));
-        ctx.toast("已断开 Trakt 连接", false);
-        refresh_sync_and_history(&ctx);
+    std::thread::spawn(move || match ctx.core.sync_trakt_logout(json!({})) {
+        Ok(_) => {
+            ctx.toast("已断开 Trakt 连接", false);
+            refresh_sync_and_history(&ctx);
+        }
+        Err(e) => {
+            ctx.toast(e.advice(), true);
+            refresh_sync_and_history(&ctx);
+        }
     });
 }
 
@@ -2227,44 +3300,168 @@ pub fn login_bangumi_token(ctx: &AppCtx, token: String) {
 
 pub fn logout_bangumi(ctx: &AppCtx) {
     let ctx = ctx.clone();
-    std::thread::spawn(move || {
-        let _ = ctx.core.sync_bangumi_logout(json!({}));
-        ctx.toast("已断开 Bangumi 连接", false);
-        refresh_sync_and_history(&ctx);
+    std::thread::spawn(move || match ctx.core.sync_bangumi_logout(json!({})) {
+        Ok(_) => {
+            ctx.toast("已断开 Bangumi 连接", false);
+            refresh_sync_and_history(&ctx);
+        }
+        Err(e) => {
+            ctx.toast(e.advice(), true);
+            refresh_sync_and_history(&ctx);
+        }
     });
 }
 
 pub fn delete_watch_history(ctx: &AppCtx, id: String) {
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        let _ = ctx
+        match ctx
             .core
-            .emby_watch_history_delete(json!({ "record_id": id }));
-        refresh_sync_and_history(&ctx);
+            .emby_watch_history_delete(json!({ "record_id": id }))
+        {
+            Ok(_) => {
+                ctx.toast("已删除该条观看记录", false);
+                refresh_sync_and_history(&ctx);
+            }
+            Err(e) => {
+                ctx.toast(e.advice(), true);
+                refresh_sync_and_history(&ctx);
+            }
+        }
     });
 }
 
 pub fn clear_watch_history(ctx: &AppCtx) {
     let ctx = ctx.clone();
-    std::thread::spawn(move || {
-        let _ = ctx.core.emby_watch_history_clear(json!({}));
-        ctx.toast("本地观看记录已清空", false);
-        refresh_sync_and_history(&ctx);
+    std::thread::spawn(move || match ctx.core.emby_watch_history_clear(json!({})) {
+        Ok(v) => {
+            let n = v.get("cleared").and_then(Value::as_i64).unwrap_or(0);
+            ctx.toast(format!("本地观看记录已清空（{n} 条）"), false);
+            refresh_sync_and_history(&ctx);
+        }
+        Err(e) => {
+            ctx.toast(e.advice(), true);
+            refresh_sync_and_history(&ctx);
+        }
     });
 }
 
 pub fn scan_restore_watch_history(ctx: &AppCtx) {
+    scan_restore_watch_history_page(ctx, 0);
+}
+
+pub fn scan_restore_watch_history_page(ctx: &AppCtx, offset: i32) {
     let ctx = ctx.clone();
-    std::thread::spawn(move || match ctx.core.emby_watch_history_scan_restore(json!({})) {
+    let off = offset.max(0);
+    std::thread::spawn(move || match ctx.core.emby_watch_history_scan_restore(json!({
+        "offset": off,
+        "limit": RESTORE_SCAN_PAGE_LIMIT,
+    })) {
         Ok(v) => {
-            let cnt = v
-                .get("candidates")
-                .and_then(Value::as_array)
-                .map(|a| a.len())
-                .unwrap_or(0);
-            ctx.toast(format!("扫描完成，发现 {cnt} 条可恢复的跨服观看记录"), false);
+            let report = parse_restore_report(&v);
+            if let Ok(mut guard) = RESTORE_CANDIDATE_RAW.lock() {
+                *guard = report.prompt_candidates.iter().map(|c| c.raw.clone()).collect();
+            }
+            let cand_rows: Vec<RestoreCandidateRow> = report
+                .prompt_candidates
+                .iter()
+                .map(|c| RestoreCandidateRow {
+                    index: c.index,
+                    record_id: SharedString::from(c.record_id.clone()),
+                    source_title: SharedString::from(c.source_title.clone()),
+                    matched_title: SharedString::from(c.matched_title.clone()),
+                    confidence: SharedString::from(c.confidence.clone()),
+                    confidence_label: SharedString::from(c.confidence_label.clone()),
+                    reason: SharedString::from(c.reason.clone()),
+                    progress_text: SharedString::from(c.progress_text.clone()),
+                })
+                .collect();
+            let err_text = report.errors.join("；");
+            let toast_msg = format!(
+                "扫描 {}/{} 条：自动恢复 {}，待确认 {}{}",
+                report.scanned,
+                report.total_records,
+                report.auto_restored,
+                cand_rows.len(),
+                if report.truncated { "（可点下一页继续）" } else { "" }
+            );
+            let ui_weak = ctx.ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_pref_restore_report_visible(true);
+                    ui.set_pref_restore_scanned(report.scanned);
+                    ui.set_pref_restore_total(report.total_records);
+                    ui.set_pref_restore_auto_restored(report.auto_restored);
+                    ui.set_pref_restore_updated(report.updated_records);
+                    ui.set_pref_restore_truncated(report.truncated);
+                    ui.set_pref_restore_next_offset(report.next_offset);
+                    ui.set_pref_restore_errors_text(err_text.into());
+                    ui.set_pref_restore_candidates(ModelRc::from(Rc::new(VecModel::from(cand_rows))));
+                }
+            });
+            ctx.toast(toast_msg, !report.errors.is_empty());
         }
         Err(e) => ctx.toast(e.advice(), true),
+    });
+}
+
+pub fn restore_candidate(ctx: &AppCtx, index: i32) {
+    let raw_cand = RESTORE_CANDIDATE_RAW
+        .lock()
+        .ok()
+        .and_then(|g| g.get(index as usize).cloned());
+    let Some(cand) = raw_cand else {
+        ctx.toast("候选项已失效，请重新扫描", true);
+        return;
+    };
+    let ctx = ctx.clone();
+    std::thread::spawn(move || match ctx
+        .core
+        .call("emby.watchHistoryRestoreCandidate", json!({ "candidate": cand }))
+    {
+        Ok(v) => {
+            let done = v.get("restored").and_then(Value::as_bool).unwrap_or(false);
+            if done {
+                ctx.toast("已将该条进度恢复到当前服务器", false);
+                if let Ok(mut guard) = RESTORE_CANDIDATE_RAW.lock()
+                    && let Some(slot) = guard.get_mut(index as usize)
+                {
+                    *slot = Value::Null;
+                }
+                let ui_weak = ctx.ui.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        let old = ui.get_pref_restore_candidates();
+                        let mut kept = Vec::new();
+                        for i in 0..slint::Model::row_count(&old) {
+                            if let Some(row) = slint::Model::row_data(&old, i)
+                                && row.index != index
+                            {
+                                kept.push(row);
+                            }
+                        }
+                        ui.set_pref_restore_candidates(ModelRc::from(Rc::new(VecModel::from(kept))));
+                    }
+                });
+                refresh_sync_and_history(&ctx);
+            } else {
+                ctx.toast("该条记录没有可恢复的进度", false);
+            }
+        }
+        Err(e) => ctx.toast(e.advice(), true),
+    });
+}
+
+pub fn dismiss_restore_report(ctx: &AppCtx) {
+    if let Ok(mut guard) = RESTORE_CANDIDATE_RAW.lock() {
+        guard.clear();
+    }
+    let ui_weak = ctx.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_pref_restore_report_visible(false);
+            ui.set_pref_restore_candidates(ModelRc::from(Rc::new(VecModel::from(Vec::new()))));
+        }
     });
 }
 
@@ -2395,156 +3592,1064 @@ pub fn fix_desktop_shortcut(ctx: &AppCtx) {
 }
 
 // ── 12. 更新 · 备份搬迁 · 诊断反馈 · 关于 ──────────────────────────────
-pub fn refresh_update_and_about(ctx: &AppCtx, _ver: &str) {
-    let ctx = ctx.clone();
-    std::thread::spawn(move || {
-        let upd = ctx
-            .core
-            .prefs_get_update_settings(json!({}))
-            .unwrap_or(Value::Null);
-        let ch = {
-            let c = str_field(&upd, "channel");
-            if c.is_empty() { "stable".into() } else { c }
-        };
-        let auto = upd
-            .get("auto_check")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        let proxy = str_field(&upd, "proxy");
 
+#[derive(Clone, Debug, PartialEq)]
+struct ParsedUpdateSettings {
+    channel: String,
+    auto_check: bool,
+    proxy: String,
+    proxies: Vec<String>,
+    current_version: String,
+    can_self_update: bool,
+    ignored_version: String,
+    last_update_error: String,
+}
+
+fn parse_update_settings(v: &Value, fallback_version: &str) -> ParsedUpdateSettings {
+    let ch = {
+        let c = str_field(v, "channel");
+        if c == "prerelease" {
+            "prerelease".to_string()
+        } else {
+            "stable".to_string()
+        }
+    };
+    // 红线：默认与读取失败兜底一律为 false，严禁默认 true
+    let auto_check = v.get("auto_check").and_then(Value::as_bool).unwrap_or(false);
+    let proxy = str_field(v, "proxy");
+    let proxies = v
+        .get("proxies")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let current_version = {
+        let c = str_field(v, "current_version");
+        if c.is_empty() {
+            fallback_version.to_string()
+        } else {
+            c
+        }
+    };
+    let can_self_update = v
+        .get("can_self_update")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let ignored_version = str_field(v, "ignored_version");
+    let last_update_error = str_field(v, "last_update_error");
+
+    ParsedUpdateSettings {
+        channel: ch,
+        auto_check,
+        proxy,
+        proxies,
+        current_version,
+        can_self_update,
+        ignored_version,
+        last_update_error,
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ParsedCheckResult {
+    has_update: bool,
+    current: String,
+    can_self_update: bool,
+    ignored: bool,
+    last_update_error: String,
+    proxy_used: String,
+    info: Option<UpdateInfoCache>,
+}
+
+fn parse_check_result(v: &Value, fallback_version: &str) -> ParsedCheckResult {
+    let has_update = v.get("has_update").and_then(Value::as_bool).unwrap_or(false);
+    let current = {
+        let c = str_field(v, "current");
+        if c.is_empty() {
+            fallback_version.to_string()
+        } else {
+            c
+        }
+    };
+    let can_self_update = v
+        .get("can_self_update")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let ignored = v.get("ignored").and_then(Value::as_bool).unwrap_or(false);
+    let last_update_error = str_field(v, "last_update_error");
+    let proxy_used = str_field(v, "proxy_used");
+
+    let info = v.get("update").and_then(Value::as_object).map(|u| {
+        let uv = Value::Object(u.clone());
+        let tag = str_field(&uv, "tag");
+        let raw_ver = str_field(&uv, "version");
+        let version = if raw_ver.is_empty() {
+            tag.trim_start_matches(['v', 'V']).to_string()
+        } else {
+            raw_ver
+        };
+        UpdateInfoCache {
+            tag,
+            version,
+            name: str_field(&uv, "name"),
+            notes: str_field(&uv, "notes"),
+            html_url: str_field(&uv, "html_url"),
+            asset_name: str_field(&uv, "asset_name"),
+            asset_url: str_field(&uv, "asset_url"),
+            asset_size: uv.get("asset_size").and_then(Value::as_i64).unwrap_or(0),
+            published_at: str_field(&uv, "published_at"),
+            prerelease: uv.get("prerelease").and_then(Value::as_bool).unwrap_or(false),
+            can_self_update,
+            ignored,
+            current: current.clone(),
+            last_update_error: last_update_error.clone(),
+        }
+    });
+
+    ParsedCheckResult {
+        has_update: has_update && info.is_some(),
+        current,
+        can_self_update,
+        ignored,
+        last_update_error,
+        proxy_used,
+        info,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ParsedUpdateProgress {
+    phase: String,
+    downloaded: i64,
+    total: i64,
+    percent: i32,
+    error: String,
+    error_code: String,
+    proxy_used: String,
+    tag: String,
+    asset_name: String,
+    file: String,
+}
+
+fn parse_update_progress(p: &Value) -> ParsedUpdateProgress {
+    let phase = {
+        let ph = str_field(p, "phase");
+        if ph.is_empty() { "idle".to_string() } else { ph }
+    };
+    let downloaded = p.get("downloaded").and_then(Value::as_i64).unwrap_or(0).max(0);
+    let total = p.get("total").and_then(Value::as_i64).unwrap_or(0).max(0);
+    let percent = if let Some(raw_pct) = p.get("percent").and_then(Value::as_i64) {
+        if raw_pct < 0 { -1 } else { raw_pct.clamp(0, 100) as i32 }
+    } else if total > 0 {
+        ((downloaded.saturating_mul(100)) / total).clamp(0, 100) as i32
+    } else {
+        -1
+    };
+    ParsedUpdateProgress {
+        phase,
+        downloaded,
+        total,
+        percent,
+        error: str_field(p, "error"),
+        error_code: str_field(p, "error_code"),
+        proxy_used: str_field(p, "proxy_used"),
+        tag: str_field(p, "tag"),
+        asset_name: str_field(p, "asset_name"),
+        file: str_field(p, "file"),
+    }
+}
+
+fn proxy_short_host(proxy: &str) -> String {
+    let trimmed = proxy.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    without_scheme
+        .split('/')
+        .next()
+        .unwrap_or(without_scheme)
+        .to_string()
+}
+
+fn fmt_mb(bytes: i64) -> String {
+    format!("{:.1} MB", (bytes.max(0) as f64) / 1_048_576.0)
+}
+
+fn format_progress_status(p: &ParsedUpdateProgress) -> String {
+    let proxy_hint = {
+        let host = proxy_short_host(&p.proxy_used);
+        if host.is_empty() {
+            String::new()
+        } else {
+            format!(" · 经 {host}")
+        }
+    };
+    match p.phase.as_str() {
+        "downloading" => {
+            if p.total > 0 {
+                let pct = if p.percent >= 0 {
+                    p.percent
+                } else {
+                    ((p.downloaded.saturating_mul(100)) / p.total).clamp(0, 100) as i32
+                };
+                format!(
+                    "正在下载 {} / {} ({pct}%){proxy_hint}",
+                    fmt_mb(p.downloaded),
+                    fmt_mb(p.total)
+                )
+            } else {
+                format!("正在下载 {}{proxy_hint}", fmt_mb(p.downloaded))
+            }
+        }
+        "verifying" => format!("正在校验安装包完整性 (SHA-256)…{proxy_hint}"),
+        "staging" => "正在解压并准备安装…".to_string(),
+        "ready" => "校验通过，正在准备重启安装…".to_string(),
+        "restarting" => "更新已就绪，正在退出并自动重启完成更新…".to_string(),
+        "failed" => {
+            if !p.error.is_empty() {
+                format!("更新失败：{}", p.error)
+            } else {
+                let hint = match p.error_code.as_str() {
+                    "network" => "网络连接失败，请检查网络或切换代理重试",
+                    "rate_limit" => "GitHub API 请求受限，请稍后重试或切换镜像代理",
+                    "checksum_missing" => "该版本缺少 SHA256SUMS.txt 校验文件，已阻止安装",
+                    "checksum_mismatch" => "安装包校验失败，临时文件已删除，请重新下载",
+                    "disk_full" => "磁盘空间不足，请清理空间后重试",
+                    "extract_failed" => "安装包解压失败，请重试下载",
+                    "not_writable" => "安装目录不可写，请前往发布页手动下载覆盖",
+                    "cancelled" => "已取消下载（已保留断点，下次可续传）",
+                    _ => "未知错误，请前往发布页手动下载或查看日志",
+                };
+                format!("更新失败：{hint}")
+            }
+        }
+        "idle" => "已取消下载（已保留断点，下次可续传）".to_string(),
+        other => format!("更新状态：{other}"),
+    }
+}
+
+fn format_found_update_status(info: &UpdateInfoCache, proxy_used: &str) -> String {
+    let ver = if info.version.is_empty() {
+        info.tag.trim_start_matches(['v', 'V'])
+    } else {
+        info.version.as_str()
+    };
+    let size_hint = if info.asset_size > 0 {
+        format!(" · {}", fmt_bytes(info.asset_size as u64))
+    } else {
+        String::new()
+    };
+    let proxy_hint = {
+        let host = proxy_short_host(proxy_used);
+        if host.is_empty() {
+            String::new()
+        } else {
+            format!(" · 经 {host}")
+        }
+    };
+    if info.ignored {
+        format!("发现新版本 v{ver}（已忽略此版本）")
+    } else if !info.can_self_update {
+        format!("发现新版本 v{ver}{size_hint}（安装目录不可写，请前往发布页手动下载）")
+    } else if info.asset_url.is_empty() {
+        format!("发现新版本 v{ver}（当前版本暂无适用于本平台的安装包，请前往发布页下载）")
+    } else {
+        format!("发现新版本 v{ver}{size_hint}{proxy_hint}")
+    }
+}
+
+fn apply_update_settings_to_ui(ctx: &AppCtx, st: ParsedUpdateSettings, toast_last_error: bool) {
+    let last_err = st.last_update_error.clone();
+    let should_toast = if toast_last_error && !last_err.is_empty() {
+        ctx.update_state
+            .write()
+            .map(|mut g| {
+                if g.last_error_prompted {
+                    false
+                } else {
+                    g.last_error_prompted = true;
+                    true
+                }
+            })
+            .unwrap_or(false)
+    } else {
+        false
+    };
+
+    let ui_weak = ctx.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_pref_update_channel(st.channel.into());
+            ui.set_pref_update_auto(st.auto_check);
+            ui.set_pref_update_proxy(st.proxy.into());
+            let px_labels: Vec<SharedString> = st
+                .proxies
+                .iter()
+                .map(|p| SharedString::from(proxy_short_host(p)))
+                .collect();
+            let px_rows: Vec<SharedString> = st.proxies.into_iter().map(SharedString::from).collect();
+            ui.set_pref_update_proxies(ModelRc::from(Rc::new(VecModel::from(px_rows))));
+            ui.set_pref_update_proxy_labels(ModelRc::from(Rc::new(VecModel::from(px_labels))));
+            ui.set_pref_update_current_version(st.current_version.into());
+            ui.set_pref_update_can_self_update(st.can_self_update);
+            ui.set_pref_update_ignored_version(st.ignored_version.into());
+            ui.set_pref_update_last_error(st.last_update_error.into());
+        }
+    });
+
+    if should_toast {
+        ctx.toast(format!("上次更新失败：{last_err}"), true);
+    }
+}
+
+fn apply_check_result_to_ui(ctx: &AppCtx, parsed: &ParsedCheckResult, show_badge: bool) {
+    let has_new = parsed.has_update;
+    let current = parsed.current.clone();
+    let can_self = parsed.can_self_update;
+    let last_err = parsed.last_update_error.clone();
+    let ignored = parsed.ignored;
+
+    if let Some(ref info) = parsed.info {
+        let status = format_found_update_status(info, &parsed.proxy_used);
+        let latest_ver = info.version.clone();
+        let latest_tag = info.tag.clone();
+        let notes = info.notes.clone();
+        let html_url = info.html_url.clone();
+        let asset_name = info.asset_name.clone();
+        let asset_size = if info.asset_size > 0 {
+            fmt_bytes(info.asset_size as u64)
+        } else {
+            String::new()
+        };
+        let has_asset = !info.asset_url.is_empty();
         let ui_weak = ctx.ui.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui_weak.upgrade() {
-                ui.set_pref_update_channel(ch.into());
-                ui.set_pref_update_auto(auto);
-                ui.set_pref_update_proxy(proxy.into());
+                ui.set_pref_update_current_version(current.into());
+                ui.set_pref_update_can_self_update(can_self);
+                if !last_err.is_empty() {
+                    ui.set_pref_update_last_error(last_err.into());
+                }
+                ui.set_update_available_badge(show_badge && has_new && !ignored);
+                ui.set_pref_update_has_new(has_new);
+                ui.set_pref_update_ignored(ignored);
+                ui.set_pref_update_has_asset(has_asset);
+                ui.set_pref_update_html_url(html_url.into());
+                ui.set_pref_update_latest_version(latest_ver.into());
+                ui.set_pref_update_latest_tag(latest_tag.into());
+                ui.set_pref_update_asset_name(asset_name.into());
+                ui.set_pref_update_asset_size(asset_size.into());
+                ui.set_pref_update_status(status.into());
+                ui.set_pref_update_notes(notes.into());
             }
         });
+    } else {
+        let ui_weak = ctx.ui.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_pref_update_current_version(current.into());
+                ui.set_pref_update_can_self_update(can_self);
+                if !last_err.is_empty() {
+                    ui.set_pref_update_last_error(last_err.into());
+                }
+                ui.set_update_available_badge(false);
+                ui.set_pref_update_has_new(false);
+                ui.set_pref_update_ignored(false);
+                ui.set_pref_update_has_asset(false);
+                ui.set_pref_update_html_url("".into());
+                ui.set_pref_update_latest_version("".into());
+                ui.set_pref_update_latest_tag("".into());
+                ui.set_pref_update_asset_name("".into());
+                ui.set_pref_update_asset_size("".into());
+                ui.set_pref_update_status("当前已是最新版本".into());
+                ui.set_pref_update_notes("".into());
+            }
+        });
+    }
+}
+
+pub fn refresh_update_and_about(ctx: &AppCtx, _ver: &str) {
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        match ctx.core.prefs_get_update_settings(json!({})) {
+            Ok(upd) => {
+                let parsed = parse_update_settings(&upd, &ctx.app_version);
+                apply_update_settings_to_ui(&ctx, parsed, true);
+            }
+            Err(_) => {
+                // 读取失败时 auto_check 必须默认为 false
+                let fallback = ParsedUpdateSettings {
+                    channel: "stable".into(),
+                    auto_check: false,
+                    proxy: String::new(),
+                    proxies: Vec::new(),
+                    current_version: ctx.app_version.clone(),
+                    can_self_update: true,
+                    ignored_version: String::new(),
+                    last_update_error: String::new(),
+                };
+                apply_update_settings_to_ui(&ctx, fallback, false);
+            }
+        }
     });
 }
 
 pub fn save_update_settings(ctx: &AppCtx, channel: String, auto_check: bool, proxy: String) {
     let ctx = ctx.clone();
+    let proxy_trimmed = proxy.trim().to_string();
     std::thread::spawn(move || match ctx.core.prefs_set_update_settings(json!({
         "channel": channel,
         "auto_check": auto_check,
-        "proxy": proxy.trim(),
+        "proxy": proxy_trimmed,
     })) {
         Ok(_) => {
+            let ui_weak = ctx.ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_pref_update_proxy_error("".into());
+                }
+            });
             ctx.toast("更新设置已保存", false);
             refresh_update_and_about(&ctx, &ctx.app_version);
         }
-        Err(e) => ctx.toast(e.advice(), true),
+        Err(e) => {
+            let msg = e.advice();
+            let ui_weak = ctx.ui.clone();
+            let msg_ui = msg.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_pref_update_proxy_error(msg_ui.into());
+                }
+            });
+            ctx.toast(msg, true);
+            refresh_update_and_about(&ctx, &ctx.app_version);
+        }
     });
 }
 
+pub fn ignore_update_version(ctx: &AppCtx) {
+    let latest = ctx
+        .update_state
+        .read()
+        .ok()
+        .and_then(|g| g.latest.clone());
+    let Some(info) = latest else {
+        return;
+    };
+    if info.tag.is_empty() {
+        return;
+    }
+    let ctx = ctx.clone();
+    let tag = info.tag.clone();
+    let ver = info.version.clone();
+    std::thread::spawn(move || {
+        match ctx.core.prefs_set_update_settings(json!({ "ignored_version": tag })) {
+            Ok(_) => {
+                if let Ok(mut g) = ctx.update_state.write() {
+                    if let Some(ref mut l) = g.latest {
+                        l.ignored = true;
+                    }
+                    g.pending_offer = None;
+                }
+                let ui_weak = ctx.ui.clone();
+                let tag_ui = tag.clone();
+                let status = format!("发现新版本 v{ver}（已忽略此版本）");
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_update_available_badge(false);
+                        ui.set_pref_update_ignored(true);
+                        ui.set_pref_update_ignored_version(tag_ui.into());
+                        ui.set_pref_update_status(status.into());
+                    }
+                });
+                ctx.toast("已忽略此版本，可在设置页恢复提醒", false);
+            }
+            Err(e) => ctx.toast(e.advice(), true),
+        }
+    });
+}
+
+pub fn restore_ignored_version(ctx: &AppCtx) {
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        match ctx.core.prefs_set_update_settings(json!({ "ignored_version": "" })) {
+            Ok(_) => {
+                let latest_opt = ctx
+                    .update_state
+                    .write()
+                    .ok()
+                    .and_then(|mut g| {
+                        if let Some(ref mut l) = g.latest {
+                            l.ignored = false;
+                            return Some(l.clone());
+                        }
+                        None
+                    });
+                let ui_weak = ctx.ui.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_pref_update_ignored_version("".into());
+                        ui.set_pref_update_ignored(false);
+                        if let Some(info) = latest_opt {
+                            ui.set_update_available_badge(true);
+                            ui.set_pref_update_status(format_found_update_status(&info, "").into());
+                        }
+                    }
+                });
+                ctx.toast("已恢复版本更新提醒", false);
+            }
+            Err(e) => ctx.toast(e.advice(), true),
+        }
+    });
+}
+
+pub fn clear_last_update_error(ctx: &AppCtx) {
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        match ctx.core.prefs_set_update_settings(json!({ "clear_last_error": true })) {
+            Ok(_) => {
+                if let Ok(mut g) = ctx.update_state.write() {
+                    g.last_error_prompted = false;
+                }
+                let ui_weak = ctx.ui.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_pref_update_last_error("".into());
+                    }
+                });
+                ctx.toast("已清除上次更新失败提示", false);
+            }
+            Err(e) => ctx.toast(e.advice(), true),
+        }
+    });
+}
+
+pub fn open_update_release_page(ctx: &AppCtx) {
+    let url = ctx
+        .update_state
+        .read()
+        .ok()
+        .and_then(|g| g.latest.as_ref().map(|i| i.html_url.clone()))
+        .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+        .unwrap_or_else(|| "https://github.com/zzzwannasleep/LinPlayer/releases".to_string());
+    win_chrome::open_external(&url);
+}
+
 pub fn check_update(ctx: &AppCtx) {
+    let already_checking = ctx
+        .update_state
+        .write()
+        .map(|mut g| {
+            if g.checking {
+                true
+            } else {
+                g.checking = true;
+                false
+            }
+        })
+        .unwrap_or(false);
+    if already_checking {
+        return;
+    }
+
     let ui_weak = ctx.ui.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = ui_weak.upgrade() {
+            ui.set_pref_update_checking(true);
             ui.set_pref_update_status("正在检查新版本...".into());
         }
     });
     let ctx = ctx.clone();
-    std::thread::spawn(move || match ctx.core.system_check_update(json!({})) {
-        Ok(v) => {
-            let has = v.get("has_update").and_then(Value::as_bool).unwrap_or(false);
-            let latest = str_field(&v, "latest_version");
-            let notes = str_field(&v, "notes");
-            let msg = if has {
-                format!("发现新版本 v{latest}（可点击下方下载更新）")
-            } else {
-                "当前已是最新版本".into()
-            };
-            let ui_weak = ctx.ui.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = ui_weak.upgrade() {
-                    ui.set_update_available_badge(has);
-                    ui.set_pref_update_has_new(has);
-                    ui.set_pref_update_status(msg.into());
-                    ui.set_pref_update_notes(notes.into());
+    std::thread::spawn(move || {
+        let res = ctx.core.system_check_update(json!({
+            "force": true,
+            "variant": "desktop",
+        }));
+        match res {
+            Ok(v) => {
+                let parsed = parse_check_result(&v, &ctx.app_version);
+                if let Ok(mut g) = ctx.update_state.write() {
+                    g.checking = false;
+                    g.latest = parsed.info.clone();
+                    if !parsed.has_update || parsed.ignored {
+                        g.pending_offer = None;
+                    }
                 }
-            });
-        }
-        Err(e) => {
-            let msg = format!("检查更新失败：{}", e.advice());
-            let ui_weak = ctx.ui.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = ui_weak.upgrade() {
-                    ui.set_pref_update_status(msg.into());
+                apply_check_result_to_ui(&ctx, &parsed, true);
+                let ui_weak = ctx.ui.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_pref_update_checking(false);
+                    }
+                });
+            }
+            Err(e) => {
+                if let Ok(mut g) = ctx.update_state.write() {
+                    g.checking = false;
                 }
-            });
+                let err_txt = e.advice();
+                let msg = format!("检查更新失败：{err_txt}");
+                ctx.toast(msg.clone(), true);
+                let ui_weak = ctx.ui.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_pref_update_checking(false);
+                        ui.set_pref_update_status(msg.into());
+                    }
+                });
+            }
         }
     });
 }
 
-pub fn download_and_install_update(ctx: &AppCtx) {
-    let ctx = ctx.clone();
-    std::thread::spawn(move || match ctx.core.system_download_update(json!({})) {
-        Ok(_) => {
-            ctx.toast("开始后台下载更新包，可继续使用软件", false);
-            for _ in 0..300 {
-                std::thread::sleep(std::time::Duration::from_millis(500));
-                let Ok(p) = ctx.core.system_update_progress(json!({})) else {
-                    break;
-                };
-                let state = str_field(&p, "state");
-                let pct = p.get("percent").and_then(Value::as_f64).unwrap_or(0.0);
-                let msg = match state.as_str() {
-                    "downloading" => format!("正在下载更新包… {pct:.0}%"),
-                    "ready" | "downloaded" => "更新包已下载完毕，正在准备安装...".into(),
-                    "error" => format!("更新下载失败：{}", str_field(&p, "error")),
-                    _ => state.clone(),
-                };
-                let ui_weak = ctx.ui.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = ui_weak.upgrade() {
-                        ui.set_pref_update_status(msg.into());
-                    }
-                });
-                if state == "ready" || state == "downloaded" {
-                    if let Err(e) = ctx.core.system_install_update(json!({})) {
-                        ctx.toast(e.advice(), true);
-                    } else {
-                        ctx.toast("更新已准备就绪，重启软件即可完成升级", false);
-                    }
-                    break;
-                }
-                if state == "error" || state == "cancelled" || state == "idle" {
-                    break;
-                }
+fn present_update_offer(ctx: &AppCtx, info: &UpdateInfoCache) {
+    let ver = if info.version.is_empty() {
+        info.tag.trim_start_matches(['v', 'V'])
+    } else {
+        info.version.as_str()
+    };
+    let ui_weak = ctx.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_update_available_badge(true);
+        }
+    });
+    ctx.toast(
+        format!("发现新版本 v{ver}，可前往「设置 → 存储 · 备份 · 关于」查看并更新"),
+        false,
+    );
+}
+
+/// 退出播放后检查是否有延后的自动更新提醒。
+pub fn flush_pending_update_offer(ctx: &AppCtx) {
+    let pending = {
+        let Ok(mut g) = ctx.update_state.try_write() else {
+            return;
+        };
+        g.pending_offer.take()
+    };
+    if let Some(info) = pending {
+        present_update_offer(ctx, &info);
+    }
+}
+
+/// 启动后延迟自动检查更新（遵循 auto_check，默认 false，播放中绝不打断）。
+pub fn startup_auto_check(ctx: AppCtx) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(6));
+        let Ok(upd) = ctx.core.prefs_get_update_settings(json!({})) else {
+            return;
+        };
+        let st = parse_update_settings(&upd, &ctx.app_version);
+        let auto_check = st.auto_check;
+        apply_update_settings_to_ui(&ctx, st, true);
+        if !auto_check {
+            return;
+        }
+        let Ok(v) = ctx.core.system_check_update(json!({
+            "force": false,
+            "variant": "desktop",
+        })) else {
+            return;
+        };
+        let parsed = parse_check_result(&v, &ctx.app_version);
+        if let Ok(mut g) = ctx.update_state.write() {
+            g.latest = parsed.info.clone();
+        }
+        if !parsed.has_update || parsed.ignored {
+            apply_check_result_to_ui(&ctx, &parsed, false);
+            return;
+        }
+        let Some(info) = parsed.info.clone() else {
+            return;
+        };
+        // 查询当前是否在播放：播放中暂存 pending_offer，绝不打断观影
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ui_weak = ctx.ui.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            let playing = ui_weak
+                .upgrade()
+                .map(|u| u.get_playing_active())
+                .unwrap_or(false);
+            let _ = tx.send(playing);
+        });
+        let is_playing = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or(false);
+        // 静默同步设置页元数据，红点与弹窗按播放状态决定
+        apply_check_result_to_ui(&ctx, &parsed, !is_playing);
+        if is_playing {
+            if let Ok(mut g) = ctx.update_state.write() {
+                g.pending_offer = Some(info);
             }
+        } else {
+            present_update_offer(&ctx, &info);
+        }
+    });
+}
+
+pub fn cancel_update_download(ctx: &AppCtx) {
+    if let Ok(mut g) = ctx.update_state.write() {
+        g.downloading = false;
+    }
+    let ui_weak = ctx.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_pref_update_downloading(false);
+            ui.set_pref_update_phase("idle".into());
+            ui.set_pref_update_progress(0);
+            ui.set_pref_update_status("正在取消下载…".into());
+        }
+    });
+    let ctx = ctx.clone();
+    std::thread::spawn(move || match ctx.core.system_cancel_update(json!({})) {
+        Ok(_) => {
+            let ui_weak = ctx.ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_pref_update_status("已取消下载（已保留断点，下次可续传）".into());
+                }
+            });
+            ctx.toast("已取消下载，已保留断点以便续传", false);
         }
         Err(e) => ctx.toast(e.advice(), true),
     });
 }
 
-pub fn export_backup_file(ctx: &AppCtx) {
+pub fn download_and_install_update(ctx: &AppCtx) {
+    let cached = ctx.update_state.read().ok().and_then(|g| g.latest.clone());
+    if let Some(ref info) = cached {
+        if !info.can_self_update || info.asset_url.is_empty() {
+            let msg = if !info.can_self_update {
+                "当前安装目录不可写，已为您打开版本发布页"
+            } else {
+                "当前版本暂无适用于本平台的安装包，已为您打开版本发布页"
+            };
+            ctx.toast(msg, false);
+            open_update_release_page(ctx);
+            return;
+        }
+    }
+
+    let already_dl = ctx
+        .update_state
+        .write()
+        .map(|mut g| {
+            if g.downloading {
+                true
+            } else {
+                g.downloading = true;
+                false
+            }
+        })
+        .unwrap_or(false);
+    if already_dl {
+        return;
+    }
+
+    let mut args = json!({ "variant": "desktop" });
+    if let Some(ref info) = cached {
+        if !info.tag.is_empty() {
+            args["tag"] = Value::String(info.tag.clone());
+        }
+    }
+
+    let ui_weak = ctx.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_pref_update_downloading(true);
+            ui.set_pref_update_phase("downloading".into());
+            ui.set_pref_update_progress(-1);
+            ui.set_pref_update_status("正在准备下载更新包…".into());
+        }
+    });
+
     let ctx = ctx.clone();
     std::thread::spawn(move || {
+        if let Err(e) = ctx.core.system_download_update(args) {
+            if let Ok(mut g) = ctx.update_state.write() {
+                g.downloading = false;
+            }
+            let msg = format!("启动下载失败：{}", e.advice());
+            ctx.toast(msg.clone(), true);
+            let ui_weak = ctx.ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_pref_update_downloading(false);
+                    ui.set_pref_update_phase("failed".into());
+                    ui.set_pref_update_progress(0);
+                    ui.set_pref_update_status(msg.into());
+                }
+            });
+            return;
+        }
+
+        ctx.toast("开始后台下载更新包，可继续使用软件", false);
+        // 最多轮询 60 分钟（300ms * 12000）
+        for _ in 0..12_000 {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let still_active = ctx
+                .update_state
+                .read()
+                .map(|g| g.downloading)
+                .unwrap_or(false);
+            if !still_active {
+                break;
+            }
+
+            let Ok(p) = ctx.core.system_update_progress(json!({})) else {
+                break;
+            };
+            let parsed = parse_update_progress(&p);
+            let msg = format_progress_status(&parsed);
+            let phase_ui = parsed.phase.clone();
+            let pct_ui = if matches!(parsed.phase.as_str(), "verifying" | "staging") {
+                -1
+            } else {
+                parsed.percent
+            };
+            let ui_weak = ctx.ui.clone();
+            let msg_ui = msg.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_pref_update_phase(phase_ui.into());
+                    ui.set_pref_update_progress(pct_ui);
+                    ui.set_pref_update_status(msg_ui.into());
+                }
+            });
+
+            match parsed.phase.as_str() {
+                "downloading" | "verifying" | "staging" => continue,
+                "ready" => {
+                    let ui_weak = ctx.ui.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_weak.upgrade() {
+                            ui.set_pref_update_phase("staging".into());
+                            ui.set_pref_update_progress(-1);
+                            ui.set_pref_update_status("校验通过，正在解压并准备安装…".into());
+                        }
+                    });
+                    match ctx.core.system_install_update(json!({})) {
+                        Ok(res) => {
+                            let action = str_field(&res, "action");
+                            if let Ok(mut g) = ctx.update_state.write() {
+                                g.downloading = false;
+                            }
+                            if action == "restart" {
+                                let ui_weak = ctx.ui.clone();
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(ui) = ui_weak.upgrade() {
+                                        ui.set_pref_update_downloading(false);
+                                        ui.set_pref_update_phase("restarting".into());
+                                        ui.set_pref_update_progress(100);
+                                        ui.set_pref_update_status(
+                                            "更新已就绪，正在退出并自动重启完成更新…".into(),
+                                        );
+                                    }
+                                });
+                                ctx.toast("更新已准备就绪，即将退出并自动重启完成更新", false);
+                                // 短暂刷新 UI 后优雅退出：停播、保存进度/窗口尺寸、释放 DLL 锁、退出事件循环
+                                std::thread::sleep(std::time::Duration::from_millis(1200));
+                                let ui_weak = ctx.ui.clone();
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(ui) = ui_weak.upgrade() {
+                                        ui.invoke_window_close();
+                                    } else {
+                                        let _ = slint::quit_event_loop();
+                                    }
+                                });
+                            } else {
+                                let ui_weak = ctx.ui.clone();
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(ui) = ui_weak.upgrade() {
+                                        ui.set_pref_update_downloading(false);
+                                        ui.set_pref_update_phase("ready".into());
+                                        ui.set_pref_update_progress(100);
+                                        ui.set_pref_update_status(
+                                            "更新已就绪，请重启软件完成升级".into(),
+                                        );
+                                    }
+                                });
+                                ctx.toast("更新已准备就绪，重启软件即可完成升级", false);
+                            }
+                        }
+                        Err(e) => {
+                            if let Ok(mut g) = ctx.update_state.write() {
+                                g.downloading = false;
+                            }
+                            let err_msg = format!("安装失败：{}", e.advice());
+                            ctx.toast(err_msg.clone(), true);
+                            let ui_weak = ctx.ui.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = ui_weak.upgrade() {
+                                    ui.set_pref_update_downloading(false);
+                                    ui.set_pref_update_phase("failed".into());
+                                    ui.set_pref_update_progress(0);
+                                    ui.set_pref_update_status(err_msg.into());
+                                }
+                            });
+                        }
+                    }
+                    break;
+                }
+                "failed" => {
+                    if let Ok(mut g) = ctx.update_state.write() {
+                        g.downloading = false;
+                    }
+                    ctx.toast(msg.clone(), true);
+                    let ui_weak = ctx.ui.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_weak.upgrade() {
+                            ui.set_pref_update_downloading(false);
+                            ui.set_pref_update_phase("failed".into());
+                        }
+                    });
+                    break;
+                }
+                "restarting" => {
+                    if let Ok(mut g) = ctx.update_state.write() {
+                        g.downloading = false;
+                    }
+                    break;
+                }
+                "idle" => {
+                    if let Ok(mut g) = ctx.update_state.write() {
+                        g.downloading = false;
+                    }
+                    let ui_weak = ctx.ui.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_weak.upgrade() {
+                            ui.set_pref_update_downloading(false);
+                            ui.set_pref_update_phase("idle".into());
+                            ui.set_pref_update_progress(0);
+                        }
+                    });
+                    break;
+                }
+                _ => continue,
+            }
+        }
+    });
+}
+
+pub fn export_backup_file(ctx: &AppCtx) {
+    export_backup_file_opts(ctx, true, true);
+}
+
+pub fn export_backup_file_opts(ctx: &AppCtx, with_accounts: bool, with_settings: bool) {
+    if !with_accounts && !with_settings {
+        ctx.toast("请至少勾选「包含账号凭据」或「包含设置」之一", true);
+        return;
+    }
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let default_name = format!("LinPlayer-备份-{}.lpbak", format_local_filename_timestamp());
+        let title = if with_accounts {
+            "导出 LinPlayer 配置备份（含凭据，请勿公开分享）"
+        } else {
+            "导出 LinPlayer 设置备份（已自动剥离敏感凭据）"
+        };
         let Some(path) = win_chrome::save_file(
-            "导出 LinPlayer 配置备份（含凭据，请勿公开分享）",
-            "LinPlayer-backup.lpbak",
+            title,
+            &default_name,
             "LinPlayer 备份文件",
             "*.lpbak",
         ) else {
             return;
         };
         match ctx.core.prefs_backup_export(json!({
-            "accounts": true,
-            "settings": true,
+            "accounts": with_accounts,
+            "settings": with_settings,
             "path": path,
         })) {
             Ok(v) => {
                 let warn = str_field(&v, "warning");
-                let msg = if warn.is_empty() {
-                    format!("备份已导出至 {path}")
-                } else {
-                    format!("备份已导出 · 注意：{warn}")
-                };
-                ctx.toast(msg, false);
+                let stripped: Vec<String> = v
+                    .get("stripped_secrets")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(|s| s.to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut notice = format!("备份已导出至 {path}");
+                if !warn.is_empty() {
+                    notice.push_str(&format!("\n{warn}"));
+                }
+                if !stripped.is_empty() {
+                    notice.push_str(&format!(
+                        "\n已剥离敏感项：{}",
+                        format_stripped_secrets(&stripped)
+                    ));
+                }
+                let is_warn = with_accounts;
+                let notice_ui = notice.clone();
+                let ui_weak = ctx.ui.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_pref_backup_last_notice(notice_ui.into());
+                        ui.set_pref_backup_last_notice_is_warn(is_warn);
+                    }
+                });
+                ctx.toast(
+                    if warn.is_empty() {
+                        format!("备份已导出至 {path}")
+                    } else {
+                        format!("备份已导出 · {warn}")
+                    },
+                    false,
+                );
             }
             Err(e) => ctx.toast(e.advice(), true),
+        }
+    });
+}
+
+fn show_backup_preview_modal(ctx: &AppCtx, source_label: String, src: PendingImportSource, v: &Value) {
+    let preview = parse_backup_preview(v);
+    if let Ok(mut guard) = PENDING_BACKUP_IMPORT.lock() {
+        *guard = Some(src);
+    }
+    let names_joined = preview.account_names.join("、");
+    let warnings_joined = preview.warnings.join("\n");
+    let time_str = if preview.export_time > 0 {
+        format_epoch_ts(preview.export_time)
+    } else {
+        String::new()
+    };
+    let ui_weak = ctx.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_pref_backup_preview_source(source_label.into());
+            ui.set_pref_backup_preview_from(preview.from.into());
+            ui.set_pref_backup_preview_time(time_str.into());
+            ui.set_pref_backup_preview_accounts_count(preview.accounts);
+            ui.set_pref_backup_preview_account_names(names_joined.into());
+            ui.set_pref_backup_preview_has_accounts(preview.has_accounts);
+            ui.set_pref_backup_preview_has_prefs(preview.has_prefs);
+            ui.set_pref_backup_preview_has_danmaku(preview.has_danmaku);
+            ui.set_pref_backup_preview_has_proxy(preview.has_proxy);
+            ui.set_pref_backup_preview_has_sync(preview.has_sync_accounts);
+            ui.set_pref_backup_preview_has_companion(preview.has_companion);
+            ui.set_pref_backup_preview_has_theme(preview.has_theme);
+            ui.set_pref_backup_preview_warnings(warnings_joined.into());
+            ui.set_pref_backup_sec_accounts(preview.has_accounts);
+            ui.set_pref_backup_sec_prefs(preview.has_prefs);
+            ui.set_pref_backup_sec_danmaku(preview.has_danmaku);
+            ui.set_pref_backup_sec_proxy(preview.has_proxy);
+            ui.set_pref_backup_sec_sync(preview.has_sync_accounts);
+            ui.set_pref_backup_sec_companion(preview.has_companion);
+            ui.set_pref_backup_sec_theme(preview.has_theme);
+            ui.set_pref_backup_preview_visible(true);
         }
     });
 }
@@ -2553,25 +4658,126 @@ pub fn import_backup_file(ctx: &AppCtx) {
     let ctx = ctx.clone();
     std::thread::spawn(move || {
         let Some(path) = win_chrome::pick_file(
-            "选择要合并导入的备份文件",
-            "LinPlayer 备份文件",
-            "*.lpbak",
+            "选择要预览并合并导入的备份文件",
+            "LinPlayer 备份或口令文件",
+            "*.lpbak;*.json;*.txt",
         ) else {
             return;
         };
-        match ctx.core.prefs_backup_import(json!({
-            "path": path,
-            "accounts": true,
-            "settings": true,
-        })) {
+        match ctx.core.prefs_backup_preview(json!({ "path": path })) {
             Ok(v) => {
-                let imp = v.get("imported").and_then(Value::as_i64).unwrap_or(0);
-                let tot = v.get("total").and_then(Value::as_i64).unwrap_or(0);
-                ctx.toast(format!("备份合并导入完成：导入 {imp} 台，共 {tot} 台服务器"), false);
-                super::servers::refresh_accounts_silent(&ctx);
-                load(&ctx, &ctx.app_version);
+                let fname = Path::new(&path)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&path)
+                    .to_string();
+                show_backup_preview_modal(&ctx, fname, PendingImportSource::Path(path), &v);
             }
             Err(e) => ctx.toast(e.advice(), true),
+        }
+    });
+}
+
+pub fn import_qr_payload(ctx: &AppCtx, payload: String) {
+    let p = payload.trim().to_string();
+    if p.is_empty() {
+        ctx.toast("请先粘贴搬迁口令", true);
+        return;
+    }
+    let ctx = ctx.clone();
+    std::thread::spawn(move || match ctx
+        .core
+        .prefs_backup_preview(json!({ "content": p }))
+    {
+        Ok(v) => {
+            show_backup_preview_modal(
+                &ctx,
+                "LPSYNC1: 搬迁口令".into(),
+                PendingImportSource::Content(p),
+                &v,
+            );
+        }
+        Err(e) => ctx.toast(e.advice(), true),
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn confirm_backup_import(
+    ctx: &AppCtx,
+    accounts: bool,
+    prefs: bool,
+    danmaku_sources: bool,
+    proxy: bool,
+    sync_accounts: bool,
+    companion: bool,
+    theme: bool,
+) {
+    let src = PENDING_BACKUP_IMPORT
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take());
+    let Some(src) = src else {
+        cancel_backup_import(ctx);
+        return;
+    };
+    let any_settings = prefs || danmaku_sources || proxy || sync_accounts || companion || theme;
+    let mut args = json!({
+        "accounts": accounts,
+        "settings": any_settings,
+        "sections": {
+            "accounts": accounts,
+            "prefs": prefs,
+            "danmaku_sources": danmaku_sources,
+            "proxy": proxy,
+            "sync_accounts": sync_accounts,
+            "companion": companion,
+            "theme": theme,
+        }
+    });
+    match src {
+        PendingImportSource::Path(p) => args["path"] = Value::String(p),
+        PendingImportSource::Content(c) => args["content"] = Value::String(c),
+    }
+
+    let ctx = ctx.clone();
+    std::thread::spawn(move || match ctx.core.prefs_backup_import(args) {
+        Ok(v) => {
+            let imp = v.get("imported").and_then(Value::as_i64).unwrap_or(0);
+            let skipped = v.get("skipped").and_then(Value::as_i64).unwrap_or(0);
+            let tot = v.get("total").and_then(Value::as_i64).unwrap_or(0);
+            let settings_restored = v
+                .get("settings_restored")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let ui_weak = ctx.ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_pref_backup_preview_visible(false);
+                }
+            });
+            let mut msg = format!("合并导入完成：导入 {imp} 台（共 {tot} 台）");
+            if skipped > 0 {
+                msg.push_str(&format!("，跳过损坏 {skipped} 条"));
+            }
+            if settings_restored {
+                msg.push_str("，所选设置已安全合并");
+            }
+            ctx.toast(msg, false);
+            super::servers::refresh_accounts_silent(&ctx);
+            load(&ctx, &ctx.app_version);
+        }
+        Err(e) => ctx.toast(e.advice(), true),
+    });
+}
+
+pub fn cancel_backup_import(ctx: &AppCtx) {
+    if let Ok(mut guard) = PENDING_BACKUP_IMPORT.lock() {
+        *guard = None;
+    }
+    let ui_weak = ctx.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_pref_backup_preview_visible(false);
         }
     });
 }
@@ -2597,26 +4803,6 @@ pub fn export_qr_payload(ctx: &AppCtx) {
                 },
                 false,
             );
-        }
-        Err(e) => ctx.toast(e.advice(), true),
-    });
-}
-
-pub fn import_qr_payload(ctx: &AppCtx, payload: String) {
-    let p = payload.trim().to_string();
-    if p.is_empty() {
-        ctx.toast("请先粘贴搬迁口令", true);
-        return;
-    }
-    let ctx = ctx.clone();
-    std::thread::spawn(move || match ctx
-        .core
-        .prefs_config_import_qr(json!({ "payload": p }))
-    {
-        Ok(v) => {
-            let imp = v.get("imported").and_then(Value::as_i64).unwrap_or(0);
-            ctx.toast(format!("已合并导入 {imp} 台服务器"), false);
-            super::servers::refresh_accounts_silent(&ctx);
         }
         Err(e) => ctx.toast(e.advice(), true),
     });
@@ -3194,5 +5380,333 @@ mod tests {
         for id in ["off", "ak_a", "ak_b", "ak_c", "ak_aa", "ak_bb", "ak_ca"] {
             assert!(!shader_subtitle_for(id).is_empty());
         }
+    }
+
+    #[test]
+    fn update_settings_defaults_auto_check_to_false() {
+        let parsed = parse_update_settings(&Value::Null, "2.0.0-dev");
+        assert!(!parsed.auto_check);
+        assert_eq!(parsed.channel, "stable");
+        assert_eq!(parsed.current_version, "2.0.0-dev");
+        assert!(parsed.can_self_update);
+
+        let full = parse_update_settings(
+            &json!({
+                "channel": "prerelease",
+                "auto_check": true,
+                "proxy": "https://gh-proxy.com",
+                "proxies": ["https://gh-proxy.com", "https://ghproxy.net"],
+                "current_version": "2.0.0-build91",
+                "can_self_update": false,
+                "ignored_version": "v2.0.0-build92-pre",
+                "last_update_error": "robocopy exit 16",
+            }),
+            "2.0.0",
+        );
+        assert!(full.auto_check);
+        assert_eq!(full.channel, "prerelease");
+        assert_eq!(full.proxies.len(), 2);
+        assert_eq!(full.current_version, "2.0.0-build91");
+        assert!(!full.can_self_update);
+        assert_eq!(full.ignored_version, "v2.0.0-build92-pre");
+        assert_eq!(full.last_update_error, "robocopy exit 16");
+    }
+
+    #[test]
+    fn parse_check_result_matches_core_json_contract() {
+        let payload = json!({
+            "has_update": true,
+            "current": "2.0.0-build91",
+            "can_self_update": true,
+            "ignored": false,
+            "last_update_error": "",
+            "proxy_used": "https://gh-proxy.com",
+            "update": {
+                "tag": "v2.0.0-build95",
+                "version": "2.0.0-build95",
+                "name": "LinPlayer 2.0.0-build95",
+                "notes": "• 修复更新契约\n• 增加进度条",
+                "html_url": "https://github.com/zzzwannasleep/LinPlayer/releases/tag/v2.0.0-build95",
+                "asset_name": "LinPlayer-Windows-Native-v2.0.0-build95.zip",
+                "asset_size": 44040192,
+                "asset_url": "https://github.com/.../LinPlayer-Windows-Native-v2.0.0-build95.zip",
+                "published_at": "2026-12-19T00:00:00Z",
+                "prerelease": false
+            }
+        });
+        let res = parse_check_result(&payload, "2.0.0");
+        assert!(res.has_update);
+        assert_eq!(res.current, "2.0.0-build91");
+        assert!(res.can_self_update);
+        assert!(!res.ignored);
+        assert_eq!(res.proxy_used, "https://gh-proxy.com");
+        let info = res.info.expect("update info should be parsed");
+        assert_eq!(info.tag, "v2.0.0-build95");
+        assert_eq!(info.version, "2.0.0-build95");
+        assert_eq!(info.asset_size, 44_040_192);
+        assert_eq!(info.published_at, "2026-12-19T00:00:00Z");
+        assert!(!info.prerelease);
+        assert!(format_found_update_status(&info, &res.proxy_used).contains("gh-proxy.com"));
+
+        let none = parse_check_result(&json!({ "has_update": false, "update": null }), "2.0.0");
+        assert!(!none.has_update);
+        assert!(none.info.is_none());
+    }
+
+    #[test]
+    fn parse_update_progress_handles_all_phases() {
+        let dl = parse_update_progress(&json!({
+            "phase": "downloading",
+            "downloaded": 10_485_760,
+            "total": 20_971_520,
+            "percent": 50,
+            "error": "",
+            "error_code": "",
+            "proxy_used": "https://ghproxy.net"
+        }));
+        assert_eq!(dl.phase, "downloading");
+        assert_eq!(dl.percent, 50);
+        let msg = format_progress_status(&dl);
+        assert!(msg.contains("10.0 MB"));
+        assert!(msg.contains("20.0 MB"));
+        assert!(msg.contains("50%"));
+        assert!(msg.contains("ghproxy.net"));
+
+        let unknown = parse_update_progress(&json!({
+            "phase": "downloading",
+            "downloaded": 5_242_880,
+            "total": 0,
+            "percent": -1
+        }));
+        assert_eq!(unknown.percent, -1);
+        assert!(format_progress_status(&unknown).contains("5.0 MB"));
+
+        let ver = parse_update_progress(&json!({ "phase": "verifying" }));
+        assert!(format_progress_status(&ver).contains("SHA-256"));
+
+        let stg = parse_update_progress(&json!({ "phase": "staging" }));
+        assert!(format_progress_status(&stg).contains("解压"));
+
+        let fail = parse_update_progress(&json!({
+            "phase": "failed",
+            "error": "",
+            "error_code": "checksum_mismatch"
+        }));
+        assert!(format_progress_status(&fail).contains("校验失败"));
+    }
+
+    #[test]
+    fn sync_defaults_align_with_spec() {
+        assert!(!parse_cross_server_resume(&Value::Null));
+        assert!(!parse_cross_server_resume(&json!({})));
+        assert!(parse_cross_server_resume(&json!({ "enabled": true })));
+
+        let (en, range, prog) = parse_writeback_settings(&Value::Null);
+        assert!(!en);
+        assert_eq!(range, "all");
+        assert!(prog);
+
+        let (en2, range2, prog2) = parse_writeback_settings(&json!({
+            "enabled": true,
+            "range": "latest",
+            "include_progress": false
+        }));
+        assert!(en2);
+        assert_eq!(range2, "latest");
+        assert!(!prog2);
+
+        assert!(tab_matches(5, "WebDAV"));
+        assert!(tab_matches(5, "云同步"));
+    }
+
+    #[test]
+    fn watch_history_list_matches_core_contract() {
+        let payload = json!([
+            {
+                "record_id": "https://emby.example:u1:episode:series:tmdb:123:s01:e02",
+                "scope_key": "https://emby.example:u1",
+                "server_name": "主力 Emby",
+                "media_kind": "episode",
+                "title": "第 2 集",
+                "series_title": "某剧",
+                "season_number": 1,
+                "episode_number": 2,
+                "last_emby_item_id": "456",
+                "last_position_ticks": 12_000_000_000_i64,
+                "run_time_ticks": 24_000_000_000_i64,
+                "played": false,
+                "last_played_at": 1_760_000_000_000_i64
+            },
+            {
+                "record_id": "https://old.example:u2:movie:movie:tmdb:99",
+                "scope_key": "https://old.example:u2",
+                "server_name": "",
+                "removed": true,
+                "media_kind": "movie",
+                "title": "沙丘",
+                "last_emby_item_id": "789",
+                "last_position_ticks": 0,
+                "run_time_ticks": 90_000_000_000_i64,
+                "played": true,
+                "last_played_at": 1_760_000_100_000_i64
+            }
+        ]);
+        let rows = parse_watch_history_list(&payload);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0].id.as_str(),
+            "https://emby.example:u1:episode:series:tmdb:123:s01:e02"
+        );
+        assert_eq!(rows[0].item_id.as_str(), "456");
+        assert_eq!(rows[0].title.as_str(), "某剧 · 第 2 集");
+        assert_eq!(rows[0].subtitle.as_str(), "剧集 S01E02");
+        assert_eq!(rows[0].server_name.as_str(), "主力 Emby");
+        assert_eq!(rows[0].progress_text.as_str(), "50%");
+        assert!(!rows[0].watched_at.is_empty());
+
+        assert_eq!(rows[1].server_name.as_str(), "已移除服务器");
+        assert_eq!(rows[1].subtitle.as_str(), "电影");
+        assert_eq!(rows[1].progress_text.as_str(), "已看完");
+    }
+
+    #[test]
+    fn restore_report_matches_core_contract() {
+        let payload = json!({
+            "scanned": 15,
+            "total_records": 82,
+            "offset": 0,
+            "next_offset": 15,
+            "truncated": true,
+            "auto_restored": 4,
+            "updated_records": 7,
+            "errors": ["搜索「某剧」失败: timeout"],
+            "prompt_candidates": [
+                {
+                    "record": {
+                        "record_id": "r1",
+                        "title": "第 3 集",
+                        "series_title": "某剧",
+                        "last_position_ticks": 6_000_000_000_i64,
+                        "run_time_ticks": 24_000_000_000_i64,
+                        "played": false
+                    },
+                    "matched_item": {
+                        "id": "m1",
+                        "name": "第 3 集",
+                        "series_name": "某剧（重制版）"
+                    },
+                    "confidence": "possible",
+                    "reason": "剧名 + 季集号匹配"
+                }
+            ]
+        });
+        let r = parse_restore_report(&payload);
+        assert_eq!(r.scanned, 15);
+        assert_eq!(r.total_records, 82);
+        assert_eq!(r.next_offset, 15);
+        assert!(r.truncated);
+        assert_eq!(r.auto_restored, 4);
+        assert_eq!(r.updated_records, 7);
+        assert_eq!(r.errors.len(), 1);
+        assert_eq!(r.prompt_candidates.len(), 1);
+        let c = &r.prompt_candidates[0];
+        assert_eq!(c.source_title, "某剧 · 第 3 集");
+        assert_eq!(c.matched_title, "某剧（重制版） · 第 3 集");
+        assert_eq!(c.confidence_label, "可能匹配");
+        assert_eq!(c.progress_text, "25%");
+    }
+
+    #[test]
+    fn writeback_status_and_sync_account_parse_correctly() {
+        let wb = parse_writeback_status(&json!({
+            "enabled": true,
+            "pending": 1,
+            "running": 0,
+            "succeeded_recent": 3,
+            "failed_recent": 1,
+            "last_error": "HTTP 404",
+            "items": [{
+                "task_id": "wb-1",
+                "title": "沙丘",
+                "target_server": "https://b.example",
+                "state": "failed",
+                "played": true,
+                "position_ticks": 0,
+                "attempts": 5,
+                "last_error": "目标条目不存在(HTTP 404)"
+            }]
+        }));
+        assert!(wb.enabled);
+        assert_eq!(wb.pending, 1);
+        assert_eq!(wb.failed_recent, 1);
+        assert_eq!(wb.items[0].state_label, "失败");
+        assert_eq!(wb.items[0].progress_text, "已看完");
+
+        // connected 布尔为 true 时即使 username 为空也必须视为已连接
+        let (conn, name, reauth) = parse_sync_account(&json!({
+            "service": "trakt",
+            "connected": true,
+            "username": "",
+            "user_id": "12345",
+            "needs_reauth": true
+        }));
+        assert!(conn);
+        assert_eq!(name, "12345");
+        assert!(reauth);
+
+        let (conn2, _, _) = parse_sync_account(&json!({
+            "service": "bangumi",
+            "connected": false,
+            "username": "stale_name"
+        }));
+        assert!(!conn2);
+    }
+
+    #[test]
+    fn backup_preview_and_webdav_config_parse_correctly() {
+        let p = parse_backup_preview(&json!({
+            "from": "windows-slint",
+            "export_time": 1_760_000_000,
+            "accounts": 2,
+            "has_accounts": true,
+            "account_names": ["主力服", "备用服"],
+            "has_prefs": true,
+            "has_danmaku": false,
+            "has_proxy": true,
+            "has_sync_accounts": false,
+            "has_companion": true,
+            "has_theme": true,
+            "warnings": ["检测到 1 条损坏条目"]
+        }));
+        assert_eq!(p.accounts, 2);
+        assert_eq!(p.account_names, vec!["主力服", "备用服"]);
+        assert!(p.has_prefs && !p.has_danmaku && p.has_proxy && p.has_companion);
+        assert_eq!(p.warnings.len(), 1);
+        assert_eq!(
+            format_stripped_secrets(&["trakt_token".into(), "uhd_danmaku_token".into()]),
+            "Trakt 令牌、UHD 弹幕源 Token"
+        );
+
+        let wd = parse_webdav_config(&json!({
+            "enabled": true,
+            "endpoint": "https://dav.example.com/lp/",
+            "username": "alice",
+            "has_password": true,
+            "has_passphrase": true,
+            "state": "needs_initial_choice",
+            "etag_supported": false,
+            "summary": { "accounts": 3, "history_count": 42, "devices": 2 }
+        }));
+        assert!(!wd.scope_accounts);
+        assert!(!wd.scope_credentials);
+        assert!(wd.scope_prefs && wd.scope_history && wd.scope_favorites && wd.scope_hidden_resume);
+        assert!(!wd.etag_supported);
+        assert!(wd.initial_summary.contains("账号 3 个"));
+        assert!(wd.initial_summary.contains("历史 42 条"));
+
+        assert!(is_non_lan_http_url("http://dav.example.com/"));
+        assert!(!is_non_lan_http_url("http://192.168.1.10:5005/"));
+        assert!(!is_non_lan_http_url("http://localhost:8080/"));
+        assert!(!is_non_lan_http_url("https://dav.example.com/"));
     }
 }

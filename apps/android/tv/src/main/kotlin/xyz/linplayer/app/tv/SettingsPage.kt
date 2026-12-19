@@ -1,7 +1,16 @@
 package xyz.linplayer.app.tv
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Environment
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -12,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -30,6 +40,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -41,9 +52,15 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -63,11 +80,14 @@ import xyz.linplayer.app.data.long
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
 import xyz.linplayer.app.data.strList
+import xyz.linplayer.app.tv.kit.DangerButton
 import xyz.linplayer.app.tv.kit.LocalStepRequireActivate
 import xyz.linplayer.app.tv.kit.PanelGroup
 import xyz.linplayer.app.tv.kit.PanelItem
 import xyz.linplayer.app.tv.kit.Skel
+import xyz.linplayer.app.tv.kit.TvButton
 import xyz.linplayer.app.tv.kit.TvC
+import xyz.linplayer.app.tv.kit.TvR
 import xyz.linplayer.app.tv.kit.TvSp
 import xyz.linplayer.app.tv.kit.TvText
 import xyz.linplayer.app.tv.kit.TvW
@@ -85,7 +105,7 @@ import xyz.linplayer.app.ui.pages.jsonArrayOf
 import xyz.linplayer.app.ui.player.DanmakuStyle
 import xyz.linplayer.app.ui.player.SubStyle
 
-private val Cats = listOf("通用", "播放", "跳过片头片尾", "字幕与音轨", "弹幕", "网络", "Mihomo", "同步", "存储", "关于")
+private val Cats = listOf("通用", "播放", "跳过片头片尾", "字幕与音轨", "弹幕", "网络", "Mihomo", "同步", "WebDAV 云同步", "存储", "关于")
 private const val CAT_MIHOMO = 6
 
 /** 语言 17 项【继承旧 TV】。核心层收 Emby 的三字母码;「自动」传 **null**,不许传空串。 */
@@ -174,13 +194,14 @@ fun SettingsPage() {
                                 5 -> item { NetworkGroup(overlay, onOpenMihomo = { cat = CAT_MIHOMO }) }
                                 6 -> item { MihomoGroup(overlay) }
                                 7 -> item { SyncGroup(overlay) }
-                                8 -> item { StorageGroup(overlay) }
+                                8 -> item { WebDavCloudSyncGroup(overlay) }
+                                9 -> item { StorageGroup(overlay) }
                                 else -> item { AboutGroup(overlay) }
                             }
-                            /* 插件分节(SPEC 6.2 D286)。「网络 / Mihomo」对应凭据页(D407)—— 故意不给锚点。 */
+                            /* 插件分节(SPEC 6.2 D286)。「网络 / Mihomo / WebDAV 云同步」对应凭据页(D407)—— 故意不给锚点。 */
                             val anchor = when (safeCat) {
                                 0 -> "settings"; 1 -> "settings.playback"; 3 -> "settings.subtitle"
-                                4 -> "settings.danmaku"; 8 -> "settings.storage"; 9 -> "settings.about"
+                                4 -> "settings.danmaku"; 9 -> "settings.storage"; 10 -> "settings.about"
                                 else -> null
                             }
                             if (anchor != null) item { PluginSections(anchor, overlay) }
@@ -223,23 +244,113 @@ internal fun <T> Overlay.pick(title: String, options: List<Pair<String, T>>, cur
 
 // ---------------------------------------------------------------- 通用
 
+private val WritebackRanges = listOf(
+    "全部目标服务器" to "all",
+    "仅最早观看服务器" to "first",
+    "仅最近观看服务器" to "latest",
+)
+
 @Composable
 private fun GeneralGroup(overlay: Overlay) {
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
     var cross by remember { mutableStateOf<Boolean?>(null) }
+    var wbPrefs by remember { mutableStateOf<JsonObject?>(null) }
+    var wbStatus by remember { mutableStateOf<JsonObject?>(null) }
     var companion by remember { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(Unit) {
-        launch { cross = runCatching { app.call("account.getCrossServerResume") }.getOrNull()?.let { (it as? JsonPrimitive)?.content == "true" } }
+        launch {
+            // 跨服续播默认值统一为 false（SPEC §3.11.7）
+            val res = runCatching { app.call("account.getCrossServerResume") }.getOrNull()
+            cross = (res as? JsonPrimitive)?.content == "true"
+        }
+        launch {
+            wbPrefs = runCatching { app.call("prefs.getWritebackSettings") }.getOrNull().obj()
+                ?: args("enabled" to false, "range" to "all", "include_progress" to true)
+        }
+        launch {
+            wbStatus = runCatching { app.call("emby.writebackStatus") }.getOrNull().obj()
+        }
         launch { companion = runCatching { app.call("companion.status") }.getOrNull().obj()?.bool("enabled") }
+    }
+    fun saveWriteback(patch: JsonObject) {
+        val cur = wbPrefs ?: args("enabled" to false, "range" to "all", "include_progress" to true)
+        wbPrefs = JsonObject(cur + patch)
+        scope.launch {
+            runCatching { app.call("prefs.setWritebackSettings", args("settings" to patch)) }
+                .onSuccess {
+                    wbStatus = runCatching { app.call("emby.writebackStatus") }.getOrNull().obj()
+                }
+                .onFailure {
+                    wbPrefs = cur
+                    app.report(it)
+                }
+        }
     }
     Column {
         Group("播放行为")
         cross?.let { on ->
-            PanelItem("跨服务器续播", sub = "同一部片在别的服务器上看过,也从那个位置接着播", switch = on, modifier = Modifier.memo("set.cross"), onClick = {
+            PanelItem("跨服务器续播", sub = "默认关闭；同一部片在别的服务器上看过，也从那个位置接着播", switch = on, modifier = Modifier.memo("set.cross"), onClick = {
                 toggle(scope, app, { cross == true }, { cross = it }) { app.call("account.setCrossServerResume", args("enabled" to it)) }
             })
         } ?: SkelRows(1)
+        Group("跨服务器进度回传")
+        val wb = wbPrefs
+        if (wb == null) SkelRows(2) else {
+            val wbOn = wb.bool("enabled")
+            val wbRange = wb.str("range")?.takeIf { it in listOf("all", "first", "latest") } ?: "all"
+            val wbProg = if (wb.containsKey("include_progress")) wb.bool("include_progress") else true
+            PanelItem(
+                "启用跨服务器进度回传",
+                sub = "停播或标记已看后，异步队列将强匹配记录写回其他 Emby 服务器",
+                switch = wbOn,
+                modifier = Modifier.memo("set.wb.on"),
+                onClick = { saveWriteback(args("enabled" to !wbOn)) },
+            )
+            if (wbOn) {
+                PanelItem(
+                    "回传范围",
+                    value = WritebackRanges.firstOrNull { it.second == wbRange }?.first ?: wbRange,
+                    chevron = true,
+                    modifier = Modifier.memo("set.wb.range"),
+                    onClick = {
+                        overlay.pick("回传范围", WritebackRanges, wbRange) { next ->
+                            saveWriteback(args("range" to next))
+                        }
+                    },
+                )
+                PanelItem(
+                    "包含播放进度",
+                    sub = "默认开启；关闭后仅回传「已看完」状态",
+                    switch = wbProg,
+                    modifier = Modifier.memo("set.wb.prog"),
+                    onClick = { saveWriteback(args("include_progress" to !wbProg)) },
+                )
+            }
+            val st = wbStatus
+            val pending = st.long("pending") ?: 0L
+            val running = st.long("running") ?: 0L
+            val okCount = st.long("succeeded_recent") ?: 0L
+            val failCount = st.long("failed_recent") ?: 0L
+            val lastErr = st.str("last_error")?.takeIf { it.isNotBlank() }
+            PanelItem(
+                "回传状态与失败重试",
+                sub = lastErr ?: "查看异步回传队列、单条失败原因并支持重试或清理",
+                value = if (st == null) "查看" else "待 $pending · 败 $failCount · 成 $okCount" + if (running > 0) " · 行 $running" else "",
+                chevron = true,
+                modifier = Modifier.memo("set.wb.status"),
+                onClick = {
+                    overlay.open {
+                        WritebackStatusPanel(
+                            onClose = {
+                                overlay.close()
+                                scope.launch { wbStatus = runCatching { app.call("emby.writebackStatus") }.getOrNull().obj() }
+                            },
+                        )
+                    }
+                },
+            )
+        }
         Group("手机遥控")
         companion?.let { on ->
             PanelItem("手机扫码遥控", sub = "电视在局域网里开一个小网页,手机浏览器打开就是遥控器", switch = on, modifier = Modifier.memo("set.companion"), onClick = {
@@ -796,20 +907,57 @@ private fun SyncGroup(overlay: Overlay) {
         launch { bangumi = runCatching { app.call("sync.bangumiAccount") }.getOrElse { JsonNull } }
         launch { bgmUrl = runCatching { app.call("sync.bangumiAuthorizeUrl") }.getOrNull().let { (it as? JsonPrimitive)?.content ?: it.obj().str("url") } }
     }
-    // Trakt 设备码轮询:**间隔听服务端的 interval**,自己拍更短会被限流(「码是对的但一直连不上」)
+    // Trakt 设备码轮询：间隔听服务端的 interval，补齐 expires_in 上限（最多 600s）、
+    // slowDown 退避（上限 30s）、单次网络抖动重试与显式取消退出（SPEC §3.11.4）。
     LaunchedEffect(device) {
         val d = device ?: return@LaunchedEffect
-        var interval = (d.long("interval") ?: 5L) * 1000
+        val code = d.str("device_code").orEmpty()
+        if (code.isBlank()) {
+            device = null
+            app.toast("Trakt 设备码无效", ToastKind.Error)
+            return@LaunchedEffect
+        }
+        var interval = (d.long("interval") ?: 5L).coerceAtLeast(1L) * 1000L
+        val maxExpireSec = (d.long("expires_in") ?: 600L).coerceIn(10L, 600L)
+        val deadlineMs = System.currentTimeMillis() + maxExpireSec * 1000L
+        var networkRetries = 0
         while (true) {
+            if (System.currentTimeMillis() >= deadlineMs) {
+                device = null
+                app.toast("授权已超时，请重新点击连接", ToastKind.Error)
+                return@LaunchedEffect
+            }
             delay(interval)
-            val r = runCatching { app.call("sync.traktPoll", args("device_code" to (d.str("device_code") ?: ""))) }.getOrNull().obj()
+            if (System.currentTimeMillis() >= deadlineMs) {
+                device = null
+                app.toast("授权已超时，请重新点击连接", ToastKind.Error)
+                return@LaunchedEffect
+            }
+            val res = runCatching { app.call("sync.traktPoll", args("device_code" to code)) }
+            val r = res.getOrNull().obj()
+            if (res.isFailure || r == null) {
+                if (networkRetries < 1) {
+                    networkRetries++
+                    continue
+                }
+                val errMsg = res.exceptionOrNull()?.message?.takeIf { it.isNotBlank() } ?: "Trakt 连接失败（网络异常）"
+                device = null
+                app.toast(errMsg, ToastKind.Error)
+                return@LaunchedEffect
+            }
+            networkRetries = 0
             when (r.str("state")) {
                 "pending" -> Unit
-                "slowDown" -> interval += 5000
+                "slowDown" -> interval = (interval + 5000L).coerceAtMost(30_000L)
                 "authorized" -> { device = null; reload++; app.toast("Trakt 已连接", ToastKind.Ok); return@LaunchedEffect }
                 "expired" -> { device = null; app.toast("设备码过期了,再点一次连接", ToastKind.Error); return@LaunchedEffect }
                 "denied" -> { device = null; app.toast("在手机上被拒绝了", ToastKind.Error); return@LaunchedEffect }
-                else -> { device = null; app.toast("Trakt 连接失败", ToastKind.Error); return@LaunchedEffect }
+                else -> {
+                    val errMsg = r.str("error")?.takeIf { it.isNotBlank() } ?: "Trakt 连接失败"
+                    device = null
+                    app.toast(errMsg, ToastKind.Error)
+                    return@LaunchedEffect
+                }
             }
         }
     }
@@ -823,10 +971,18 @@ private fun SyncGroup(overlay: Overlay) {
     Column {
         Group("Trakt")
         val tr = trakt
+        val trObj = tr as? JsonObject
+        val trConnected = trObj != null && trObj.bool("connected")
         when {
             tr == null -> SkelRows(1)
-            tr is JsonObject && tr.isNotEmpty() -> {
-                PanelItem("Trakt", value = tr.str("username") ?: "已连接", enabled = false)
+            trConnected -> {
+                val reauth = trObj.bool("needs_reauth")
+                PanelItem(
+                    "Trakt",
+                    value = trObj.str("username") ?: "已连接",
+                    sub = if (reauth) "授权已过期，请断开后重新连接" else null,
+                    enabled = false,
+                )
                 PanelItem("断开 Trakt", danger = true, modifier = Modifier.memo("set.trakt.out"), onClick = { logout("Trakt", "sync.traktLogout") })
             }
             else -> {
@@ -836,20 +992,33 @@ private fun SyncGroup(overlay: Overlay) {
                     }
                 })
                 device?.let { d ->
-                    Column(Modifier.padding(start = TvSp.x16, top = TvSp.x8, bottom = TvSp.x8)) {
+                    Column(Modifier.padding(start = TvSp.x16, top = TvSp.x8, bottom = TvSp.x8), verticalArrangement = Arrangement.spacedBy(TvSp.x6)) {
                         TvText("在手机上打开 ${d.str("verification_url") ?: ""}", t.body, TvC.fg2, maxLines = 2)
-                        Spacer(Modifier.height(TvSp.x6))
                         TvText((d.str("user_code") ?: "").toCharArray().joinToString(" "), t.numeral, TvC.acc, weight = TvW.bold)
+                        TvText("等待授权中…（最长 ${(d.long("expires_in") ?: 600L).coerceIn(10L, 600L)} 秒后自动超时）", t.meta, TvC.fg3)
+                        Spacer(Modifier.height(TvSp.x2))
+                        TvButton("取消授权", modifier = Modifier.memo("set.trakt.cancel"), onClick = {
+                            device = null
+                            app.toast("已取消 Trakt 授权轮询", ToastKind.Info)
+                        })
                     }
                 }
             }
         }
         Group("Bangumi")
         val bg = bangumi
+        val bgObj = bg as? JsonObject
+        val bgConnected = bgObj != null && bgObj.bool("connected")
         when {
             bg == null -> SkelRows(1)
-            bg is JsonObject && bg.isNotEmpty() -> {
-                PanelItem("Bangumi", value = bg.str("username") ?: "已连接", enabled = false)
+            bgConnected -> {
+                val reauth = bgObj.bool("needs_reauth")
+                PanelItem(
+                    "Bangumi",
+                    value = bgObj.str("username") ?: "已连接",
+                    sub = if (reauth) "授权已过期，请断开后重新连接" else null,
+                    enabled = false,
+                )
                 PanelItem("断开 Bangumi", danger = true, modifier = Modifier.memo("set.bgm.out"), onClick = { logout("Bangumi", "sync.bangumiLogout") })
             }
             else -> {
@@ -874,7 +1043,752 @@ private fun SyncGroup(overlay: Overlay) {
     }
 }
 
-// ---------------------------------------------------------------- 存储 / 关于
+// ---------------------------------------------------------------- 跨服务器进度回传状态面板
+
+@Composable
+private fun BoxScope.WritebackStatusPanel(onClose: () -> Unit) {
+    BackHandler(onBack = onClose)
+    val app = LocalApp.current
+    val scope = rememberCoroutineScope()
+    val t = tvType
+    val scroll = rememberScrollState()
+    var status by remember { mutableStateOf<JsonObject?>(null) }
+    var busy by remember { mutableStateOf(false) }
+
+    fun refresh() {
+        if (busy) return
+        busy = true
+        scope.launch {
+            runCatching { app.call("emby.writebackStatus") }
+                .onSuccess { status = it.obj() }
+                .onFailure { app.report(it) }
+            busy = false
+        }
+    }
+
+    LaunchedEffect(Unit) { refresh() }
+
+    fun stateLabel(st: String): Pair<String, androidx.compose.ui.graphics.Color> = when (st) {
+        "pending" -> "待处理" to TvC.warn
+        "running" -> "执行中" to TvC.acc
+        "succeeded" -> "已成功" to TvC.ok
+        "skipped" -> "已跳过" to TvC.fg3
+        "failed" -> "失败" to TvC.bad
+        "cancelled" -> "已取消" to TvC.fg3
+        else -> st to TvC.fg2
+    }
+
+    TvModalCard("跨服务器进度回传状态", onClose, width = 560.dp) {
+        Column(Modifier.weight(1f, fill = false).verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(TvSp.x8)) {
+            val st = status
+            if (st == null) {
+                SkelRows(3)
+            } else {
+                val enabled = st.bool("enabled")
+                val pending = st.long("pending") ?: 0L
+                val running = st.long("running") ?: 0L
+                val okCnt = st.long("succeeded_recent") ?: 0L
+                val failCnt = st.long("failed_recent") ?: 0L
+                val items = st["items"].arr().mapNotNull { it.obj() }
+
+                Column(
+                    Modifier.fillMaxWidth().clip(TvR.md).background(TvC.surface1).padding(TvSp.x12),
+                    verticalArrangement = Arrangement.spacedBy(TvSp.x4),
+                ) {
+                    TvText("状态：${if (enabled) "已开启" else "未开启"} · 待处理 $pending · 执行中 $running · 成功 $okCnt · 失败 $failCnt", t.body, TvC.fg, weight = TvW.semi)
+                    st.str("last_error")?.takeIf { it.isNotBlank() }?.let { err ->
+                        TvText("最近错误：$err", t.meta, TvC.bad, maxLines = 3)
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(TvSp.x8)) {
+                    TvButton(if (busy) "刷新中…" else "刷新状态", focused = failCnt == 0L, enabled = !busy, onClick = { refresh() })
+                    if (failCnt > 0L) {
+                        TvButton(
+                            "重试全部失败",
+                            primary = true,
+                            focused = true,
+                            enabled = !busy,
+                            onClick = {
+                                scope.launch {
+                                    runCatching { app.call("emby.writebackRetry") }
+                                        .onSuccess { r ->
+                                            app.toast("已重置 ${r.obj().long("retried") ?: 0} 条失败任务", ToastKind.Ok)
+                                            refresh()
+                                        }
+                                        .onFailure { app.report(it) }
+                                }
+                            },
+                        )
+                    }
+                    TvButton(
+                        "清理已结束",
+                        enabled = !busy,
+                        onClick = {
+                            scope.launch {
+                                runCatching { app.call("emby.writebackClearFinished") }
+                                    .onSuccess { r ->
+                                        app.toast("已清理 ${r.obj().long("cleared") ?: 0} 条记录", ToastKind.Ok)
+                                        refresh()
+                                    }
+                                    .onFailure { app.report(it) }
+                            }
+                        },
+                    )
+                }
+
+                if (items.isEmpty()) {
+                    TvText("队列暂无回传记录。", t.meta, TvC.fg3, Modifier.padding(top = TvSp.x4))
+                } else {
+                    items.take(40).forEach { tk ->
+                        val tid = tk.str("task_id").orEmpty()
+                        val title = tk.str("title")?.takeIf { it.isNotBlank() } ?: tid
+                        val target = tk.str("target_server").orEmpty()
+                        val (label, col) = stateLabel(tk.str("state").orEmpty())
+                        val err = tk.str("last_error")?.takeIf { it.isNotBlank() }
+                        val played = tk.bool("played")
+                        val attempts = tk.long("attempts") ?: 0L
+                        Column(
+                            Modifier.fillMaxWidth().clip(TvR.md).background(TvC.surface1).padding(TvSp.x12),
+                            verticalArrangement = Arrangement.spacedBy(TvSp.x4),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TvText(title, t.body, TvC.fg, weight = TvW.semi, modifier = Modifier.weight(1f))
+                                TvText(label, t.meta, col, weight = TvW.semi)
+                            }
+                            TvText(
+                                "目标：$target · ${if (played) "已看完" else "播放进度"} · 重试 $attempts 次",
+                                t.meta,
+                                TvC.fg3,
+                                maxLines = 2,
+                            )
+                            err?.let { TvText(it, t.meta, TvC.bad, maxLines = 2) }
+                            if (tk.str("state") == "failed" || tk.str("state") == "cancelled") {
+                                TvButton("重试此条", onClick = {
+                                    scope.launch {
+                                        runCatching { app.call("emby.writebackRetry", args("task_id" to tid)) }
+                                            .onSuccess {
+                                                app.toast("已加入重试队列", ToastKind.Ok)
+                                                refresh()
+                                            }
+                                            .onFailure { app.report(it) }
+                                    }
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- WebDAV 云同步 (SPEC §4.6 / §4.7 / P3-3)
+
+private val WebDavScopeDefs = listOf(
+    Triple("accounts", "服务器账号表", "强制 E2EE，默认关（含线路，不含本机 active/device_id）"),
+    Triple("prefs", "全局偏好设置", "排除本机绝对路径与窗口尺寸"),
+    Triple("credentials", "代理与第三方凭据", "强制 E2EE，默认关（含代理账密、Trakt/Bangumi Token）"),
+    Triple("danmaku_sources", "自定义弹幕源", "排除动态 uhd-builtin 源"),
+    Triple("history", "观看记录与进度", "按规范化 ScopeKey 与 Tombstone 合并"),
+    Triple("sources", "数据源收藏与换源链路", "按集合并集与 Tombstone 合并"),
+    Triple("hidden_resume", "隐藏续播屏蔽表", "规范化 ScopeKey 作用域"),
+    Triple("tvbox", "TVBox 订阅与源设置", "不同步解析接口列表"),
+    Triple("plugins", "插件清单 / KV / data", "不同步 secrets.bin 与缓存"),
+)
+
+private fun webdavStateLabel(state: String): Pair<String, androidx.compose.ui.graphics.Color> = when (state.lowercase(Locale.ROOT)) {
+    "disabled" -> "未启用" to TvC.fg3
+    "needs_initial_choice" -> "等待首次接入选择" to TvC.warn
+    "idle" -> "已就绪（空闲）" to TvC.ok
+    "checking" -> "检查远端更新中…" to TvC.acc
+    "merging" -> "合并数据中…" to TvC.acc
+    "uploading" -> "上传加密分片中…" to TvC.acc
+    "syncing" -> "同步中…" to TvC.acc
+    "error" -> "同步出错" to TvC.bad
+    else -> state.ifBlank { "未知" } to TvC.fg2
+}
+
+private fun formatEpochMs(ms: Long?): String {
+    if (ms == null || ms <= 0L) return "从未同步"
+    return runCatching {
+        SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(ms))
+    }.getOrDefault(ms.toString())
+}
+
+@Composable
+private fun WebDavCloudSyncGroup(overlay: Overlay) {
+    val app = LocalApp.current
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val t = tvType
+    val mihomo by MihomoManager.state.collectAsStateWithLifecycle()
+
+    var loaded by remember { mutableStateOf(false) }
+    var loadErr by remember { mutableStateOf<String?>(null) }
+    var appProxyType by remember { mutableStateOf("none") }
+
+    var enabled by remember { mutableStateOf(false) }
+    var endpoint by remember { mutableStateOf("") }
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var passphrase by remember { mutableStateOf("") }
+    var hasPassword by remember { mutableStateOf(false) }
+    var hasPassphrase by remember { mutableStateOf(false) }
+    var etagSupported by remember { mutableStateOf<Boolean?>(null) }
+    var lastState by remember { mutableStateOf("disabled") }
+    var lastSyncAt by remember { mutableStateOf<Long?>(null) }
+    var lastError by remember { mutableStateOf<String?>(null) }
+    var scopes by remember {
+        mutableStateOf(
+            mapOf(
+                "accounts" to false,
+                "prefs" to true,
+                "credentials" to false,
+                "danmaku_sources" to true,
+                "history" to true,
+                "sources" to true,
+                "hidden_resume" to true,
+                "tvbox" to true,
+                "plugins" to true,
+            ),
+        )
+    }
+    var statusObj by remember { mutableStateOf<JsonObject?>(null) }
+    var remoteSummary by remember { mutableStateOf<JsonObject?>(null) }
+    var busy by remember { mutableStateOf(false) }
+
+    fun applyConfig(o: JsonObject?) {
+        if (o == null) return
+        enabled = o.bool("enabled")
+        o.str("endpoint")?.let { endpoint = it }
+        o.str("username")?.let { username = it }
+        hasPassword = o.bool("has_password")
+        hasPassphrase = o.bool("has_passphrase")
+        if (o.containsKey("etag_supported")) etagSupported = o.bool("etag_supported")
+        o.str("last_state")?.takeIf { it.isNotBlank() }?.let { lastState = it }
+        o.long("last_sync_at")?.let { lastSyncAt = it }
+        lastError = o.str("last_error")?.takeIf { it.isNotBlank() }
+        o["scopes"].obj()?.let { sc ->
+            val next = scopes.toMutableMap()
+            WebDavScopeDefs.forEach { (k, _, _) ->
+                if (sc.containsKey(k)) next[k] = sc.bool(k)
+            }
+            scopes = next
+        }
+    }
+
+    fun applyStatus(o: JsonObject?) {
+        if (o == null) return
+        statusObj = o
+        o.str("state")?.takeIf { it.isNotBlank() }?.let { lastState = it }
+        o.str("last_state")?.takeIf { it.isNotBlank() }?.let { lastState = it }
+        o.long("last_sync_at")?.let { lastSyncAt = it }
+        if (o.containsKey("last_error")) lastError = o.str("last_error")?.takeIf { it.isNotBlank() }
+        if (o.containsKey("etag_supported")) etagSupported = o.bool("etag_supported")
+        (o["remote_summary"].obj() ?: o["summary"].obj())?.let { remoteSummary = it }
+    }
+
+    fun reload() {
+        scope.launch {
+            loadErr = null
+            val cfgRes = runCatching { app.call("sync.webdavGetConfig") }
+            if (cfgRes.isFailure) {
+                loadErr = cfgRes.exceptionOrNull()?.message ?: "当前核心暂未提供 WebDAV 云同步服务"
+            } else {
+                applyConfig(cfgRes.getOrNull().obj())
+            }
+            runCatching { app.call("sync.webdavStatus") }.getOrNull().obj()?.let { applyStatus(it) }
+            appProxyType = runCatching { app.call("prefs.getProxy") }.getOrNull().obj().str("type") ?: "none"
+            loaded = true
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        MihomoManager.init(ctx)
+        reload()
+    }
+
+    fun buildScopesJson(): JsonObject = JsonObject(scopes.mapValues { JsonPrimitive(it.value) })
+
+    fun openInitialChoice(summary: JsonObject?) {
+        overlay.open {
+            WebDavInitialChoicePanel(
+                summary = summary ?: remoteSummary,
+                onClose = { overlay.close() },
+                onResolved = { res ->
+                    overlay.close()
+                    applyStatus(res)
+                    reload()
+                },
+            )
+        }
+    }
+
+    fun saveConfig(targetEnabled: Boolean = enabled, showToast: Boolean = true) {
+        if (busy) return
+        val cleanUrl = endpoint.trim()
+        if (targetEnabled && cleanUrl.isBlank()) {
+            app.toast("请先填写 WebDAV 地址", ToastKind.Error)
+            return
+        }
+        if (targetEnabled && cleanUrl.startsWith("http://", ignoreCase = true)) {
+            app.toast("提示：建议使用 HTTPS（非局域网 HTTP 存在传输风险）", ToastKind.Info)
+        }
+        busy = true
+        scope.launch {
+            val payload = linkedMapOf<String, JsonElement>(
+                "enabled" to JsonPrimitive(targetEnabled),
+                "endpoint" to JsonPrimitive(cleanUrl),
+                "username" to JsonPrimitive(username.trim()),
+                "scopes" to buildScopesJson(),
+            )
+            if (password.isNotBlank()) payload["password"] = JsonPrimitive(password)
+            if (passphrase.isNotBlank()) payload["passphrase"] = JsonPrimitive(passphrase)
+            runCatching { app.call("sync.webdavSetConfig", JsonObject(payload)) }
+                .onSuccess { res ->
+                    val o = res.obj()
+                    enabled = targetEnabled
+                    if (password.isNotBlank()) { hasPassword = true; password = "" }
+                    if (passphrase.isNotBlank()) { hasPassphrase = true; passphrase = "" }
+                    applyConfig(o)
+                    applyStatus(o)
+                    if (showToast) app.toast("已保存 WebDAV 云同步配置", ToastKind.Ok)
+                    if (lastState == "needs_initial_choice") {
+                        openInitialChoice(o?.get("remote_summary").obj() ?: o?.get("summary").obj())
+                    }
+                    reload()
+                }
+                .onFailure { app.report(it) }
+            busy = false
+        }
+    }
+
+    val hasAppProxy = mihomo.config.enabled || (appProxyType.isNotBlank() && appProxyType != "none")
+    val (stateText, stateColor) = webdavStateLabel(lastState)
+
+    Column {
+        Group("同步状态")
+        if (!loaded) {
+            SkelRows(3)
+            return@Column
+        }
+        loadErr?.let { err ->
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = TvSp.x16, vertical = TvSp.x6)
+                    .clip(TvR.md).background(TvC.surface1).padding(TvSp.x12),
+                verticalArrangement = Arrangement.spacedBy(TvSp.x4),
+            ) {
+                TvText("WebDAV 云同步状态", t.body, TvC.fg, weight = TvW.semi)
+                TvText(err, t.meta, TvC.warn, maxLines = 3)
+                TvText("仍可预先检查下方配置项；待核心同步模块就绪后即可连接。", t.meta, TvC.fg3, maxLines = 2)
+            }
+        }
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = TvSp.x16, vertical = TvSp.x4)
+                .clip(TvR.md).background(TvC.surface1).padding(TvSp.x12),
+            verticalArrangement = Arrangement.spacedBy(TvSp.x4),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TvText("状态：$stateText", t.body, stateColor, weight = TvW.semi, modifier = Modifier.weight(1f))
+                TvText("上次：${formatEpochMs(lastSyncAt)}", t.meta, TvC.fg3)
+            }
+            TvText(
+                if (hasAppProxy) "代理状态：已开启软件代理 / Mihomo，WebDAV 同步将自动走代理。"
+                else "代理状态：当前直连；在「网络 / Mihomo」开启代理后将自动走代理。",
+                t.meta,
+                if (hasAppProxy) TvC.ok else TvC.fg3,
+                maxLines = 2,
+            )
+            if (etagSupported == false) {
+                TvText("提示：该 WebDAV 服务器不支持 ETag / If-Match，已自动降级为二次校验模式。", t.meta, TvC.warn, maxLines = 2)
+            }
+            lastError?.let { err ->
+                TvText("最近错误：$err", t.meta, TvC.bad, maxLines = 3)
+            }
+        }
+
+        if (lastState == "needs_initial_choice") {
+            PanelItem(
+                "处理首次接入冲突（三选一）",
+                sub = "检测到云端已有同步库，请选择「合并两端 / 以云端为准 / 以本地为准」",
+                chevron = true,
+                modifier = Modifier.memo("set.dav.initial"),
+                onClick = { openInitialChoice(remoteSummary) },
+            )
+        }
+
+        Group("WebDAV 与加密配置")
+        PanelItem(
+            "启用 WebDAV 云端自动同步",
+            sub = "零知识端到端加密（Argon2id + AES-256-GCM），服务端仅存密文",
+            switch = enabled,
+            modifier = Modifier.memo("set.dav.on"),
+            onClick = { saveConfig(targetEnabled = !enabled) },
+        )
+        ProxyField("WebDAV 地址", endpoint, "set.dav.url") { endpoint = it.trim() }
+        ProxyField("用户名", username, "set.dav.user") { username = it.trim() }
+        ProxyField(
+            if (hasPassword) "密码（已保存，留空不变）" else "密码",
+            password,
+            "set.dav.pass",
+            password = true,
+        ) { password = it }
+        ProxyField(
+            if (hasPassphrase) "加密口令（已保存，留空不变）" else "端到端加密口令",
+            passphrase,
+            "set.dav.phrase",
+            password = true,
+        ) { passphrase = it }
+
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = TvSp.x16, vertical = TvSp.x8),
+            horizontalArrangement = Arrangement.spacedBy(TvSp.x8),
+        ) {
+            TvButton(
+                if (busy) "处理中…" else "保存配置",
+                primary = true,
+                enabled = !busy,
+                modifier = Modifier.memo("set.dav.save"),
+                onClick = { saveConfig(targetEnabled = enabled) },
+            )
+            TvButton(
+                "测试连接",
+                enabled = !busy,
+                modifier = Modifier.memo("set.dav.test"),
+                onClick = {
+                    val cleanUrl = endpoint.trim()
+                    if (cleanUrl.isBlank()) {
+                        app.toast("请先填写 WebDAV 地址", ToastKind.Error)
+                        return@TvButton
+                    }
+                    busy = true
+                    scope.launch {
+                        val payload = linkedMapOf<String, JsonElement>(
+                            "endpoint" to JsonPrimitive(cleanUrl),
+                            "username" to JsonPrimitive(username.trim()),
+                        )
+                        if (password.isNotBlank()) payload["password"] = JsonPrimitive(password)
+                        runCatching { app.call("sync.webdavTest", JsonObject(payload)) }
+                            .onSuccess { res ->
+                                val o = res.obj()
+                                val exists = o.bool("exists") || o.bool("manifest_exists") || o.str("state") == "needs_initial_choice"
+                                val etag = if (o?.containsKey("etag_supported") == true) o.bool("etag_supported") else null
+                                etag?.let { etagSupported = it }
+                                val sum = o?.get("remote_summary").obj() ?: o?.get("summary").obj()
+                                if (sum != null) remoteSummary = sum
+                                if (exists) {
+                                    app.toast("连接成功，检测到云端已有同步库", ToastKind.Ok)
+                                    openInitialChoice(sum)
+                                } else {
+                                    app.toast("连接成功，云端为空（保存并启用后将初始化）", ToastKind.Ok)
+                                }
+                            }
+                            .onFailure { app.report(it) }
+                        busy = false
+                    }
+                },
+            )
+            TvButton(
+                "立即同步",
+                enabled = !busy,
+                modifier = Modifier.memo("set.dav.now"),
+                onClick = {
+                    busy = true
+                    scope.launch {
+                        runCatching { app.call("sync.webdavSyncNow", args("force_full" to false)) }
+                            .onSuccess { res ->
+                                val o = res.obj()
+                                applyStatus(o)
+                                if (lastState == "needs_initial_choice") {
+                                    openInitialChoice(o?.get("remote_summary").obj() ?: o?.get("summary").obj())
+                                } else {
+                                    app.toast("同步完成", ToastKind.Ok)
+                                }
+                            }
+                            .onFailure { app.report(it) }
+                        busy = false
+                    }
+                },
+            )
+        }
+
+        Group("同步范围")
+        WebDavScopeDefs.forEach { (key, label, sub) ->
+            val on = scopes[key] ?: false
+            PanelItem(
+                label,
+                sub = sub,
+                switch = on,
+                modifier = Modifier.memo("set.dav.sc.$key"),
+                onClick = {
+                    val prev = scopes
+                    scopes = scopes + (key to !on)
+                    if (enabled && endpoint.isNotBlank()) {
+                        scope.launch {
+                            runCatching {
+                                app.call(
+                                    "sync.webdavSetConfig",
+                                    args(
+                                        "enabled" to enabled,
+                                        "endpoint" to endpoint.trim(),
+                                        "username" to username.trim(),
+                                        "scopes" to buildScopesJson(),
+                                    ),
+                                )
+                            }.onFailure {
+                                scopes = prev
+                                app.report(it)
+                            }
+                        }
+                    }
+                },
+            )
+        }
+
+        val suggestions = (statusObj?.get("plugin_suggestions") ?: statusObj?.get("pending_plugins"))
+            .arr().mapNotNull { it.obj() }
+        if (suggestions.isNotEmpty()) {
+            Group("待安装插件建议（来自云端清单）")
+            suggestions.forEach { pg ->
+                val name = pg.str("name") ?: pg.str("id") ?: "未知插件"
+                val ver = pg.str("version")?.takeIf { it.isNotBlank() }?.let { "v$it" }.orEmpty()
+                PanelItem(name, sub = pg.str("source") ?: "云端已安装，可前往插件市场安装", value = ver, enabled = false)
+            }
+        }
+
+        Group("安全与断开")
+        PanelItem(
+            "修改端到端加密口令",
+            sub = "校验旧口令并全量重加密云端分片",
+            chevron = true,
+            modifier = Modifier.memo("set.dav.chpass"),
+            onClick = {
+                overlay.open {
+                    WebDavChangePassphrasePanel(
+                        onClose = { overlay.close() },
+                        onDone = { overlay.close(); reload() },
+                    )
+                }
+            },
+        )
+        PanelItem(
+            "断开连接并关闭云同步",
+            sub = "保留云端和本地现有数据，仅停止自动同步",
+            danger = true,
+            modifier = Modifier.memo("set.dav.disable"),
+            onClick = {
+                overlay.open {
+                    TvConfirm(
+                        "断开 WebDAV 云同步？",
+                        "将停止后台自动同步，云端备份与本机数据均会保留。",
+                        "断开",
+                        onCancel = { overlay.close() },
+                        onConfirm = {
+                            scope.launch {
+                                runCatching { app.call("sync.webdavDisable", args("wipe_local_state" to false)) }
+                                    .onSuccess {
+                                        overlay.close()
+                                        enabled = false
+                                        lastState = "disabled"
+                                        app.toast("已断开 WebDAV 云同步", ToastKind.Ok)
+                                        reload()
+                                    }
+                                    .onFailure { app.report(it) }
+                            }
+                        },
+                    )
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun BoxScope.WebDavInitialChoicePanel(
+    summary: JsonObject?,
+    onClose: () -> Unit,
+    onResolved: (JsonObject?) -> Unit,
+) {
+    val app = LocalApp.current
+    val scope = rememberCoroutineScope()
+    val t = tvType
+    var busy by remember { mutableStateOf(false) }
+    var confirmPush by remember { mutableStateOf(false) }
+
+    val remoteAccounts = summary?.long("accounts") ?: summary?.long("account_count")
+    val remoteHistory = summary?.long("history") ?: summary?.long("history_count")
+    val remoteDevices = summary?.long("devices") ?: summary?.long("device_count")
+    val remoteUpdated = summary?.long("updated_at_ms") ?: summary?.long("prefs_updated_at")
+    val localEmpty = summary?.bool("local_empty") == true
+
+    fun resolve(mode: String) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            runCatching { app.call("sync.webdavResolveInitial", args("mode" to mode)) }
+                .onSuccess { res ->
+                    app.toast("已完成首次同步策略设置", ToastKind.Ok)
+                    onResolved(res.obj())
+                }
+                .onFailure { app.report(it) }
+            busy = false
+        }
+    }
+
+    if (confirmPush) {
+        TvConfirm(
+            "确认以本地为准覆盖云端？",
+            "云端原有 manifest 将归档为备份文件，随后使用本机数据全量覆盖云端。此操作影响其他已同步设备。",
+            "确认覆盖云端",
+            onCancel = { confirmPush = false },
+            onConfirm = { resolve("push_overwrite") },
+        )
+        return
+    }
+
+    TvModalCard("首次接入云端同步库", onClose, width = 540.dp) {
+        TvText("检测到 WebDAV 目录下已存在同步库。为防止本地空状态误覆写云端，请选择首次同步策略：", t.body, TvC.fg2, maxLines = 3)
+        Spacer(Modifier.height(TvSp.x8))
+        val sumParts = listOfNotNull(
+            remoteAccounts?.let { "账号 $it 个" },
+            remoteHistory?.let { "历史 $it 条" },
+            remoteDevices?.let { "设备 $it 台" },
+            remoteUpdated?.takeIf { it > 0L }?.let { "更新于 ${formatEpochMs(it)}" },
+        )
+        if (sumParts.isNotEmpty()) {
+            Column(Modifier.fillMaxWidth().clip(TvR.md).background(TvC.surface1).padding(TvSp.x12)) {
+                TvText("云端摘要：${sumParts.joinToString(" · ")}", t.meta, TvC.acc, maxLines = 2)
+                if (localEmpty) {
+                    Spacer(Modifier.height(TvSp.x4))
+                    TvText("检测到当前本机数据为空，推荐选择「以云端为准」。", t.meta, TvC.warn, maxLines = 2)
+                }
+            }
+            Spacer(Modifier.height(TvSp.x12))
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(TvSp.x8)) {
+            TvButton(
+                if (busy) "正在执行…" else "以云端为准（新设备推荐）",
+                primary = localEmpty,
+                focused = localEmpty,
+                enabled = !busy,
+                onClick = { resolve("pull_overwrite") },
+            )
+            TvButton(
+                if (busy) "正在执行…" else "合并两端（推荐）",
+                primary = !localEmpty,
+                focused = !localEmpty,
+                enabled = !busy,
+                onClick = { resolve("merge") },
+            )
+            DangerButton("以本地为准（覆盖云端）") {
+                if (!busy) confirmPush = true
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.WebDavChangePassphrasePanel(
+    onClose: () -> Unit,
+    onDone: () -> Unit,
+) {
+    val app = LocalApp.current
+    val scope = rememberCoroutineScope()
+    val t = tvType
+    var oldPass by remember { mutableStateOf("") }
+    var newPass by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+
+    TvModalCard("修改 WebDAV 加密口令", onClose, width = 460.dp) {
+        TvText("将校验旧口令并逐分片重加密上传至云端，请勿在过程中断网或退出。", t.meta, TvC.fg3, maxLines = 2)
+        Spacer(Modifier.height(TvSp.x12))
+        TvText("旧口令", t.meta, TvC.fg2)
+        Spacer(Modifier.height(TvSp.x4))
+        TvTextField(oldPass, { oldPass = it }, "输入当前加密口令", 380.dp, password = true)
+        Spacer(Modifier.height(TvSp.x12))
+        TvText("新口令", t.meta, TvC.fg2)
+        Spacer(Modifier.height(TvSp.x4))
+        TvTextField(newPass, { newPass = it }, "输入新加密口令", 380.dp, password = true)
+        Spacer(Modifier.height(TvSp.x16))
+        Row(horizontalArrangement = Arrangement.spacedBy(TvSp.x8)) {
+            TvButton("取消", enabled = !busy, onClick = onClose)
+            TvButton(
+                if (busy) "重加密中…" else "确认修改",
+                primary = true,
+                enabled = !busy,
+                onClick = {
+                    if (oldPass.isBlank() || newPass.isBlank()) {
+                        app.toast("旧口令与新口令均不能为空", ToastKind.Error)
+                        return@TvButton
+                    }
+                    busy = true
+                    scope.launch {
+                        runCatching {
+                            app.call(
+                                "sync.webdavChangePassphrase",
+                                args("old_passphrase" to oldPass, "new_passphrase" to newPass),
+                            )
+                        }.onSuccess {
+                            app.toast("加密口令已更新并重加密完成", ToastKind.Ok)
+                            onDone()
+                        }.onFailure { app.report(it) }
+                        busy = false
+                    }
+                },
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 存储 / 备份与搬迁 / 关于
+
+private val SecretLabels = mapOf(
+    "trakt_token" to "Trakt 令牌",
+    "bangumi_token" to "Bangumi 令牌",
+    "proxy_credentials" to "代理账密",
+    "ai_api_key" to "AI API Key",
+    "calendar_unlock_order" to "爱发电订单号",
+    "uhd_danmaku_token" to "UHD 弹幕源 Token",
+)
+
+private fun defaultBackupDir(ctx: Context): File {
+    val ext = runCatching { ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) }.getOrNull()
+        ?: runCatching { ctx.getExternalFilesDir(null) }.getOrNull()
+        ?: ctx.filesDir
+    return File(ext, "backups").apply { mkdirs() }
+}
+
+@Composable
+private fun BoxScope.TvModalCard(
+    title: String,
+    onClose: () -> Unit,
+    width: androidx.compose.ui.unit.Dp = 520.dp,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    BackHandler(onBack = onClose)
+    Box(Modifier.fillMaxSize().background(TvC.scrim)) {
+        Column(
+            Modifier
+                .align(Alignment.Center)
+                .width(width)
+                .heightIn(max = 560.dp)
+                .clip(TvR.lg)
+                .background(TvC.surface2)
+                .border(1.dp, TvC.lineStrong, TvR.lg)
+                .padding(TvSp.x20)
+                .focusProperties { onExit = { cancelFocusChange() } }
+                .focusGroup(),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TvText(title, tvType.title, TvC.fg, weight = TvW.semi, modifier = Modifier.weight(1f))
+                TvButton("关闭", onClick = onClose)
+            }
+            Spacer(Modifier.height(TvSp.x12))
+            content()
+        }
+    }
+}
 
 @Composable
 private fun StorageGroup(overlay: Overlay) {
@@ -882,11 +1796,52 @@ private fun StorageGroup(overlay: Overlay) {
     val scope = rememberCoroutineScope()
     var size by remember { mutableStateOf<Long?>(null) }
     var root by remember { mutableStateOf<String?>(null) }
+    var lastExportPath by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         launch { size = runCatching { app.call("system.cacheSize") }.getOrNull().obj().long("bytes") }
         launch { root = runCatching { app.call("system.dataPaths") }.getOrNull().obj().str("root") }
     }
     Column {
+        Group("备份与搬迁")
+        PanelItem(
+            "导出备份 (.lpbak)",
+            sub = "双开关（含账号凭据 / 仅设置），自动剥离敏感凭据并显示完整路径",
+            chevron = true,
+            modifier = Modifier.memo("set.bak.export"),
+            onClick = {
+                overlay.open {
+                    BackupExportPanel(
+                        onClose = { overlay.close() },
+                        onExported = { path -> if (path.isNotBlank()) lastExportPath = path },
+                    )
+                }
+            },
+        )
+        PanelItem(
+            "导入备份 (.lpbak)",
+            sub = "支持路径输入或系统选择器，强制先预览确认并细粒度勾选",
+            chevron = true,
+            modifier = Modifier.memo("set.bak.import"),
+            onClick = {
+                overlay.open {
+                    BackupImportPanel(
+                        initialPath = lastExportPath,
+                        onClose = { overlay.close() },
+                    )
+                }
+            },
+        )
+        PanelItem(
+            "搬迁口令 (LPSYNC1:)",
+            sub = "导出二维码/口令或粘贴 LPSYNC1: 文本，导入前同样走预览确认",
+            chevron = true,
+            modifier = Modifier.memo("set.bak.transfer"),
+            onClick = {
+                overlay.open {
+                    TransferCodePanel(onClose = { overlay.close() })
+                }
+            },
+        )
         Group("缓存")
         val s = size
         if (s == null) SkelRows(1) else PanelItem("缓存", value = fmtSize(s) ?: "0 MB", chevron = true, modifier = Modifier.memo("set.cache"), onClick = {
@@ -905,7 +1860,7 @@ private fun StorageGroup(overlay: Overlay) {
         Group("数据")
         root?.let { PanelItem("数据目录", sub = it, enabled = false) } ?: SkelRows(1)
         // TV 上拿不出日志文件,一键发给开发者是唯一顺手的路
-        val ctx = androidx.compose.ui.platform.LocalContext.current
+        val ctx = LocalContext.current
         PanelItem("发送日志给开发者", sub = "遇到 bug 点一下就行。服务器地址、账号和令牌会先抹掉",
             modifier = Modifier.memo("set.report"), onClick = {
                 scope.launch { xyz.linplayer.app.data.Report.feedback(ctx, app) }
@@ -914,45 +1869,759 @@ private fun StorageGroup(overlay: Overlay) {
 }
 
 @Composable
-private fun AboutGroup(overlay: Overlay) {
+private fun BoxScope.BackupExportPanel(
+    onClose: () -> Unit,
+    onExported: (String) -> Unit,
+) {
     val app = LocalApp.current
+    val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var s by remember { mutableStateOf<JsonObject?>(null) }
-    var checking by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { s = runCatching { app.call("prefs.getUpdateSettings") }.getOrNull().obj() }
-    fun push(channel: String, auto: Boolean) {
-        val old = s
-        s = JsonObject((s ?: JsonObject(emptyMap())) + mapOf("channel" to JsonPrimitive(channel), "auto_check" to JsonPrimitive(auto)))
+    val t = tvType
+    var withAccounts by remember { mutableStateOf(false) }
+    var withSettings by remember { mutableStateOf(true) }
+    var busy by remember { mutableStateOf(false) }
+    var resultPath by remember { mutableStateOf<String?>(null) }
+    var resultWarning by remember { mutableStateOf<String?>(null) }
+    var resultStripped by remember { mutableStateOf<List<String>>(emptyList()) }
+    var resultMeta by remember { mutableStateOf<String?>(null) }
+
+    val safLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
         scope.launch {
-            runCatching { app.call("prefs.setUpdateSettings", args("channel" to channel, "auto_check" to auto, "proxy" to (old.str("proxy") ?: ""))) }
-                .onFailure { s = old; app.report(it) }
+            runCatching {
+                val r = app.call("prefs.backupExport", args("accounts" to withAccounts, "settings" to withSettings)).obj()
+                    ?: error("导出返回为空")
+                val content = r.str("content") ?: error("备份内容为空")
+                withContext(Dispatchers.IO) {
+                    ctx.contentResolver.openOutputStream(uri)?.use { it.write(content.toByteArray()) }
+                        ?: error("无法写入所选位置")
+                }
+                resultPath = uri.toString()
+                resultWarning = r.str("warning")
+                resultStripped = r.strList("stripped_secrets")
+                resultMeta = "${r.long("bytes") ?: content.length} 字节" +
+                    (r.long("accounts")?.let { " · $it 个账号" } ?: "")
+                app.toast("备份已导出", ToastKind.Ok)
+            }.onFailure { app.report(it) }
+            busy = false
         }
     }
+
+    fun exportToLocalDir() {
+        if (!withAccounts && !withSettings) {
+            app.toast("请至少勾选一项导出内容", ToastKind.Error)
+            return
+        }
+        busy = true
+        scope.launch {
+            runCatching {
+                val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.getDefault()).format(Date())
+                val dir = defaultBackupDir(ctx)
+                val outFile = File(dir, "LinPlayer-备份-$stamp.lpbak")
+                val r = app.call(
+                    "prefs.backupExport",
+                    args(
+                        "accounts" to withAccounts,
+                        "settings" to withSettings,
+                        "path" to outFile.absolutePath,
+                    ),
+                ).obj() ?: error("导出返回为空")
+                val savedPath = r.str("path")?.takeIf { it.isNotBlank() } ?: outFile.absolutePath
+                resultPath = savedPath
+                resultWarning = r.str("warning")
+                resultStripped = r.strList("stripped_secrets")
+                resultMeta = "${r.long("bytes") ?: 0} 字节" +
+                    (r.long("accounts")?.let { " · $it 个账号" } ?: "")
+                onExported(savedPath)
+                app.toast("备份已导出至应用目录", ToastKind.Ok)
+            }.onFailure { app.report(it) }
+            busy = false
+        }
+    }
+
+    TvModalCard("导出备份 (.lpbak)", onClose, width = 540.dp) {
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(TvSp.x6)) {
+            PanelItem(
+                "包含账号凭据",
+                sub = "关闭即「仅导出设置」，自动剥离 6 类敏感凭据，可安全分享",
+                switch = withAccounts,
+                focused = true,
+                onClick = { withAccounts = !withAccounts },
+            )
+            PanelItem(
+                "包含软件设置",
+                sub = "偏好、自定义弹幕源、主题等（不含 device_id 与 active）",
+                switch = withSettings,
+                onClick = { withSettings = !withSettings },
+            )
+            Spacer(Modifier.height(TvSp.x4))
+            Row(horizontalArrangement = Arrangement.spacedBy(TvSp.x8)) {
+                TvButton(
+                    if (busy) "导出中…" else "导出到应用备份目录",
+                    primary = true,
+                    enabled = !busy,
+                    onClick = { exportToLocalDir() },
+                )
+                TvButton(
+                    "系统选择器导出 (SAF)",
+                    enabled = !busy,
+                    onClick = {
+                        if (!withAccounts && !withSettings) {
+                            app.toast("请至少勾选一项导出内容", ToastKind.Error)
+                            return@TvButton
+                        }
+                        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.getDefault()).format(Date())
+                        runCatching { safLauncher.launch("LinPlayer-备份-$stamp.lpbak") }
+                            .onFailure { app.toast("此电视未提供系统文件选择器，请使用左侧「导出到应用备份目录」", ToastKind.Info) }
+                    },
+                )
+            }
+            if (resultPath != null || resultWarning != null) {
+                Column(
+                    Modifier.fillMaxWidth().padding(top = TvSp.x8).clip(TvR.md).background(TvC.surface1).padding(TvSp.x12),
+                    verticalArrangement = Arrangement.spacedBy(TvSp.x4),
+                ) {
+                    resultMeta?.let { TvText("导出完成：$it", t.body, TvC.ok, weight = TvW.semi) }
+                    resultPath?.let { TvText("文件路径：$it", t.meta, TvC.fg, maxLines = 4) }
+                    resultWarning?.takeIf { it.isNotBlank() }?.let {
+                        TvText(it, t.meta, if (withAccounts) TvC.warn else TvC.fg2, maxLines = 3)
+                    }
+                    if (resultStripped.isNotEmpty()) {
+                        val labels = resultStripped.joinToString("、") { SecretLabels[it] ?: it }
+                        TvText("已自动剥离：$labels", t.meta, TvC.ok, maxLines = 3)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.BackupImportPanel(
+    initialPath: String,
+    onClose: () -> Unit,
+) {
+    val app = LocalApp.current
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val t = tvType
+
+    var pathInput by remember(initialPath) { mutableStateOf(initialPath) }
+    var busy by remember { mutableStateOf(false) }
+    var preview by remember { mutableStateOf<JsonObject?>(null) }
+    var sourceContent by remember { mutableStateOf<String?>(null) }
+    var sourcePath by remember { mutableStateOf<String?>(null) }
+    var importResult by remember { mutableStateOf<String?>(null) }
+
+    fun runPreview(content: String? = null, path: String? = null) {
+        if (busy) return
+        busy = true
+        importResult = null
+        scope.launch {
+            val req = if (!content.isNullOrBlank()) args("content" to content) else args("path" to path.orEmpty())
+            runCatching { app.call("prefs.backupPreview", req).obj() ?: error("预览结果为空") }
+                .onSuccess { pv ->
+                    sourceContent = content
+                    sourcePath = path
+                    preview = pv
+                }
+                .onFailure { app.report(it) }
+            busy = false
+        }
+    }
+
+    val openDoc = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            runCatching {
+                val text = withContext(Dispatchers.IO) {
+                    ctx.contentResolver.openInputStream(uri)?.use { stream ->
+                        val bytes = stream.readBytes()
+                        if (bytes.size > 16 * 1024 * 1024) error("备份文件超过 16MB 安全上限")
+                        String(bytes)
+                    } ?: error("无法读取所选文件")
+                }
+                val pv = app.call("prefs.backupPreview", args("content" to text)).obj() ?: error("预览结果为空")
+                sourceContent = text
+                sourcePath = null
+                preview = pv
+            }.onFailure { app.report(it) }
+            busy = false
+        }
+    }
+
+    val pv = preview
+    if (pv != null) {
+        BackupPreviewConfirmCard(
+            preview = pv,
+            sourceContent = sourceContent,
+            sourcePath = sourcePath,
+            onCancel = { preview = null },
+            onImported = { msg ->
+                preview = null
+                importResult = msg
+            },
+        )
+        return
+    }
+
+    TvModalCard("导入备份 (.lpbak)", onClose, width = 540.dp) {
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(TvSp.x8)) {
+            TvText("支持输入电视本地路径或从系统选择器读取；导入前强制展示预览与细粒度勾选项。", t.meta, TvC.fg3, maxLines = 2)
+            TvText("备份文件路径", t.meta, TvC.fg2)
+            TvTextField(
+                value = pathInput,
+                onValueChange = { pathInput = it },
+                placeholder = "/storage/.../LinPlayer-备份.lpbak",
+                width = 460.dp,
+                onSubmit = { if (it.isNotBlank()) runPreview(path = it.trim()) },
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(TvSp.x8)) {
+                TvButton(
+                    if (busy) "读取预览中…" else "读取并预览",
+                    primary = true,
+                    focused = true,
+                    enabled = !busy,
+                    onClick = {
+                        val p = pathInput.trim()
+                        if (p.isBlank()) {
+                            app.toast("请先输入备份文件路径", ToastKind.Error)
+                            return@TvButton
+                        }
+                        runPreview(path = p)
+                    },
+                )
+                TvButton(
+                    "系统选择器选取 (SAF)",
+                    enabled = !busy,
+                    onClick = {
+                        runCatching { openDoc.launch(arrayOf("*/*")) }
+                            .onFailure { app.toast("此电视未提供系统文件选择器，请直接在上方输入路径", ToastKind.Info) }
+                    },
+                )
+            }
+            importResult?.let { msg ->
+                Column(Modifier.fillMaxWidth().clip(TvR.md).background(TvC.surface1).padding(TvSp.x12)) {
+                    TvText(msg, t.body, TvC.ok, maxLines = 3)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.TransferCodePanel(onClose: () -> Unit) {
+    val app = LocalApp.current
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val t = tvType
+
+    var exportedPayload by remember { mutableStateOf<String?>(null) }
+    var exportedWarning by remember { mutableStateOf<String?>(null) }
+    var exportedCount by remember { mutableStateOf<Long?>(null) }
+    var draftCode by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var preview by remember { mutableStateOf<JsonObject?>(null) }
+    var importResult by remember { mutableStateOf<String?>(null) }
+
+    val pv = preview
+    if (pv != null) {
+        BackupPreviewConfirmCard(
+            preview = pv,
+            sourceContent = draftCode.trim(),
+            sourcePath = null,
+            onCancel = { preview = null },
+            onImported = { msg ->
+                preview = null
+                draftCode = ""
+                importResult = msg
+            },
+        )
+        return
+    }
+
+    TvModalCard("搬迁口令 (LPSYNC1:)", onClose, width = 560.dp) {
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(TvSp.x8)) {
+            TvText("导出账号搬迁口令（可通过手机遥控页或剪贴板传递）", t.meta, TvC.fg3)
+            Row(horizontalArrangement = Arrangement.spacedBy(TvSp.x8)) {
+                TvButton(
+                    if (busy) "生成中…" else "生成搬迁口令",
+                    primary = exportedPayload == null,
+                    enabled = !busy,
+                    onClick = {
+                        busy = true
+                        scope.launch {
+                            runCatching { app.call("prefs.configExportQr").obj() ?: error("返回为空") }
+                                .onSuccess { r ->
+                                    exportedPayload = r.str("payload")
+                                    exportedWarning = r.str("warning")
+                                    exportedCount = r.long("count")
+                                }
+                                .onFailure { app.report(it) }
+                            busy = false
+                        }
+                    },
+                )
+                if (!exportedPayload.isNullOrBlank()) {
+                    TvButton("复制口令", onClick = {
+                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("LinPlayer Transfer", exportedPayload))
+                        app.toast("已复制到剪贴板", ToastKind.Ok)
+                    })
+                }
+            }
+            exportedPayload?.let { payload ->
+                Column(
+                    Modifier.fillMaxWidth().clip(TvR.md).background(TvC.surface1).padding(TvSp.x12),
+                    verticalArrangement = Arrangement.spacedBy(TvSp.x6),
+                ) {
+                    exportedWarning?.takeIf { it.isNotBlank() }?.let {
+                        TvText(it, t.meta, TvC.warn, maxLines = 2)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(TvSp.x12), verticalAlignment = Alignment.CenterVertically) {
+                        if (payload.length <= 2000) QrImage(payload, 128.dp)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(TvSp.x4)) {
+                            TvText("包含 ${exportedCount ?: 0} 个服务器账号", t.body, TvC.fg, weight = TvW.semi)
+                            TvText(payload.take(180) + if (payload.length > 180) "…" else "", t.meta, TvC.fg3, maxLines = 4, mono = true)
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(TvSp.x4))
+            TvText("导入搬迁口令（粘贴 LPSYNC1: 文本，预览确认后再合并）", t.meta, TvC.fg3)
+            TvTextField(
+                value = draftCode,
+                onValueChange = { draftCode = it },
+                placeholder = "LPSYNC1:...",
+                width = 480.dp,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(TvSp.x8)) {
+                TvButton("从剪贴板粘贴", onClick = {
+                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    val txt = cm?.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
+                    if (txt.isBlank()) app.toast("剪贴板为空", ToastKind.Info)
+                    else { draftCode = txt; app.toast("已粘贴口令文本", ToastKind.Ok) }
+                })
+                TvButton(
+                    if (busy) "解析预览中…" else "解析并预览",
+                    primary = true,
+                    enabled = !busy,
+                    onClick = {
+                        val trimmed = draftCode.trim()
+                        if (trimmed.isBlank()) {
+                            app.toast("请先输入或粘贴 LPSYNC1: 口令", ToastKind.Error)
+                            return@TvButton
+                        }
+                        busy = true
+                        scope.launch {
+                            runCatching { app.call("prefs.backupPreview", args("content" to trimmed)).obj() ?: error("预览结果为空") }
+                                .onSuccess { preview = it }
+                                .onFailure { app.report(it) }
+                            busy = false
+                        }
+                    },
+                )
+            }
+            importResult?.let { msg ->
+                Column(Modifier.fillMaxWidth().clip(TvR.md).background(TvC.surface1).padding(TvSp.x12)) {
+                    TvText(msg, t.body, TvC.ok, maxLines = 3)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.BackupPreviewConfirmCard(
+    preview: JsonObject,
+    sourceContent: String?,
+    sourcePath: String?,
+    onCancel: () -> Unit,
+    onImported: (String) -> Unit,
+) {
+    val app = LocalApp.current
+    val scope = rememberCoroutineScope()
+    val t = tvType
+
+    val hasAccounts = preview.bool("has_accounts") || (preview.long("accounts") ?: 0L) > 0L
+    val hasPrefs = preview.bool("has_prefs")
+    val hasDanmaku = preview.bool("has_danmaku")
+    val hasProxy = preview.bool("has_proxy")
+    val hasSync = preview.bool("has_sync_accounts")
+    val hasCompanion = preview.bool("has_companion")
+    val hasTheme = preview.bool("has_theme")
+
+    var selAccounts by remember(preview) { mutableStateOf(hasAccounts) }
+    var selPrefs by remember(preview) { mutableStateOf(hasPrefs) }
+    var selDanmaku by remember(preview) { mutableStateOf(hasDanmaku) }
+    var selProxy by remember(preview) { mutableStateOf(hasProxy) }
+    var selSync by remember(preview) { mutableStateOf(hasSync) }
+    var selCompanion by remember(preview) { mutableStateOf(hasCompanion) }
+    var selTheme by remember(preview) { mutableStateOf(hasTheme) }
+    var busy by remember { mutableStateOf(false) }
+
+    val from = preview.str("from")?.takeIf { it.isNotBlank() } ?: "未知来源"
+    val expTime = preview.long("export_time") ?: 0L
+    val expLabel = if (expTime > 0L) {
+        SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(expTime * 1000L))
+    } else "未记录"
+    val accCount = preview.long("accounts") ?: 0L
+    val accNames = preview.strList("account_names")
+    val warnings = preview.strList("warnings")
+
+    TvModalCard("确认合并导入", onCancel, width = 560.dp) {
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(TvSp.x6)) {
+            Column(
+                Modifier.fillMaxWidth().clip(TvR.md).background(TvC.surface1).padding(TvSp.x12),
+                verticalArrangement = Arrangement.spacedBy(TvSp.x4),
+            ) {
+                TvText("来源端：$from · 导出时间：$expLabel", t.body, TvC.fg, weight = TvW.semi)
+                TvText("合并策略：原位合并，保留本机已有元数据、备用线与当前活跃服务器。", t.meta, TvC.fg2, maxLines = 2)
+                if (accNames.isNotEmpty()) {
+                    TvText("账号预览（共 $accCount 个）：${accNames.joinToString("、")}", t.meta, TvC.acc, maxLines = 3)
+                }
+                warnings.forEach { w ->
+                    TvText("⚠ $w", t.meta, TvC.warn, maxLines = 3)
+                }
+            }
+
+            TvText("请选择要恢复的内容（细粒度勾选）", t.meta, TvC.fg3, Modifier.padding(top = TvSp.x4))
+            if (hasAccounts) PanelItem("服务器账号（$accCount 个）", switch = selAccounts, onClick = { selAccounts = !selAccounts })
+            if (hasPrefs) PanelItem("全局偏好设置", switch = selPrefs, onClick = { selPrefs = !selPrefs })
+            if (hasDanmaku) PanelItem("弹幕源", switch = selDanmaku, onClick = { selDanmaku = !selDanmaku })
+            if (hasProxy) PanelItem("网络代理配置", switch = selProxy, onClick = { selProxy = !selProxy })
+            if (hasSync) PanelItem("第三方同步账号（Trakt / Bangumi）", switch = selSync, onClick = { selSync = !selSync })
+            if (hasCompanion) PanelItem("手机扫码遥控开关", switch = selCompanion, onClick = { selCompanion = !selCompanion })
+            if (hasTheme) PanelItem("界面主题", switch = selTheme, onClick = { selTheme = !selTheme })
+
+            Spacer(Modifier.height(TvSp.x8))
+            Row(horizontalArrangement = Arrangement.spacedBy(TvSp.x12)) {
+                TvButton("取消", focused = true, enabled = !busy, onClick = onCancel)
+                TvButton(
+                    if (busy) "正在合并导入…" else "确认合并导入",
+                    primary = true,
+                    enabled = !busy,
+                    onClick = {
+                        val anySettings = selPrefs || selDanmaku || selProxy || selSync || selCompanion || selTheme
+                        if (!selAccounts && !anySettings) {
+                            app.toast("请至少勾选一项要导入的内容", ToastKind.Error)
+                            return@TvButton
+                        }
+                        busy = true
+                        scope.launch {
+                            val sections = args(
+                                "accounts" to selAccounts,
+                                "prefs" to selPrefs,
+                                "danmaku_sources" to selDanmaku,
+                                "proxy" to selProxy,
+                                "sync_accounts" to selSync,
+                                "companion" to selCompanion,
+                                "theme" to selTheme,
+                            )
+                            val payload = linkedMapOf<String, JsonElement>(
+                                "accounts" to JsonPrimitive(selAccounts),
+                                "settings" to JsonPrimitive(anySettings),
+                                "sections" to sections,
+                            )
+                            if (!sourceContent.isNullOrBlank()) payload["content"] = JsonPrimitive(sourceContent)
+                            else if (!sourcePath.isNullOrBlank()) payload["path"] = JsonPrimitive(sourcePath)
+                            runCatching { app.call("prefs.backupImport", JsonObject(payload)).obj() ?: error("导入返回为空") }
+                                .onSuccess { r ->
+                                    val imp = r.long("imported") ?: 0L
+                                    val sk = r.long("skipped") ?: 0L
+                                    val tot = r.long("total") ?: 0L
+                                    val sr = r.bool("settings_restored")
+                                    val msg = buildString {
+                                        append("已合并导入：账号 $imp 个")
+                                        if (sk > 0L) append("（跳过损坏 $sk 条）")
+                                        append("，现有共 $tot 个。")
+                                        if (sr) append("软件设置已还原，重启后全部生效。")
+                                    }
+                                    app.toast("导入成功", ToastKind.Ok)
+                                    onImported(msg)
+                                }
+                                .onFailure { app.report(it) }
+                            busy = false
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AboutGroup(overlay: Overlay) {
+    val app = LocalApp.current
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val mihomo by MihomoManager.state.collectAsStateWithLifecycle()
+    var s by remember { mutableStateOf<JsonObject?>(null) }
+    var appProxyType by remember { mutableStateOf("none") }
+    var checking by remember { mutableStateOf(false) }
+    var checkHint by remember { mutableStateOf<String?>(null) }
+    var checkFailed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        MihomoManager.init(ctx)
+        launch { s = runCatching { app.call("prefs.getUpdateSettings") }.getOrNull().obj() }
+        launch { appProxyType = runCatching { app.call("prefs.getProxy") }.getOrNull().obj().str("type") ?: "none" }
+    }
+
+    fun updateSettings(patch: JsonObject, onOk: (() -> Unit)? = null) {
+        val old = s
+        s = JsonObject((s ?: JsonObject(emptyMap())) + patch)
+        scope.launch {
+            runCatching { app.call("prefs.setUpdateSettings", patch) }
+                .onSuccess {
+                    runCatching { app.call("prefs.getUpdateSettings") }.getOrNull().obj()?.let { s = it }
+                    onOk?.invoke()
+                }
+                .onFailure {
+                    s = old
+                    app.report(it)
+                }
+        }
+    }
+
     val cur = s
+    val currentVersion = cur.str("current_version")?.takeIf { it.isNotBlank() } ?: xyz.linplayer.shared.BuildConfig.VERSION_NAME
     Column {
         Group("版本")
-        PanelItem("当前版本", value = cur.str("current_version") ?: xyz.linplayer.shared.BuildConfig.VERSION_NAME, enabled = false)
-        if (cur == null) { SkelRows(2); return@Column }
+        PanelItem("当前版本", value = currentVersion, enabled = false)
+        if (cur == null) { SkelRows(3); return@Column }
         val channel = cur.str("channel") ?: "stable"
         val auto = cur.bool("auto_check")
+        val proxy = cur.str("proxy")?.trim().orEmpty()
+        val presets = cur.strList("proxies")
+        val ignoredVer = cur.str("ignored_version")?.trim().orEmpty()
+        val hasAppProxy = mihomo.config.enabled || (appProxyType.isNotBlank() && appProxyType != "none")
+        val proxyHint = if (hasAppProxy) {
+            "已开启软件网络 / Mihomo 代理，更新优先走软件代理直连；未开启或仍超时可配 GitHub 加速镜像"
+        } else {
+            "未开启软件代理时，可配置 GitHub 加速镜像提升检查与下载成功率"
+        }
+        val proxyLabel = when {
+            proxy.isEmpty() -> "直连"
+            else -> runCatching { java.net.URI(proxy).host }.getOrNull()?.takeIf { !it.isNullOrBlank() } ?: proxy
+        }
+
         Group("更新")
-        PanelItem("更新渠道", value = if (channel == "prerelease") "预览版" else "正式版", chevron = true, modifier = Modifier.memo("set.channel"), onClick = {
-            overlay.pick("更新渠道", listOf("正式版" to "stable", "预览版" to "prerelease"), channel) { push(it, auto) }
-        })
-        PanelItem("自动检查更新", sub = "默认关着 —— 这是个会自己联网的行为", switch = auto, modifier = Modifier.memo("set.autocheck"), onClick = { push(channel, !auto) })
-        // 三种结果分开说【继承 PC A-5】
-        PanelItem(if (checking) "正在检查…" else "立即检查更新", modifier = Modifier.memo("set.check"), onClick = {
-            if (checking) return@PanelItem
-            checking = true
-            scope.launch {
-                runCatching { app.call("system.checkUpdate") }.onSuccess { r ->
-                    val o = r.obj()
-                    if (o.bool("has_update")) o?.get("update").obj()?.let { u -> overlay.open { UpdateDialog(u) { overlay.close() } } }
-                    else app.toast("已经是最新版本(${o.str("current") ?: ""})", ToastKind.Ok)
-                }.onFailure { e -> app.toast("检查失败:" + ((e as? xyz.linplayer.app.core.CoreException)?.advice ?: e.message), ToastKind.Error) }
-                checking = false
-            }
-        })
+        PanelItem(
+            "更新渠道",
+            value = if (channel == "prerelease") "预览版" else "正式版",
+            chevron = true,
+            modifier = Modifier.memo("set.channel"),
+            onClick = {
+                overlay.pick("更新渠道", listOf("正式版" to "stable", "预览版" to "prerelease"), channel) { next ->
+                    updateSettings(args("channel" to next))
+                }
+            },
+        )
+        PanelItem(
+            "自动检查更新",
+            sub = "默认关着 —— 这是个会自己联网的行为",
+            switch = auto,
+            modifier = Modifier.memo("set.autocheck"),
+            onClick = { updateSettings(args("auto_check" to !auto)) },
+        )
+        PanelItem(
+            "GitHub 更新代理",
+            sub = if (proxy.isEmpty()) proxyHint else "$proxy · $proxyHint",
+            value = proxyLabel,
+            chevron = true,
+            modifier = Modifier.memo("set.updproxy"),
+            onClick = {
+                overlay.open {
+                    UpdateProxyPanel(
+                        current = proxy,
+                        presets = presets,
+                        hasAppProxy = hasAppProxy,
+                        onClose = { overlay.close() },
+                        onSaved = { saved ->
+                            s = JsonObject((s ?: JsonObject(emptyMap())) + ("proxy" to JsonPrimitive(saved)))
+                            overlay.close()
+                        },
+                    )
+                }
+            },
+        )
+        if (ignoredVer.isNotEmpty()) {
+            PanelItem(
+                "恢复此版本提醒",
+                sub = "已忽略版本 $ignoredVer，点击后下次自动检查将重新提醒",
+                value = ignoredVer,
+                modifier = Modifier.memo("set.unignore"),
+                onClick = {
+                    updateSettings(args("ignored_version" to "")) {
+                        app.toast("已恢复版本 $ignoredVer 的更新提醒", ToastKind.Ok)
+                    }
+                },
+            )
+        }
+        // 三种结果分开说【继承 PC A-5】：检查失败与已是最新严格区分
+        PanelItem(
+            if (checking) "正在检查…" else "立即检查更新",
+            sub = checkHint,
+            modifier = Modifier.memo("set.check"),
+            onClick = {
+                if (checking) return@PanelItem
+                checking = true
+                checkHint = "正在联系更新服务器…"
+                checkFailed = false
+                scope.launch {
+                    runCatching { app.call("system.checkUpdate", args("force" to true, "variant" to "tv")) }
+                        .onSuccess { r ->
+                            val o = r.obj()
+                            val curVer = o.str("current")?.takeIf { it.isNotBlank() } ?: currentVersion
+                            if (o.bool("has_update")) {
+                                val u = o?.get("update").obj()
+                                val ver = u.str("version")?.takeIf { it.isNotBlank() } ?: u.str("tag").orEmpty()
+                                checkFailed = false
+                                checkHint = "发现新版本 $ver"
+                                if (u != null) {
+                                    overlay.open {
+                                        UpdateDialog(
+                                            u = u,
+                                            onClose = { overlay.close() },
+                                            onIgnored = { tag ->
+                                                s = JsonObject((s ?: JsonObject(emptyMap())) + ("ignored_version" to JsonPrimitive(tag)))
+                                                checkHint = "已忽略版本 $tag"
+                                            },
+                                        )
+                                    }
+                                } else {
+                                    app.toast("发现新版本，但更新信息为空，请稍后重试", ToastKind.Error)
+                                }
+                            } else {
+                                checkFailed = false
+                                checkHint = "已是最新版本（$curVer）"
+                                app.toast("已经是最新版本（$curVer）", ToastKind.Ok)
+                            }
+                        }
+                        .onFailure { e ->
+                            val reason = (e as? xyz.linplayer.app.core.CoreException)?.advice?.takeIf { it.isNotBlank() }
+                                ?: e.message?.takeIf { it.isNotBlank() }
+                                ?: "网络错误或服务不可达"
+                            checkFailed = true
+                            checkHint = "检查失败：$reason"
+                            app.toast("检查失败：$reason", ToastKind.Error)
+                        }
+                    checking = false
+                }
+            },
+        )
+        if (checkFailed && !checkHint.isNullOrBlank()) {
+            TvText(
+                checkHint.orEmpty(),
+                tvType.meta,
+                androidx.compose.ui.graphics.Color(0xFFF28B82),
+                Modifier.padding(start = TvSp.x16, end = TvSp.x16, top = TvSp.x2),
+                maxLines = 4,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.UpdateProxyPanel(
+    current: String,
+    presets: List<String>,
+    hasAppProxy: Boolean,
+    onClose: () -> Unit,
+    onSaved: (String) -> Unit,
+) {
+    val app = LocalApp.current
+    val scope = rememberCoroutineScope()
+    var custom by remember(current) { mutableStateOf(current) }
+    var saving by remember { mutableStateOf(false) }
+    var errMsg by remember { mutableStateOf<String?>(null) }
+
+    fun saveProxy(raw: String) {
+        if (saving) return
+        val clean = raw.trim()
+        saving = true
+        errMsg = null
+        scope.launch {
+            runCatching { app.call("prefs.setUpdateSettings", args("proxy" to clean)) }
+                .onSuccess {
+                    saving = false
+                    app.toast(if (clean.isEmpty()) "已切换为直连" else "已保存 GitHub 更新代理", ToastKind.Ok)
+                    onSaved(clean)
+                }
+                .onFailure { e ->
+                    saving = false
+                    val msg = (e as? xyz.linplayer.app.core.CoreException)?.advice?.takeIf { it.isNotBlank() }
+                        ?: e.message?.takeIf { it.isNotBlank() }
+                        ?: "代理地址校验失败"
+                    errMsg = msg
+                    app.toast(msg, ToastKind.Error)
+                }
+        }
+    }
+
+    TvSidePanel("GitHub 更新代理", onClose) {
+        PanelItem(
+            "代理说明",
+            sub = if (hasAppProxy) {
+                "当前已开启软件网络代理或内置 Mihomo 代理，更新将优先走软件代理直连官方 GitHub；如遇超时再选加速镜像。"
+            } else {
+                "未开启软件代理时，可选择或输入 https:// GitHub 加速镜像，仅用于更新检查与下载（仍强制 SHA-256 校验）。"
+            },
+            enabled = false,
+        )
+        PanelGroup("内置预设")
+        PanelItem(
+            "直连（不使用镜像）",
+            selected = current.isEmpty(),
+            check = true,
+            focused = current.isEmpty(),
+            enabled = !saving,
+            onClick = { saveProxy("") },
+        )
+        presets.forEach { preset ->
+            PanelItem(
+                preset,
+                selected = current == preset,
+                check = true,
+                focused = current == preset,
+                enabled = !saving,
+                onClick = { saveProxy(preset) },
+            )
+        }
+        PanelGroup("自定义地址（仅支持 https://）")
+        Box(Modifier.padding(horizontal = TvSp.x6)) {
+            TvTextField(
+                value = custom,
+                onValueChange = { custom = it; errMsg = null },
+                placeholder = "https://gh-proxy.com",
+                width = 218.dp,
+                modifier = Modifier.memo("updproxy.input"),
+                onSubmit = { saveProxy(it) },
+            )
+        }
+        Spacer(Modifier.height(TvSp.x8))
+        Box(Modifier.padding(horizontal = TvSp.x6)) {
+            TvButton(
+                if (saving) "正在校验保存…" else "应用自定义地址",
+                primary = true,
+                enabled = !saving,
+                onClick = { saveProxy(custom) },
+            )
+        }
+        errMsg?.let { msg ->
+            Spacer(Modifier.height(TvSp.x8))
+            TvText(
+                msg,
+                tvType.meta,
+                androidx.compose.ui.graphics.Color(0xFFF28B82),
+                Modifier.padding(horizontal = TvSp.x6),
+                maxLines = 4,
+            )
+        }
     }
 }
 

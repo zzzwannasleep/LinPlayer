@@ -266,6 +266,8 @@ type Prefs struct {
 	// ★ 存的是自由文本不是枚举:用户点名要「支持用户自定义」,
 	//   而这类公共代理今天能用明天就 404,写死几个等于把用户锁死在坏掉的那几个上。
 	UpdateProxy string `json:"update_proxy"`
+	// UpdateIgnoredVersion 用户明确忽略的更新版本 tag（如 v2.0.0-build105）。空串 = 未忽略。
+	UpdateIgnoredVersion string `json:"update_ignored_version"`
 
 	// IconSourcesExtra 用户自己加的图标源,和编译期注入的那几条**并存**
 	// 【用户定 2026-09-12:「然后允许用户自己添加网络源」】。

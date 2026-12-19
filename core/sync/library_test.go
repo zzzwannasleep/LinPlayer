@@ -1,6 +1,15 @@
 package sync
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,5 +62,85 @@ func TestUnlockCalendar_凭据要落盘(t *testing.T) {
 	}
 	if got := c.PrefsOf().CalendarUnlockOrder; got != "202609201234567890" {
 		t.Fatalf("解锁凭据没落盘,读回来是 %q", got)
+	}
+}
+
+// ★ 投递失败时绝不能把条目标记为已通知，否则会永久吞掉开播提醒。
+func TestCalendarDueWithDeliver_失败不标记已通知(t *testing.T) {
+	paths.SetRoot(t.TempDir())
+	if _, err := config.Load(); err != nil {
+		t.Fatal(err)
+	}
+	uid := "5566"
+	if err := Save("bangumi", &Account{Service: "bangumi", AccessToken: "bgm-tok", UserID: &uid}); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	wd := int(now.Weekday())
+	if wd == 0 {
+		wd = 7
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v0/users/5566/collections":
+			_, _ = w.Write([]byte(`{"total":1,"data":[{"subject_id":200}]}`))
+		case "/calendar":
+			_, _ = w.Write([]byte(fmt.Sprintf(`[{"weekday":{"id":%d},"items":[{"id":200,"name_cn":"测试番"}]}]`, wd)))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	defer setBangumiBaseForTest(srv.URL)()
+
+	// 1) 损坏的 calendar_notified.json 应被备份为 .bad.<ts> 并从空表恢复
+	if err := os.WriteFile(notifiedPath(), []byte("{bad-json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2) 首次投递失败 → 返回错误且不写入已通知
+	_, err := calendarDueWithDeliver(context.Background(), func(entries []CalendarEntry) error {
+		if len(entries) != 1 || entries[0].Title != "测试番" {
+			t.Fatalf("待投递条目不对: %+v", entries)
+		}
+		return errors.New("notify permission denied")
+	})
+	if err == nil {
+		t.Fatal("投递失败应返回错误")
+	}
+	matches, _ := filepath.Glob(notifiedPath() + ".bad.*")
+	if len(matches) == 0 {
+		t.Fatal("损坏的 calendar_notified.json 应当被备份为 .bad.<ts>")
+	}
+
+	// 3) 再次调用投递成功 → 仍然能收到同一条提醒
+	var delivered int
+	due, err := calendarDueWithDeliver(context.Background(), func(entries []CalendarEntry) error {
+		delivered = len(entries)
+		return nil
+	})
+	if err != nil || delivered != 1 || len(due) != 1 {
+		t.Fatalf("重试投递应成功发出 1 条提醒: due=%+v delivered=%d err=%v", due, delivered, err)
+	}
+
+	// 4) 第三次调用 → 已标记通知，不再重复发送
+	due3, err := calendarDueWithDeliver(context.Background(), func(entries []CalendarEntry) error {
+		t.Fatalf("已通知条目不应重复投递: %+v", entries)
+		return nil
+	})
+	if err != nil || len(due3) != 0 {
+		t.Fatalf("已通知条目应返回空: due=%+v err=%v", due3, err)
+	}
+
+	// 验证落盘 JSON 合法
+	raw, err := os.ReadFile(notifiedPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nf notifiedFile
+	if err := json.Unmarshal(raw, &nf); err != nil || !strings.Contains(string(raw), "bgm200@") {
+		t.Fatalf("calendar_notified.json 内容异常: %s err=%v", string(raw), err)
 	}
 }

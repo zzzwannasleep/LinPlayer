@@ -41,6 +41,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
+      version_code: ${{ steps.v.outputs.version_code }}
     steps:
       - uses: actions/checkout@v4
 
@@ -49,16 +50,54 @@ jobs:
         run: bash scripts/check-workflows.sh
 
       # 主版本取自 apps/windows-slint/Cargo.toml；加 -build<run_number> 确保每次预发布递增。
+      # 同步计算单调递增 LP_VERSION_CODE (SPEC §3.1):
+      #   major*100_000_000 + minor*1_000_000 + patch*10_000 + min(build, 9999)
+      # 纯正式版(无 -buildN 且无预发布后缀)尾部取 9999；其余预发布尾部取 0。
       - id: v
         run: |
+          set -euo pipefail
           V="${{ inputs.version }}"
           if [ -z "$V" ]; then
             BASE=$(sed -n 's/^version = "\([^"]*\)"/\1/p' apps/windows-slint/Cargo.toml | head -n 1)
             BASE="${BASE:-2.0.0}"
             V="$BASE-build${{ github.run_number }}"
           fi
+          CLEAN="${V#v}"
+          CLEAN="${CLEAN#V}"
+          CLEAN="${CLEAN%%+*}"
+          CORE="${CLEAN%%-*}"
+          IFS='.' read -r MAJOR MINOR PATCH _ <<< "$CORE"
+          MAJOR="${MAJOR:-0}"
+          MINOR="${MINOR:-0}"
+          PATCH="${PATCH:-0}"
+          case "$MAJOR:$MINOR:$PATCH" in
+            *[!0-9:]* )
+              echo "::error::无法从版本号解析 x.y.z: $V"
+              exit 1
+              ;;
+          esac
+          if [[ "$CLEAN" =~ -build([0-9]+)(-|$) ]]; then
+            BUILD_NUM="${BASH_REMATCH[1]}"
+            if [ "$((10#$BUILD_NUM))" -ge 9999 ]; then
+              echo "::warning::build 号 ($BUILD_NUM) 已达到或超过 9999，将钳位为 9999；请评估升级 LP_VERSION_CODE 公式"
+              TAIL=9999
+            else
+              TAIL="$((10#$BUILD_NUM))"
+            fi
+          elif [[ "$CLEAN" != *-* ]]; then
+            TAIL=9999
+          else
+            TAIL=0
+          fi
+          VCODE=$(( (10#$MAJOR) * 100000000 + (10#$MINOR) * 1000000 + (10#$PATCH) * 10000 + (10#$TAIL) ))
+          if [ "$VCODE" -le 0 ] || [ "$VCODE" -gt 2147483647 ]; then
+            echo "::error::LP_VERSION_CODE ($VCODE) 超出 Android Int 范围 (1..2147483647)"
+            exit 1
+          fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VCODE" >> "$GITHUB_OUTPUT"
           echo "version = $V"
+          echo "version_code = $VCODE"
 
   build-windows:
     name: Build Windows (Rust + Slint)
@@ -159,6 +198,7 @@ jobs:
         shell: bash
         env:
           LP_VERSION: ${{ needs.version.outputs.version }}
+          LP_VERSION_CODE: ${{ needs.version.outputs.version_code }}
           DANDANPLAY_APP_ID: ${{ secrets.DANDANPLAY_APP_ID }}
           DANDANPLAY_APP_SECRET: ${{ secrets.DANDANPLAY_APP_SECRET }}
           LP_SYNC_PROXY_BASE: ${{ secrets.LP_SYNC_PROXY_BASE }}
@@ -232,6 +272,13 @@ jobs:
           restore-keys: |
             gradle-mobile-${{ runner.os }}-
 
+      - name: Require Android keystore
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && env.HAS_KEYSTORE != 'true'
+        shell: bash
+        run: |
+          echo "::error::缺少 ANDROID_KEYSTORE_BASE64 Secret！正式构建与预发布严禁回退 debug 签名。"
+          exit 1
+
       - name: Write Android keystore
         if: env.HAS_KEYSTORE == 'true'
         shell: bash
@@ -251,15 +298,21 @@ jobs:
 
       - name: Mobile unit tests (JVM)
         shell: bash
+        env:
+          LP_VERSION: ${{ needs.version.outputs.version }}
+          LP_VERSION_CODE: ${{ needs.version.outputs.version_code }}
         run: |
           cd apps/android
           ./gradlew --no-daemon :mobile:testDebugUnitTest
 
       # 编译期凭据全表见 docs/go-migration/BUILD-SECRETS.md；由 scripts/check-workflows.sh 守门。
       - name: Pack Android Mobile
+        if: env.HAS_KEYSTORE == 'true' || github.event_name != 'pull_request'
         shell: bash
         env:
           LP_VERSION: ${{ needs.version.outputs.version }}
+          LP_VERSION_CODE: ${{ needs.version.outputs.version_code }}
+          ANDROID_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 || secrets.ANDROID_CERT_SHA256 }}
           DANDANPLAY_APP_ID: ${{ secrets.DANDANPLAY_APP_ID }}
           DANDANPLAY_APP_SECRET: ${{ secrets.DANDANPLAY_APP_SECRET }}
           LP_SYNC_PROXY_BASE: ${{ secrets.LP_SYNC_PROXY_BASE }}
@@ -274,6 +327,7 @@ jobs:
         run: bash scripts/pack-android.sh arm64-v8a
 
       - name: Rename and verify Mobile APK
+        if: env.HAS_KEYSTORE == 'true' || github.event_name != 'pull_request'
         shell: bash
         run: |
           SRC="build/android/app-arm64-v8a-release.apk"
@@ -287,6 +341,7 @@ jobs:
           ls -lh "$DST"
 
       - name: Upload artifact
+        if: env.HAS_KEYSTORE == 'true' || github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: LinPlayer-android-mobile
@@ -326,6 +381,13 @@ jobs:
           restore-keys: |
             gradle-tv-${{ runner.os }}-
 
+      - name: Require Android keystore
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && env.HAS_KEYSTORE != 'true'
+        shell: bash
+        run: |
+          echo "::error::缺少 ANDROID_KEYSTORE_BASE64 Secret！正式构建与预发布严禁回退 debug 签名。"
+          exit 1
+
       - name: Write Android keystore
         if: env.HAS_KEYSTORE == 'true'
         shell: bash
@@ -345,6 +407,9 @@ jobs:
 
       - name: TV unit tests (JVM)
         shell: bash
+        env:
+          LP_VERSION: ${{ needs.version.outputs.version }}
+          LP_VERSION_CODE: ${{ needs.version.outputs.version_code }}
         run: |
           cd apps/android
           ./gradlew --no-daemon :tv:testDebugUnitTest \
@@ -353,9 +418,12 @@ jobs:
 
       # 编译期凭据全表见 docs/go-migration/BUILD-SECRETS.md；由 scripts/check-workflows.sh 守门。
       - name: Pack Android TV
+        if: env.HAS_KEYSTORE == 'true' || github.event_name != 'pull_request'
         shell: bash
         env:
           LP_VERSION: ${{ needs.version.outputs.version }}
+          LP_VERSION_CODE: ${{ needs.version.outputs.version_code }}
+          ANDROID_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 || secrets.ANDROID_CERT_SHA256 }}
           DANDANPLAY_APP_ID: ${{ secrets.DANDANPLAY_APP_ID }}
           DANDANPLAY_APP_SECRET: ${{ secrets.DANDANPLAY_APP_SECRET }}
           LP_SYNC_PROXY_BASE: ${{ secrets.LP_SYNC_PROXY_BASE }}
@@ -370,6 +438,7 @@ jobs:
         run: bash scripts/pack-android.sh tv
 
       - name: Rename and verify TV APK
+        if: env.HAS_KEYSTORE == 'true' || github.event_name != 'pull_request'
         shell: bash
         run: |
           SRC="build/android/app-tv-armeabi-v7a-release.apk"
@@ -383,6 +452,7 @@ jobs:
           ls -lh "$DST"
 
       - name: Upload artifact
+        if: env.HAS_KEYSTORE == 'true' || github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: LinPlayer-android-tv

@@ -98,9 +98,9 @@ echo "全部通过($i 块)"
 #   这类漏配**没有任何运行时信号**:sealsecrets 读不到就静默不注入,
 #   前端只好诚实显示「这个构建没配」,看着像功能没做。
 #
-# ★ 2026-09-04:识别的构建步骤从 `tauri build` 改成 `pack-win.sh` / `build-core.sh`;
+# ★ 2026-09-04:识别的构建步骤从 `tauri build` 改成 `pack-win-slint.sh` / `build-core.sh`;
 #   2026-09-06 再加 `build-core-android.sh`
-#   (Rust 栈已删)。**这一改不能忘** —— 闸门认不出任何构建步骤时会走下面的
+#   (Rust Tauri 旧栈及 C# Avalonia 旧壳均已下线)。**这一改不能忘** —— 闸门认不出任何构建步骤时会走下面的
 #   `checked == 0` 分支判失败,那是故意的:一个谁都拦不住的闸门比没有闸门更坏。
 # ★ 变量与 core/cmd/sealsecrets/main.go 读的那批一致(2026-09-20 排行榜/追剧日历回宿主,加回三个 + 官方插件市场,共 10 个)。
 #   全表与「漏配之后用户看到什么」见 docs/go-migration/BUILD-SECRETS.md。
@@ -113,11 +113,11 @@ NEED = ['DANDANPLAY_APP_ID', 'DANDANPLAY_APP_SECRET', 'TMDB_API_KEY',
         'LP_ICON_LIBRARY_SOURCES', 'LP_CF_TEST_URL']
 # ★ 2026-09-06:加上安卓那条。build-core-android.sh 也读同一批编译期凭据,
 #   漏配的表现一模一样(弹幕搜不到 / 排行榜空白),而 CI 全绿。
-# ☠ **出包脚本也要在表里。** pack-android.sh / pack-win.sh 内部各自又调了一次
+# ☠ **出包脚本也要在表里。** pack-android.sh / pack-win-slint.sh 内部各自又调了一次
 #   build-core-android.sh / build-core.sh —— 它们**覆盖**前面那一步的产物。
 #   闸门只认被调的那个脚本名时,「Pack Android」这一步整个不受检查,
 #   于是带凭据的 .so 被零凭据版本静默顶掉,而 CI 全绿、APK 正常。真栽过。
-BUILD_STEPS = ('pack-win.sh', 'pack-win-slint.sh', 'pack-linux.sh', 'pack-android.sh', 'build-core.sh', 'build-core-android.sh')
+BUILD_STEPS = ('pack-win-slint.sh', 'pack-linux.sh', 'pack-android.sh', 'build-core.sh', 'build-core-android.sh')
 bad = []
 checked = 0
 for f in sorted(glob.glob('.github/workflows/*.yml')):

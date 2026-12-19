@@ -9,6 +9,7 @@ import (
 	"linplayer/core/bus"
 	"linplayer/core/config"
 	"linplayer/core/paths"
+	"linplayer/core/system"
 )
 
 func TestMain(m *testing.M) {
@@ -529,5 +530,78 @@ func TestSetPrefs记住媒体库排序(t *testing.T) {
 	}
 	if got := config.Current().PrefsOf().LibrarySort; got != "DateLastContentAdded" {
 		t.Fatalf("非法值不应覆盖原排序, 实得 %q", got)
+	}
+}
+
+func TestSetUpdateSettings校验代理与忽略版本与清除失败日志(t *testing.T) {
+	setup(t)
+
+	// 非法代理 URL 必须拒绝
+	for _, bad := range []string{
+		"ftp://proxy.example.com",
+		"http://proxy.example.com",
+		"https://user:pass@proxy.example.com",
+		"https://proxy.example.com?x=1",
+		"https://proxy.example.com#frag",
+		"not-a-url",
+	} {
+		r := call(t, 701, "prefs.setUpdateSettings", map[string]any{"proxy": bad})
+		if r.OK || r.Code != bus.EInvalid {
+			t.Fatalf("非法代理 %q 应当被拒(E_INVALID), 实得 ok=%v code=%s msg=%s", bad, r.OK, r.Code, r.Msg)
+		}
+	}
+
+	// 合法代理（带尾斜杠归一化）+ ignored_version 持久化
+	r := call(t, 702, "prefs.setUpdateSettings", map[string]any{
+		"proxy":           "https://gh-proxy.com/",
+		"ignored_version": "v2.0.0-build105",
+	})
+	if !r.OK {
+		t.Fatalf("合法更新设置保存失败: %s %s", r.Code, r.Msg)
+	}
+	reloaded, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := reloaded.PrefsOf()
+	if p.UpdateProxy != "https://gh-proxy.com" {
+		t.Fatalf("代理未归一化或未落盘: %q", p.UpdateProxy)
+	}
+	if p.UpdateIgnoredVersion != "v2.0.0-build105" {
+		t.Fatalf("ignored_version 未落盘: %q", p.UpdateIgnoredVersion)
+	}
+
+	// 模拟 last-update-error.json 存在，getUpdateSettings 应返回它，clear_last_error 后清除
+	if err := os.MkdirAll(paths.UpdateDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	errFile := paths.UpdateDir() + string(os.PathSeparator) + "last-update-error.json"
+	if err := os.WriteFile(errFile, []byte(`{"message":"覆盖失败","target_tag":"v2.0.0-build105","rolled_back":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	g := call(t, 703, "prefs.getUpdateSettings", nil)
+	if !g.OK {
+		t.Fatalf("getUpdateSettings 失败: %s", g.Msg)
+	}
+	if g.Data["ignored_version"] != "v2.0.0-build105" {
+		t.Fatalf("getUpdateSettings 缺 ignored_version: %v", g.Data)
+	}
+	if g.Data["last_update_error"] == nil || g.Data["last_update_error"] == "" {
+		t.Fatalf("getUpdateSettings 缺 last_update_error: %v", g.Data)
+	}
+
+	// 清除忽略与失败标记，并恢复直连
+	if r := call(t, 704, "prefs.setUpdateSettings", map[string]any{
+		"proxy":            "",
+		"ignored_version":  "",
+		"clear_last_error": true,
+	}); !r.OK {
+		t.Fatalf("清除更新设置失败: %s", r.Msg)
+	}
+	if system.ReadLastUpdateError() != "" {
+		t.Fatalf("clear_last_error 未删除失败标记")
+	}
+	if got := config.Current().PrefsOf(); got.UpdateProxy != "" || got.UpdateIgnoredVersion != "" {
+		t.Fatalf("清空代理与忽略版本未生效: %+v", got)
 	}
 }

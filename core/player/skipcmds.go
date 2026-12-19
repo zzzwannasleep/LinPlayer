@@ -54,7 +54,7 @@ func skipKeyOf(ctx context.Context, s *emby.Session, itemID string, runtime floa
 	if m.MAL = emby.ProviderOf(ids, "MyAnimeList"); m.MAL == "" {
 		m.MAL = emby.ProviderOf(ids, "Mal")
 	}
-	return s.Server + "|" + owner, m
+	return sessionCanonicalServer(s) + "|" + owner, m
 }
 
 // fillSkip 按三层优先级把 info 的 Intro / Outro 填满,返回数据出处与是否命中手动设定。

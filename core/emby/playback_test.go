@@ -220,7 +220,7 @@ func TestSeekablePath每台服只探一次(t *testing.T) {
 	}
 }
 
-// absURL:相对路径补 server,任何地址都补 api_key,已经有的不重复补。
+// absURL:相对路径补 server,任何地址都补 api_key,已经有的不重复补,且防 /emby/emby 或 /media/media 双前缀。
 func TestAbsURL(t *testing.T) {
 	s := &Session{Server: "https://h", Token: "tok"}
 	if got := absURL(s, "/a/b"); got != "https://h/a/b?api_key=tok" {
@@ -231,6 +231,47 @@ func TestAbsURL(t *testing.T) {
 	}
 	if got := absURL(s, "https://other/a?api_key=已有"); got != "https://other/a?api_key=已有" {
 		t.Errorf("已有 api_key 不该重复补: %s", got)
+	}
+	// 子路径去重
+	sEmby := &Session{Server: "https://h/emby", Token: "tok"}
+	if got := absURL(sEmby, "/emby/videos/1/stream.mkv"); got != "https://h/emby/videos/1/stream.mkv?api_key=tok" {
+		t.Errorf("不应出现 /emby/emby: %s", got)
+	}
+	if got := absURL(sEmby, "/videos/1/stream.mkv"); got != "https://h/emby/videos/1/stream.mkv?api_key=tok" {
+		t.Errorf("未带子路径的相对路径要补 /emby: %s", got)
+	}
+	sMedia := &Session{Server: "https://h/media", Token: "tok"}
+	if got := absURL(sMedia, "/MEDIA/videos/1/stream.mkv"); got != "https://h/MEDIA/videos/1/stream.mkv?api_key=tok" {
+		t.Errorf("不应出现 /media/media: %s", got)
+	}
+	sNested := &Session{Server: "https://h/xxx/emby", Token: "tok"}
+	if got := absURL(sNested, "/xxx/emby/videos/1/stream.mkv"); got != "https://h/xxx/emby/videos/1/stream.mkv?api_key=tok" {
+		t.Errorf("不应出现 /xxx/emby/xxx/emby: %s", got)
+	}
+}
+
+func TestSeekablePath_ServerAlreadyHasEmbySuffix(t *testing.T) {
+	probes := 0
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") != "" {
+			probes++
+		}
+		_, _ = w.Write([]byte(`{"MediaSources":[{"Id":"ms","Container":"mkv","DirectStreamUrl":"/videos/it1/original.mkv"}]}`))
+	}))
+	defer up.Close()
+	ResetRangePrefixCache()
+
+	c := NewClient("test")
+	s := &Session{Server: up.URL + "/EMBY", Token: "t", UserID: "u", DeviceID: "d"}
+	got, err := c.ResolveStream(context.Background(), s, "it1", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.ToLower(got.URL), "/emby/emby/") {
+		t.Fatalf("不应拼出 /emby/emby/: %s", got.URL)
+	}
+	if probes != 0 {
+		t.Fatalf("server 已含 /emby 后缀时不应再探 /emby 前缀, 实得 %d 次", probes)
 	}
 }
 

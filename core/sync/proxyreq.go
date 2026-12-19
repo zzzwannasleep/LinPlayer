@@ -15,27 +15,130 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
+	"unicode"
 
 	"linplayer/core/bus"
 	"linplayer/core/httpx"
 )
 
+var (
+	traktAllowedPrefixes   = []string{"/users/", "/scrobble/", "/sync/", "/calendars/", "/shows/", "/movies/", "/search/"}
+	bangumiAllowedExact    = []string{"/v0/me", "/calendar"}
+	bangumiAllowedPrefixes = []string{"/v0/users/", "/v0/subjects/", "/v0/episodes/"}
+)
+
+func hasUnsafeProxyChars(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) || r == '\\' {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDotDotSegment(p string) bool {
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func isAllowedProxyPath(service, cleaned string) bool {
+	switch service {
+	case "trakt":
+		for _, pref := range traktAllowedPrefixes {
+			if strings.HasPrefix(cleaned, pref) {
+				return true
+			}
+		}
+	case "bangumi":
+		for _, ex := range bangumiAllowedExact {
+			if cleaned == ex {
+				return true
+			}
+		}
+		for _, pref := range bangumiAllowedPrefixes {
+			if strings.HasPrefix(cleaned, pref) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sanitizeProxyPath 严格校验并归一化代发请求相对路径（S-11）：
+// 拦截绝对 URL、协议相对路径 //、路径穿越 ..、反斜杠、控制字符、空白字符以及白名单外路径。
+func sanitizeProxyPath(service, rawPath string) (string, error) {
+	if rawPath == "" {
+		return "", bus.NewErr(bus.EInvalid, "path 不能为空")
+	}
+	if hasUnsafeProxyChars(rawPath) {
+		return "", bus.NewErr(bus.EInvalid, "path 含有非法字符(控制字符、空白或反斜杠)")
+	}
+	if strings.Contains(rawPath, "://") || strings.HasPrefix(rawPath, "//") {
+		return "", bus.NewErr(bus.EInvalid, "path 只能是相对路径(带 token 的请求不许发去任意地址)")
+	}
+	if strings.ContainsRune(rawPath, '#') {
+		return "", bus.NewErr(bus.EInvalid, "path 不允许包含 fragment (#)")
+	}
+	p := rawPath
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	if strings.HasPrefix(p, "//") {
+		return "", bus.NewErr(bus.EInvalid, "path 只能是相对路径(不允许 // 前缀)")
+	}
+	u, err := url.ParseRequestURI(p)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.Opaque != "" || u.User != nil || u.Fragment != "" {
+		return "", bus.NewErr(bus.EInvalid, "path 格式非法")
+	}
+	if hasDotDotSegment(u.Path) || (u.RawPath != "" && hasDotDotSegment(u.RawPath)) {
+		return "", bus.NewErr(bus.EInvalid, "path 不允许包含 .. 路径段")
+	}
+	// 最多两轮解码检查，拦截 %2e%2e / %252e%252e / %5c / 控制字符与 // 前缀绕过。
+	decoded := u.Path
+	for i := 0; i < 2; i++ {
+		next, err := url.PathUnescape(decoded)
+		if err != nil {
+			return "", bus.NewErr(bus.EInvalid, "path 百分号编码非法")
+		}
+		if hasUnsafeProxyChars(next) || strings.Contains(next, "://") || strings.HasPrefix(next, "//") || hasDotDotSegment(next) {
+			return "", bus.NewErr(bus.EInvalid, "path 含有非法编码或路径穿越")
+		}
+		if next == decoded {
+			break
+		}
+		decoded = next
+	}
+	cleaned := path.Clean("/" + u.Path)
+	if strings.HasSuffix(u.Path, "/") && cleaned != "/" {
+		cleaned += "/"
+	}
+	if !isAllowedProxyPath(service, cleaned) {
+		return "", bus.NewErr(bus.EInvalid, "%s 代理路径不在白名单内: %s", service, cleaned)
+	}
+	if u.RawQuery != "" {
+		return cleaned + "?" + u.RawQuery, nil
+	}
+	return cleaned, nil
+}
+
 // ProxyRequest 用宿主的 token 发一条请求,把响应原样交回。
 //
-// path 只接**相对路径**:给绝对地址的话插件可以让我们带着 Trakt 的
-// Authorization 头去打任意站点,那是一个凭据外泄的口子。
-func ProxyRequest(ctx context.Context, service, method, path string, body any) (any, error) {
+// path 只接白名单内的**相对路径**:给绝对地址或穿越路径的话插件可以让我们带着
+// Authorization 头去打任意站点或非授权端点,那是一个凭据外泄的口子。
+func ProxyRequest(ctx context.Context, service, method, rawPath string, body any) (any, error) {
 	base, hdr, acc, err := serviceAuth(ctx, service)
 	if err != nil {
 		return nil, err
 	}
-	p := strings.TrimSpace(path)
-	if p == "" || strings.Contains(p, "://") {
-		return nil, bus.NewErr(bus.EInvalid, "path 只能是相对路径(带 token 的请求不许发去任意地址)")
-	}
-	if !strings.HasPrefix(p, "/") {
-		p = "/" + p
+	p, err := sanitizeProxyPath(service, rawPath)
+	if err != nil {
+		return nil, err
 	}
 
 	m := strings.ToUpper(strings.TrimSpace(method))
@@ -45,13 +148,24 @@ func ProxyRequest(ctx context.Context, service, method, path string, body any) (
 		return nil, bus.NewErr(bus.EInvalid, "不支持的方法 %s", method)
 	}
 
+	baseURL, err := url.Parse(base)
+	if err != nil || baseURL.Scheme == "" || baseURL.Host == "" {
+		return nil, bus.NewErr(bus.EInvalid, "代理上游基址非法")
+	}
+
 	// ★ Bangumi v0 读收藏接口是 GET /v0/users/{username}/collections，不支持字面量 `-`（传 `-` 会 404）；
 	//   自动把插件传来的 `-` 展开成当前账号的 UserID，避免插件自己维护用户标识。
-	if service == "bangumi" && m == "GET" && strings.HasPrefix(p, "/v0/users/-/collections") {
-		if ukey := bangumiUserKey(ctx, acc); ukey != "" {
+	needsBangumiUserKey := service == "bangumi" && m == "GET" && strings.HasPrefix(p, "/v0/users/-/collections")
+	expandBangumiUserKey := func(a *Account) {
+		if !needsBangumiUserKey {
+			return
+		}
+		if ukey := bangumiUserKey(ctx, a); ukey != "" {
 			p = "/v0/users/" + url.PathEscape(ukey) + strings.TrimPrefix(p, "/v0/users/-")
+			needsBangumiUserKey = false
 		}
 	}
+	expandBangumiUserKey(acc)
 
 	var bodyBytes []byte
 	if body != nil {
@@ -64,11 +178,19 @@ func ProxyRequest(ctx context.Context, service, method, path string, body any) (
 	}
 
 	doOnce := func(h http.Header) (int, []byte, error) {
+		ref, err := url.Parse(p)
+		if err != nil {
+			return 0, nil, bus.NewErr(bus.EInvalid, "path 格式非法: %v", err)
+		}
+		target := baseURL.ResolveReference(ref)
+		if target.Scheme != baseURL.Scheme || target.Host != baseURL.Host {
+			return 0, nil, bus.NewErr(bus.EInvalid, "请求目标越界，已拒绝")
+		}
 		var rd io.Reader
 		if bodyBytes != nil {
 			rd = bytes.NewReader(bodyBytes)
 		}
-		req, err := http.NewRequestWithContext(ctx, m, base+p, rd)
+		req, err := http.NewRequestWithContext(ctx, m, target.String(), rd)
 		if err != nil {
 			return 0, nil, bus.NewErr(bus.EInvalid, "%v", err)
 		}
@@ -97,6 +219,8 @@ func ProxyRequest(ctx context.Context, service, method, path string, body any) (
 		}
 		if fresh != nil {
 			hdr.Set("Authorization", "Bearer "+fresh.AccessToken)
+			// 若初次 bangumiUserKey 失败仍保留 `/-/`，刷新后再重新获取真实 userKey 替换，杜绝重试必 404。
+			expandBangumiUserKey(fresh)
 			status, raw, err = doOnce(hdr)
 			if err != nil {
 				return nil, err

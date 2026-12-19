@@ -7,6 +7,11 @@ on:
         description: '要发布的版本号(如 2.0.0-build100，需对应已存在的 *-pre 预发布)；留空=自动取最新 pre'
         required: false
         type: string
+      allow_partial:
+        description: '允许缺失部分平台产物继续发布（默认 false，缺包即阻断）'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -62,24 +67,93 @@ jobs:
           echo "Downloaded assets:"
           ls -lah /tmp/assets/
 
-      - name: Verify assets (informational)
+      - name: Verify assets
+        env:
+          ALLOW_PARTIAL: ${{ inputs.allow_partial }}
         run: |
+          set -euo pipefail
           VER="${{ steps.resolve.outputs.version }}"
           EXPECTED=(
             "LinPlayer-Windows-Native-v$VER.zip"
             "LinPlayer-Mobile-arm64-v8a-v$VER.apk"
             "LinPlayer-TV-armeabi-v7a-v$VER.apk"
+            "SHA256SUMS.txt"
           )
           MISSING=0
           for f in "${EXPECTED[@]}"; do
             if [ -f "/tmp/assets/$f" ]; then
               echo "✅ $f"
             else
-              echo "⚠️ 缺少: $f（该平台将不在本次发布中）"
+              echo "❌ 缺少: $f"
               MISSING=$((MISSING+1))
             fi
           done
-          echo "缺失 $MISSING 个平台产物（不阻断发布）"
+          if [ "$MISSING" -gt 0 ]; then
+            if [ "${ALLOW_PARTIAL:-false}" = "true" ]; then
+              echo "⚠️ 缺失 $MISSING 个核心产物，但 allow_partial=true，继续发布"
+            else
+              echo "::error::缺失 $MISSING 个核心产物！默认阻断发布（如需强制发布请显式勾选 allow_partial=true）。"
+              exit 1
+            fi
+          else
+            echo "✅ 全部核心产物齐全"
+          fi
+
+      - name: Verify pre-release checksums
+        run: |
+          set -euo pipefail
+          cd /tmp/assets
+          if [ -f SHA256SUMS.txt ]; then
+            echo "校验预发布 SHA256SUMS.txt ..."
+            sha256sum -c SHA256SUMS.txt
+            echo "✅ 预发布 SHA256 校验通过"
+          else
+            echo "⚠️ 预发布未附带 SHA256SUMS.txt（仅 allow_partial=true 可达此处）"
+          fi
+
+      - name: Verify APK signatures before promotion
+        env:
+          ANDROID_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 || secrets.ANDROID_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          APKSIGNER=""
+          if [ -n "$SDK" ] && [ -d "$SDK/build-tools" ]; then
+            LATEST="$(ls -1 "$SDK/build-tools" | sort -V | tail -n 1 || true)"
+            [ -n "$LATEST" ] && [ -f "$SDK/build-tools/$LATEST/apksigner" ] && APKSIGNER="$SDK/build-tools/$LATEST/apksigner"
+          fi
+          if [ -z "$APKSIGNER" ] && command -v apksigner >/dev/null 2>&1; then
+            APKSIGNER="$(command -v apksigner)"
+          fi
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::找不到 apksigner，无法复检 APK 签名"
+            exit 1
+          fi
+          shopt -s nullglob
+          APKS=(/tmp/assets/*.apk)
+          if [ ${#APKS[@]} -eq 0 ]; then
+            echo "没有需要验签的 APK"
+            exit 0
+          fi
+          for apk in "${APKS[@]}"; do
+            echo "复检签名: $(basename "$apk")"
+            CERT_OUT="$("$APKSIGNER" verify --print-certs "$apk" 2>&1)"
+            echo "$CERT_OUT" | grep -E 'Signer #1 certificate (DN|SHA-256 digest):' || true
+            if echo "$CERT_OUT" | grep -qi 'Android Debug'; then
+              echo "::error::$(basename "$apk") 使用了 Android Debug 签名证书，阻断发布！"
+              exit 1
+            fi
+            if [ -n "${ANDROID_CERT_SHA256:-}" ]; then
+              SHA_LINE="$(echo "$CERT_OUT" | grep -m1 -E 'Signer #1 certificate SHA-256 digest:' || true)"
+              ACTUAL_SHA="$(echo "$SHA_LINE" | sed -E 's/^[^:]*:[[:space:]]*//' | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
+              EXPECT_SHA="$(echo "$ANDROID_CERT_SHA256" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
+              if [ -z "$ACTUAL_SHA" ] || [ "$ACTUAL_SHA" != "$EXPECT_SHA" ]; then
+                echo "::error::$(basename "$apk") 签名证书 SHA-256 不匹配！期望=$EXPECT_SHA 实际=$ACTUAL_SHA"
+                exit 1
+              fi
+              echo "✅ 证书 SHA-256 指纹匹配"
+            fi
+          done
 
       - name: Build release notes from commits
         env:
@@ -101,7 +175,10 @@ jobs:
           cat /tmp/notes.md
 
       - name: Generate SHA256 checksums
+        env:
+          ALLOW_PARTIAL: ${{ inputs.allow_partial }}
         run: |
+          set -euo pipefail
           cd /tmp/assets
           rm -f SHA256SUMS SHA256SUMS.txt
           shopt -s nullglob
@@ -111,6 +188,22 @@ jobs:
             exit 1
           fi
           sha256sum "${FILES[@]}" > SHA256SUMS.txt
+          if [ ! -s SHA256SUMS.txt ]; then
+            echo "::error::SHA256SUMS.txt 为空，阻断发布"
+            exit 1
+          fi
+          if [ "${ALLOW_PARTIAL:-false}" != "true" ]; then
+            VER="${{ steps.resolve.outputs.version }}"
+            for f in \
+              "LinPlayer-Windows-Native-v$VER.zip" \
+              "LinPlayer-Mobile-arm64-v8a-v$VER.apk" \
+              "LinPlayer-TV-armeabi-v7a-v$VER.apk"; do
+              if ! grep -qF "$f" SHA256SUMS.txt; then
+                echo "::error::SHA256SUMS.txt 缺少 $f，阻断发布"
+                exit 1
+              fi
+            done
+          fi
           echo "Generated SHA256SUMS.txt:"
           cat SHA256SUMS.txt
 

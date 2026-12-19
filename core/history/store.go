@@ -4,13 +4,19 @@ package history
 //
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"net/url"
 	"os"
-	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
+	"linplayer/core/bus"
+	"linplayer/core/config"
+	"linplayer/core/fsx"
 	"linplayer/core/paths"
 )
 
@@ -50,25 +56,254 @@ func Default() *Store { return New(DefaultPath()) }
 
 func nowMs() int64 { return time.Now().UnixMilli() }
 
-// LoadDocument 读盘。
+// LoadDocument 读盘（持锁串行，损坏时留痕备份为 .bad.<ts> 并返回空文档）。
 //
-// ★ 文件不存在 / 空 / 损坏**一律当空文档** —— 观看记录不值得为一次解析失败挡住播放。
-// (和 config 相反:配置坏了必须报错,因为那会覆盖用户的账号;
-//
-//	观看记录坏了最多丢一些进度,而挡住播放的代价大得多。)
+// ★ 若检测到旧版非规范/备用线 ScopeKey，自动执行幂等迁移并合并同条目记录。
 func (s *Store) LoadDocument() Document {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.loadDocumentLocked(true)
+}
+
+func (s *Store) loadDocumentLocked(autoMigrate bool) Document {
 	b, err := os.ReadFile(s.path)
-	if err != nil || len(b) == 0 {
-		return Document{SchemaVersion: 1}
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			bus.Logf("warn", "读取观看记录失败 path=%s: %v", s.path, err)
+		}
+		return Document{SchemaVersion: 1, Records: []Record{}}
+	}
+	if len(bytes.TrimSpace(b)) == 0 {
+		return Document{SchemaVersion: 1, Records: []Record{}}
 	}
 	var d Document
-	if json.Unmarshal(b, &d) != nil {
-		return Document{SchemaVersion: 1}
+	if err := json.Unmarshal(b, &d); err != nil {
+		bakPath, berr := fsx.BackupCorruptFile(s.path)
+		if berr != nil {
+			bus.Logf("warn", "观看记录 JSON 损坏且备份失败 path=%s err=%v backup_err=%v", s.path, err, berr)
+		} else {
+			bus.Logf("warn", "观看记录 JSON 损坏，已备份至 %s err=%v", bakPath, err)
+		}
+		bus.Emit("history.corrupt", map[string]any{
+			"path":   s.path,
+			"backup": bakPath,
+			"error":  err.Error(),
+		}, "")
+		return Document{SchemaVersion: 1, Records: []Record{}}
 	}
 	if d.Records == nil {
 		d.Records = []Record{}
 	}
+	if autoMigrate && len(d.Records) > 0 {
+		accs := config.Snapshot().AccountList
+		if migrated, merged, err := s.migrateRecordsLocked(&d, b, accs); err != nil {
+			bus.Logf("warn", "观看记录 ScopeKey 自动迁移落盘失败: %v", err)
+		} else if migrated > 0 || merged > 0 {
+			bus.Logf("info", "观看记录 ScopeKey 自动迁移完成: migrated=%d merged=%d", migrated, merged)
+		}
+	}
 	return d
+}
+
+// MigrateScopes 显式将历史记录中旧的备用线/未归一化 ScopeKey 幂等迁移至账号规范主键。
+// 同账号同内容发生碰撞时合并保留 Played(OR)、较大进度、较新 LastPlayedAt、较早 FirstPlayedAt 与较大 PlayCount。
+// 无法确定归属的 127.0.0.1/localhost 孤儿记录保留原状不删除并记录警告日志。
+func (s *Store) MigrateScopes(accounts []config.Account) (migrated int, merged int, err error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	b, rerr := os.ReadFile(s.path)
+	if rerr != nil || len(bytes.TrimSpace(b)) == 0 {
+		return 0, 0, nil
+	}
+	d := s.loadDocumentLocked(false)
+	if len(d.Records) == 0 {
+		return 0, 0, nil
+	}
+	return s.migrateRecordsLocked(&d, b, accounts)
+}
+
+func (s *Store) migrateRecordsLocked(d *Document, rawBefore []byte, accounts []config.Account) (migrated int, merged int, err error) {
+	alias := buildServerAliasMap(accounts)
+	byID := make(map[string]Record, len(d.Records))
+	order := make([]string, 0, len(d.Records))
+
+	for _, r := range d.Records {
+		oldScope := r.ScopeKey
+		oldID := r.RecordID
+		newScope := oldScope
+		newID := oldID
+
+		if strings.Contains(oldScope, ":") {
+			rawSrv := ServerFromScope(oldScope)
+			uid := UserIDFromScope(oldScope)
+			canonSrv, ok := resolveMigrationServer(rawSrv, alias)
+			if !ok {
+				bus.Logf("warn", "watch_history 迁移: 保留无法确定归属的本地反代孤儿记录 scope=%s id=%s", oldScope, oldID)
+			} else if canonSrv != "" {
+				newScope = canonSrv + ":" + strings.TrimSpace(uid)
+				newID = BuildRecordID(newScope, r.MediaKind, r.CanonicalKey)
+			}
+		}
+
+		if newScope != oldScope || newID != oldID {
+			r.ScopeKey = newScope
+			r.RecordID = newID
+			migrated++
+		}
+
+		if prev, exists := byID[r.RecordID]; exists {
+			byID[r.RecordID] = mergeRecords(prev, r)
+			merged++
+			continue
+		}
+		byID[r.RecordID] = r
+		order = append(order, r.RecordID)
+	}
+
+	if migrated == 0 && merged == 0 {
+		return 0, 0, nil
+	}
+
+	// 首次迁移前保留 .pre-scope-mig.bak 备份，绝不覆写既有备份
+	if len(rawBefore) > 0 {
+		bakPath := s.path + ".pre-scope-mig.bak"
+		if _, statErr := os.Lstat(bakPath); errors.Is(statErr, os.ErrNotExist) {
+			if berr := fsx.WriteFileAtomic(bakPath, rawBefore, 0o644); berr != nil {
+				bus.Logf("warn", "watch_history 迁移前备份失败 path=%s: %v", bakPath, berr)
+			}
+		}
+	}
+
+	out := make([]Record, 0, len(order))
+	for _, id := range order {
+		out = append(out, byID[id])
+	}
+	sortRecords(out)
+	d.Records = out
+	if err := s.writeDocument(out); err != nil {
+		return migrated, merged, err
+	}
+	return migrated, merged, nil
+}
+
+func buildServerAliasMap(accounts []config.Account) map[string]string {
+	m := make(map[string]string, len(accounts)*4)
+	add := func(raw, canon string) {
+		if canon == "" {
+			return
+		}
+		if t := strings.TrimSpace(raw); t != "" {
+			m[t] = canon
+			m[strings.TrimRight(strings.ToLower(t), "/")] = canon
+		}
+		if c := config.CanonicalServer(raw); c != "" {
+			m[c] = canon
+		}
+	}
+	for _, acc := range accounts {
+		canon := config.CanonicalServer(acc.Server)
+		if canon == "" {
+			continue
+		}
+		add(acc.Server, canon)
+		for _, l := range acc.Lines {
+			add(l.URL, canon)
+		}
+		add(acc.ActiveLineURL(), canon)
+	}
+	return m
+}
+
+func resolveMigrationServer(rawSrv string, alias map[string]string) (string, bool) {
+	trimmed := strings.TrimSpace(rawSrv)
+	if trimmed == "" {
+		return "", true
+	}
+	if canon, ok := alias[trimmed]; ok {
+		return canon, true
+	}
+	lower := strings.TrimRight(strings.ToLower(trimmed), "/")
+	if canon, ok := alias[lower]; ok {
+		return canon, true
+	}
+	norm := config.CanonicalServer(trimmed)
+	if canon, ok := alias[norm]; ok {
+		return canon, true
+	}
+	if isLoopbackServer(trimmed) {
+		return "", false
+	}
+	return norm, true
+}
+
+func isLoopbackServer(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
+}
+
+func mergeRecords(a, b Record) Record {
+	base, other := a, b
+	if b.LastPlayedAt > a.LastPlayedAt || (b.LastPlayedAt == a.LastPlayedAt && b.LastPositionTicks > a.LastPositionTicks) {
+		base, other = b, a
+	}
+	base.Played = a.Played || b.Played
+	if other.LastPositionTicks > base.LastPositionTicks {
+		base.LastPositionTicks = other.LastPositionTicks
+	}
+	if other.LastPlayedAt > base.LastPlayedAt {
+		base.LastPlayedAt = other.LastPlayedAt
+	}
+	firstA := a.EffectiveFirstPlayedAt()
+	firstB := b.EffectiveFirstPlayedAt()
+	first := firstA
+	if firstB > 0 && (first == 0 || firstB < first) {
+		first = firstB
+	}
+	base.FirstPlayedAt = &first
+	if other.PlayCount > base.PlayCount {
+		base.PlayCount = other.PlayCount
+	}
+	if other.MatchConfidence.rank() > base.MatchConfidence.rank() {
+		base.MatchConfidence = other.MatchConfidence
+	}
+	if base.TmdbID == nil {
+		base.TmdbID = other.TmdbID
+	}
+	if base.SeriesTmdbID == nil {
+		base.SeriesTmdbID = other.SeriesTmdbID
+	}
+	if base.SeriesTitle == nil {
+		base.SeriesTitle = other.SeriesTitle
+	}
+	if base.SeasonNumber == nil {
+		base.SeasonNumber = other.SeasonNumber
+	}
+	if base.EpisodeNo == nil {
+		base.EpisodeNo = other.EpisodeNo
+	}
+	if base.Year == nil {
+		base.Year = other.Year
+	}
+	if base.RunTimeTicks == nil {
+		base.RunTimeTicks = other.RunTimeTicks
+	}
+	if base.PresentationKey == nil {
+		base.PresentationKey = other.PresentationKey
+	}
+	if base.MediaPath == nil {
+		base.MediaPath = other.MediaPath
+	}
+	if base.SourceRef == nil {
+		base.SourceRef = other.SourceRef
+	}
+	if base.RestoredAt == nil || (other.RestoredAt != nil && *other.RestoredAt > *base.RestoredAt) {
+		base.RestoredAt = other.RestoredAt
+	}
+	return base
 }
 
 // LoadScope 某服务器的记录,按最近播放倒序。
@@ -105,12 +340,34 @@ func (s *Store) SaveRecord(rec Record, replaceIDs []string) error {
 		drop[id] = true
 	}
 	kept := []Record{}
-	for _, e := range s.LoadDocument().Records {
+	for _, e := range s.loadDocumentLocked(true).Records {
 		if !drop[e.RecordID] {
 			kept = append(kept, e)
 		}
 	}
 	kept = append(kept, rec)
+	sortRecords(kept)
+	return s.writeDocument(kept)
+}
+
+// SaveRecords 在单次锁与单次原子写盘内批量更新多条记录，避免重复写盘。
+func (s *Store) SaveRecords(recs []Record) error {
+	if len(recs) == 0 {
+		return nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	drop := make(map[string]bool, len(recs))
+	for _, r := range recs {
+		drop[r.RecordID] = true
+	}
+	kept := []Record{}
+	for _, e := range s.loadDocumentLocked(true).Records {
+		if !drop[e.RecordID] {
+			kept = append(kept, e)
+		}
+	}
+	kept = append(kept, recs...)
 	sortRecords(kept)
 	return s.writeDocument(kept)
 }
@@ -121,7 +378,7 @@ func (s *Store) DeleteRecord(recordID string) error {
 	defer s.writeMu.Unlock()
 	s.lastWrite.Delete(recordID)
 	kept := []Record{}
-	for _, e := range s.LoadDocument().Records {
+	for _, e := range s.loadDocumentLocked(true).Records {
 		if e.RecordID != recordID {
 			kept = append(kept, e)
 		}
@@ -138,9 +395,6 @@ func (s *Store) ClearAll() error {
 }
 
 func (s *Store) writeDocument(records []Record) error {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
-		return err
-	}
 	if records == nil {
 		records = []Record{}
 	}
@@ -148,12 +402,8 @@ func (s *Store) writeDocument(records []Record) error {
 	if err != nil {
 		return err
 	}
-	// 原子写:观看记录写到一半断电,剩下的半份 JSON 会被下次读当成「损坏」而整份丢掉
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, append(b, '\n'), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.path)
+	// 严格原子写：唯一临时文件 + Sync + Rename（Windows 占用重试）+ 目录同步
+	return fsx.WriteFileAtomic(s.path, append(b, '\n'), 0o644)
 }
 
 func sortRecords(rs []Record) {
@@ -227,7 +477,7 @@ func (s *Store) ResolveResumeTicks(scopeKey string, candidate Candidate, seriesT
 
 // crossServerTicks 扫描**其它** scope 下的记录,找与当前条目匹配的最远进度。
 //
-// ★ 仅采用 strong / possible,避免误续播。
+// ★ 仅采用 strong / possible,避免误续播；跨服严禁使用 PresentationUniqueKey。
 // ★ 匹配时 unique=true:跨服扫描是「这一条记录和当前这个条目」的一对一比较,
 // 候选天然唯一。
 func (s *Store) crossServerTicks(candidate Candidate, seriesTmdbID *string, currentScope string) *int64 {
@@ -240,7 +490,7 @@ func (s *Store) crossServerTicks(candidate Candidate, seriesTmdbID *string, curr
 		if rec.Played || rec.LastPositionTicks <= 0 {
 			continue
 		}
-		if !MatchRecordToCandidate(rec, candidate, seriesTmdbID, true).Confidence.IsTrusted() {
+		if !MatchRecordCrossServer(rec, candidate, seriesTmdbID, true).Confidence.IsTrusted() {
 			continue
 		}
 		rt := candidate.RunTimeTicks
@@ -297,18 +547,32 @@ type CaptureOpts struct {
 
 // Capture 播放期落记录。返回落盘后的记录;非 Movie/Episode 返回 nil(不记录)。
 //
+// ★ 全程「读→查既有→节流判定→计算 playCount/firstAt/played→替换/追加→写盘」
+// 收进同一把 writeMu 锁内，消除双协程并发覆盖与 play_count 丢失。
 // ★ 节流:同一条记录 10s 内重复调用直接返回既有记录(Force / IncrementPlayCount 例外)。
 func (s *Store) Capture(o CaptureOpts) *Record {
 	fp, ok := FingerprintOfCandidate(o.Candidate, o.SeriesTmdbID)
 	if !ok {
 		return nil
 	}
-	records := s.LoadScope(o.ScopeKey)
-	existing := findExisting(records, fp, o.Candidate.ID)
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	doc := s.loadDocumentLocked(true)
+	scopeRecords := make([]Record, 0)
+	for _, r := range doc.Records {
+		if r.ScopeKey == o.ScopeKey {
+			scopeRecords = append(scopeRecords, r)
+		}
+	}
+	sortRecords(scopeRecords)
+	existing := findExisting(scopeRecords, fp, o.Candidate.ID)
 	recordID := BuildRecordID(o.ScopeKey, fp.MediaKind, fp.CanonicalKey)
 
 	if !o.Force && existing != nil && !o.IncrementPlayCount && !s.shouldPersist(recordID) {
-		return existing
+		copied := *existing
+		return &copied
 	}
 
 	now := nowMs()
@@ -329,6 +593,9 @@ func (s *Store) Capture(o CaptureOpts) *Record {
 	played := isPlayed(pos, o.Candidate.RunTimeTicks, o.WatchedThresholdPercent)
 	if o.ForcePlayed != nil {
 		played = *o.ForcePlayed
+	} else if existing != nil && existing.Played {
+		// 未显式传 ForcePlayed 时（普通播放进度上报），不把已看记录从头试看静默抹回 false
+		played = true
 	}
 
 	playCount := int64(0)
@@ -388,11 +655,21 @@ func (s *Store) Capture(o CaptureOpts) *Record {
 	}
 
 	// ★ canonicalKey 变了 → 旧 id 的记录要删掉,不然一份内容两条
+	drop := map[string]bool{recordID: true}
 	var replaced []string
 	if existing != nil && existing.RecordID != rec.RecordID {
 		replaced = []string{existing.RecordID}
+		drop[existing.RecordID] = true
 	}
-	if err := s.SaveRecord(rec, replaced); err != nil {
+	kept := make([]Record, 0, len(doc.Records)+1)
+	for _, e := range doc.Records {
+		if !drop[e.RecordID] {
+			kept = append(kept, e)
+		}
+	}
+	kept = append(kept, rec)
+	sortRecords(kept)
+	if err := s.writeDocument(kept); err != nil {
 		return nil
 	}
 	s.lastWrite.Store(recordID, now)
@@ -426,12 +703,61 @@ func isPlayed(positionTicks int64, runTimeTicks *int64, thresholdPercent int64) 
 	return float64(positionTicks)/float64(*runTimeTicks) >= float64(thresholdPercent)/100.0
 }
 
-// RecordWritebackResult 回传成功后同步本地的目标记录,保持本地状态一致。
+// RecordWritebackResult 回传成功后在 writeMu 内读-改-写同步本地的目标记录，
+// 防止用旧快照覆盖播放中的最新进度，并打上 cross_server_writeback 来源标记防循环回传。
 func (s *Store) RecordWritebackResult(target Record, played bool, positionTicks int64) error {
-	updated := target
-	updated.Played = played || target.Played
-	if positionTicks > target.LastPositionTicks && !target.Played {
-		updated.LastPositionTicks = positionTicks
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	doc := s.loadDocumentLocked(true)
+	now := nowMs()
+	idx := -1
+	for i := range doc.Records {
+		if doc.Records[i].RecordID == target.RecordID {
+			idx = i
+			break
+		}
 	}
-	return s.SaveRecord(updated, nil)
+	if idx < 0 && target.CanonicalKey != "" {
+		for i := range doc.Records {
+			if doc.Records[i].ScopeKey == target.ScopeKey && doc.Records[i].CanonicalKey == target.CanonicalKey {
+				idx = i
+				break
+			}
+		}
+	}
+	if idx >= 0 {
+		cur := doc.Records[idx]
+		cur.Played = played || cur.Played
+		if positionTicks > cur.LastPositionTicks && !cur.Played {
+			cur.LastPositionTicks = positionTicks
+		}
+		if cur.LastEmbyItemID == nil || *cur.LastEmbyItemID == "" {
+			cur.LastEmbyItemID = target.LastEmbyItemID
+		}
+		cur.LastWriteSource = SourceCrossServerWriteback
+		cur.RestoredAt = &now
+		if target.MatchConfidence.rank() > cur.MatchConfidence.rank() {
+			cur.MatchConfidence = target.MatchConfidence
+		}
+		doc.Records[idx] = cur
+	} else {
+		updated := target
+		updated.Played = played || updated.Played
+		if positionTicks > updated.LastPositionTicks && !updated.Played {
+			updated.LastPositionTicks = positionTicks
+		}
+		updated.LastWriteSource = SourceCrossServerWriteback
+		updated.RestoredAt = &now
+		if updated.LastPlayedAt == 0 {
+			updated.LastPlayedAt = now
+		}
+		if updated.FirstPlayedAt == nil {
+			fp := updated.LastPlayedAt
+			updated.FirstPlayedAt = &fp
+		}
+		doc.Records = append(doc.Records, updated)
+	}
+	sortRecords(doc.Records)
+	return s.writeDocument(doc.Records)
 }

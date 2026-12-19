@@ -7,15 +7,56 @@ plugins {
 }
 
 val repoRoot = rootDir.parentFile.parentFile
-val lpVersion = Regex("""^version\s*=\s*"([^"]+)"""", RegexOption.MULTILINE)
+val cargoVersion = Regex("""^version\s*=\s*"([^"]+)"""", RegexOption.MULTILINE)
     .find(File(repoRoot, "apps/windows-slint/Cargo.toml").readText())
     ?.groupValues?.get(1)?.trim() ?: "2.0.0"
+val lpVersion = ((findProperty("lp.version") as String?)?.takeIf { it.isNotBlank() }
+    ?: System.getenv("LP_VERSION")?.takeIf { it.isNotBlank() }
+    ?: cargoVersion).trim()
+
+fun computeVersionCode(ver: String): Int {
+    val clean = ver.trim().removePrefix("v").removePrefix("V").substringBefore("+")
+    val core = clean.substringBefore("-").split(".")
+    val major = core.getOrElse(0) { "0" }.toIntOrNull() ?: 0
+    val minor = core.getOrElse(1) { "0" }.toIntOrNull() ?: 0
+    val patch = core.getOrElse(2) { "0" }.toIntOrNull() ?: 0
+    val rest = if ("-" in clean) clean.substringAfter("-") else ""
+    val buildMatch = Regex("""(?:^|-)build(\d+)(?:-|$)""").find(rest)
+    val tail = when {
+        buildMatch != null -> buildMatch.groupValues[1].toIntOrNull()?.coerceIn(0, 9999) ?: 0
+        rest.isEmpty() -> 9999
+        else -> 0
+    }
+    val code = major.toLong() * 100_000_000L + minor.toLong() * 1_000_000L + patch.toLong() * 10_000L + tail.toLong()
+    require(code in 1L..Int.MAX_VALUE.toLong()) { "LP_VERSION_CODE out of Android Int range: $code (version=$ver)" }
+    return code.toInt()
+}
+
+val lpVersionCode = ((findProperty("lp.versionCode") as String?)?.toIntOrNull()?.takeIf { it > 0 }
+    ?: System.getenv("LP_VERSION_CODE")?.toIntOrNull()?.takeIf { it > 0 }
+    ?: computeVersionCode(lpVersion))
 
 val keystoreProps = Properties().apply {
     val f = rootProject.file("keystore.properties")
     if (f.exists()) f.inputStream().use { load(it) }
 }
-val hasKeystore = keystoreProps.getProperty("storeFile") != null
+val keystoreFile = keystoreProps.getProperty("storeFile")
+    ?.takeIf { it.isNotBlank() }
+    ?.let { rootProject.file(it) }
+val hasKeystore = keystoreFile != null && keystoreFile.exists()
+val isCi = System.getenv("CI") == "true"
+val requireReleaseSigning = (findProperty("lp.requireReleaseSigning") as String?)?.toBooleanStrictOrNull() == true
+val allowDebugSigning = (findProperty("lp.allowDebugSigning") as String?)?.toBooleanStrictOrNull() == true
+val isReleaseTaskRequested = gradle.startParameter.taskNames.any {
+    it.contains("Release", ignoreCase = true) || it.contains("bundle", ignoreCase = true)
+}
+
+if (!hasKeystore && (requireReleaseSigning || (isCi && isReleaseTaskRequested))) {
+    throw GradleException(
+        "Missing release keystore (apps/android/keystore.properties): refusing to fall back to debug signing. " +
+            "Configure ANDROID_KEYSTORE_BASE64 / keystore.properties for release builds."
+    )
+}
 
 android {
     namespace = "xyz.linplayer.app"
@@ -27,11 +68,8 @@ android {
         targetSdk = 36
         versionName = lpVersion
         buildConfigField("String", "SENTRY_DSN", "\"${System.getenv("SENTRY_DSN") ?: ""}\"")
-        versionCode = lpVersion.split("-")[0].split(".").let {
-            it.getOrElse(0) { "0" }.toInt() * 10000 +
-                it.getOrElse(1) { "0" }.toInt() * 100 +
-                it.getOrElse(2) { "0" }.toInt()
-        }
+        buildConfigField("String", "APP_VARIANT", "\"mobile\"")
+        versionCode = lpVersionCode
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -54,8 +92,11 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = if (hasKeystore) signingConfigs.getByName("release")
-                            else signingConfigs.getByName("debug")
+            signingConfig = when {
+                hasKeystore -> signingConfigs.getByName("release")
+                allowDebugSigning && !isCi && !requireReleaseSigning -> signingConfigs.getByName("debug")
+                else -> null
+            }
         }
         debug {
             applicationIdSuffix = ".debug"
@@ -99,6 +140,19 @@ android {
         }
     }
     lint { abortOnError = false }
+}
+
+tasks.matching {
+    it.name.contains("Release", ignoreCase = true) &&
+        (it.name.startsWith("assemble") || it.name.startsWith("bundle") || it.name.startsWith("package"))
+}.configureEach {
+    doFirst {
+        if (!hasKeystore && (requireReleaseSigning || isCi)) {
+            throw GradleException(
+                "Missing release keystore (apps/android/keystore.properties): refusing to fall back to debug signing."
+            )
+        }
+    }
 }
 
 dependencies {

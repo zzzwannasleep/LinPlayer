@@ -20,6 +20,13 @@ object UiPrefs {
     private const val K_THEME = "theme"
     private const val K_ENGINE = "engine"
     private const val K_FONT = "ui_font"
+    private const val K_ACCENT = "accent"
+    private const val K_GLASS_STYLE = "glass_style"
+    private const val K_RADIUS_STYLE = "radius_style"
+    private const val K_FONT_SCALE = "font_scale"
+    private const val K_LOCAL_WALLPAPER = "local_wallpaper"
+    private const val K_SHOW_RATING_BADGE = "show_rating_badge"
+    private const val K_CARD_TITLE_LINES = "card_title_lines"
     const val K_SHOT_TIME = "shot_time"
     const val K_SHOT_LOGO = "shot_logo"
     const val K_SHOT_TIME_POS = "shot_time_pos"
@@ -79,6 +86,27 @@ object UiPrefs {
     val wallBlur = mutableStateOf(0f)
     val wallDim = mutableStateOf(0f)
 
+    /** 强调色预设:`default` / `gold` / `cyan` / `blue` / `purple` / `rose`。 */
+    val accent = mutableStateOf("default")
+
+    /** 顶部与浮层材质风格:`frosted`（透明模糊）/ `tinted`（深邃雾面）。 */
+    val glassStyle = mutableStateOf("frosted")
+
+    /** 界面圆角风格:`sharp`（0.65x）/ `standard`（1.0x）/ `round`（1.35x）。 */
+    val radiusStyle = mutableStateOf("standard")
+
+    /** 全局字号缩放倍率:0.92f / 1.0f / 1.10f。 */
+    val fontScale = mutableStateOf(1.0f)
+
+    /** 本机相册壁纸私有目录绝对路径。空字符串表示无本机壁纸。 */
+    val localWallpaper = mutableStateOf("")
+
+    /** 是否在海报卡片右上角显示评分角标。 */
+    val showRatingBadge = mutableStateOf(true)
+
+    /** 海报卡片标题最大行数:1 / 2。 */
+    val cardTitleLines = mutableStateOf(1)
+
     fun setWall(ctx: Context, blur: Float, dim: Float) {
         wallBlur.value = blur.coerceIn(0f, 1f)
         wallDim.value = dim.coerceIn(0f, 1f)
@@ -112,6 +140,13 @@ object UiPrefs {
         tvEpisodeView.value = sp.getString("tv_episode_view", "compact") ?: "compact"
         wallBlur.value = sp.getFloat("wall_blur", 0f)
         wallDim.value = sp.getFloat("wall_dim", 0f)
+        accent.value = sp.getString(K_ACCENT, "default") ?: "default"
+        glassStyle.value = sp.getString(K_GLASS_STYLE, "frosted") ?: "frosted"
+        radiusStyle.value = sp.getString(K_RADIUS_STYLE, "standard") ?: "standard"
+        fontScale.value = sp.getFloat(K_FONT_SCALE, 1.0f).coerceIn(0.8f, 1.3f)
+        localWallpaper.value = sp.getString(K_LOCAL_WALLPAPER, "") ?: ""
+        showRatingBadge.value = sp.getBoolean(K_SHOW_RATING_BADGE, true)
+        cardTitleLines.value = sp.getInt(K_CARD_TITLE_LINES, 1).coerceIn(1, 2)
     }
 
     fun setShotFlag(ctx: Context, key: String, v: Boolean) {
@@ -145,5 +180,45 @@ object UiPrefs {
     fun setEngine(ctx: Context, v: String) {
         engine.value = v
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString(K_ENGINE, v).apply()
+    }
+
+    fun setAccent(ctx: Context, v: String) {
+        accent.value = v
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString(K_ACCENT, v).apply()
+    }
+
+    fun setGlassStyle(ctx: Context, v: String) {
+        glassStyle.value = v
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString(K_GLASS_STYLE, v).apply()
+    }
+
+    fun setRadiusStyle(ctx: Context, v: String) {
+        radiusStyle.value = v
+        xyz.linplayer.app.ui.theme.LpR.applyScale(
+            xyz.linplayer.app.ui.theme.LpR.scaleForStyle(v)
+        )
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString(K_RADIUS_STYLE, v).apply()
+    }
+
+    fun setFontScale(ctx: Context, v: Float) {
+        val clamped = v.coerceIn(0.8f, 1.3f)
+        fontScale.value = clamped
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putFloat(K_FONT_SCALE, clamped).apply()
+    }
+
+    fun setLocalWallpaper(ctx: Context, path: String) {
+        localWallpaper.value = path
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString(K_LOCAL_WALLPAPER, path).apply()
+    }
+
+    fun setShowRatingBadge(ctx: Context, v: Boolean) {
+        showRatingBadge.value = v
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(K_SHOW_RATING_BADGE, v).apply()
+    }
+
+    fun setCardTitleLines(ctx: Context, v: Int) {
+        val clamped = v.coerceIn(1, 2)
+        cardTitleLines.value = clamped
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putInt(K_CARD_TITLE_LINES, clamped).apply()
     }
 }

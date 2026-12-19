@@ -79,14 +79,14 @@ func TestProxyRequest_带token发出去并原样回(t *testing.T) {
 	BangumiAPIOfficial = up.URL
 	defer func() { BangumiAPIOfficial = old }()
 
-	out, err := ProxyRequest(context.Background(), "bangumi", "post", "v0/x", map[string]any{"a": 1})
+	out, err := ProxyRequest(context.Background(), "bangumi", "post", "v0/users/-/collections/100", map[string]any{"type": 3})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if gotAuth != "Bearer 假token" {
 		t.Errorf("没带上 token,上游收到的 Authorization 是 %q", gotAuth)
 	}
-	if gotPath != "/v0/x" || gotMethod != "POST" {
+	if gotPath != "/v0/users/-/collections/100" || gotMethod != "POST" {
 		t.Errorf("方法或路径不对:%s %s", gotMethod, gotPath)
 	}
 	m, _ := out.(map[string]any)
@@ -113,11 +113,72 @@ func TestProxyRequest_上游报错带着状态码回去(t *testing.T) {
 	BangumiAPIOfficial = up.URL
 	defer func() { BangumiAPIOfficial = old }()
 
-	_, err := ProxyRequest(context.Background(), "bangumi", "POST", "/v0/x", nil)
+	_, err := ProxyRequest(context.Background(), "bangumi", "POST", "/v0/users/-/collections/100", nil)
 	if err == nil || !strings.Contains(err.Error(), "409") {
 		t.Fatalf("错误里应当带着 409,实际 %v", err)
 	}
 	if e, ok := err.(*bus.Err); !ok || !strings.Contains(e.Detail, "已经标过了") {
 		t.Fatalf("上游那句话应当原样带回去,实际 %v", err)
+	}
+}
+
+func TestSanitizeProxyPath_拦截穿越与非白名单(t *testing.T) {
+	badCases := []struct {
+		svc  string
+		path string
+	}{
+		{"bangumi", ""},
+		{"bangumi", "https://evil.com/v0/me"},
+		{"bangumi", "//evil.com/v0/me"},
+		{"bangumi", "/%2f/evil.com/v0/me"},
+		{"bangumi", "/v0/users/../me"},
+		{"bangumi", "/v0/users/%2e%2e/me"},
+		{"bangumi", "/v0/users/%252e%252e/me"},
+		{"bangumi", `/v0\users/1`},
+		{"bangumi", "/v0/me\r\nX-Test: 1"},
+		{"bangumi", "/v0/me\x00"},
+		{"bangumi", "/v0/me extra"},
+		{"bangumi", "/v0/me?a=1\t2"},
+		{"bangumi", "/v0/x"},
+		{"bangumi", "/v0/meevil"},
+		{"bangumi", "/admin/secret"},
+		{"trakt", "/oauth/token"},
+		{"trakt", "/users/../oauth/token"},
+		{"trakt", "//evil.com/users/me"},
+		{"trakt", "/scrobble/start#frag"},
+	}
+	for _, tc := range badCases {
+		if got, err := sanitizeProxyPath(tc.svc, tc.path); err == nil {
+			t.Errorf("sanitizeProxyPath(%q, %q) 应当被拒绝，实际放行 %q", tc.svc, tc.path, got)
+		}
+	}
+
+	goodCases := []struct {
+		svc  string
+		path string
+		want string
+	}{
+		{"bangumi", "/v0/me", "/v0/me"},
+		{"bangumi", "/calendar", "/calendar"},
+		{"bangumi", "v0/users/-/collections?subject_type=2&type=3", "/v0/users/-/collections?subject_type=2&type=3"},
+		{"bangumi", "/v0/subjects/12345", "/v0/subjects/12345"},
+		{"bangumi", "/v0/episodes/67890", "/v0/episodes/67890"},
+		{"trakt", "/users/me", "/users/me"},
+		{"trakt", "/scrobble/start", "/scrobble/start"},
+		{"trakt", "/sync/playback/movies?limit=100", "/sync/playback/movies?limit=100"},
+		{"trakt", "/calendars/my/shows/2026-01-01/7", "/calendars/my/shows/2026-01-01/7"},
+		{"trakt", "/shows/123/seasons", "/shows/123/seasons"},
+		{"trakt", "/movies/456", "/movies/456"},
+		{"trakt", "/search/movie?query=abc", "/search/movie?query=abc"},
+	}
+	for _, tc := range goodCases {
+		got, err := sanitizeProxyPath(tc.svc, tc.path)
+		if err != nil {
+			t.Errorf("sanitizeProxyPath(%q, %q) 意外失败: %v", tc.svc, tc.path, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("sanitizeProxyPath(%q, %q) = %q, want %q", tc.svc, tc.path, got, tc.want)
+		}
 	}
 }

@@ -5,6 +5,8 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"net"
+	"net/url"
 	"strings"
 
 	"linplayer/core/net/cf"
@@ -217,6 +219,43 @@ func (a Account) DisplayName() string {
 	return host
 }
 
+// CanonicalServer 返回账号的稳定规范化主键（绝不受 ActiveLineURL 或 CF 本地代理端口影响）。
+// 统一去首尾空白、scheme 与 host 小写、去除默认端口（:80/:443）及尾部斜杠。
+func CanonicalServer(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return strings.TrimRight(strings.ToLower(s), "/")
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	hostname := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		u.Host = net.JoinHostPort(hostname, port)
+	} else if strings.Contains(hostname, ":") {
+		// IPv6 字面量必须保留方括号
+		u.Host = "[" + hostname + "]"
+	} else {
+		u.Host = hostname
+	}
+	u.Path = strings.TrimRight(u.Path, "/")
+	return strings.TrimRight(u.String(), "/")
+}
+
+// CanonicalKey 返回该账号的稳定规范化服务器主键（解耦 ActiveLineURL 与 CF 本地反代地址）。
+func (a *Account) CanonicalKey() string {
+	if a == nil {
+		return ""
+	}
+	return CanonicalServer(a.Server)
+}
+
 // NormLineURL 线路 url 归一化(去空白 + 去尾斜杠)。
 //
 // ★ **去重必须用它**:服主表里写 `https://a.com/`、用户手填 `https://a.com`,
@@ -307,17 +346,24 @@ func (c *AppConfig) ActiveAccount() *Account {
 	return &c.AccountList[*c.Active]
 }
 
-// Find 按 server 找账号。
+// Find 按 server 找账号(精确未命中时回退 CanonicalServer 匹配)。
 func (c *AppConfig) Find(serverID string) *Account {
 	for i := range c.AccountList {
 		if c.AccountList[i].Server == serverID {
 			return &c.AccountList[i]
 		}
 	}
+	if want := CanonicalServer(serverID); want != "" {
+		for i := range c.AccountList {
+			if CanonicalServer(c.AccountList[i].Server) == want {
+				return &c.AccountList[i]
+			}
+		}
+	}
 	return nil
 }
 
-// Resolve 按 server id 找账号,**认主键也认线路地址**。serverID 为空 = 活跃账号。
+// Resolve 按 server id 找账号,**认主键也认线路地址**(精确未命中时回退 CanonicalServer 匹配)。serverID 为空 = 活跃账号。
 //
 // ★★ 存在的理由:`emby.currentSession` 吐给 UI 的 server 是**当前生效线路**
 // (ActiveLineURL),不是账号主键 —— 那是故意的,封面地址要走生效线路。
@@ -335,6 +381,15 @@ func (c *AppConfig) Resolve(serverID string) *Account {
 		for _, l := range c.AccountList[i].Lines {
 			if l.URL == serverID {
 				return &c.AccountList[i]
+			}
+		}
+	}
+	if want := CanonicalServer(serverID); want != "" {
+		for i := range c.AccountList {
+			for _, l := range c.AccountList[i].Lines {
+				if CanonicalServer(l.URL) == want {
+					return &c.AccountList[i]
+				}
 			}
 		}
 	}
@@ -364,11 +419,25 @@ func (c *AppConfig) SessionOf(serverID string) (server, token, userID, deviceID 
 // 那些不该被一次登录冲掉。用户改过的服务器名在重新登录后变回默认,
 // 是那种「说不上哪里不对但就是不对」的退步。
 func (c *AppConfig) Upsert(acc Account) {
+	idx := -1
 	for i := range c.AccountList {
-		if c.AccountList[i].Server != acc.Server {
-			continue
+		if c.AccountList[i].Server == acc.Server {
+			idx = i
+			break
 		}
-		old := c.AccountList[i]
+	}
+	if idx < 0 {
+		if want := CanonicalServer(acc.Server); want != "" {
+			for i := range c.AccountList {
+				if CanonicalServer(c.AccountList[i].Server) == want {
+					idx = i
+					break
+				}
+			}
+		}
+	}
+	if idx >= 0 {
+		old := c.AccountList[idx]
 		merged := acc
 		if merged.Name == "" {
 			merged.Name = old.Name
@@ -384,12 +453,19 @@ func (c *AppConfig) Upsert(acc Account) {
 		}
 		merged.ActiveLine = old.ActiveLine
 		merged.AllowInsecureTLS = old.AllowInsecureTLS
-		// 没接的键也以旧的为准 —— 一次 Emby 重登不该把网盘源的凭据冲掉
-		if len(merged.rest) == 0 {
-			merged.rest = old.rest
+		// 没接的键按键级合并 —— 一次带局部 rest 的重登不该把网盘源或其它元数据冲掉
+		if len(old.rest) > 0 || len(merged.rest) > 0 {
+			rest := make(map[string]json.RawMessage, len(old.rest)+len(merged.rest))
+			for k, v := range old.rest {
+				rest[k] = cloneRaw(v)
+			}
+			for k, v := range merged.rest {
+				rest[k] = cloneRaw(v)
+			}
+			merged.rest = rest
 		}
-		c.AccountList[i] = merged
-		c.setActive(i)
+		c.AccountList[idx] = merged
+		c.setActive(idx)
 		return
 	}
 	c.AccountList = append(c.AccountList, acc)
@@ -430,15 +506,25 @@ func (c *AppConfig) Reorder(from, to int) error {
 // Remove 删账号。活跃账号被删则回落到第一个(空表则清空活跃)。
 func (c *AppConfig) Remove(serverID string) bool {
 	idx := -1
+	wantCanon := CanonicalServer(serverID)
 	for i := range c.AccountList {
 		if c.AccountList[i].Server == serverID {
 			idx = i
 			break
 		}
 	}
+	if idx < 0 && wantCanon != "" {
+		for i := range c.AccountList {
+			if CanonicalServer(c.AccountList[i].Server) == wantCanon {
+				idx = i
+				break
+			}
+		}
+	}
 	if idx < 0 {
 		return false
 	}
+	removed := c.AccountList[idx]
 	wasActive := c.Active != nil && *c.Active == idx
 	var activeServer string
 	if a := c.ActiveAccount(); a != nil {
@@ -446,18 +532,8 @@ func (c *AppConfig) Remove(serverID string) bool {
 	}
 	c.AccountList = append(c.AccountList[:idx], c.AccountList[idx+1:]...)
 
-	// ★ 按服务器存的开关要跟着账号走。留着的话,重新加同一地址的服会「自己就开着」——
-	//   用户没开过多线程加载,它却是开的,而且没有任何地方解释为什么。
-	if p := c.PrefsOf(); len(p.PrefetchServers) > 0 {
-		kept := p.PrefetchServers[:0]
-		for _, s := range p.PrefetchServers {
-			if s != serverID {
-				kept = append(kept, s)
-			}
-		}
-		p.PrefetchServers = kept
-		_ = c.SetPrefs(p)
-	}
+	// ★ 按服务器/线路存的偏好元数据要跟着账号走，防止重加同址服务器时残留旧开关或死配置。
+	c.cleanupRemovedAccountPrefs(serverID, removed)
 
 	switch {
 	case len(c.AccountList) == 0:
@@ -477,13 +553,95 @@ func (c *AppConfig) Remove(serverID string) bool {
 	return true
 }
 
+func (c *AppConfig) cleanupRemovedAccountPrefs(serverID string, removed Account) {
+	if len(c.Prefs) == 0 {
+		return
+	}
+	removedCanon := CanonicalServer(removed.Server)
+	removedLinesCanon := map[string]bool{}
+	removedLinesRaw := map[string]bool{}
+	addLine := func(raw string) {
+		if n := NormLineURL(raw); n != "" {
+			removedLinesRaw[n] = true
+		}
+		if k := CanonicalServer(raw); k != "" {
+			removedLinesCanon[k] = true
+		}
+	}
+	addLine(removed.Server)
+	for _, l := range removed.Lines {
+		addLine(l.URL)
+	}
+	matchServer := func(s string) bool {
+		if s == serverID || s == removed.Server {
+			return true
+		}
+		return removedCanon != "" && CanonicalServer(s) == removedCanon
+	}
+	matchLine := func(u string) bool {
+		if removedLinesRaw[NormLineURL(u)] {
+			return true
+		}
+		if k := CanonicalServer(u); k != "" && removedLinesCanon[k] {
+			return true
+		}
+		return false
+	}
+
+	p := c.PrefsOf()
+	changed := false
+	if len(p.PrefetchServers) > 0 {
+		kept := make([]string, 0, len(p.PrefetchServers))
+		for _, s := range p.PrefetchServers {
+			if matchServer(s) {
+				changed = true
+				continue
+			}
+			kept = append(kept, s)
+		}
+		p.PrefetchServers = kept
+	}
+	if len(p.PrefetchLines) > 0 {
+		kept := make([]string, 0, len(p.PrefetchLines))
+		for _, l := range p.PrefetchLines {
+			if matchLine(l) {
+				changed = true
+				continue
+			}
+			kept = append(kept, l)
+		}
+		p.PrefetchLines = kept
+	}
+	if len(p.HideCollectionServers) > 0 {
+		kept := make([]string, 0, len(p.HideCollectionServers))
+		for _, s := range p.HideCollectionServers {
+			if matchServer(s) {
+				changed = true
+				continue
+			}
+			kept = append(kept, s)
+		}
+		p.HideCollectionServers = kept
+	}
+	if len(p.CFPinnedLines) > 0 {
+		for k := range p.CFPinnedLines {
+			if matchLine(k) {
+				delete(p.CFPinnedLines, k)
+				changed = true
+			}
+		}
+	}
+	if changed {
+		_ = c.SetPrefs(p)
+	}
+}
+
 // InsecureHosts 「允许自签名」的账号 host(含它们的每一条线路)。
 //
 // ★ 一个账号可能配多条线路,每条都可能是不同 host,**得全放进去**。
 // 漏了的后果是用户勾了「允许自签名」却连不上、或取消了勾选却还在放行,两头都不响。
 //
-// ponytail: Rust 版把它挂在 load/save 上自动同步。Go 侧的 HTTP 层还没有这个白名单,
-// 先只把值算出来 —— 接 net 层时**必须**同样挂在每条改账号的路径末尾,否则会漏。
+// 已在 core/account/account.go 冷启动及每次账号变更 commit 时同步至 tlspolicy.Set(c.InsecureHosts())。
 func (c *AppConfig) InsecureHosts() []string {
 	var out []string
 	for _, a := range c.AccountList {

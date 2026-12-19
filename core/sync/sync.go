@@ -19,6 +19,7 @@ package sync
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"time"
 
@@ -136,9 +137,57 @@ func (a *Account) IsExpired(nowMs int64) bool {
 	return nowMs > *a.ExpiresAt-60_000
 }
 
-// Load 从配置里读一个服务的账号。没有返回 nil。
+// PublicAccount 面向 UI/Bus 的脱敏同步账号信息。绝不包含任何令牌字段。
+type PublicAccount struct {
+	Service     string  `json:"service"` // trakt | bangumi
+	Connected   bool    `json:"connected"`
+	Username    *string `json:"username,omitempty"`
+	UserID      *string `json:"user_id,omitempty"`
+	ExpiresAt   *int64  `json:"expires_at,omitempty"`
+	NeedsReauth bool    `json:"needs_reauth"`
+	HasRefresh  bool    `json:"has_refresh"`
+	AuthMode    string  `json:"auth_mode,omitempty"` // oauth | token
+}
+
+// Public 返回脱敏后的对外账号 DTO，确保 access_token 与 refresh_token 绝不出核心层。
+func (a *Account) Public() *PublicAccount {
+	if a == nil {
+		return nil
+	}
+	hasRefresh := a.RefreshToken != nil && *a.RefreshToken != ""
+	authMode := "oauth"
+	if a.Service == "bangumi" && !hasRefresh {
+		authMode = "token"
+	}
+	var username, userID *string
+	if a.Username != nil {
+		v := *a.Username
+		username = &v
+	}
+	if a.UserID != nil {
+		v := *a.UserID
+		userID = &v
+	}
+	var expiresAt *int64
+	if a.ExpiresAt != nil {
+		v := *a.ExpiresAt
+		expiresAt = &v
+	}
+	return &PublicAccount{
+		Service:     a.Service,
+		Connected:   a.AccessToken != "",
+		Username:    username,
+		UserID:      userID,
+		ExpiresAt:   expiresAt,
+		NeedsReauth: a.IsExpired(NowMs()) && !hasRefresh,
+		HasRefresh:  hasRefresh,
+		AuthMode:    authMode,
+	}
+}
+
+// Load 从配置快照里读一个服务的账号副本。没有返回 nil。
 func Load(service string) *Account {
-	c := config.Current()
+	c := config.Snapshot()
 	var raw json.RawMessage
 	switch service {
 	case "trakt":
@@ -159,24 +208,30 @@ func Load(service string) *Account {
 	return &a
 }
 
-// Save 落盘一个服务的账号。传 nil = 退出登录。
+// Save 通过 config.Update 并发安全地落盘一个服务的账号。传 nil = 退出登录。
 func Save(service string, a *Account) error {
-	c := config.Current()
+	if service != "trakt" && service != "bangumi" {
+		return fmt.Errorf("未知同步服务: %s", service)
+	}
 	var raw json.RawMessage
 	if a != nil {
-		b, err := json.Marshal(a)
+		cp := *a
+		cp.Service = service
+		b, err := json.Marshal(&cp)
 		if err != nil {
 			return err
 		}
 		raw = b
 	}
-	switch service {
-	case "trakt":
-		c.SyncTrakt = raw
-	case "bangumi":
-		c.SyncBangumi = raw
-	}
-	return c.Save()
+	return config.Update(func(c *config.AppConfig) error {
+		switch service {
+		case "trakt":
+			c.SyncTrakt = raw
+		case "bangumi":
+			c.SyncBangumi = raw
+		}
+		return nil
+	})
 }
 
 // NowMs 当前 epoch 毫秒。

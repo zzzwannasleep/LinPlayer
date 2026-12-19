@@ -1,6 +1,6 @@
 package sync
 
-// `sync.*` 十五条命令。
+// Package sync 的 Bus 命令注册（Trakt / Bangumi 账号与放送表、媒体库匹配、开播提醒及代发代理）。
 
 import (
 	"context"
@@ -17,7 +17,7 @@ func RegisterCommands(version string) {
 
 	// ---- Trakt ----
 	bus.Register("sync.traktAccount", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
-		return Load("trakt"), nil // nil = 没连,不是错误
+		return Load("trakt").Public(), nil // nil = 没连,不是错误
 	})
 
 	bus.Register("sync.traktDeviceCode", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
@@ -32,10 +32,11 @@ func RegisterCommands(version string) {
 	//   抛错的话前端的重试逻辑要靠解析错误文案来分辨,那是最脆的一种判断。
 	bus.Register("sync.traktPoll", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
 		r := TraktPollOnce(ctx, str(a, "device_code"))
-		if r.State == "authorized" && r.Account != nil {
-			if err := Save("trakt", r.Account); err != nil {
+		if r.State == "authorized" && r.rawAccount != nil {
+			if err := Save("trakt", r.rawAccount); err != nil {
 				return nil, bus.NewErr(bus.EInternal, "配置保存失败: %v", err)
 			}
+			r.Account = r.rawAccount.Public()
 		}
 		return r, nil
 	})
@@ -48,7 +49,7 @@ func RegisterCommands(version string) {
 	})
 
 
-	registerGated("sync.traktCalendar", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
+	bus.Register("sync.traktCalendar", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
 		acc := Load("trakt")
 		if acc == nil {
 			return nil, bus.NewErr(bus.EAuth, "还没有连接 Trakt")
@@ -59,7 +60,7 @@ func RegisterCommands(version string) {
 
 	// ---- Bangumi ----
 	bus.Register("sync.bangumiAccount", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
-		return Load("bangumi"), nil
+		return Load("bangumi").Public(), nil
 	})
 
 	bus.Register("sync.bangumiAuthorizeUrl", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
@@ -74,7 +75,7 @@ func RegisterCommands(version string) {
 		if err := Save("bangumi", acc); err != nil {
 			return nil, bus.NewErr(bus.EInternal, "配置保存失败: %v", err)
 		}
-		return acc, nil
+		return acc.Public(), nil
 	})
 
 	bus.Register("sync.bangumiLoginToken", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
@@ -85,7 +86,7 @@ func RegisterCommands(version string) {
 		if err := Save("bangumi", acc); err != nil {
 			return nil, bus.NewErr(bus.EInternal, "配置保存失败: %v", err)
 		}
-		return acc, nil
+		return acc.Public(), nil
 	})
 
 	bus.Register("sync.bangumiLogout", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
@@ -102,7 +103,7 @@ func RegisterCommands(version string) {
 		return s, nil // nil = 这部没有简介,是常态
 	})
 
-	registerGated("sync.bangumiCalendar", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
+	bus.Register("sync.bangumiCalendar", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
 		onlyMine := boolArg(a, "only_mine")
 		// ★ 不登录也能看**全量**放送表 —— 这是产品决定:日历对没连账号的人也有用。
 		//   只有「只看我追的」才要求登录。
@@ -113,7 +114,14 @@ func RegisterCommands(version string) {
 				return nil, bus.NewErr(bus.EAuth, "「只看我追的」需要先连接 Bangumi")
 			}
 		}
-		return BangumiCalendar(ctx, acc, onlyMine), nil
+		entries, err := BangumiCalendarWithErr(ctx, acc, onlyMine)
+		if err != nil {
+			if _, ok := err.(*bus.Err); ok {
+				return nil, err
+			}
+			return nil, upstream(err)
+		}
+		return entries, nil
 	})
 }
 

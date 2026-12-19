@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -56,17 +57,24 @@ import xyz.linplayer.app.data.keepState
 import xyz.linplayer.app.data.long
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
+import xyz.linplayer.app.data.strList
 import xyz.linplayer.app.ui.Route
 import xyz.linplayer.app.ui.components.BlockBox
 import xyz.linplayer.app.ui.components.Body
+import xyz.linplayer.app.ui.components.BtnKind
+import xyz.linplayer.app.ui.components.Dim2
+import xyz.linplayer.app.ui.components.Dim3
 import xyz.linplayer.app.ui.components.EmptyState
 import xyz.linplayer.app.ui.components.Hairline
 import xyz.linplayer.app.ui.components.LocalTabReselect
+import xyz.linplayer.app.ui.components.LpButton
+import xyz.linplayer.app.ui.components.LpDialog
 import xyz.linplayer.app.ui.components.LpGlassSurface
 import xyz.linplayer.app.ui.components.LpIconButton
 import xyz.linplayer.app.ui.components.LpPill
 import xyz.linplayer.app.ui.components.LpScaffold
 import xyz.linplayer.app.ui.components.MediaCard
+import xyz.linplayer.app.ui.components.PrimaryButton
 import xyz.linplayer.app.ui.components.SectionTitle
 import xyz.linplayer.app.ui.components.Skeleton
 import xyz.linplayer.app.ui.components.StepperRow
@@ -476,9 +484,11 @@ private fun clockOf(secs: Double): String {
     else "%d:%02d".format(s / 60, s % 60)
 }
 
+private const val RESTORE_SCAN_LIMIT = 15
+
 /**
  * 全局观看历史：
- * - 顶部 `LpPill` 切换当前服务器 / 全部服务器。
+ * - 顶部 `LpPill` 切换当前服务器 / 全部服务器，并提供「跨服扫描恢复」入口。
  * - 无边框 `s1` 分组列表 + 0.5dp 内缩发丝线 + `tnum` 时间与进度展示。
  */
 @Composable
@@ -488,8 +498,65 @@ fun HistoryPage(nav: NavController) {
     val list = rememberLazyListState()
     var onlyCurrent by remember { mutableStateOf(true) }
     var recs by remember { mutableStateOf<List<JsonObject>?>(null) }
+    var reload by remember { mutableStateOf(0) }
 
-    LaunchedEffect(onlyCurrent) {
+    var showScanDialog by remember { mutableStateOf(false) }
+    var scanning by remember { mutableStateOf(false) }
+    var scanReport by remember { mutableStateOf<JsonObject?>(null) }
+    var scanError by remember { mutableStateOf<String?>(null) }
+    var restoringKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var restoredResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+
+    fun runRestoreScan(offset: Int) {
+        if (scanning) return
+        showScanDialog = true
+        scanning = true
+        scanError = null
+        scope.launch {
+            runCatching {
+                app.call(
+                    "emby.watchHistoryScanRestore",
+                    args("offset" to offset, "limit" to RESTORE_SCAN_LIMIT),
+                ).obj() ?: error("恢复扫描未返回结果")
+            }.onSuccess { rep ->
+                scanReport = rep
+                restoredResults = emptyMap()
+                if ((rep.long("auto_restored") ?: 0L) > 0L || (rep.long("updated_records") ?: 0L) > 0L) {
+                    reload++
+                }
+            }.onFailure { err ->
+                scanError = err.message ?: "恢复扫描失败"
+            }
+            scanning = false
+        }
+    }
+
+    fun confirmRestoreCandidate(key: String, cand: JsonObject) {
+        if (key in restoringKeys) return
+        restoringKeys = restoringKeys + key
+        scope.launch {
+            runCatching {
+                app.call(
+                    "emby.watchHistoryRestoreCandidate",
+                    JsonObject(mapOf("candidate" to cand)),
+                ).obj()
+            }.onSuccess { res ->
+                val done = res.bool("restored")
+                restoredResults = restoredResults + (key to if (done) "已恢复" else "无需写入（服务器已是最新）")
+                if (done) {
+                    reload++
+                    app.toast("已恢复该条观看进度", ToastKind.Ok)
+                } else {
+                    app.toast("服务器进度已最新，无需写入", ToastKind.Info)
+                }
+            }.onFailure { err ->
+                app.report(err)
+            }
+            restoringKeys = restoringKeys - key
+        }
+    }
+
+    LaunchedEffect(onlyCurrent, reload) {
         recs = runCatching { app.call("emby.watchHistoryList", args("current_only" to onlyCurrent)) }
             .getOrNull().arr().mapNotNull { it.obj() }
             .sortedByDescending { it.long("last_played_at") ?: 0L }
@@ -499,6 +566,9 @@ fun HistoryPage(nav: NavController) {
         title = "观看历史",
         onBack = { nav.popBackStack() },
         scrolled = rememberScrolled(list),
+        actions = {
+            LpIconButton(LpIcons.sync, "跨服扫描恢复") { runRestoreScan(0) }
+        },
     ) { pad ->
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -507,11 +577,15 @@ fun HistoryPage(nav: NavController) {
         ) {
             item("scope") {
                 Row(
-                    Modifier.padding(horizontal = Sp.x16, vertical = Sp.x10),
+                    Modifier.fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = Sp.x16, vertical = Sp.x10),
                     horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     LpPill("当前服务器", selected = onlyCurrent, onClick = { onlyCurrent = true })
                     LpPill("全部服务器", selected = !onlyCurrent, onClick = { onlyCurrent = false })
+                    LpPill("跨服扫描恢复", selected = false, icon = LpIcons.sync, onClick = { runRestoreScan(0) })
                 }
             }
             item("src") { SourceHistoryRow(nav) }
@@ -546,6 +620,8 @@ fun HistoryPage(nav: NavController) {
                             if (idx > 0) Hairline(Modifier.padding(start = Sp.x16))
                             val series = rec.str("series_title").orEmpty()
                             val title = rec.str("title").orEmpty()
+                            val serverName = rec.str("server_name").orEmpty()
+                            val removed = rec.bool("removed")
                             val pos = (rec.long("last_position_ticks") ?: 0L) / 1e7
                             val run = (rec.long("run_time_ticks") ?: 0L) / 1e7
                             val right = if (rec.bool("played")) "已看完"
@@ -558,6 +634,11 @@ fun HistoryPage(nav: NavController) {
                                 java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
                                     .format(java.util.Date(whenMs))
                             } else ""
+                            val subText = buildList {
+                                if (!onlyCurrent && serverName.isNotEmpty()) add(serverName)
+                                else if (removed) add("已移除服务器")
+                                if (whenText.isNotEmpty()) add(whenText)
+                            }.joinToString(" · ")
 
                             Row(
                                 modifier = Modifier
@@ -565,7 +646,7 @@ fun HistoryPage(nav: NavController) {
                                     .heightIn(min = 52.dp)
                                     .pressable({
                                         if (itemId.isNullOrEmpty()) {
-                                            app.toast("这条记录没有对应的条目，换服务器后要先在设置里「扫描恢复」")
+                                            app.toast("这条记录没有对应的条目，换服务器后可点上方「跨服扫描恢复」")
                                             return@pressable
                                         }
                                         scope.launch {
@@ -595,12 +676,13 @@ fun HistoryPage(nav: NavController) {
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    if (whenText.isNotEmpty()) {
+                                    if (subText.isNotEmpty()) {
                                         Text(
-                                            text = whenText,
-                                            color = Lp.colors.fg3,
+                                            text = subText,
+                                            color = if (removed) Lp.colors.warn else Lp.colors.fg3,
                                             style = Lp.type.metaNum,
                                             maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.padding(top = Sp.x2),
                                         )
                                     }
@@ -616,6 +698,193 @@ fun HistoryPage(nav: NavController) {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    if (showScanDialog) {
+        RestoreScanDialog(
+            scanning = scanning,
+            report = scanReport,
+            error = scanError,
+            restoringKeys = restoringKeys,
+            restoredResults = restoredResults,
+            onDismiss = { if (!scanning) showScanDialog = false },
+            onRescan = { runRestoreScan(0) },
+            onNextPage = { nextOffset -> runRestoreScan(nextOffset) },
+            onConfirmCandidate = { key, cand -> confirmRestoreCandidate(key, cand) },
+        )
+    }
+}
+
+@Composable
+private fun RestoreScanDialog(
+    scanning: Boolean,
+    report: JsonObject?,
+    error: String?,
+    restoringKeys: Set<String>,
+    restoredResults: Map<String, String>,
+    onDismiss: () -> Unit,
+    onRescan: () -> Unit,
+    onNextPage: (Int) -> Unit,
+    onConfirmCandidate: (String, JsonObject) -> Unit,
+) {
+    val c = Lp.colors
+    LpDialog(onDismiss = onDismiss, title = "跨服扫描恢复") {
+        Column(
+            Modifier.fillMaxWidth()
+                .heightIn(max = 460.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(Sp.x10),
+        ) {
+            when {
+                scanning -> {
+                    Dim2("正在扫描当前服务器的匹配条目并比对本地观看记录…")
+                    Spacer(Modifier.height(Sp.x4))
+                    Skeleton(Modifier.fillMaxWidth().height(48.dp), corner = LpRadius.card)
+                }
+                error != null -> {
+                    Text("扫描失败：$error", color = c.bad, style = Lp.type.body)
+                }
+                report != null -> {
+                    val scanned = report.long("scanned") ?: 0L
+                    val total = report.long("total_records") ?: 0L
+                    val offset = report.long("offset") ?: 0L
+                    val nextOffset = (report.long("next_offset") ?: (offset + scanned)).toInt()
+                    val truncated = report.bool("truncated")
+                    val autoRestored = report.long("auto_restored") ?: 0L
+                    val updated = report.long("updated_records") ?: 0L
+                    val errors = report.strList("errors")
+                    val candidates = report["prompt_candidates"].arr().mapNotNull { it.obj() }
+
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(LpRadius.card))
+                            .background(c.s2)
+                            .padding(Sp.x12),
+                        verticalArrangement = Arrangement.spacedBy(Sp.x4),
+                    ) {
+                        Text(
+                            "本批已扫描 $scanned 条（进度 $nextOffset / $total）",
+                            color = c.fg,
+                            style = Lp.type.body,
+                        )
+                        Text(
+                            "自动恢复：$autoRestored 条 · 本地更新：$updated 条 · 待确认：${candidates.size} 条",
+                            color = c.fg2,
+                            style = Lp.type.metaNum,
+                        )
+                        if (truncated) {
+                            Text(
+                                "记录较多已分批扫描，可点击下方「扫描下一批」继续。",
+                                color = c.warn,
+                                style = Lp.type.meta,
+                            )
+                        }
+                    }
+
+                    if (candidates.isEmpty()) {
+                        Dim3("本批没有需要手动确认的候选记录。")
+                    } else {
+                        Text(
+                            "以下匹配存在不确定性，请逐条核对后再恢复：",
+                            color = c.fg2,
+                            style = Lp.type.meta,
+                        )
+                        candidates.forEachIndexed { idx, cand ->
+                            val rec = cand["record"].obj()
+                            val matched = cand["matched_item"].obj()
+                            val key = (rec.str("record_id").orEmpty()) + "#" + (matched.str("id").orEmpty()) + "#$idx"
+                            val recSeries = rec.str("series_title").orEmpty()
+                            val recTitle = rec.str("title").orEmpty()
+                            val recDisplay = if (recSeries.isEmpty()) recTitle else "$recSeries · $recTitle"
+                            val matchedSeries = matched.str("series_name").orEmpty()
+                            val matchedName = matched.str("name").orEmpty()
+                            val matchedDisplay = if (matchedSeries.isEmpty()) matchedName else "$matchedSeries · $matchedName"
+                            val reason = cand.str("reason").orEmpty()
+                            val conf = cand.str("confidence").orEmpty()
+                            val pos = (rec.long("last_position_ticks") ?: 0L) / 1e7
+                            val progressLabel = if (rec.bool("played")) "已看完" else clockOf(pos)
+                            val resultText = restoredResults[key]
+                            val busy = key in restoringKeys
+
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(LpRadius.card))
+                                    .background(c.s2)
+                                    .padding(Sp.x12),
+                                verticalArrangement = Arrangement.spacedBy(Sp.x6),
+                            ) {
+                                Text(recDisplay.ifBlank { "未知记录" }, color = c.fg, style = Lp.type.body)
+                                Text(
+                                    "本地进度：$progressLabel  →  匹配：$matchedDisplay",
+                                    color = c.fg2,
+                                    style = Lp.type.metaNum,
+                                )
+                                if (reason.isNotEmpty() || conf.isNotEmpty()) {
+                                    Text(
+                                        buildString {
+                                            if (conf.isNotEmpty()) append("[$conf] ")
+                                            append(reason)
+                                        },
+                                        color = c.fg3,
+                                        style = Lp.type.meta,
+                                    )
+                                }
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (resultText != null) {
+                                        Text(
+                                            resultText,
+                                            color = if (resultText == "已恢复") c.ok else c.fg2,
+                                            style = Lp.type.meta,
+                                        )
+                                    } else {
+                                        LpButton(
+                                            text = "确认恢复",
+                                            loading = busy,
+                                            enabled = !busy,
+                                            kind = BtnKind.Primary,
+                                            onClick = { onConfirmCandidate(key, cand) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (errors.isNotEmpty()) {
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(LpRadius.card))
+                                .background(c.s2)
+                                .padding(Sp.x12),
+                            verticalArrangement = Arrangement.spacedBy(Sp.x4),
+                        ) {
+                            Text("扫描警告 / 错误（${errors.size}）", color = c.bad, style = Lp.type.meta)
+                            errors.take(10).forEach { e ->
+                                Text("• $e", color = c.fg3, style = Lp.type.meta)
+                            }
+                            if (errors.size > 10) {
+                                Dim3("… 其余 ${errors.size - 10} 条已省略")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(Sp.x12))
+        val hasNext = !scanning && report != null && report.bool("truncated")
+        val nextOffset = ((report?.long("next_offset") ?: 0L)).toInt()
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
+            LpButton("关闭", onDismiss, Modifier.weight(1f), BtnKind.Secondary, enabled = !scanning)
+            if (hasNext) {
+                PrimaryButton("扫描下一批", { onNextPage(nextOffset) }, Modifier.weight(1f))
+            } else {
+                PrimaryButton("重新扫描", onRescan, Modifier.weight(1f), enabled = !scanning)
             }
         }
     }

@@ -45,10 +45,16 @@ object PluginTheme {
     var forcedDark: Boolean? = null; private set
 
     private var numbers: Map<String, Double> = emptyMap()
+    private var numbersDark: Map<String, Double> = emptyMap()
+    private var numbersLight: Map<String, Double> = emptyMap()
     private var columns: Map<String, Int> = emptyMap()
 
     /** 数值 token 的主题值。没给就回 null,由官方刻度兜底。 */
     fun number(name: String): Double? = numbers[name]
+
+    /** 按深浅模式读取数值 token（双模式主题各自生效，未提供时互为回退）。 */
+    fun number(name: String, dark: Boolean): Double? =
+        (if (dark) numbersDark else numbersLight)[name]
 
     /** 海报网格列数。断点阈值和插件视口那套同一份(SPEC 7.7)。 */
     fun posterColumns(width: Int, official: Int): Int =
@@ -98,8 +104,13 @@ object PluginTheme {
             applyPhone(tokens(tk["dark"]), dark = true)
             applyPhone(tokens(tk["light"]), dark = false)
         }
-        numbers = tokens(tk[if (forcedDark == false) "light" else "dark"])
+        val darkNums = tokens(tk["dark"])
             .mapNotNull { (k, v) -> v.toDoubleOrNull()?.let { k to it } }.toMap()
+        val lightNums = tokens(tk["light"])
+            .mapNotNull { (k, v) -> v.toDoubleOrNull()?.let { k to it } }.toMap()
+        numbersDark = if (darkNums.isNotEmpty()) darkNums else lightNums
+        numbersLight = if (lightNums.isNotEmpty()) lightNums else darkNums
+        numbers = if (forcedDark == false) numbersLight else numbersDark
         applyRadius()
         applyLayout(j["layout"].obj(), platform)
         wallpaper = j["wallpaper"].obj()?.let { w ->

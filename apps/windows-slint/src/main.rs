@@ -25,8 +25,8 @@ use slint::{ComponentHandle, LogicalSize};
 
 use crate::core::CoreClient;
 use crate::pages::{
-    AppCtx, ContextTarget, detail, downloads, favorites, home, library, player::PlayerController,
-    plugins, search, servers, settings, uhd,
+    AppCtx, ContextTarget, UpdateRuntimeState, detail, downloads, favorites, home, library,
+    player::PlayerController, plugins, search, servers, settings, uhd,
 };
 use crate::shortcuts::ShortcutRegistry;
 
@@ -107,6 +107,7 @@ fn run_player_window_mode(core: CoreClient, data_dir: PathBuf, spec_path: PathBu
         is_admin: Arc::new(RwLock::new(false)),
         can_download: Arc::new(RwLock::new(true)),
         context_target: Arc::new(RwLock::new(ContextTarget::default())),
+        update_state: Arc::new(RwLock::new(UpdateRuntimeState::default())),
         app_version: LP_VERSION.to_string(),
     };
     ctx.load_local_progress_from_disk();
@@ -309,13 +310,14 @@ fn main() -> Result<()> {
         is_admin: Arc::new(RwLock::new(false)),
         can_download: Arc::new(RwLock::new(true)),
         context_target: Arc::new(RwLock::new(ContextTarget::default())),
+        update_state: Arc::new(RwLock::new(UpdateRuntimeState::default())),
         app_version: LP_VERSION.to_string(),
     };
 
     ctx.load_local_progress_from_disk();
     let player_ctrl = PlayerController::new(&ctx, &overlay_ui);
 
-    // 订阅核心层全局下行事件(data.invalidate / download.progress / update.available / player.interpInstall)
+    // 订阅核心层全局下行事件(data.invalidate / download.progress / player.interpInstall)
     {
         let c = ctx.clone();
         let ctrl_ev = player_ctrl.clone();
@@ -337,6 +339,9 @@ fn main() -> Result<()> {
                     }
                     _ => {}
                 }
+            }
+            "cloudsync.status" => {
+                settings::apply_cloudsync_event(&c, &ev.data);
             }
             "download.progress" => {
                 let ui_weak = c.ui.clone();
@@ -365,29 +370,6 @@ fn main() -> Result<()> {
                     .and_then(Value::as_str)
                     .unwrap_or("同看同步异常");
                 c.toast(format!("同看提示：{msg}"), true);
-            }
-            "update.available" => {
-                let ver = ev
-                    .data
-                    .get("version")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let notes = ev
-                    .data
-                    .get("notes")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let ui_weak = c.ui.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = ui_weak.upgrade() {
-                        ui.set_update_available_badge(true);
-                        ui.set_pref_update_has_new(true);
-                        ui.set_pref_update_status(format!("发现新版本 v{ver}（后台可下载）").into());
-                        ui.set_pref_update_notes(notes.into());
-                    }
-                });
             }
             "player.interpInstall" => {
                 let stage = ev.data.get("stage").and_then(Value::as_str).unwrap_or("");
@@ -728,8 +710,15 @@ fn main() -> Result<()> {
     // 服务器、线路、编辑与批量添加
     {
         let c = ctx.clone();
-        main_ui.on_add_server(move |name, url, user, pass| {
-            servers::add_server(&c, name.into(), url.into(), user.into(), pass.into());
+        main_ui.on_add_server(move |name, url, path, user, pass| {
+            servers::add_server(
+                &c,
+                name.into(),
+                url.into(),
+                path.into(),
+                user.into(),
+                pass.into(),
+            );
         });
     }
     {
@@ -854,7 +843,14 @@ fn main() -> Result<()> {
     }
     {
         let c = ctx.clone();
-        main_ui.on_test_connection(move |url| servers::test_connection(&c, url.into()));
+        main_ui.on_test_connection(move |url, path, user, pass| {
+            servers::test_connection(&c, url.into(), path.into(), user.into(), pass.into());
+        });
+    }
+    {
+        main_ui.on_compose_server_url(|url, path| {
+            servers::compose_server_url(url.as_str(), path.as_str()).into()
+        });
     }
     {
         let c = ctx.clone();
@@ -1709,7 +1705,23 @@ fn main() -> Result<()> {
     }
     {
         let c = ctx.clone();
+        main_ui.on_refresh_writeback_status(move || settings::refresh_writeback_status(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_retry_writeback(move |id| settings::retry_writeback(&c, id.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_clear_finished_writeback(move || settings::clear_finished_writeback(&c));
+    }
+    {
+        let c = ctx.clone();
         main_ui.on_start_trakt_auth(move || settings::start_trakt_auth(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_cancel_trakt_auth(move || settings::cancel_trakt_auth(&c));
     }
     {
         let c = ctx.clone();
@@ -1734,6 +1746,58 @@ fn main() -> Result<()> {
     {
         let c = ctx.clone();
         main_ui.on_scan_restore_history(move || settings::scan_restore_watch_history(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_scan_restore_next(move |off| settings::scan_restore_watch_history_page(&c, off));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_restore_candidate(move |idx| settings::restore_candidate(&c, idx));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_dismiss_restore_report(move || settings::dismiss_restore_report(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_webdav_save_config(move |ep, u, pw, pp, sa, sp, sh, sf, shr, sc| {
+            settings::webdav_save_config(
+                &c,
+                ep.into(),
+                u.into(),
+                pw.into(),
+                pp.into(),
+                sa,
+                sp,
+                sh,
+                sf,
+                shr,
+                sc,
+            );
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_webdav_test_connection(move |ep, u, pw| {
+            settings::webdav_test_connection(&c, ep.into(), u.into(), pw.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_webdav_sync_now(move || settings::webdav_sync_now(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_webdav_disable(move || settings::webdav_disable(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_webdav_resolve_initial(move |m| settings::webdav_resolve_initial(&c, m.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_webdav_dismiss_initial(move || settings::webdav_dismiss_initial(&c));
     }
     {
         let c = ctx.clone();
@@ -1767,11 +1831,45 @@ fn main() -> Result<()> {
     }
     {
         let c = ctx.clone();
+        main_ui.on_cancel_update_download(move || settings::cancel_update_download(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_ignore_update_version(move || settings::ignore_update_version(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_restore_ignored_version(move || settings::restore_ignored_version(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_clear_last_update_error(move || settings::clear_last_update_error(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_open_update_release_page(move || settings::open_update_release_page(&c));
+    }
+    {
+        let c = ctx.clone();
         main_ui.on_export_backup(move || settings::export_backup_file(&c));
     }
     {
         let c = ctx.clone();
+        main_ui.on_export_backup_opts(move |a, s| settings::export_backup_file_opts(&c, a, s));
+    }
+    {
+        let c = ctx.clone();
         main_ui.on_import_backup(move || settings::import_backup_file(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_confirm_backup_import(move |a, p, d, px, sy, co, th| {
+            settings::confirm_backup_import(&c, a, p, d, px, sy, co, th);
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_cancel_backup_import(move || settings::cancel_backup_import(&c));
     }
     {
         let c = ctx.clone();
@@ -1918,8 +2016,11 @@ fn main() -> Result<()> {
             let c2 = c.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
-                    if ui.get_current_route().as_str() == "downloads" && !ui.get_playing_active() {
-                        downloads::refresh(&c2);
+                    if !ui.get_playing_active() {
+                        settings::flush_pending_update_offer(&c2);
+                        if ui.get_current_route().as_str() == "downloads" {
+                            downloads::refresh(&c2);
+                        }
                     }
                 }
             });
@@ -1928,6 +2029,11 @@ fn main() -> Result<()> {
 
     // 自动轮播首页 Hero(每 6 秒切换一次；任意手动切页立即重新计时，仅在首页且未悬停/未播放时触发)
     home::start_hero_auto_advance(ctx.clone());
+
+    // 启动延迟自动检查更新（遵循 prefs.getUpdateSettings.auto_check，默认 false，播放中延后提示）
+    if std::env::var("LP_START_ROUTE").is_err() {
+        settings::startup_auto_check(ctx.clone());
+    }
 
     // 自检/截图模式支持直接跳转到任意路由并导出真实 GPU 渲染帧
     if let Ok(route) = std::env::var("LP_START_ROUTE") {

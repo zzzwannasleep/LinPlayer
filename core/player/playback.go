@@ -195,8 +195,8 @@ func play(ctx context.Context, s *emby.Session, itemID string, resumeSecs float6
 	bus.Logf("info", "PLAY item=%s resume=%.1f psid=%s method=%s",
 		itemID, resumeSecs, target.PlaySessionID, target.PlayMethod)
 
-	// 画面增强按剧记:先定这一片属于哪部剧,applyPlaybackDefaults 才挂得对档位
-	setShaderScope(seriesScope(s.Server, whCtx))
+	// 画面增强按剧记:先定这一片属于哪部剧,applyPlaybackDefaults 才挂得对档位（使用规范账号主键）
+	setShaderScope(seriesScope(sessionCanonicalServer(s), whCtx))
 	if useMpv {
 		if r := ensureMpv(); r != 0 {
 			return nil, errors.New(mpvDownMsg)
@@ -332,6 +332,14 @@ type historyContext struct {
 
 var currentCtx *historyContext
 
+// sessionCanonicalServer 返回账号稳定的规范化服务器主键（与 ActiveLineURL / CF 本地反代端口彻底解耦）。
+func sessionCanonicalServer(s *emby.Session) string {
+	if s == nil {
+		return ""
+	}
+	return history.ResolveCanonicalServer(config.Snapshot(), s.Server)
+}
+
 // seriesScope 剧集的「服务器|剧 id」;电影、取不到判据时回空串。
 func seriesScope(server string, h *historyContext) string {
 	if h == nil || h.candidate.SeriesID == nil || *h.candidate.SeriesID == "" {
@@ -358,19 +366,19 @@ func buildHistoryContext(ctx context.Context, s *emby.Session, itemID string) *h
 		seriesTmdb = prefsClient.SeriesTmdbID(ctx, s, *cand.SeriesID)
 	}
 	return &historyContext{
-		scope:        history.ScopeKey(s.Server, s.UserID),
+		scope:        history.ScopeKey(sessionCanonicalServer(s), s.UserID),
 		candidate:    cand,
 		seriesTmdbID: seriesTmdb,
 	}
 }
 
 // captureHistory 落一次观看记录。force=true 用于停播那一下。
-func captureHistory(posSecs float64, force bool) {
+func captureHistory(posSecs float64, force bool) *history.Record {
 	currentMu.Lock()
 	c := currentCtx
 	currentMu.Unlock()
 	if c == nil {
-		return
+		return nil
 	}
 	if c.candidate.RunTimeTicks == nil && c.sourceRef != nil {
 		// 数据源多半不给片长:取 mpv 的,不然进度百分比与「看完」都判不了
@@ -381,7 +389,7 @@ func captureHistory(posSecs float64, force bool) {
 			currentMu.Unlock()
 		}
 	}
-	history.Shared().Capture(history.CaptureOpts{
+	return history.Shared().Capture(history.CaptureOpts{
 		ScopeKey: c.scope, Candidate: c.candidate, SeriesTmdbID: c.seriesTmdbID, SourceRef: c.sourceRef,
 		PositionTicks: int64(posSecs * float64(history.TicksPerSec)),
 		Source:        history.SourceInternal,
@@ -419,12 +427,25 @@ func Stop(ctx context.Context, s *emby.Session, pos float64) error {
 	thumbs.close()     // 缩略图那个实例也收掉:它装的是这一片
 	// ★ 停播这一下**必须落盘**(force):不 force 的话会被 10 秒节流吃掉,
 	//   最后那段进度就丢了 —— 而用户下次进来看到的正是那个旧位置。
-	captureHistory(pos, true)
+	rec := captureHistory(pos, true)
+	if rec != nil {
+		history.SharedWriteback().EnqueueFromRecord(*rec)
+	}
 	currentMu.Lock()
 	watched := watchedNow(pos)
 	currentCtx = nil
 	currentMu.Unlock()
 	if t == nil {
+		return nil
+	}
+	// ★ 上报失败不该让「停止播放」这个动作看起来失败了
+	// UHD 后端的 ReportStopped 已携带 finished=watched，不再重复调 SetPlayed。
+	if p := emby.BackendForSession(s); p != nil {
+		if err := p.ReportStopped(ctx, s, t, pos, watched); err != nil {
+			bus.Logf("warn", "report_stopped 失败: %v", err)
+		} else if watched {
+			bus.Logf("info", "看到 %.0fs 越过阈值,已标记为看完 item=%s", pos, t.ItemID)
+		}
 		return nil
 	}
 	/* ★★ 越过用户那条阈值就**明着告诉服务器已看完**。
@@ -439,13 +460,6 @@ func Stop(ctx context.Context, s *emby.Session, pos float64) error {
 		} else {
 			bus.Logf("info", "看到 %.0fs 越过阈值,已标记为看完 item=%s", pos, t.ItemID)
 		}
-	}
-	// ★ 上报失败不该让「停止播放」这个动作看起来失败了
-	if p := emby.BackendForSession(s); p != nil {
-		if err := p.ReportStopped(ctx, s, t, pos, watched); err != nil {
-			bus.Logf("warn", "report_stopped 失败: %v", err)
-		}
-		return nil
 	}
 	if err := prefsClient.ReportStopped(ctx, s, t, pos); err != nil {
 		bus.Logf("warn", "report_stopped 失败: %v", err)

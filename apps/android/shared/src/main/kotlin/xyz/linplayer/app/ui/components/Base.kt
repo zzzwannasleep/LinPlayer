@@ -45,6 +45,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ProvidableCompositionLocal
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -62,9 +65,18 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.blur.HazeBlurStyle
+import dev.chrisbanes.haze.blur.hazeBlur
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
+import xyz.linplayer.app.data.UiPrefs
 import xyz.linplayer.app.ui.theme.Dim
+import xyz.linplayer.app.ui.theme.LocalMotionScale
 import xyz.linplayer.app.ui.theme.LpDuration
 import xyz.linplayer.app.ui.theme.LpEasing
 import xyz.linplayer.app.ui.theme.LpIcons
@@ -76,6 +88,7 @@ import xyz.linplayer.app.ui.theme.Sp
 import xyz.linplayer.app.ui.theme.T
 import xyz.linplayer.app.ui.theme.lpTween
 import xyz.linplayer.app.ui.theme.pressFeedback
+import xyz.linplayer.app.ui.theme.sdkAtLeast31
 import xyz.linplayer.app.ui.theme.tnum
 
 /*
@@ -133,36 +146,172 @@ fun Modifier.buttonSkin(base: Color, corner: androidx.compose.ui.unit.Dp = LpRad
     }
 }
 
+// ---------------------------------------------------------------- 实时模糊与双层玻璃
+
+/** 封装 HazeState，避免向 mobile / tv 业务层直接暴露第三方类型。 */
+@Stable
+class LpHazeState internal constructor(internal val raw: HazeState)
+
+@Composable
+fun rememberLpHazeState(): LpHazeState {
+    val raw = rememberHazeState()
+    return remember(raw) { LpHazeState(raw) }
+}
+
+/** 当前页面提供的实时背景模糊采样源。未提供时玻璃自动回退为高通透双层渐变遮罩。 */
+val LocalLpHazeState: ProvidableCompositionLocal<LpHazeState?> = compositionLocalOf { null }
+
+/** 将内容容器标记为实时模糊采样源。 */
+fun Modifier.lpHazeSource(state: LpHazeState): Modifier = this.hazeSource(state.raw)
+
+/** 将内容容器标记为当前 [LocalLpHazeState] 的实时模糊采样源。 */
+@Composable
+fun Modifier.lpHazeSource(): Modifier {
+    val state = LocalLpHazeState.current ?: return this
+    return this.hazeSource(state.raw)
+}
+
+@Composable
+private fun Modifier.applyLpBlur(blurRadius: Dp, enabled: Boolean): Modifier {
+    if (!enabled || !sdkAtLeast31 || blurRadius <= 0.dp) return this
+    val haze = LocalLpHazeState.current ?: return this
+    val motion = LocalMotionScale.current
+    val style = remember(blurRadius, motion) {
+        val radius = if (motion <= 0f) blurRadius * 0.7f else blurRadius
+        HazeBlurStyle {
+            blurRadius(radius)
+        }
+    }
+    return this.hazeBlur(
+        input = HazeInput.Sources(haze.raw),
+        style = style,
+    )
+}
+
 /**
- * 全站统一半透明玻璃材质（MOBILE-UI-REDESIGN-SPEC §2.1）：
- * 高通透暗色半透明渐变底色 + `0.5dp` 极细高光描边，保证内容透出感与前景文字清晰可读。
+ * 媒体覆层玻璃材质（Theme-Aware）：
+ * 专门用于直接浮在海报、剧照、视频缩略图上的控件（顶栏胶囊、返回/更多浮钮、播放钮、海报角标）。
+ * 深色模式下使用暗色透明模糊遮罩 + 亮白高光描边；浅色模式下使用亮霜透明模糊遮罩 + 淡黑描边，
+ * 在 `"frosted"` 风格且存在 [LocalLpHazeState]（API 31+）时启用实时模糊。
+ */
+@Composable
+fun Modifier.lpMediaGlass(
+    shape: Shape = RoundedCornerShape(LpRadius.pill),
+    alpha: Float? = null,
+    border: Boolean = true,
+    blurRadius: Dp = 18.dp,
+): Modifier {
+    val c = Lp.colors
+    val isFrosted = UiPrefs.glassStyle.value != "tinted"
+    val baseColor: Color
+    val topAlpha: Float
+    val bottomAlpha: Float
+    val borderWidth: Dp
+    val borderBrush: Brush
+    if (c.isDark) {
+        baseColor = Color(0xFF101014)
+        borderWidth = if (isFrosted) 0.75.dp else 0.5.dp
+        borderBrush = Brush.verticalGradient(
+            listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.08f))
+        )
+        if (isFrosted) {
+            topAlpha = if (alpha == null) 0.24f else (alpha + 0.02f).coerceIn(0f, 1f)
+            bottomAlpha = if (alpha == null) 0.16f else (alpha - 0.10f).coerceIn(0f, 1f)
+        } else {
+            topAlpha = if (alpha == null) 0.56f else (alpha + 0.04f).coerceIn(0f, 1f)
+            bottomAlpha = if (alpha == null) 0.46f else (alpha - 0.06f).coerceIn(0f, 1f)
+        }
+    } else {
+        baseColor = Color(0xFFFFFFFF)
+        borderWidth = if (isFrosted) 0.75.dp else 0.5.dp
+        borderBrush = Brush.verticalGradient(
+            listOf(Color.Black.copy(alpha = 0.14f), Color.Black.copy(alpha = 0.06f))
+        )
+        if (isFrosted) {
+            topAlpha = if (alpha == null) 0.36f else (alpha + 0.04f).coerceIn(0f, 1f)
+            bottomAlpha = if (alpha == null) 0.26f else (alpha - 0.10f).coerceIn(0f, 1f)
+        } else {
+            topAlpha = if (alpha == null) 0.78f else (alpha + 0.06f).coerceIn(0f, 1f)
+            bottomAlpha = if (alpha == null) 0.68f else (alpha - 0.04f).coerceIn(0f, 1f)
+        }
+    }
+    return this
+        .clip(shape)
+        .applyLpBlur(blurRadius = blurRadius, enabled = isFrosted)
+        .background(
+            Brush.verticalGradient(
+                listOf(
+                    baseColor.copy(alpha = topAlpha),
+                    baseColor.copy(alpha = bottomAlpha),
+                )
+            )
+        )
+        .then(if (border) Modifier.border(borderWidth, borderBrush, shape) else Modifier)
+}
+
+/**
+ * 极简透明毛玻璃材质（Neutral Clear Glass）：
+ * 不按深浅主题铺黑/白重色遮罩，仅启用实时模糊并叠加极轻的中性半透明薄纱与发丝描边，
+ * 保留底层背景或海报的通透质感。
+ */
+@Composable
+fun Modifier.lpClearGlass(
+    shape: Shape = RoundedCornerShape(LpRadius.panel),
+    border: Boolean = true,
+    blurRadius: Dp = 24.dp,
+): Modifier {
+    val isDark = Lp.colors.isDark
+    val isFrosted = UiPrefs.glassStyle.value != "tinted"
+    val veil = Color(0xFF808080).copy(alpha = if (isFrosted) 0.14f else 0.24f)
+    val borderBrush = if (isDark) {
+        Brush.verticalGradient(
+            listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.10f))
+        )
+    } else {
+        Brush.verticalGradient(
+            listOf(Color.Black.copy(alpha = 0.14f), Color.Black.copy(alpha = 0.06f))
+        )
+    }
+    return this
+        .clip(shape)
+        .applyLpBlur(blurRadius = blurRadius, enabled = isFrosted)
+        .background(veil)
+        .then(if (border) Modifier.border(0.75.dp, borderBrush, shape) else Modifier)
+}
+
+/**
+ * 全站统一页面表面玻璃材质（Theme-Aware）：
+ * 读取 `LpColors.glassTop / glassBottom / glassBorderTop / glassBorderBottom`，
+ * 在 `"frosted"` 风格且存在 [LocalLpHazeState]（API 31+）时启用实时模糊并适度降低底色不透明度。
  */
 @Composable
 fun Modifier.lpGlass(
     shape: Shape = RoundedCornerShape(LpRadius.panel),
     alpha: Float = 0.84f,
     border: Boolean = true,
+    blurRadius: Dp = 20.dp,
 ): Modifier {
     val c = Lp.colors
-    val topColor = if (c.isDark) {
-        Color(0xFF1B1B1F).copy(alpha = alpha)
-    } else {
-        Color(0xFFFFFFFF).copy(alpha = (alpha + 0.08f).coerceAtMost(0.96f))
+    val isFrosted = UiPrefs.glassStyle.value != "tinted"
+    val hasHaze = isFrosted && sdkAtLeast31 && LocalLpHazeState.current != null
+    val effectiveAlpha = when {
+        hasHaze -> (alpha * 0.78f).coerceIn(0.28f, 0.90f)
+        isFrosted -> alpha.coerceIn(0.28f, 0.96f)
+        else -> (alpha + 0.06f).coerceIn(0.45f, 0.96f)
     }
-    val bottomColor = if (c.isDark) {
-        Color(0xFF0B0B0D).copy(alpha = (alpha + 0.06f).coerceAtMost(0.95f))
-    } else {
-        Color(0xFFF3F3F6).copy(alpha = alpha)
-    }
-    val borderBrush = if (c.isDark) {
-        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.06f)))
-    } else {
-        Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.12f), Color.Black.copy(alpha = 0.05f)))
-    }
+    val topColor = c.glassTop.copy(
+        alpha = if (c.isDark) effectiveAlpha else (effectiveAlpha + 0.04f).coerceAtMost(0.96f)
+    )
+    val bottomColor = c.glassBottom.copy(
+        alpha = if (c.isDark) (effectiveAlpha + 0.04f).coerceAtMost(0.96f) else effectiveAlpha
+    )
+    val borderBrush = Brush.verticalGradient(listOf(c.glassBorderTop, c.glassBorderBottom))
+    val borderWidth = if (isFrosted) 0.75.dp else Dim.hairline
     return this
         .clip(shape)
+        .applyLpBlur(blurRadius = blurRadius, enabled = isFrosted)
         .background(Brush.verticalGradient(listOf(topColor, bottomColor)))
-        .then(if (border) Modifier.border(Dim.hairline, borderBrush, shape) else Modifier)
+        .then(if (border) Modifier.border(borderWidth, borderBrush, shape) else Modifier)
 }
 
 /** 半透明玻璃容器快捷封装。 */
@@ -172,10 +321,11 @@ fun LpGlassSurface(
     shape: Shape = RoundedCornerShape(LpRadius.panel),
     alpha: Float = 0.84f,
     border: Boolean = true,
+    blurRadius: Dp = 20.dp,
     content: @Composable BoxScope.() -> Unit,
 ) {
     Box(
-        modifier = modifier.lpGlass(shape = shape, alpha = alpha, border = border),
+        modifier = modifier.lpGlass(shape = shape, alpha = alpha, border = border, blurRadius = blurRadius),
         content = content,
     )
 }
@@ -386,14 +536,14 @@ fun LpField(
                 androidx.compose.ui.text.input.PasswordVisualTransformation() else
                 androidx.compose.ui.text.input.VisualTransformation.None,
             colors = TextFieldDefaults.colors(
-                focusedContainerColor = c.s1,
-                unfocusedContainerColor = c.s1,
-                disabledContainerColor = c.s1,
-                errorContainerColor = c.s1,
+                focusedContainerColor = c.s2,
+                unfocusedContainerColor = c.s2,
+                disabledContainerColor = c.s2,
+                errorContainerColor = c.s2,
                 focusedTextColor = c.fg,
                 unfocusedTextColor = c.fg,
-                focusedIndicatorColor = c.lineHi,
-                unfocusedIndicatorColor = Color.Transparent,
+                focusedIndicatorColor = c.acc,
+                unfocusedIndicatorColor = c.line,
                 disabledIndicatorColor = Color.Transparent,
                 errorIndicatorColor = c.bad,
                 cursorColor = c.fg,
@@ -780,7 +930,7 @@ fun LpDialog(onDismiss: () -> Unit, title: String? = null, content: @Composable 
     ) {
         Box(
             Modifier.fillMaxSize()
-                .background(c.bg.copy(alpha = if (c.isDark) 0.82f else 0.72f))
+                .background(Color.Black.copy(alpha = if (c.isDark) 0.76f else 0.42f))
                 .clickable(interactionSource = remember { MutableInteractionSource() },
                     indication = null, onClick = onDismiss)
                 .padding(Sp.x20),
@@ -825,7 +975,7 @@ fun LpSheet(
     ) {
         Box(
             Modifier.fillMaxSize()
-                .background(Color.Black.copy(alpha = if (c.isDark) 0.72f else 0.45f))
+                .background(Color.Black.copy(alpha = if (c.isDark) 0.76f else 0.42f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -877,6 +1027,8 @@ fun LpMenu(
     onDismiss: () -> Unit,
     alignment: Alignment = Alignment.TopStart,
     offset: androidx.compose.ui.unit.IntOffset = androidx.compose.ui.unit.IntOffset.Zero,
+    minWidth: Dp = 148.dp,
+    maxWidth: Dp = 260.dp,
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
     if (!open) return
@@ -897,9 +1049,9 @@ fun LpMenu(
         Column(
             Modifier
                 .graphicsLayer { scaleX = sc; scaleY = sc; alpha = op; transformOrigin = origin }
-                .widthIn(min = 148.dp, max = 260.dp)
+                .widthIn(min = minWidth, max = maxWidth)
                 .heightIn(max = 420.dp)
-                .lpGlass(shape = RoundedCornerShape(LpRadius.panel), alpha = 0.86f, border = true)
+                .lpGlass(shape = RoundedCornerShape(LpRadius.panel), alpha = 0.72f, border = true, blurRadius = 24.dp)
                 .verticalScroll(androidx.compose.foundation.rememberScrollState())
                 .padding(vertical = Sp.x6),
             content = content,

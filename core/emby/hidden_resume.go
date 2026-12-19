@@ -1,13 +1,17 @@
 package emby
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"log"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"linplayer/core/config"
+	"linplayer/core/fsx"
 	"linplayer/core/paths"
 )
 
@@ -19,34 +23,153 @@ import (
 //  2. UHD 后端没有原生的 HideFromResume 接口，必须靠本地状态在不改动「已看」记录的前提下隐藏；
 //  3. 当用户重新播放该片或该剧（或在其他设备有更新的 LastPlayedAt）时自动解除隐藏。
 var (
-	hiddenMu     sync.RWMutex
-	hiddenByUser = map[string]map[string]int64{} // scope -> ("item:<id>" | "series:<id>") -> hiddenAtUnix
-	knownSeries  = map[string]map[string]string{} // scope -> itemID -> seriesID
+	hiddenMu                sync.RWMutex
+	hiddenByUser            = map[string]map[string]int64{} // scope -> ("item:<id>" | "series:<id>") -> hiddenAtUnix
+	knownSeries             = map[string]map[string]string{} // scope -> itemID -> seriesID
+	pendingAccountReconcile bool
 )
 
+func canonicalIdentityServer(raw string) string {
+	canon := config.CanonicalServer(raw)
+	if canon == "" {
+		return ""
+	}
+	if snap := config.Snapshot(); snap != nil {
+		for i := range snap.AccountList {
+			acc := &snap.AccountList[i]
+			accCanon := config.CanonicalServer(acc.Server)
+			if accCanon == canon {
+				return accCanon
+			}
+			for _, l := range acc.Lines {
+				if config.CanonicalServer(l.URL) == canon {
+					return accCanon
+				}
+			}
+			if config.CanonicalServer(acc.ActiveLineURL()) == canon {
+				return accCanon
+			}
+		}
+	}
+	return canon
+}
+
+// hiddenScope 统一生成与 history.ScopeKey 一致的规范作用域键 `<canonicalServer>:<userID>`。
 func hiddenScope(s *Session) string {
 	if s == nil {
 		return ""
 	}
-	srv := strings.TrimRight(strings.ToLower(strings.TrimSpace(s.Server)), "/")
-	return srv + "|" + strings.TrimSpace(s.UserID)
+	srv := canonicalIdentityServer(s.Server)
+	if srv == "" {
+		return ""
+	}
+	return srv + ":" + strings.TrimSpace(s.UserID)
+}
+
+func migrateHiddenScopeKey(raw string) (string, bool) {
+	if raw == "" {
+		return "", false
+	}
+	var srvPart, uidPart string
+	isLegacyPipe := false
+	if idx := strings.LastIndexByte(raw, '|'); idx >= 0 {
+		srvPart = raw[:idx]
+		uidPart = raw[idx+1:]
+		isLegacyPipe = true
+	} else {
+		schemeEnd := -1
+		if sIdx := strings.Index(raw, "://"); sIdx >= 0 {
+			schemeEnd = sIdx + 2
+		}
+		idx := strings.LastIndexByte(raw, ':')
+		if idx <= 0 || idx <= schemeEnd {
+			return raw, false
+		}
+		srvPart = raw[:idx]
+		uidPart = raw[idx+1:]
+	}
+	srv := canonicalIdentityServer(srvPart)
+	if srv == "" {
+		return raw, false
+	}
+	uid := strings.TrimSpace(uidPart)
+	norm := srv + ":" + uid
+	return norm, isLegacyPipe || norm != raw
 }
 
 func itemKey(id string) string   { return "item:" + strings.TrimSpace(id) }
 func seriesKey(id string) string { return "series:" + strings.TrimSpace(id) }
 
-// LoadHiddenResume 开机从 hidden_resume.json 读取；缺失或损坏时静默为空。
+// LoadHiddenResume 开机从 hidden_resume.json 读取；
+// 损坏时通过 fsx.BackupCorruptFile 备份留痕并重置为空表；
+// 旧 `|` 分隔或非规范 URL 键会幂等迁移合并到规范 `:` 键。
 func LoadHiddenResume() {
-	b, err := os.ReadFile(paths.HiddenResumeFile())
-	if err != nil || len(b) == 0 {
+	f := paths.HiddenResumeFile()
+	b, err := os.ReadFile(f)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("emby: 读取 %s 失败: %v", f, err)
+		}
+		return
+	}
+	if len(bytes.TrimSpace(b)) == 0 {
+		hiddenMu.Lock()
+		hiddenByUser = map[string]map[string]int64{}
+		hiddenMu.Unlock()
 		return
 	}
 	var loaded map[string]map[string]int64
-	if json.Unmarshal(b, &loaded) != nil || loaded == nil {
+	if err := json.Unmarshal(b, &loaded); err != nil || loaded == nil {
+		if bak, berr := fsx.BackupCorruptFile(f); berr == nil {
+			log.Printf("emby: %s 已损坏(%v)，已备份至 %s 并重置为空", f, err, bak)
+		} else {
+			log.Printf("emby: %s 已损坏(%v)，备份失败(%v)，已重置为空", f, err, berr)
+		}
+		hiddenMu.Lock()
+		hiddenByUser = map[string]map[string]int64{}
+		hiddenMu.Unlock()
 		return
 	}
+
+	normalized := make(map[string]map[string]int64, len(loaded))
+	migrated := false
+	for rawScope, items := range loaded {
+		if len(items) == 0 {
+			migrated = true
+			continue
+		}
+		newScope, changed := migrateHiddenScopeKey(rawScope)
+		if changed {
+			migrated = true
+		}
+		if newScope == "" {
+			continue
+		}
+		dst := normalized[newScope]
+		if dst == nil {
+			dst = make(map[string]int64, len(items))
+			normalized[newScope] = dst
+		} else {
+			migrated = true // 发生合并
+		}
+		for k, ts := range items {
+			if prev, exists := dst[k]; !exists || ts > prev {
+				dst[k] = ts
+			}
+		}
+	}
+
+	snap := config.Snapshot()
 	hiddenMu.Lock()
-	hiddenByUser = loaded
+	hiddenByUser = normalized
+	pendingAccountReconcile = snap == nil || len(snap.AccountList) == 0
+	if migrated {
+		bak := f + ".pre-scope-mig.bak"
+		if _, statErr := os.Lstat(bak); errors.Is(statErr, os.ErrNotExist) {
+			_ = fsx.WriteFileAtomic(bak, b, 0o600)
+		}
+		saveHiddenResumeLocked()
+	}
 	hiddenMu.Unlock()
 }
 
@@ -55,7 +178,56 @@ func resetHiddenResumeForTest() {
 	hiddenMu.Lock()
 	hiddenByUser = map[string]map[string]int64{}
 	knownSeries = map[string]map[string]string{}
+	pendingAccountReconcile = false
 	hiddenMu.Unlock()
+}
+
+// reconcileHiddenScopesIfReady 若 LoadHiddenResume 在 config.Load 之前执行过，
+// 等账号表就绪后补做一次幂等的备用线路 -> 主键规范化合并。
+func reconcileHiddenScopesIfReady() {
+	hiddenMu.RLock()
+	need := pendingAccountReconcile && len(hiddenByUser) > 0
+	hiddenMu.RUnlock()
+	if !need {
+		return
+	}
+	snap := config.Snapshot()
+	if snap == nil || len(snap.AccountList) == 0 {
+		return
+	}
+	hiddenMu.Lock()
+	defer hiddenMu.Unlock()
+	if !pendingAccountReconcile {
+		return
+	}
+	pendingAccountReconcile = false
+	normalized := make(map[string]map[string]int64, len(hiddenByUser))
+	migrated := false
+	for rawScope, items := range hiddenByUser {
+		newScope, changed := migrateHiddenScopeKey(rawScope)
+		if changed {
+			migrated = true
+		}
+		if newScope == "" {
+			continue
+		}
+		dst := normalized[newScope]
+		if dst == nil {
+			dst = make(map[string]int64, len(items))
+			normalized[newScope] = dst
+		} else {
+			migrated = true
+		}
+		for k, ts := range items {
+			if prev, exists := dst[k]; !exists || ts > prev {
+				dst[k] = ts
+			}
+		}
+	}
+	if migrated {
+		hiddenByUser = normalized
+		saveHiddenResumeLocked()
+	}
 }
 
 func saveHiddenResumeLocked() {
@@ -75,12 +247,8 @@ func saveHiddenResumeLocked() {
 		return
 	}
 	f := paths.HiddenResumeFile()
-	if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
-		return
-	}
-	tmp := f + ".tmp"
-	if os.WriteFile(tmp, b, 0o600) == nil {
-		_ = os.Rename(tmp, f)
+	if err := fsx.WriteFileAtomic(f, b, 0o600); err != nil {
+		log.Printf("emby: 保存 %s 失败: %v", f, err)
 	}
 }
 
@@ -125,6 +293,7 @@ func ResolveKnownSeriesID(s *Session, itemID string) string {
 
 // SetHiddenResume 加入或移除继续观看隐藏项并落盘。
 func SetHiddenResume(s *Session, itemID, seriesID string, hide bool) {
+	reconcileHiddenScopesIfReady()
 	sc := hiddenScope(s)
 	if sc == "" {
 		return
@@ -165,6 +334,7 @@ func SetHiddenResume(s *Session, itemID, seriesID string, hide bool) {
 
 // UnhideResumeOnPlay 用户重新播放或修改已看状态时，自动把对应条目/剧集从隐藏表中拿掉。
 func UnhideResumeOnPlay(s *Session, itemID, seriesID string) {
+	reconcileHiddenScopesIfReady()
 	sc := hiddenScope(s)
 	if sc == "" {
 		return
@@ -205,6 +375,7 @@ func UnhideResumeOnPlay(s *Session, itemID, seriesID string) {
 
 // HiddenResumeAt 查该条目或所属剧集是否处于隐藏状态，返回隐藏时间戳（unix 秒）。
 func HiddenResumeAt(s *Session, itemID, seriesID string) (int64, bool) {
+	reconcileHiddenScopesIfReady()
 	sc := hiddenScope(s)
 	if sc == "" {
 		return 0, false
@@ -238,6 +409,7 @@ func HiddenResumeAt(s *Session, itemID, seriesID string) (int64, bool) {
 
 // FilterHiddenResume 从继续观看 / 接下来看列表里剔除已隐藏的条目或整部剧。
 func FilterHiddenResume(s *Session, items []Item) []Item {
+	reconcileHiddenScopesIfReady()
 	sc := hiddenScope(s)
 	if sc == "" || len(items) == 0 {
 		return items

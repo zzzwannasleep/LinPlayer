@@ -181,3 +181,79 @@ func TestTraktRevoke_登出调用撤销端点(t *testing.T) {
 		t.Fatalf("revoke 请求不对: path=%q token=%q", gotPath, gotToken)
 	}
 }
+
+// ★ TraktPollOnce 必须正确区分 oauth-proxy 的 422（客户端参数错误）与 Trakt 的 400/404/409/410/418/429，
+// 且 authorized 返回的 JSON 不得包含任何令牌。
+func TestTraktPollOnce_状态码与脱敏(t *testing.T) {
+	var respCode atomic.Int32
+	var respBody atomic.Value
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(int(respCode.Load()))
+		_, _ = w.Write([]byte(respBody.Load().(string)))
+	}))
+	defer proxy.Close()
+	defer setTraktProxyForTest(proxy.URL)()
+
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"username":"alice"}`))
+	}))
+	defer api.Close()
+	defer setTraktAPIForTest(api.URL)()
+
+	cases := []struct {
+		code int
+		body string
+		want string
+	}{
+		{400, `{}`, "pending"},
+		{422, `{"message":"缺少有效的 device_code"}`, "error"},
+		{429, `{}`, "slowDown"},
+		{404, `{}`, "expired"},
+		{409, `{}`, "expired"},
+		{410, `{}`, "expired"},
+		{418, `{}`, "denied"},
+	}
+	for _, tc := range cases {
+		respCode.Store(int32(tc.code))
+		respBody.Store(tc.body)
+		got := TraktPollOnce(context.Background(), "dev-123")
+		if got.State != tc.want {
+			t.Fatalf("HTTP %d 应映射为 %q, 实际 %q (err=%q)", tc.code, tc.want, got.State, got.Error)
+		}
+		if tc.code == 422 && got.Error == "" {
+			t.Fatal("422 应带回具体错误消息")
+		}
+	}
+
+	respCode.Store(200)
+	respBody.Store(`{"access_token":"secret-at","refresh_token":"secret-rt","expires_in":86400}`)
+	res := TraktPollOnce(context.Background(), "dev-123")
+	if res.State != "authorized" || res.Account == nil || !res.Account.Connected || !res.Account.HasRefresh {
+		t.Fatalf("200 响应异常: %+v", res)
+	}
+	b, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	for _, forbidden := range []string{"secret-at", "secret-rt", "access_token", "refresh_token"} {
+		if containsStr(s, forbidden) {
+			t.Fatalf("TraktPollResult JSON 泄漏了敏感字段 %q: %s", forbidden, s)
+		}
+	}
+}
+
+func containsStr(s, sub string) bool {
+	return len(s) >= len(sub) && (s == sub || indexStr(s, sub) >= 0)
+}
+
+func indexStr(s, sub string) int {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return i
+		}
+	}
+	return -1
+}

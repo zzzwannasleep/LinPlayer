@@ -1,6 +1,7 @@
 package xyz.linplayer.app.ui.pages
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -65,7 +66,6 @@ import xyz.linplayer.app.ui.components.Dim2
 import xyz.linplayer.app.ui.components.EmptyState
 import xyz.linplayer.app.ui.components.ErrorState
 import xyz.linplayer.app.ui.components.LpButton
-import xyz.linplayer.app.ui.components.LpGlassSurface
 import xyz.linplayer.app.ui.components.LpIconButton
 import xyz.linplayer.app.ui.components.LpPill
 import xyz.linplayer.app.ui.components.LpScaffold
@@ -375,11 +375,13 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
     // 排序底部抽屉（半透明玻璃面板 LpSheet）
     if (showSort) {
         LpSheet(onDismiss = { showSort = false }, title = "排序方式") {
-            LpGlassSurface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(LpRadius.panel),
-                alpha = 0.56f,
-                border = true,
+            val sortCardShape = RoundedCornerShape(LpRadius.card)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(sortCardShape)
+                    .background(c.s2)
+                    .border(Dim.hairline, c.line, sortCardShape),
             ) {
                 Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                     SORTS.forEach { s ->

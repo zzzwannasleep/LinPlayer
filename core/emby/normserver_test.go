@@ -13,12 +13,24 @@ func TestNormServer(t *testing.T) {
 		{"  https://a.test  ", "https://a.test"},
 		{"https://a.test/", "https://a.test"},
 		{"a.test:8096", "http://a.test:8096"},     // 没写协议 → 补 http
+		{"a.test:443", "https://a.test"},          // 显式 :443 → 补 https 并去默认端口
+		{"a.test:8443/emby/", "https://a.test:8443/emby"},
+		{"http://a.test:80/emby", "http://a.test/emby"},
+		{"https://A.TEST:443/emby/", "https://a.test/emby"},
 		{"https:/a.test", "https://a.test"},       // 少一个斜杠
 		{"https:a.test", "https://a.test"},        // 两个斜杠都没写
 		{"HTTPS://a.test", "https://a.test"},      // 协议大写
 		{"http://https:a.test", "https://a.test"}, // 壳补过一层:以里面那个为准
 		{"http://https://a.test", "https://a.test"},
 		{"https://a.test/emby/", "https://a.test/emby"},
+		{"https://a.test//emby///", "https://a.test/emby"},
+		{"https://a.test/emby/web/index.html#!/home", "https://a.test/emby"},
+		{"https://a.test/emby/WEB/INDEX.HTML/", "https://a.test/emby"},
+		{"https://a.test/web/index.html", "https://a.test"},
+		{"https://a.test/web/", "https://a.test"},
+		{"https://a.test/xxx/emby/web?foo=1#bar", "https://a.test/xxx/emby"},
+		{"https://a.test/media?k=v#h", "https://a.test/media"},
+		{"https://a.test/myweb", "https://a.test/myweb"},   // 边界对齐:不剥 /myweb
 		{"https://a.test/https:x", "https://a.test/https:x"}, // 只剥开头,路径里的不动
 	}
 	for _, c := range ok {
@@ -32,6 +44,28 @@ func TestNormServer(t *testing.T) {
 	for _, in := range []string{"", "   ", "https://", "http://a.test:端口"} {
 		if got, err := NormServer(in); err == nil {
 			t.Errorf("NormServer(%q) = %q,应该报错", in, got)
+		}
+	}
+}
+
+func TestBuildServerURL(t *testing.T) {
+	cases := []struct {
+		server, path, want string
+	}{
+		{"https://a.test", "", "https://a.test"},
+		{"https://a.test/", "emby", "https://a.test/emby"},
+		{"https://a.test", "/emby/", "https://a.test/emby"},
+		{"https://a.test/emby", "/emby", "https://a.test/emby"},
+		{"https://a.test/EMBY", "/emby/web/index.html#!/home", "https://a.test/EMBY"},
+		{"https://a.test/xxx/emby", "/emby", "https://a.test/xxx/emby"},
+		{"https://a.test/proxy", "//emby///web?foo=1#bar", "https://a.test/proxy/emby"},
+		{"https://a.test/emby", "/web/index.html", "https://a.test/emby"},
+		{"a.test:443", "media/", "https://a.test/media"},
+		{"https://a.test/myemby", "/emby", "https://a.test/myemby/emby"},
+	}
+	for _, c := range cases {
+		if got := BuildServerURL(c.server, c.path); got != c.want {
+			t.Errorf("BuildServerURL(%q, %q) = %q; 想要 %q", c.server, c.path, got, c.want)
 		}
 	}
 }

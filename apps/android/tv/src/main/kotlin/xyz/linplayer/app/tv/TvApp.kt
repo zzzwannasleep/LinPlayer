@@ -3,12 +3,19 @@ package xyz.linplayer.app.tv
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,12 +30,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -36,19 +47,36 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Text
 import androidx.tv.material3.darkColorScheme
+import java.io.File
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
+import xyz.linplayer.app.core.CoreException
 import xyz.linplayer.app.data.AppState
 import xyz.linplayer.app.data.LocalApp
 import xyz.linplayer.app.data.ToastKind
+import xyz.linplayer.app.data.bool
 import xyz.linplayer.app.data.long
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
@@ -65,9 +93,8 @@ import xyz.linplayer.app.tv.kit.TvToast
 import xyz.linplayer.app.tv.kit.TvW
 import xyz.linplayer.app.tv.kit.TypeB
 import xyz.linplayer.app.tv.kit.tvType
+import xyz.linplayer.app.tv.mihomo.MihomoManager
 import xyz.linplayer.app.ui.pages.args
-import xyz.linplayer.app.ui.pages.autoCheckUpdate
-import xyz.linplayer.app.ui.pages.runUpdate
 
 /** 当前活跃的是不是本机文件夹源。首页和「媒体库」轨项在它下面长得完全不一样(§7.14)。 */
 val LocalIsLocalSource = staticCompositionLocalOf { false }
@@ -245,7 +272,7 @@ fun TvShell(nav: TvNav, booting: Boolean = false) {
             )
         }
     }
-    if (!booting) UpdateCheck()
+    if (!booting) UpdateCheck(isPlaying = top.route is TvRoute.Player)
 }
 
 /**
@@ -404,48 +431,554 @@ private suspend fun openFromPhone(app: AppState, nav: TvNav, d: JsonObject?) {
     nav.push(if (d.str("type") == "Episode") TvRoute.Episode(id) else TvRoute.Detail(id, d.str("type") ?: "Movie"))
 }
 
-/** 「启动时自动检查更新」。关着就一次都不查(那是个会自己联网的行为,默认关)。 */
+/** 「启动时自动检查更新」。关着就一次都不查;启用 Mihomo 时等代理就绪;播放中暂存,退出播放后再弹出。 */
 @Composable
-private fun UpdateCheck() {
+private fun UpdateCheck(isPlaying: Boolean) {
     val app = LocalApp.current
-    var offer by remember { mutableStateOf<JsonObject?>(null) }
-    LaunchedEffect(Unit) { offer = autoCheckUpdate(app) }
-    offer?.let { u -> Box(Modifier.fillMaxSize()) { UpdateDialog(u) { offer = null } } }
+    val ctx = LocalContext.current
+    var pendingOffer by remember { mutableStateOf<JsonObject?>(null) }
+    LaunchedEffect(Unit) {
+        pendingOffer = tvAutoCheckUpdate(app, ctx)
+    }
+    val offer = pendingOffer
+    if (offer != null && !isPlaying) {
+        Box(Modifier.fillMaxSize()) {
+            UpdateDialog(offer, onClose = { pendingOffer = null })
+        }
+    }
 }
 
-/** 有新版之后:先给说明让人决定,再给进度。下载跑在 app.bg 上 —— 页面死了进度也不能断。 */
+/**
+ * TV 冷启动自动检查：
+ * 1. 先等冷启动渲染稳定（6s）；
+ * 2. 若启用了内置 Mihomo 代理，等待代理启动就绪并同步到核心层后再发请求，避免竞态超时；
+ * 3. 严格遵守 `auto_check` 与 `ignored_version`。
+ */
+private suspend fun tvAutoCheckUpdate(app: AppState, ctx: Context): JsonObject? {
+    delay(6000)
+    MihomoManager.init(ctx)
+    if (MihomoManager.state.value.config.enabled) {
+        withTimeoutOrNull(15_000L) {
+            MihomoManager.state.first { s ->
+                !s.config.enabled || s.running || (!s.starting && s.lastError != null)
+            }
+        }
+        // 等 MihomoManager.startKernelInternal 末尾 applyAppProxy 完成 prefs.setProxy 同步
+        if (MihomoManager.state.value.running) delay(600)
+    }
+    val settings = runCatching { app.call("prefs.getUpdateSettings") }.getOrNull().obj() ?: return null
+    if (!settings.bool("auto_check")) return null
+    val ignoredVer = settings.str("ignored_version")?.trim().orEmpty()
+    val res = runCatching {
+        app.call("system.checkUpdate", args("force" to false, "variant" to "tv"))
+    }.getOrNull().obj() ?: return null
+    if (!res.bool("has_update") || res.bool("ignored")) return null
+    val update = res["update"].obj() ?: return null
+    val tag = update.str("tag")?.trim().orEmpty()
+    if (ignoredVer.isNotEmpty() && tag == ignoredVer) return null
+    return update
+}
+
+private sealed interface TvInstallOutcome {
+    data object Launched : TvInstallOutcome
+    data class NeedPermission(val filePath: String, val openedSettings: Boolean, val message: String) : TvInstallOutcome
+    data class Failed(val filePath: String, val message: String) : TvInstallOutcome
+}
+
+private fun openTvInstaller(ctx: Context, path: String): TvInstallOutcome {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ctx.packageManager.canRequestPackageInstalls()) {
+        val opened = runCatching {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:" + ctx.packageName),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(intent)
+        }.isSuccess
+        return if (opened) {
+            TvInstallOutcome.NeedPermission(
+                filePath = path,
+                openedSettings = true,
+                message = "请在系统设置中允许 LinPlayer「安装未知应用」，授权后返回应用将自动继续安装。",
+            )
+        } else {
+            TvInstallOutcome.NeedPermission(
+                filePath = path,
+                openedSettings = false,
+                message = "此设备系统未提供应用内授权页，请前往系统设置 → 安全 / 应用安装中允许 LinPlayer 安装未知应用，或使用下方安装包路径通过 U 盘 / ADB 安装。",
+            )
+        }
+    }
+    val uri = runCatching {
+        FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", File(path))
+    }.getOrElse { e ->
+        return TvInstallOutcome.Failed(
+            filePath = path,
+            message = "生成安装包访问地址失败：${e.message ?: "未知错误"}",
+        )
+    }
+    return runCatching {
+        ctx.startActivity(
+            Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        TvInstallOutcome.Launched
+    }.getOrElse { e ->
+        TvInstallOutcome.Failed(
+            filePath = path,
+            message = "无法拉起系统安装器：${e.message ?: "此设备可能不支持直接安装 APK，请手动安装"}",
+        )
+    }
+}
+
+private fun openTvExternalUrl(ctx: Context, url: String): Result<Unit> = runCatching {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    ctx.startActivity(intent)
+}
+
+private suspend fun runTvUpdate(
+    app: AppState,
+    ctx: Context,
+    tag: String,
+    isActive: () -> Boolean,
+    onProgress: (JsonObject?) -> Unit,
+    onError: (String) -> Unit,
+    onInstallOutcome: (TvInstallOutcome) -> Unit,
+) {
+    val dlArgs = if (tag.isNotBlank()) args("tag" to tag, "variant" to "tv") else args("variant" to "tv")
+    val startRes = runCatching { app.call("system.downloadUpdate", dlArgs) }
+    if (startRes.isFailure) {
+        if (!isActive()) return
+        val e = startRes.exceptionOrNull()
+        val msg = (e as? CoreException)?.advice?.takeIf { it.isNotBlank() } ?: e?.message ?: "启动下载失败"
+        onProgress(null)
+        onError(msg)
+        app.toast(msg, ToastKind.Error)
+        return
+    }
+    startRes.getOrNull().obj()?.let { if (isActive()) onProgress(it) }
+    while (isActive()) {
+        delay(400)
+        if (!isActive()) return
+        val p = runCatching { app.call("system.updateProgress") }.getOrNull().obj() ?: continue
+        if (!isActive()) return
+        onProgress(p)
+        when (p.str("phase")) {
+            "downloading", "verifying", "staging", "restarting" -> continue
+            "failed" -> {
+                val msg = p.str("error")?.takeIf { it.isNotBlank() } ?: "下载或校验失败"
+                onProgress(null)
+                onError(msg)
+                app.toast(msg, ToastKind.Error)
+                return
+            }
+            "ready" -> break
+            "idle" -> {
+                onProgress(null)
+                return
+            }
+            else -> {
+                onProgress(null)
+                return
+            }
+        }
+    }
+    if (!isActive()) return
+    val installRes = runCatching { app.call("system.installUpdate") }
+    if (!isActive()) return
+    val file = installRes.getOrNull().obj().str("file")
+    onProgress(null)
+    if (file.isNullOrBlank()) {
+        val e = installRes.exceptionOrNull()
+        val msg = (e as? CoreException)?.advice?.takeIf { it.isNotBlank() } ?: e?.message ?: "安装包尚未准备好"
+        onError(msg)
+        app.toast(msg, ToastKind.Error)
+        return
+    }
+    onInstallOutcome(openTvInstaller(ctx, file))
+}
+
+/** 有新版之后:完整可滚动说明、进度条与阶段文案、取消下载、忽略此版本、空资产与盒子装包兜底。 */
 @Composable
-fun UpdateDialog(u: JsonObject, onClose: () -> Unit) {
+fun UpdateDialog(u: JsonObject, onClose: () -> Unit, onIgnored: (String) -> Unit = {}) {
     val app = LocalApp.current
     val ctx = LocalContext.current
     val t = tvType
+    val uiScope = rememberCoroutineScope()
+    val tag = u.str("tag")?.trim().orEmpty()
+    val version = u.str("version")?.takeIf { it.isNotBlank() } ?: tag
+    val notes = u.str("notes")?.takeIf { it.isNotBlank() } ?: "这一版没有更新说明。"
+    val assetUrl = u.str("asset_url")?.trim().orEmpty()
+    val htmlUrl = u.str("html_url")?.trim().orEmpty()
+
     var prog by remember(u) { mutableStateOf<JsonObject?>(null) }
     var busy by remember(u) { mutableStateOf(false) }
-    BackHandler { if (!busy) onClose() }
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(
-            Modifier.width(420.dp).clip(TvR.lg).background(TvC.surface2).padding(TvSp.x20)
-                .focusProperties { onExit = { cancelFocusChange() } }.focusGroup(),
-        ) {
-            TvText("新版本 " + (u.str("version") ?: ""), t.title, TvC.fg, weight = TvW.semi)
-            Spacer(Modifier.height(TvSp.x8))
-            Column(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
-                TvText(u.str("notes")?.takeIf { it.isNotBlank() } ?: "这一版没有更新说明。", t.body, TvC.fg2, maxLines = 12)
+    var ignoring by remember(u) { mutableStateOf(false) }
+    var errorMsg by remember(u) { mutableStateOf<String?>(null) }
+    var browserErr by remember(u) { mutableStateOf<String?>(null) }
+    var installIssue by remember(u) { mutableStateOf<TvInstallOutcome?>(null) }
+    var pendingApkPath by remember(u) { mutableStateOf<String?>(null) }
+    var awaitingPermission by remember(u) { mutableStateOf(false) }
+    var activeRunId by remember(u) { mutableIntStateOf(0) }
+    var dlJob by remember(u) { mutableStateOf<Job?>(null) }
+
+    val scrollState = rememberScrollState()
+    var notesFocused by remember { mutableStateOf(false) }
+    val cancelBtnFocus = remember { FocusRequester() }
+    val retryBtnFocus = remember { FocusRequester() }
+
+    // 从系统「安装未知应用」授权页返回后自动续装
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, awaitingPermission, pendingApkPath) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && awaitingPermission) {
+                val apk = pendingApkPath
+                if (apk != null && (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || ctx.packageManager.canRequestPackageInstalls())) {
+                    awaitingPermission = false
+                    when (val outcome = openTvInstaller(ctx, apk)) {
+                        TvInstallOutcome.Launched -> onClose()
+                        else -> installIssue = outcome
+                    }
+                } else if (apk != null) {
+                    awaitingPermission = false
+                    installIssue = TvInstallOutcome.NeedPermission(
+                        filePath = apk,
+                        openedSettings = true,
+                        message = "尚未授予「安装未知应用」权限，请先允许 LinPlayer 安装应用后再点「重试安装」。",
+                    )
+                }
             }
-            Spacer(Modifier.height(TvSp.x12))
-            val got = prog.long("downloaded") ?: 0L
-            val total = prog.long("total") ?: 0L
-            if (busy) TvText(if (total > 0) "%.1f MB / %.1f MB".format(got / 1048576.0, total / 1048576.0)
-                else "正在下载…", t.meta, TvC.fg2)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(busy) {
+        if (busy) runCatching { cancelBtnFocus.requestFocus() }
+    }
+    LaunchedEffect(installIssue) {
+        if (installIssue != null) runCatching { retryBtnFocus.requestFocus() }
+    }
+
+    fun cancelDownload() {
+        activeRunId++
+        dlJob?.cancel()
+        dlJob = null
+        busy = false
+        prog = null
+        errorMsg = null
+        app.bg.launch {
+            runCatching { app.call("system.cancelUpdate") }
+                .onSuccess { app.toast("已取消下载（已保留断点）", ToastKind.Info) }
+        }
+    }
+
+    BackHandler {
+        if (busy) {
+            app.toast("正在更新中，请按「取消下载」停止", ToastKind.Info)
+        } else {
+            onClose()
+        }
+    }
+
+    Box(
+        Modifier.fillMaxSize().background(TvC.bg.copy(alpha = 0.65f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier.width(500.dp).clip(TvR.lg).background(TvC.surface2)
+                .border(1.dp, TvC.lineStrong, TvR.lg)
+                .padding(TvSp.x20)
+                .focusProperties { onExit = { cancelFocusChange() } }
+                .focusGroup(),
+        ) {
+            TvText("新版本 $version", t.title, TvC.fg, weight = TvW.semi, maxLines = 2)
+            Spacer(Modifier.height(TvSp.x8))
+
+            // 更新说明区：不截断长日志，支持遥控器上下方向键平滑滚动
+            val scrollable = scrollState.maxValue > 0
+            Box(
+                Modifier.fillMaxWidth()
+                    .heightIn(max = 220.dp)
+                    .clip(TvR.md)
+                    .background(TvC.surface1)
+                    .border(if (notesFocused) 2.dp else 1.dp, if (notesFocused) TvC.focus else TvC.line, TvR.md)
+                    .then(
+                        if (scrollable) {
+                            Modifier
+                                .focusable()
+                                .onFocusChanged { notesFocused = it.isFocused }
+                                .onKeyEvent { ev ->
+                                    if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
+                                    when (ev.key) {
+                                        Key.DirectionDown, Key.PageDown -> {
+                                            if (scrollState.canScrollForward) {
+                                                val delta = if (ev.key == Key.PageDown) 280 else 140
+                                                uiScope.launch {
+                                                    scrollState.scrollTo(
+                                                        (scrollState.value + delta).coerceAtMost(scrollState.maxValue),
+                                                    )
+                                                }
+                                                true
+                                            } else false
+                                        }
+                                        Key.DirectionUp, Key.PageUp -> {
+                                            if (scrollState.canScrollBackward) {
+                                                val delta = if (ev.key == Key.PageUp) 280 else 140
+                                                uiScope.launch {
+                                                    scrollState.scrollTo(
+                                                        (scrollState.value - delta).coerceAtLeast(0),
+                                                    )
+                                                }
+                                                true
+                                            } else false
+                                        }
+                                        else -> false
+                                    }
+                                }
+                        } else Modifier,
+                    )
+                    .padding(TvSp.x12),
+            ) {
+                Column(Modifier.fillMaxWidth().verticalScroll(scrollState)) {
+                    Text(
+                        text = notes,
+                        color = TvC.fg2,
+                        fontSize = t.body,
+                    )
+                }
+            }
+            if (scrollable && scrollState.canScrollForward) {
+                Spacer(Modifier.height(TvSp.x4))
+                TvText("↑↓ 遥控器可滚动查看完整更新说明", t.meta, TvC.fg3)
+            }
+
+            // 下载 / 校验进度区
+            if (busy) {
+                Spacer(Modifier.height(TvSp.x12))
+                val phase = prog.str("phase") ?: "downloading"
+                val got = prog.long("downloaded") ?: 0L
+                val total = prog.long("total") ?: 0L
+                val rawPct = prog.long("percent")?.toInt()
+                val pct = when {
+                    rawPct != null && rawPct in 0..100 -> rawPct
+                    total > 0 -> ((got * 100L) / total).toInt().coerceIn(0, 100)
+                    else -> null
+                }
+                val proxyUsed = prog.str("proxy_used")?.trim().orEmpty()
+                if (phase == "downloading" && pct != null) {
+                    LinearProgressIndicator(
+                        progress = { pct / 100f },
+                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(TvR.pill),
+                        color = TvC.acc,
+                        trackColor = TvC.surface3,
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(TvR.pill),
+                        color = TvC.acc,
+                        trackColor = TvC.surface3,
+                    )
+                }
+                Spacer(Modifier.height(TvSp.x6))
+                val statusText = when (phase) {
+                    "verifying" -> "正在校验安装包完整性…"
+                    "staging", "restarting" -> "正在准备安装…"
+                    "downloading" -> when {
+                        pct != null && total > 0 -> "正在下载 $pct%（%.1f MB / %.1f MB）".format(got / 1048576.0, total / 1048576.0)
+                        got > 0 -> "正在下载 %.1f MB…".format(got / 1048576.0)
+                        else -> "正在连接下载…"
+                    }
+                    else -> "正在处理…"
+                }
+                TvText(statusText, t.meta, TvC.fg, maxLines = 2)
+                if (proxyUsed.isNotEmpty()) {
+                    Spacer(Modifier.height(TvSp.x2))
+                    TvText("下载通道：$proxyUsed", t.meta, TvC.fg3, maxLines = 1)
+                }
+            }
+
+            // 空资产兜底提示
+            if (!busy && assetUrl.isEmpty() && installIssue == null) {
+                Spacer(Modifier.height(TvSp.x12))
+                Column(
+                    Modifier.fillMaxWidth().clip(TvR.md).background(TvC.surface1)
+                        .border(1.dp, TvC.warn.copy(alpha = 0.55f), TvR.md)
+                        .padding(TvSp.x12),
+                ) {
+                    TvText("当前版本未提供适配本机的 TV 安装包，请前往发布页手动下载。", t.meta, TvC.warn, maxLines = 3)
+                    if (htmlUrl.isNotEmpty()) {
+                        Spacer(Modifier.height(TvSp.x4))
+                        Text(text = htmlUrl, color = TvC.fg2, fontSize = t.meta)
+                    }
+                    browserErr?.let { err ->
+                        Spacer(Modifier.height(TvSp.x4))
+                        Text(text = err, color = TvC.bad, fontSize = t.meta)
+                    }
+                }
+            }
+
+            // TV 盒子未知来源权限 / 安装器启动失败兜底提示
+            val issue = installIssue
+            if (!busy && issue != null) {
+                val (msg, path) = when (issue) {
+                    is TvInstallOutcome.NeedPermission -> issue.message to issue.filePath
+                    is TvInstallOutcome.Failed -> issue.message to issue.filePath
+                    TvInstallOutcome.Launched -> "" to ""
+                }
+                Spacer(Modifier.height(TvSp.x12))
+                Column(
+                    Modifier.fillMaxWidth().clip(TvR.md).background(TvC.surface1)
+                        .border(1.dp, TvC.bad.copy(alpha = 0.6f), TvR.md)
+                        .padding(TvSp.x12),
+                ) {
+                    TvText(
+                        if (issue is TvInstallOutcome.NeedPermission) "需要允许安装未知应用" else "无法自动启动安装器",
+                        t.meta, TvC.bad, weight = TvW.semi,
+                    )
+                    Spacer(Modifier.height(TvSp.x4))
+                    Text(text = msg, color = TvC.fg2, fontSize = t.meta)
+                    if (path.isNotEmpty()) {
+                        Spacer(Modifier.height(TvSp.x4))
+                        Text(text = "安装包路径：$path", color = TvC.fg3, fontSize = t.meta)
+                    }
+                    if (htmlUrl.isNotEmpty()) {
+                        Spacer(Modifier.height(TvSp.x4))
+                        Text(text = "发布页：$htmlUrl", color = TvC.fg3, fontSize = t.meta)
+                    }
+                    browserErr?.let { err ->
+                        Spacer(Modifier.height(TvSp.x4))
+                        Text(text = err, color = TvC.bad, fontSize = t.meta)
+                    }
+                }
+            }
+
+            // 错误提示（下载/校验失败）
+            errorMsg?.takeIf { !busy && installIssue == null }?.let { err ->
+                Spacer(Modifier.height(TvSp.x12))
+                Column(
+                    Modifier.fillMaxWidth().clip(TvR.md).background(TvC.surface1)
+                        .border(1.dp, TvC.bad.copy(alpha = 0.6f), TvR.md)
+                        .padding(TvSp.x12),
+                ) {
+                    Text(text = err, color = TvC.bad, fontSize = t.meta)
+                }
+            }
+
             Spacer(Modifier.height(TvSp.x16))
             Row(horizontalArrangement = Arrangement.spacedBy(TvSp.x12)) {
-                TvButton("取消", focused = true, onClick = {
-                    if (busy) app.bg.launch { runCatching { app.call("system.cancelUpdate") } } else onClose()
-                })
-                if (!busy) TvButton("下载并安装", primary = true, onClick = {
-                    busy = true
-                    app.bg.launch { runUpdate(app, ctx) { prog = it }; onClose() }
-                })
+                if (busy) {
+                    TvButton(
+                        "取消下载",
+                        modifier = Modifier.focusRequester(cancelBtnFocus),
+                        onClick = { cancelDownload() },
+                    )
+                } else if (issue != null) {
+                    TvButton("关闭", onClick = onClose)
+                    val retryPath = pendingApkPath
+                    if (!retryPath.isNullOrBlank()) {
+                        TvButton(
+                            "重试安装",
+                            primary = true,
+                            modifier = Modifier.focusRequester(retryBtnFocus),
+                            onClick = {
+                                when (val next = openTvInstaller(ctx, retryPath)) {
+                                    TvInstallOutcome.Launched -> onClose()
+                                    is TvInstallOutcome.NeedPermission -> {
+                                        awaitingPermission = next.openedSettings
+                                        installIssue = next
+                                    }
+                                    is TvInstallOutcome.Failed -> {
+                                        awaitingPermission = false
+                                        installIssue = next
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    if (htmlUrl.isNotEmpty()) {
+                        TvButton("发布页", onClick = {
+                            openTvExternalUrl(ctx, htmlUrl).onFailure {
+                                browserErr = "当前设备未安装可用浏览器，请使用手机或电脑访问上方发布页地址。"
+                            }
+                        })
+                    }
+                } else {
+                    TvButton("取消", focused = true, onClick = onClose)
+                    if (tag.isNotBlank()) {
+                        TvButton(
+                            if (ignoring) "忽略中…" else "忽略此版本",
+                            enabled = !ignoring,
+                            onClick = {
+                                ignoring = true
+                                uiScope.launch {
+                                    runCatching { app.call("prefs.setUpdateSettings", args("ignored_version" to tag)) }
+                                        .onSuccess {
+                                            app.toast("已忽略版本 $version，可在设置 → 关于中恢复", ToastKind.Ok)
+                                            onIgnored(tag)
+                                            onClose()
+                                        }
+                                        .onFailure {
+                                            ignoring = false
+                                            app.report(it)
+                                        }
+                                }
+                            },
+                        )
+                    }
+                    if (assetUrl.isNotEmpty()) {
+                        TvButton("下载并安装", primary = true, onClick = {
+                            errorMsg = null
+                            installIssue = null
+                            browserErr = null
+                            busy = true
+                            val runId = ++activeRunId
+                            dlJob = app.bg.launch {
+                                runTvUpdate(
+                                    app = app,
+                                    ctx = ctx,
+                                    tag = tag,
+                                    isActive = { activeRunId == runId },
+                                    onProgress = { p -> if (activeRunId == runId) prog = p },
+                                    onError = { msg ->
+                                        if (activeRunId == runId) {
+                                            busy = false
+                                            errorMsg = msg
+                                        }
+                                    },
+                                    onInstallOutcome = { outcome ->
+                                        if (activeRunId != runId) return@runTvUpdate
+                                        busy = false
+                                        when (outcome) {
+                                            TvInstallOutcome.Launched -> onClose()
+                                            is TvInstallOutcome.NeedPermission -> {
+                                                pendingApkPath = outcome.filePath
+                                                awaitingPermission = outcome.openedSettings
+                                                installIssue = outcome
+                                            }
+                                            is TvInstallOutcome.Failed -> {
+                                                pendingApkPath = outcome.filePath
+                                                awaitingPermission = false
+                                                installIssue = outcome
+                                            }
+                                        }
+                                    },
+                                )
+                                if (activeRunId == runId) {
+                                    busy = false
+                                    dlJob = null
+                                }
+                            }
+                        })
+                    } else if (htmlUrl.isNotEmpty()) {
+                        TvButton("前往发布页下载", primary = true, onClick = {
+                            openTvExternalUrl(ctx, htmlUrl).onFailure {
+                                browserErr = "当前设备未安装可用浏览器，请使用手机或电脑访问上方发布页地址。"
+                            }
+                        })
+                    }
+                }
             }
         }
     }

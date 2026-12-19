@@ -41,8 +41,10 @@ type TraktDeviceCode struct {
 //
 // state:pending | slowDown | authorized | expired | denied | error
 type TraktPollResult struct {
-	State   string   `json:"state"`
-	Account *Account `json:"account"`
+	State      string         `json:"state"`
+	Account    *PublicAccount `json:"account"`
+	Error      string         `json:"error,omitempty"`
+	rawAccount *Account
 }
 
 func traktAPIHeaders(access string) map[string]string {
@@ -119,31 +121,52 @@ func TraktRequestDeviceCode(ctx context.Context) (*TraktDeviceCode, error) {
 // TraktPollOnce 第二步:轮询一次(走代理)。
 //
 // ★ 状态码语义**照 Trakt 设备码流程原样**:400 是「还没授权」不是错误,
-// 429 是「问太快了」。把它们一律当失败的话,用户还没来得及点授权就被告知失败。
+// 429 是「问太快了」;422 是 oauth-proxy 拒收非法请求参数,必须立即报错。
 func TraktPollOnce(ctx context.Context, deviceCode string) TraktPollResult {
 	none := func(s string) TraktPollResult { return TraktPollResult{State: s} }
+	deviceCode = strings.TrimSpace(deviceCode)
+	if deviceCode == "" {
+		return TraktPollResult{State: "error", Error: "缺少 device_code"}
+	}
 	code, b, err := postProxy(ctx, "/trakt/token", map[string]string{"device_code": deviceCode})
 	if err != nil {
-		return none("error")
+		return TraktPollResult{State: "error", Error: err.Error()}
 	}
-	switch {
-	case code == 200:
+	switch code {
+	case 200:
 		var tok map[string]any
 		if json.Unmarshal(b, &tok) != nil {
-			return none("error")
+			return TraktPollResult{State: "error", Error: "Trakt 返回的不是 JSON"}
 		}
 		acc := traktAccountFromToken(ctx, tok, nil)
-		return TraktPollResult{State: "authorized", Account: acc}
-	case code == 400:
+		if acc == nil || acc.AccessToken == "" {
+			return TraktPollResult{State: "error", Error: "Trakt 未返回有效令牌"}
+		}
+		return TraktPollResult{State: "authorized", Account: acc.Public(), rawAccount: acc}
+	case 400:
 		return none("pending") // 仍在等待授权
-	case code == 429:
+	case 422:
+		return TraktPollResult{State: "error", Error: extractProxyError(b, "客户端参数无效 (HTTP 422)")}
+	case 429:
 		return none("slowDown") // 轮询过快
-	case code == 404 || code == 410 || code == 409:
+	case 404, 409, 410:
 		return none("expired")
-	case code == 418:
+	case 418:
 		return none("denied")
 	}
-	return none("error")
+	return TraktPollResult{State: "error", Error: extractProxyError(b, fmt.Sprintf("HTTP %d", code))}
+}
+
+func extractProxyError(b []byte, fallback string) string {
+	var m map[string]any
+	if json.Unmarshal(b, &m) == nil {
+		for _, k := range []string{"message", "error_description", "error"} {
+			if msg := strings.TrimSpace(jstr(m, k)); msg != "" {
+				return truncate(msg, 200)
+			}
+		}
+	}
+	return fallback
 }
 
 // TraktRefresh 用 refresh_token 换新令牌(走代理)。失败返回 nil(通常要重登)。

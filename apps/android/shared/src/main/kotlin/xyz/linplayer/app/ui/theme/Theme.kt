@@ -1,7 +1,11 @@
 package xyz.linplayer.app.ui.theme
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.os.Build
 import android.provider.Settings
+import android.view.Window
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.LocalTextStyle
@@ -10,20 +14,33 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.ProvidableCompositionLocal
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 
 /**
  * 三端统一「纯黑 / 纯白画廊」设计令牌（对齐 PC `windows-slint/ui/tokens.slint` 与 TV `TvTheme.kt`）。
@@ -50,8 +67,12 @@ data class LpColors(
     /** 叠在画面上的玻璃底（必须带 alpha）。 */
     val chip: Color,
     val isDark: Boolean,
-    val bgElevated: Color = if (isDark) Color(0xFF0A0A0A) else Color(0xFFF5F5F7),
+    val bgElevated: Color = if (isDark) Color(0xFF0A0A0A) else Color(0xFFFFFFFF),
     val glass: Color = if (isDark) Color(0xE0101012) else Color(0xE6FFFFFF),
+    val glassTop: Color = if (isDark) Color(0xFF1B1B1F) else Color(0xFFFFFFFF),
+    val glassBottom: Color = if (isDark) Color(0xFF0E0E12) else Color(0xFFF5F6F8),
+    val glassBorderTop: Color = if (isDark) Color(0x33FFFFFF) else Color(0x1F000000),
+    val glassBorderBottom: Color = if (isDark) Color(0x10FFFFFF) else Color(0x0A000000),
     val gold: Color = if (isDark) Color(0xFFD9AE5F) else Color(0xFFA67312),
     val goldDim: Color = if (isDark) Color(0x22D9AE5F) else Color(0x18A67312),
     val okDim: Color = if (isDark) Color(0x2230D158) else Color(0x18248A3D),
@@ -77,6 +98,10 @@ internal var DarkColors = LpColors(
     s2 = Color(0xFF1F1F22),
     s3 = Color(0xFF2A2A2E),
     glass = Color(0xE0101012),
+    glassTop = Color(0xFF1B1B1F),
+    glassBottom = Color(0xFF0E0E12),
+    glassBorderTop = Color(0x33FFFFFF),
+    glassBorderBottom = Color(0x10FFFFFF),
     line = Color(0x14FFFFFF),
     line2 = Color(0x24FFFFFF),
     fg = Color(0xFFF5F5F7),
@@ -98,18 +123,22 @@ internal var DarkColors = LpColors(
 )
 
 internal var LightColors = LpColors(
-    bg = Color(0xFFFFFFFF),
-    bgElevated = Color(0xFFF5F5F7),
-    s1 = Color(0xFFF5F5F7),
-    s2 = Color(0xFFEBEBF0),
-    s3 = Color(0xFFE2E2E7),
+    bg = Color(0xFFF3F4F6),
+    bgElevated = Color(0xFFFFFFFF),
+    s1 = Color(0xFFFFFFFF),
+    s2 = Color(0xFFE9ECF0),
+    s3 = Color(0xFFDCE0E6),
     glass = Color(0xE6FFFFFF),
-    line = Color(0x14000000),
-    line2 = Color(0x24000000),
-    fg = Color(0xFF1D1D1F),
-    fg2 = Color(0xFF515154),
-    fg3 = Color(0xFF86868B),
-    acc = Color(0xFF1D1D1F),
+    glassTop = Color(0xFFFFFFFF),
+    glassBottom = Color(0xFFF5F6F8),
+    glassBorderTop = Color(0x1F000000),
+    glassBorderBottom = Color(0x0A000000),
+    line = Color(0x12000000),
+    line2 = Color(0x21000000),
+    fg = Color(0xFF141518),
+    fg2 = Color(0xFF525660),
+    fg3 = Color(0xFF8A909B),
+    acc = Color(0xFF141518),
     accDim = Color(0x14000000),
     accFg = Color(0xFFFFFFFF),
     gold = Color(0xFFA67312),
@@ -119,7 +148,7 @@ internal var LightColors = LpColors(
     warn = Color(0xFFA67312),
     bad = Color(0xFFD70015),
     badDim = Color(0x18D70015),
-    scrim = Color(0xB3FFFFFF),
+    scrim = Color(0x6B000000),
     chip = Color(0xD9FFFFFF),
     isDark = false,
 )
@@ -141,19 +170,29 @@ object Sp {
 /** 五档圆角刻度（对齐 PC）：xs 6dp · sm 10dp · md 14dp · lg 18dp · pill 999dp。 */
 object LpR {
     val none = 0.dp
-    var xs = 6.dp
-    var sm = 10.dp
-    var md = 14.dp
-    var lg = 18.dp
-    var pill = 999.dp
+    var xs by mutableStateOf(6.dp)
+    var sm by mutableStateOf(10.dp)
+    var md by mutableStateOf(14.dp)
+    var lg by mutableStateOf(18.dp)
+    var pill by mutableStateOf(999.dp)
 
-    /** 随用户圆角缩放（`radiusScale`）统一缩放。 */
-    fun scale(k: Float) {
+    /** 圆角风格对应的缩放倍率（`sharp` / `standard` / `round`）。 */
+    fun scaleForStyle(style: String): Float = when (style) {
+        "sharp" -> 0.65f
+        "round" -> 1.35f
+        else -> 1.0f
+    }
+
+    /** 随用户圆角缩放（`radiusScale`）统一缩放，即时触发 Compose 重组。 */
+    fun applyScale(k: Float) {
         xs = (6f * k).dp
         sm = (10f * k).dp
         md = (14f * k).dp
         lg = (18f * k).dp
     }
+
+    /** 兼容旧调用点。 */
+    fun scale(k: Float) = applyScale(k)
 }
 
 /**
@@ -207,6 +246,65 @@ val LocalLpColors = staticCompositionLocalOf { DarkColors }
  */
 val LocalMotionScale: ProvidableCompositionLocal<Float> = compositionLocalOf { 1f }
 
+/**
+ * 沉浸封面顶部的状态栏图标反色覆盖：
+ * 当浅色模式下页面顶部覆盖暗色媒体封面（如首页 Hero / 详情页封面）且尚未滚离时，
+ * 临时保持白色状态栏图标，离开或滚离后自动恢复深色图标。
+ */
+val LocalDarkStatusIconsOverride: ProvidableCompositionLocal<MutableState<Boolean>> =
+    compositionLocalOf { mutableStateOf(false) }
+
+private class StatusIconsCounter {
+    var count: Int = 0
+    var target: MutableState<Boolean>? = null
+    fun acquire() {
+        count++
+        target?.value = true
+    }
+    fun release() {
+        count = (count - 1).coerceAtLeast(0)
+        if (count == 0) target?.value = false
+    }
+}
+
+private val LocalStatusIconsCounter = compositionLocalOf<StatusIconsCounter?> { null }
+
+/**
+ * 供首页 Hero 与详情页封面在暗幕顶部可见期间请求白色状态栏图标。
+ * 页面退栈、暂停或滚动离开后自动释放并复原。
+ */
+@Composable
+fun ForceLightStatusIcons(active: Boolean) {
+    val override = LocalDarkStatusIconsOverride.current
+    val counter = LocalStatusIconsCounter.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val state by lifecycle.currentStateFlow.collectAsState()
+    val effective = active && state.isAtLeast(Lifecycle.State.RESUMED)
+    DisposableEffect(override, counter, effective) {
+        if (!effective) return@DisposableEffect onDispose {}
+        if (counter != null) {
+            counter.target = override
+            counter.acquire()
+            onDispose { counter.release() }
+        } else {
+            override.value = true
+            onDispose { override.value = false }
+        }
+    }
+}
+
+/** 强调色预设解析：浅色模式自动加深以保证可读对比度，`"default"` / 未知键返回 `null`。 */
+fun accentColorFor(key: String): Color? = accentColorFor(key, dark = true)
+
+fun accentColorFor(key: String, dark: Boolean): Color? = when (key) {
+    "gold" -> if (dark) Color(0xFFD9AE5F) else Color(0xFFB5801D)
+    "cyan" -> if (dark) Color(0xFF00C8E8) else Color(0xFF0284C7)
+    "blue" -> if (dark) Color(0xFF3B82F6) else Color(0xFF2563EB)
+    "purple" -> if (dark) Color(0xFFA855F7) else Color(0xFF7C3AED)
+    "rose" -> if (dark) Color(0xFFF43F5E) else Color(0xFFE11D48)
+    else -> null
+}
+
 /** 五档精简字阶 + 等宽数字（`tnum`）辅助，用于播放时长、倍速、评分、倒计时。 */
 object LpType {
     val display = TextStyle(fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold)
@@ -258,6 +356,12 @@ private fun Color.isLightColor(): Boolean {
     return luma > 0.55f
 }
 
+private tailrec fun Context.findActivityWindow(): Window? = when (this) {
+    is Activity -> window
+    is ContextWrapper -> baseContext.findActivityWindow()
+    else -> null
+}
+
 /**
  * 主题三态:跟随系统 / 强制深色 / 强制浅色。
  *
@@ -268,6 +372,7 @@ private fun Color.isLightColor(): Boolean {
 fun LpTheme(
     darkOverride: Boolean? = null,
     accentOverride: Color? = null,
+    fontScale: Float = 1f,
     content: @Composable () -> Unit,
 ) {
     val dark = darkOverride ?: isSystemInDarkTheme()
@@ -282,25 +387,77 @@ fun LpTheme(
     }
     val ctx = LocalContext.current
     val motion = remember(ctx) { animatorScale(ctx) }
+    val darkStatusTop = remember { mutableStateOf(false) }
+    val statusIconsCounter = remember { StatusIconsCounter() }
+    val view = LocalView.current
+    val forceLightStatus = darkStatusTop.value
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = ctx.findActivityWindow() ?: return@SideEffect
+            val controller = WindowInsetsControllerCompat(window, view)
+            controller.isAppearanceLightNavigationBars = !dark
+            controller.isAppearanceLightStatusBars = !dark && !forceLightStatus
+        }
+    }
 
-    // M3 的 ColorScheme 仍然要给:M3 组件(Slider / Switch / Chip)读的是它。
-    // 我们自己的组件读 LocalLpColors,两套值必须一致,否则同一屏上会出现两种蓝
+    // M3 的 ColorScheme 完整映射到中性灰阶，杜绝默认薰衣草紫（如 LinearProgressIndicator 轨道）泄漏
     val scheme = if (dark) darkColorScheme(
-        primary = c.acc, onPrimary = c.accFg, background = c.bg, onBackground = c.fg,
-        surface = c.s1, onSurface = c.fg, surfaceVariant = c.s2, onSurfaceVariant = c.fg2,
-        outline = c.line2, error = c.bad,
+        primary = c.acc, onPrimary = c.accFg,
+        primaryContainer = c.s2, onPrimaryContainer = c.fg,
+        secondary = c.fg2, onSecondary = c.bg,
+        secondaryContainer = c.s2, onSecondaryContainer = c.fg,
+        tertiary = c.fg2, onTertiary = c.bg,
+        tertiaryContainer = c.s2, onTertiaryContainer = c.fg,
+        background = c.bg, onBackground = c.fg,
+        surface = c.s1, onSurface = c.fg,
+        surfaceVariant = c.s2, onSurfaceVariant = c.fg2,
+        surfaceContainerLowest = c.bg,
+        surfaceContainerLow = c.bgElevated,
+        surfaceContainer = c.s1,
+        surfaceContainerHigh = c.s2,
+        surfaceContainerHighest = c.s3,
+        outline = c.line2, outlineVariant = c.line,
+        error = c.bad, onError = Color.White,
+        errorContainer = c.badDim, onErrorContainer = c.bad,
+        scrim = c.scrim,
     ) else lightColorScheme(
-        primary = c.acc, onPrimary = c.accFg, background = c.bg, onBackground = c.fg,
-        surface = c.s1, onSurface = c.fg, surfaceVariant = c.s2, onSurfaceVariant = c.fg2,
-        outline = c.line2, error = c.bad,
+        primary = c.acc, onPrimary = c.accFg,
+        primaryContainer = c.s2, onPrimaryContainer = c.fg,
+        secondary = c.fg2, onSecondary = c.bg,
+        secondaryContainer = c.s2, onSecondaryContainer = c.fg,
+        tertiary = c.fg2, onTertiary = c.bg,
+        tertiaryContainer = c.s2, onTertiaryContainer = c.fg,
+        background = c.bg, onBackground = c.fg,
+        surface = c.s1, onSurface = c.fg,
+        surfaceVariant = c.s2, onSurfaceVariant = c.fg2,
+        surfaceContainerLowest = c.bg,
+        surfaceContainerLow = c.bgElevated,
+        surfaceContainer = c.s1,
+        surfaceContainerHigh = c.s2,
+        surfaceContainerHighest = c.s3,
+        outline = c.line2, outlineVariant = c.line,
+        error = c.bad, onError = Color.White,
+        errorContainer = c.badDim, onErrorContainer = c.bad,
+        scrim = c.scrim,
     )
+
+    val density = LocalDensity.current
+    val scaledDensity = remember(density, fontScale) {
+        Density(density.density, density.fontScale * fontScale.coerceIn(0.7f, 1.5f))
+    }
 
     /* ☠ **光换 Typography 不够。** 全站大半的 `Text(…, fontSize = 13.sp)` 走的是
        `LocalTextStyle`(M3 不把 Typography 灌进去,它的默认值是 `TextStyle.Default`)——
        只改 Typography 的表现是「标题换了字体,正文一个字都没变」。两处一起给。 */
     val family = userFontFamily()
     val typo = remember(family) { lpTypography(family) }
-    CompositionLocalProvider(LocalLpColors provides c, LocalMotionScale provides motion) {
+    CompositionLocalProvider(
+        LocalLpColors provides c,
+        LocalMotionScale provides motion,
+        LocalDensity provides scaledDensity,
+        LocalDarkStatusIconsOverride provides darkStatusTop,
+        LocalStatusIconsCounter provides statusIconsCounter,
+    ) {
         MaterialTheme(colorScheme = scheme, typography = typo) {
             CompositionLocalProvider(
                 LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = family),

@@ -350,10 +350,29 @@ func subtitlePath(itemID, mediaSourceID string, index int64, ext, token string) 
 }
 
 // absURL 补全 server 前缀与 api_key。
+// 当 s.Server 带反代子路径(如 /emby 或 /media)且 path 已以该子路径开头时,
+// 只拼站点根 origin + path,避免出现 /emby/emby/... 或 /media/media/...。
 func absURL(s *Session, path string) string {
 	u := path
-	if !strings.HasPrefix(path, "http") {
-		u = s.Server + path
+	lpRaw := strings.ToLower(path)
+	if !strings.HasPrefix(lpRaw, "http://") && !strings.HasPrefix(lpRaw, "https://") {
+		if !strings.HasPrefix(path, "/") {
+			path = "/" + path
+		}
+		base := strings.TrimRight(s.Server, "/")
+		origin := base
+		basePath := ""
+		if parsed, err := url.Parse(base); err == nil && parsed.Scheme != "" && parsed.Host != "" {
+			origin = parsed.Scheme + "://" + parsed.Host
+			basePath = strings.TrimRight(parsed.Path, "/")
+		}
+		lp := strings.ToLower(path)
+		lb := strings.ToLower(basePath)
+		if basePath != "" && (lp == lb || strings.HasPrefix(lp, lb+"/") || strings.HasPrefix(lp, lb+"?")) {
+			u = origin + path
+		} else {
+			u = base + path
+		}
 	}
 	if !strings.Contains(u, "api_key=") {
 		if strings.Contains(u, "?") {
@@ -397,9 +416,21 @@ func ResetRangePrefixCache() {
 	rangePrefix = map[string]string{}
 }
 
+// serverHasEmbySuffix 判断服务器基地址的 path 是否已以 /emby 结尾(忽略大小写)。
+func serverHasEmbySuffix(server string) bool {
+	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(server), "/"))
+	if err != nil {
+		return false
+	}
+	p := strings.ToLower(strings.TrimRight(u.Path, "/"))
+	return p == "/emby" || strings.HasSuffix(p, "/emby")
+}
+
 // embyPrefixed 生成 `/emby` 前缀的候选路径。已经带前缀、或本来就是绝对地址 = 没有第二个候选。
 func embyPrefixed(path string) (string, bool) {
-	if strings.HasPrefix(path, "http") || strings.HasPrefix(path, "/emby/") || path == "/emby" {
+	lp := strings.ToLower(path)
+	if strings.HasPrefix(lp, "http://") || strings.HasPrefix(lp, "https://") ||
+		strings.HasPrefix(lp, "/emby/") || lp == "/emby" {
 		return "", false
 	}
 	if strings.HasPrefix(path, "/") {
@@ -441,6 +472,10 @@ func (c *Client) supportsRange(ctx context.Context, u string) bool {
 // ★ 失败一律回原样 —— 探测本身**绝不能挡住起播**
 // (网络抖一下就播不了,比跳转慢严重得多)。
 func (c *Client) seekablePath(ctx context.Context, s *Session, path string) string {
+	// s.Server 的 path 已经以 /emby 结尾时,不再盲目再套一层 /emby 前缀。
+	if serverHasEmbySuffix(s.Server) {
+		return path
+	}
 	alt, ok := embyPrefixed(path)
 	if !ok {
 		return path
@@ -452,7 +487,10 @@ func (c *Client) seekablePath(ctx context.Context, s *Session, path string) stri
 		if p == "" {
 			return path
 		}
-		return p + path
+		if strings.HasPrefix(path, "/") {
+			return p + path
+		}
+		return p + "/" + path
 	}
 
 	plainOK := c.supportsRange(ctx, absURL(s, path))

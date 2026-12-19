@@ -52,6 +52,8 @@ import xyz.linplayer.app.tv.kit.TvW
 import xyz.linplayer.app.tv.kit.contentArea
 import xyz.linplayer.app.tv.kit.tvType
 import xyz.linplayer.app.ui.pages.args
+import xyz.linplayer.app.ui.pages.composeServerUrl
+import xyz.linplayer.app.ui.pages.normalizeServerPath
 import xyz.linplayer.app.ui.pages.withScheme
 import xyz.linplayer.app.ui.theme.LpIcons
 
@@ -70,7 +72,8 @@ fun OnboardingPage(embedded: Boolean) {
     val t = tvType
     var kind by remember { mutableIntStateOf(0) }
     var name by remember { mutableStateOf("") }
-    var server by remember { mutableStateOf("https://") }
+    var server by remember { mutableStateOf("") }
+    var path by remember { mutableStateOf("") }
     var user by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
     var uhdServer by remember { mutableStateOf("https://www.uhdnow.com") }
@@ -126,10 +129,15 @@ fun OnboardingPage(embedded: Boolean) {
         busy = true; hint = null
         scope.launch {
             try {
-                val r = app.call("emby.login", JsonObject(mapOf(
-                    "server" to JsonPrimitive(withScheme(server)), "username" to JsonPrimitive(user),
-                    "password" to JsonPrimitive(pass), "device_id" to JsonPrimitive(app.deviceId()),
-                ))).obj()
+                val finalServer = composeServerUrl(server, path)
+                val normPath = normalizeServerPath(path)
+                val r = app.call("emby.login", JsonObject(buildMap {
+                    put("server", JsonPrimitive(finalServer))
+                    if (normPath.isNotEmpty()) put("path", JsonPrimitive(normPath))
+                    put("username", JsonPrimitive(user))
+                    put("password", JsonPrimitive(pass))
+                    put("device_id", JsonPrimitive(app.deviceId()))
+                })).obj()
                 // ★ emby.login 不收名字,登录成功后补一刀;**补名失败不许把「已经加成功」变成报错**
                 val id = r.str("server")
                 if (name.isNotBlank() && id != null) runCatching {
@@ -194,7 +202,12 @@ fun OnboardingPage(embedded: Boolean) {
             if (kind == 0) {
                 // 名称排第一行【继承 PC A-46】:不填的话显示名回落成地址,到处都是真实地址
                 Field("名称") { TvTextField(name, { name = it }, "可选,默认用服务器自己的名字", 384.dp, Modifier.memo("gate.name")) }
-                Field("服务器地址") { TvTextField(server, { server = it }, "https://", 384.dp, Modifier.memo("gate.server")) }
+                Field("服务器地址") { TvTextField(server, { server = it }, "https://example.com/emby", 384.dp, Modifier.memo("gate.server")) }
+                Field("路径（可选）") { TvTextField(path, { path = it }, "/emby（反代子路径，可留空）", 384.dp, Modifier.memo("gate.path")) }
+                val previewUrl = remember(server, path) { composeServerUrl(server, path) }
+                if (path.isNotBlank() && previewUrl.isNotEmpty()) {
+                    TvText("实际地址：$previewUrl", t.meta, TvC.fg3, Modifier.padding(start = 88.dp, bottom = TvSp.x4), maxLines = 1)
+                }
                 Field("用户名") { TvTextField(user, { user = it }, "", 384.dp, Modifier.memo("gate.user")) }
                 Field("密码") { TvTextField(pass, { pass = it }, "", 384.dp, Modifier.memo("gate.pass"), password = true) }
                 Spacer(Modifier.height(TvSp.x12))
@@ -205,10 +218,15 @@ fun OnboardingPage(embedded: Boolean) {
                     TvButton("测试连接", LpIcons.sync, modifier = Modifier.memo("gate.test"), onClick = {
                         scope.launch {
                             runCatching {
-                                app.call("account.testConnection", JsonObject(mapOf(
-                                    "server" to JsonPrimitive(withScheme(server)), "username" to JsonPrimitive(user),
-                                    "password" to JsonPrimitive(pass), "device_id" to JsonPrimitive(app.deviceId()),
-                                ))).obj()
+                                val finalServer = composeServerUrl(server, path)
+                                val normPath = normalizeServerPath(path)
+                                app.call("account.testConnection", JsonObject(buildMap {
+                                    put("server", JsonPrimitive(finalServer))
+                                    if (normPath.isNotEmpty()) put("path", JsonPrimitive(normPath))
+                                    put("username", JsonPrimitive(user))
+                                    put("password", JsonPrimitive(pass))
+                                    put("device_id", JsonPrimitive(app.deviceId()))
+                                })).obj()
                             }.onSuccess { d ->
                                 app.toast("连上了:${d.str("name").orEmpty()} · 版本 ${d.str("version").orEmpty()}", ToastKind.Ok)
                             }.onFailure { e -> hint = (e as? CoreException)?.advice ?: e.message }

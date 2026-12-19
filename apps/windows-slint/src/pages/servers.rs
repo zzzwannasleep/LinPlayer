@@ -367,7 +367,87 @@ pub fn open_uhd_authorize(ctx: &AppCtx, url: String) {
     });
 }
 
-pub fn add_server(ctx: &AppCtx, name: String, url: String, user: String, pass: String) {
+/// 归一化反代子路径：去首尾空白、折叠连续 `/`、去尾 `/`、非空补前导 `/`。
+pub fn normalize_subpath(raw_path: &str) -> String {
+    let mut collapsed = String::new();
+    let mut prev_slash = false;
+    for ch in raw_path.trim().chars() {
+        if ch == '/' {
+            if !prev_slash {
+                collapsed.push('/');
+                prev_slash = true;
+            }
+        } else {
+            collapsed.push(ch);
+            prev_slash = false;
+        }
+    }
+    let trimmed = collapsed.trim_matches('/');
+    if trimmed.is_empty() {
+        String::new()
+    } else {
+        format!("/{trimmed}")
+    }
+}
+
+fn strip_suffix_ignore_ascii_case<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
+    let sb = s.as_bytes();
+    let pb = suffix.as_bytes();
+    if sb.len() >= pb.len() && sb[sb.len() - pb.len()..].eq_ignore_ascii_case(pb) {
+        Some(&s[..sb.len() - pb.len()])
+    } else {
+        None
+    }
+}
+
+/// 合成 Emby 服务器地址与可选反代子路径（防呆去重，避免 `/emby/emby`）。
+pub fn compose_server_url(raw_server: &str, raw_path: &str) -> String {
+    let mut base = raw_server.trim();
+    if let Some((before_frag, _)) = base.split_once('#') {
+        base = before_frag;
+    }
+    if let Some((before_query, _)) = base.split_once('?') {
+        base = before_query;
+    }
+    let mut base = base.trim_end_matches('/');
+    if let Some(stripped) = strip_suffix_ignore_ascii_case(base, "/web/index.html") {
+        base = stripped.trim_end_matches('/');
+    } else if let Some(stripped) = strip_suffix_ignore_ascii_case(base, "/web") {
+        base = stripped.trim_end_matches('/');
+    }
+    if base.is_empty() {
+        return String::new();
+    }
+
+    let norm_path = normalize_subpath(raw_path);
+    if norm_path.is_empty() {
+        return base.to_string();
+    }
+
+    let existing_path = if let Some(scheme_pos) = base.find("://") {
+        let rest = &base[scheme_pos + 3..];
+        rest.find('/').map(|idx| &rest[idx..]).unwrap_or("")
+    } else {
+        base.find('/').map(|idx| &base[idx..]).unwrap_or("")
+    };
+
+    if existing_path.eq_ignore_ascii_case(&norm_path)
+        || strip_suffix_ignore_ascii_case(existing_path, &norm_path).is_some()
+    {
+        base.to_string()
+    } else {
+        format!("{base}{norm_path}")
+    }
+}
+
+pub fn add_server(
+    ctx: &AppCtx,
+    name: String,
+    url: String,
+    path: String,
+    user: String,
+    pass: String,
+) {
     let ctx = ctx.clone();
     let ui_weak = ctx.ui.clone();
     let _ = slint::invoke_from_event_loop(move || {
@@ -378,14 +458,19 @@ pub fn add_server(ctx: &AppCtx, name: String, url: String, user: String, pass: S
     });
 
     std::thread::spawn(move || {
-        let server = url.trim().trim_end_matches('/').to_string();
-        let res = ctx.core.emby_login(json!({
+        let norm_path = normalize_subpath(&path);
+        let server = compose_server_url(&url, &path);
+        let mut payload = json!({
             "server": server,
             "username": user.trim(),
             "password": pass,
             "device_id": "linplayer-desktop",
             "name": name.trim(),
-        }));
+        });
+        if !norm_path.is_empty() {
+            payload["path"] = json!(norm_path);
+        }
+        let res = ctx.core.emby_login(payload);
 
         let ui_weak = ctx.ui.clone();
         match res {
@@ -394,6 +479,7 @@ pub fn add_server(ctx: &AppCtx, name: String, url: String, user: String, pass: S
                     if let Some(ui) = ui_weak.upgrade() {
                         ui.set_servers_busy(false);
                         ui.set_servers_status("".into());
+                        ui.set_servers_form_path("".into());
                     }
                 });
                 ctx.toast("登录成功，正在载入媒体库", false);
@@ -685,7 +771,7 @@ pub fn set_active_line(ctx: &AppCtx, server_id: String, index: i32) {
 }
 
 pub fn add_server_line(ctx: &AppCtx, server_id: String, name: String, url: String) {
-    let u = url.trim().trim_end_matches('/').to_string();
+    let u = compose_server_url(&url, "");
     if u.is_empty() {
         ctx.toast("请输入线路地址", true);
         return;
@@ -844,7 +930,7 @@ pub fn commit_batch_add(ctx: &AppCtx, text: String, fallback_user: String, fallb
     });
 }
 
-pub fn test_connection(ctx: &AppCtx, url: String) {
+pub fn test_connection(ctx: &AppCtx, url: String, path: String, user: String, pass: String) {
     let ctx = ctx.clone();
     let ui_weak = ctx.ui.clone();
     let _ = slint::invoke_from_event_loop(move || {
@@ -853,13 +939,44 @@ pub fn test_connection(ctx: &AppCtx, url: String) {
         }
     });
     std::thread::spawn(move || {
-        let server = url.trim().trim_end_matches('/').to_string();
+        let norm_path = normalize_subpath(&path);
+        let server = compose_server_url(&url, &path);
+        let username = user.trim();
+        let mut payload = json!({ "server": server });
+        if !norm_path.is_empty() {
+            payload["path"] = json!(norm_path);
+        }
+        if !username.is_empty() {
+            payload["username"] = json!(username);
+            payload["password"] = json!(pass);
+            payload["device_id"] = json!("linplayer-desktop");
+        }
         let ui_weak = ctx.ui.clone();
-        match ctx.core.account_test_connection(json!({ "server": server })) {
+        match ctx.core.account_test_connection(payload) {
             Ok(info) => {
                 let name = str_field(&info, "name");
                 let ver = str_field(&info, "version");
-                let msg = format!("连接正常 · {name} {ver}");
+                let logged_in = info
+                    .get("logged_in")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let logged_user = str_field(&info, "user_name");
+                let server_desc = [name.as_str(), ver.as_str()]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let msg = if logged_in && !logged_user.is_empty() {
+                    if server_desc.is_empty() {
+                        format!("连接正常 · 已用 {logged_user} 登录成功")
+                    } else {
+                        format!("连接正常 · {server_desc}（已用 {logged_user} 登录成功）")
+                    }
+                } else if !server_desc.is_empty() {
+                    format!("连接正常 · {server_desc}")
+                } else {
+                    "连接正常".to_string()
+                };
                 let msg2 = msg.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_weak.upgrade() {
@@ -880,4 +997,93 @@ pub fn test_connection(ctx: &AppCtx, url: String) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{compose_server_url, normalize_subpath};
+
+    #[test]
+    fn normalize_subpath_handles_whitespace_and_slashes() {
+        assert_eq!(normalize_subpath(""), "");
+        assert_eq!(normalize_subpath("   "), "");
+        assert_eq!(normalize_subpath("/"), "");
+        assert_eq!(normalize_subpath("///"), "");
+        assert_eq!(normalize_subpath("emby"), "/emby");
+        assert_eq!(normalize_subpath(" /emby/ "), "/emby");
+        assert_eq!(normalize_subpath("///xxx//emby///"), "/xxx/emby");
+    }
+
+    #[test]
+    fn compose_server_url_strips_query_fragment_web_and_trailing_slash() {
+        assert_eq!(
+            compose_server_url("  https://a.com:8920/web/index.html?foo=1#bar  ", ""),
+            "https://a.com:8920"
+        );
+        assert_eq!(
+            compose_server_url("https://a.com/emby/web/index.html/", ""),
+            "https://a.com/emby"
+        );
+        assert_eq!(
+            compose_server_url("https://a.com/emby/web/", ""),
+            "https://a.com/emby"
+        );
+        assert_eq!(
+            compose_server_url("https://a.com/WEB/INDEX.HTML", ""),
+            "https://a.com"
+        );
+        assert_eq!(
+            compose_server_url("https://a.com/myweb/", ""),
+            "https://a.com/myweb"
+        );
+        assert_eq!(compose_server_url("   ", "/emby"), "");
+    }
+
+    #[test]
+    fn compose_server_url_joins_and_deduplicates_subpath() {
+        assert_eq!(
+            compose_server_url("https://a.com", "emby"),
+            "https://a.com/emby"
+        );
+        assert_eq!(
+            compose_server_url("https://a.com/xxx/", "///emby///"),
+            "https://a.com/xxx/emby"
+        );
+        assert_eq!(
+            compose_server_url("https://a.com/emby", "/emby"),
+            "https://a.com/emby"
+        );
+        assert_eq!(
+            compose_server_url("https://a.com/emby/", "emby/"),
+            "https://a.com/emby"
+        );
+        assert_eq!(
+            compose_server_url("https://a.com/proxy/EMBY", "/emby"),
+            "https://a.com/proxy/EMBY"
+        );
+        assert_eq!(
+            compose_server_url("https://a.com/emby/web/index.html", "/emby"),
+            "https://a.com/emby"
+        );
+        assert_eq!(
+            compose_server_url("https://a.com/myemby", "/emby"),
+            "https://a.com/myemby/emby"
+        );
+        assert_eq!(
+            compose_server_url("https://a.com/emby/sub", "/emby"),
+            "https://a.com/emby/sub/emby"
+        );
+        assert_eq!(
+            compose_server_url("https://a.com/emby/", "/"),
+            "https://a.com/emby"
+        );
+        assert_eq!(
+            compose_server_url("a.com:8096", "emby"),
+            "a.com:8096/emby"
+        );
+        assert_eq!(
+            compose_server_url("a.com:8096/emby", "/emby"),
+            "a.com:8096/emby"
+        );
+    }
 }

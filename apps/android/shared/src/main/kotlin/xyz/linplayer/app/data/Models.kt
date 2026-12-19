@@ -71,6 +71,7 @@ data class Item(
     /** 可选直连图片地址（UHD 等原生后端填充；Emby 留空回落 /Items/{id}/Images/...）。 */
     val posterUrl: String? = null,
     val backdropUrl: String? = null,
+    val logoUrl: String? = null,
 ) {
     val isSeries: Boolean get() = type == "Series"
     val isEpisode: Boolean get() = type == "Episode"
@@ -111,6 +112,7 @@ data class Item(
                 rating = o.dbl("rating"),
                 posterUrl = o.str("poster_url")?.takeIf { it.isNotBlank() },
                 backdropUrl = o.str("backdrop_url")?.takeIf { it.isNotBlank() },
+                logoUrl = o.str("logo_url")?.takeIf { it.isNotBlank() },
             )
         }
 

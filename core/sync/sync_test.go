@@ -1,11 +1,15 @@
 package sync
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"linplayer/core/bus"
+	"linplayer/core/config"
 	"linplayer/core/paths"
 )
 
@@ -311,5 +315,67 @@ func TestParseBilibiliTimeline_解析本周新番与精确时刻(t *testing.T) {
 	}
 	if e.Subtitle == nil || !strings.Contains(*e.Subtitle, "第1122话") {
 		t.Fatalf("副标题缺少话数: %v", e.Subtitle)
+	}
+}
+
+// ★ S-11：sync.traktAccount / sync.bangumiAccount 响应必须脱敏，绝不包含 access_token 或 refresh_token。
+func TestSyncAccountCommands_响应脱敏不含Token(t *testing.T) {
+	paths.SetRoot(t.TempDir())
+	if _, err := config.Load(); err != nil {
+		t.Fatal(err)
+	}
+	regOnce.Do(func() { RegisterCommands("test") })
+
+	rt := "rt-secret"
+	user := "alice"
+	uid := "9527"
+	future := NowMs() + 3600_000
+	if err := Save("trakt", &Account{
+		Service:      "trakt",
+		AccessToken:  "trakt-at-secret",
+		RefreshToken: &rt,
+		ExpiresAt:    &future,
+		Username:     &user,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save("bangumi", &Account{
+		Service:     "bangumi",
+		AccessToken: "bgm-at-secret",
+		Username:    &user,
+		UserID:      &uid,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		cmd      string
+		wantMode string
+		wantRef  bool
+	}{
+		{"sync.traktAccount", "oauth", true},
+		{"sync.bangumiAccount", "token", false},
+	} {
+		out, err := bus.Invoke(context.Background(), tc.cmd, nil)
+		if err != nil {
+			t.Fatalf("%s 失败: %v", tc.cmd, err)
+		}
+		b, err := json.Marshal(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := string(b)
+		for _, forbidden := range []string{"trakt-at-secret", "bgm-at-secret", "rt-secret", "access_token", "refresh_token"} {
+			if strings.Contains(s, forbidden) {
+				t.Fatalf("%s 响应泄漏敏感内容 %q: %s", tc.cmd, forbidden, s)
+			}
+		}
+		var pub PublicAccount
+		if err := json.Unmarshal(b, &pub); err != nil {
+			t.Fatalf("%s 反序列化 PublicAccount 失败: %v", tc.cmd, err)
+		}
+		if !pub.Connected || pub.AuthMode != tc.wantMode || pub.HasRefresh != tc.wantRef {
+			t.Fatalf("%s 脱敏 DTO 不符: %+v", tc.cmd, pub)
+		}
 	}
 }

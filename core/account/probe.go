@@ -4,6 +4,7 @@ package account
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 
 	"linplayer/core/bus"
 	"linplayer/core/config"
+	"linplayer/core/emby"
 	"linplayer/core/httpx"
 )
 
@@ -45,11 +47,18 @@ func lineURLs(c *config.AppConfig, serverID string) ([]string, error) {
 }
 
 // probeOne 单条线路测速。通 = 毫秒数,不通 / 超时 = nil。
-func probeOne(ctx context.Context, hc *http.Client, url string) *int64 {
+func probeOne(ctx context.Context, hc *http.Client, rawURL string) *int64 {
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 
-	u := strings.TrimRight(url, "/") + "/System/Info/Public"
+	base, err := emby.NormServer(rawURL)
+	if err != nil {
+		base = strings.TrimRight(strings.TrimSpace(rawURL), "/")
+	}
+	if base == "" {
+		return nil
+	}
+	u := base + "/System/Info/Public"
 	t0 := time.Now()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -57,6 +66,14 @@ func probeOne(ctx context.Context, hc *http.Client, url string) *int64 {
 	}
 	// ★ 不设就是 Go-http-client/1.1:有的服按 UA 拉黑它回 403,测速就把能用的线路全标成不通
 	req.Header.Set("User-Agent", httpx.UA())
+	ver := "1.0.0"
+	if client != nil && client.Version != "" {
+		ver = client.Version
+	} else if _, after, ok := strings.Cut(httpx.UA(), "/"); ok && after != "" {
+		ver = after
+	}
+	req.Header.Set("X-Emby-Authorization", fmt.Sprintf(`MediaBrowser Client="%s", Device="LinPlayer", DeviceId="linplayer-probe", Version="%s"`,
+		emby.ClientName, ver))
 	resp, err := hc.Do(req)
 	if err != nil {
 		return nil

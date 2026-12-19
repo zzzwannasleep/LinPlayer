@@ -26,7 +26,7 @@ import { CalendarPage } from "pages/calendar.slint";
 import { AggregatePage } from "pages/aggregate.slint";
 import { DownloadsPage } from "pages/downloads.slint";
 import { PluginsPage } from "pages/plugins.slint";
-import { SettingsPage } from "pages/settings.slint";
+import { SettingsPage, WritebackTaskRow, RestoreCandidateRow } from "pages/settings.slint";
 import { UhdPage } from "pages/uhd.slint";
 export { PlayerOverlayWindow, PlayerHostWindow } from "pages/player_overlay.slint";
 export {
@@ -40,7 +40,8 @@ export {
     PluginItemData, PluginMarketItem, PluginRepoItem, PluginTakeoverSlot,
     PluginSettingField, PluginSurfaceNode, TrackItemData, DanmakuLineData,
     ChapterMarkData, DanmakuSearchHit, DanmakuEpisodeHit, ContextMenuAction,
-    UhdLibraryItem, UhdSpeedLineItem, UhdWatchPartyMemberItem
+    UhdLibraryItem, UhdSpeedLineItem, UhdWatchPartyMemberItem,
+    WritebackTaskRow, RestoreCandidateRow
 }
 
 component WinControlBtn inherits Rectangle {
@@ -295,6 +296,7 @@ export component MainWindow inherits Window {
     in-out property <[ServerItemData]> servers-list;
     in-out property <string> servers-status: "";
     in-out property <bool> servers-busy: false;
+    in-out property <string> servers-form-path: "";
     in-out property <bool> lines-modal-open: false;
     in-out property <string> lines-modal-server-id: "";
     in-out property <string> lines-modal-server-name: "";
@@ -316,7 +318,7 @@ export component MainWindow inherits Window {
     in-out property <int> pref-theme-radius-scale: 100;
     in-out property <int> pref-theme-surface-alpha: 100;
     in-out property <[HomeServerToggleRow]> pref-home-servers;
-    in-out property <bool> pref-cross-server-resume: true;
+    in-out property <bool> pref-cross-server-resume: false;
     in-out property <string> pref-hwdec-mode: "auto-safe";
     in-out property <string> pref-default-speed: "1.0";
     in-out property <int> pref-watched-threshold: 90;
@@ -447,11 +449,53 @@ export component MainWindow inherits Window {
 
     in-out property <bool> pref-writeback-enabled: false;
     in-out property <string> pref-writeback-range: "all";
-    in-out property <bool> pref-writeback-progress: false;
+    in-out property <bool> pref-writeback-progress: true;
+    in-out property <string> pref-wb-status-summary: "";
+    in-out property <int> pref-wb-pending: 0;
+    in-out property <int> pref-wb-running: 0;
+    in-out property <int> pref-wb-succeeded: 0;
+    in-out property <int> pref-wb-failed: 0;
+    in-out property <string> pref-wb-last-error: "";
+    in-out property <[WritebackTaskRow]> pref-wb-tasks;
+    in-out property <bool> pref-trakt-connected: false;
+    in-out property <bool> pref-trakt-needs-reauth: false;
+    in-out property <bool> pref-trakt-auth-pending: false;
     in-out property <string> pref-trakt-user: "";
     in-out property <string> pref-trakt-code-hint: "";
+    in-out property <bool> pref-bangumi-connected: false;
+    in-out property <bool> pref-bangumi-needs-reauth: false;
     in-out property <string> pref-bangumi-user: "";
     in-out property <[WatchHistoryRow]> pref-watch-history;
+    in-out property <bool> pref-restore-report-visible: false;
+    in-out property <int> pref-restore-scanned: 0;
+    in-out property <int> pref-restore-total: 0;
+    in-out property <int> pref-restore-auto-restored: 0;
+    in-out property <int> pref-restore-updated: 0;
+    in-out property <bool> pref-restore-truncated: false;
+    in-out property <int> pref-restore-next-offset: 0;
+    in-out property <string> pref-restore-errors-text: "";
+    in-out property <[RestoreCandidateRow]> pref-restore-candidates;
+    in-out property <bool> pref-webdav-enabled: false;
+    in-out property <string> pref-webdav-endpoint: "";
+    in-out property <string> pref-webdav-username: "";
+    in-out property <bool> pref-webdav-has-password: false;
+    in-out property <bool> pref-webdav-has-passphrase: false;
+    in-out property <bool> pref-webdav-etag-supported: true;
+    in-out property <string> pref-webdav-state: "disabled";
+    in-out property <string> pref-webdav-state-label: "未启用";
+    in-out property <string> pref-webdav-last-sync-at: "";
+    in-out property <string> pref-webdav-last-error: "";
+    in-out property <string> pref-webdav-pending-plugins: "";
+    in-out property <bool> pref-webdav-scope-accounts: false;
+    in-out property <bool> pref-webdav-scope-prefs: true;
+    in-out property <bool> pref-webdav-scope-history: true;
+    in-out property <bool> pref-webdav-scope-favorites: true;
+    in-out property <bool> pref-webdav-scope-hidden-resume: true;
+    in-out property <bool> pref-webdav-scope-credentials: false;
+    in-out property <string> pref-webdav-test-hint: "";
+    in-out property <bool> pref-webdav-initial-visible: false;
+    in-out property <string> pref-webdav-initial-summary: "";
+    in-out property <bool> pref-webdav-local-empty: false;
 
     in-out property <[BlockedItemRow]> pref-blocked-items;
     in-out property <string> pref-data-root: "";
@@ -462,12 +506,55 @@ export component MainWindow inherits Window {
     in-out property <string> pref-shortcut-status: "";
 
     in-out property <string> pref-update-channel: "stable";
-    in-out property <bool> pref-update-auto: true;
+    in-out property <bool> pref-update-auto: false;
     in-out property <string> pref-update-proxy: "";
+    in-out property <[string]> pref-update-proxies;
+    in-out property <[string]> pref-update-proxy-labels;
+    in-out property <string> pref-update-proxy-error: "";
+    in-out property <string> pref-update-current-version: "";
+    in-out property <bool> pref-update-can-self-update: true;
+    in-out property <bool> pref-update-has-asset: false;
+    in-out property <string> pref-update-html-url: "";
+    in-out property <string> pref-update-latest-version: "";
+    in-out property <string> pref-update-latest-tag: "";
+    in-out property <string> pref-update-asset-name: "";
+    in-out property <string> pref-update-asset-size: "";
     in-out property <bool> pref-update-has-new: false;
+    in-out property <bool> pref-update-ignored: false;
+    in-out property <string> pref-update-ignored-version: "";
+    in-out property <string> pref-update-last-error: "";
+    in-out property <bool> pref-update-checking: false;
+    in-out property <bool> pref-update-downloading: false;
+    in-out property <string> pref-update-phase: "idle";
+    in-out property <int> pref-update-progress: 0;
     in-out property <string> pref-update-status: "";
     in-out property <string> pref-update-notes: "";
     in-out property <string> pref-transfer-payload: "";
+    in-out property <bool> pref-backup-export-accounts: true;
+    in-out property <bool> pref-backup-export-settings: true;
+    in-out property <string> pref-backup-last-notice: "";
+    in-out property <bool> pref-backup-last-notice-is-warn: false;
+    in-out property <bool> pref-backup-preview-visible: false;
+    in-out property <string> pref-backup-preview-source: "";
+    in-out property <string> pref-backup-preview-from: "";
+    in-out property <string> pref-backup-preview-time: "";
+    in-out property <int> pref-backup-preview-accounts-count: 0;
+    in-out property <string> pref-backup-preview-account-names: "";
+    in-out property <bool> pref-backup-preview-has-accounts: false;
+    in-out property <bool> pref-backup-preview-has-prefs: false;
+    in-out property <bool> pref-backup-preview-has-danmaku: false;
+    in-out property <bool> pref-backup-preview-has-proxy: false;
+    in-out property <bool> pref-backup-preview-has-sync: false;
+    in-out property <bool> pref-backup-preview-has-companion: false;
+    in-out property <bool> pref-backup-preview-has-theme: false;
+    in-out property <string> pref-backup-preview-warnings: "";
+    in-out property <bool> pref-backup-sec-accounts: true;
+    in-out property <bool> pref-backup-sec-prefs: true;
+    in-out property <bool> pref-backup-sec-danmaku: true;
+    in-out property <bool> pref-backup-sec-proxy: true;
+    in-out property <bool> pref-backup-sec-sync: true;
+    in-out property <bool> pref-backup-sec-companion: true;
+    in-out property <bool> pref-backup-sec-theme: true;
 
     // ── 窗口 / 主题 / 全局交互回调 ─────────────────────────────────
     callback window-drag();
@@ -635,7 +722,7 @@ export component MainWindow inherits Window {
     in-out property <[UhdWatchPartyMemberItem]> uhd-wp-members;
 
     // ── 服务器与线路回调 ───────────────────────────────────────────
-    callback add-server(string, string, string, string);
+    callback add-server(string, string, string, string, string);
     callback add-uhd-server(string, string, string, string);
     callback add-uhd-code(string, string, string);
     callback open-uhd-authorize(string);
@@ -665,7 +752,8 @@ export component MainWindow inherits Window {
     callback uhd-wp-kick(string);
     callback uhd-wp-transfer-host(string);
     callback uhd-wp-refresh();
-    callback test-connection(string);
+    callback test-connection(string, string, string, string);
+    pure callback compose-server-url(string, string) -> string;
     callback select-server(string);
     callback remove-server(string);
     callback move-server(int, int);
@@ -742,13 +830,26 @@ export component MainWindow inherits Window {
     callback save-preload(bool, int);
     callback save-proxy(string, string, string, string, string);
     callback save-writeback(bool, string, bool);
+    callback refresh-writeback-status();
+    callback retry-writeback(string);
+    callback clear-finished-writeback();
     callback start-trakt-auth();
+    callback cancel-trakt-auth();
     callback logout-trakt();
     callback login-bangumi-token(string);
     callback logout-bangumi();
     callback delete-watch-history(string);
     callback clear-watch-history();
     callback scan-restore-history();
+    callback scan-restore-next(int);
+    callback restore-candidate(int);
+    callback dismiss-restore-report();
+    callback webdav-save-config(string, string, string, string, bool, bool, bool, bool, bool, bool);
+    callback webdav-test-connection(string, string, string);
+    callback webdav-sync-now();
+    callback webdav-disable();
+    callback webdav-resolve-initial(string);
+    callback webdav-dismiss-initial();
     callback unblock-item(string, string);
     callback clear-system-cache();
     callback open-data-dir();
@@ -756,8 +857,16 @@ export component MainWindow inherits Window {
     callback save-update-settings(string, bool, string);
     callback check-update();
     callback download-install-update();
+    callback cancel-update-download();
+    callback ignore-update-version();
+    callback restore-ignored-version();
+    callback clear-last-update-error();
+    callback open-update-release-page();
     callback export-backup();
+    callback export-backup-opts(bool, bool);
     callback import-backup();
+    callback confirm-backup-import(bool, bool, bool, bool, bool, bool, bool);
+    callback cancel-backup-import();
     callback export-qr-payload();
     callback import-qr-payload(string);
     callback copy-diagnostics();
@@ -1208,11 +1317,13 @@ export component MainWindow inherits Window {
                 lines-modal-items: root.lines-modal-items;
                 batch-modal-open <=> root.batch-modal-open;
                 batch-preview-items: root.batch-preview-items;
-                add-server(n, u, us, p) => { root.add-server(n, u, us, p); }
+                form-path <=> root.servers-form-path;
+                compose-server-url(u, pa) => { root.compose-server-url(u, pa) }
+                add-server(n, u, pa, us, p) => { root.add-server(n, u, pa, us, p); }
                 add-uhd-server(n, u, us, p) => { root.add-uhd-server(n, u, us, p); }
                 add-uhd-code(n, u, c) => { root.add-uhd-code(n, u, c); }
                 open-uhd-authorize(u) => { root.open-uhd-authorize(u); }
-                test-connection(u) => { root.test-connection(u); }
+                test-connection(u, pa, us, p) => { root.test-connection(u, pa, us, p); }
                 select-server(id) => { root.select-server(id); }
                 remove-server(id) => { root.remove-server(id); }
                 move-server(from, d) => { root.move-server(from, d); }
@@ -1446,10 +1557,52 @@ export component MainWindow inherits Window {
                 writeback-enabled: root.pref-writeback-enabled;
                 writeback-range: root.pref-writeback-range;
                 writeback-progress: root.pref-writeback-progress;
+                wb-status-summary: root.pref-wb-status-summary;
+                wb-pending: root.pref-wb-pending;
+                wb-running: root.pref-wb-running;
+                wb-succeeded: root.pref-wb-succeeded;
+                wb-failed: root.pref-wb-failed;
+                wb-last-error: root.pref-wb-last-error;
+                wb-tasks: root.pref-wb-tasks;
+                trakt-connected: root.pref-trakt-connected;
+                trakt-needs-reauth: root.pref-trakt-needs-reauth;
+                trakt-auth-pending: root.pref-trakt-auth-pending;
                 trakt-user: root.pref-trakt-user;
                 trakt-code-hint: root.pref-trakt-code-hint;
+                bangumi-connected: root.pref-bangumi-connected;
+                bangumi-needs-reauth: root.pref-bangumi-needs-reauth;
                 bangumi-user: root.pref-bangumi-user;
                 watch-history: root.pref-watch-history;
+                restore-report-visible: root.pref-restore-report-visible;
+                restore-scanned: root.pref-restore-scanned;
+                restore-total: root.pref-restore-total;
+                restore-auto-restored: root.pref-restore-auto-restored;
+                restore-updated: root.pref-restore-updated;
+                restore-truncated: root.pref-restore-truncated;
+                restore-next-offset: root.pref-restore-next-offset;
+                restore-errors-text: root.pref-restore-errors-text;
+                restore-candidates: root.pref-restore-candidates;
+                webdav-enabled: root.pref-webdav-enabled;
+                webdav-endpoint <=> root.pref-webdav-endpoint;
+                webdav-username <=> root.pref-webdav-username;
+                webdav-has-password: root.pref-webdav-has-password;
+                webdav-has-passphrase: root.pref-webdav-has-passphrase;
+                webdav-etag-supported: root.pref-webdav-etag-supported;
+                webdav-state: root.pref-webdav-state;
+                webdav-state-label: root.pref-webdav-state-label;
+                webdav-last-sync-at: root.pref-webdav-last-sync-at;
+                webdav-last-error: root.pref-webdav-last-error;
+                webdav-pending-plugins: root.pref-webdav-pending-plugins;
+                webdav-scope-accounts <=> root.pref-webdav-scope-accounts;
+                webdav-scope-prefs <=> root.pref-webdav-scope-prefs;
+                webdav-scope-history <=> root.pref-webdav-scope-history;
+                webdav-scope-favorites <=> root.pref-webdav-scope-favorites;
+                webdav-scope-hidden-resume <=> root.pref-webdav-scope-hidden-resume;
+                webdav-scope-credentials <=> root.pref-webdav-scope-credentials;
+                webdav-test-hint: root.pref-webdav-test-hint;
+                webdav-initial-visible: root.pref-webdav-initial-visible;
+                webdav-initial-summary: root.pref-webdav-initial-summary;
+                webdav-local-empty: root.pref-webdav-local-empty;
                 blocked-items: root.pref-blocked-items;
                 data-root: root.pref-data-root;
                 data-kind: root.pref-data-kind;
@@ -1460,10 +1613,53 @@ export component MainWindow inherits Window {
                 update-channel: root.pref-update-channel;
                 update-auto: root.pref-update-auto;
                 update-proxy <=> root.pref-update-proxy;
+                update-proxies: root.pref-update-proxies;
+                update-proxy-labels: root.pref-update-proxy-labels;
+                update-proxy-error: root.pref-update-proxy-error;
+                update-current-version: root.pref-update-current-version;
+                update-can-self-update: root.pref-update-can-self-update;
+                update-has-asset: root.pref-update-has-asset;
+                update-html-url: root.pref-update-html-url;
+                update-latest-version: root.pref-update-latest-version;
+                update-latest-tag: root.pref-update-latest-tag;
+                update-asset-name: root.pref-update-asset-name;
+                update-asset-size: root.pref-update-asset-size;
                 update-has-new: root.pref-update-has-new;
+                update-ignored: root.pref-update-ignored;
+                update-ignored-version: root.pref-update-ignored-version;
+                update-last-error: root.pref-update-last-error;
+                update-checking: root.pref-update-checking;
+                update-downloading: root.pref-update-downloading;
+                update-phase: root.pref-update-phase;
+                update-progress: root.pref-update-progress;
                 update-status: root.pref-update-status;
                 update-notes: root.pref-update-notes;
                 transfer-payload <=> root.pref-transfer-payload;
+                backup-export-accounts <=> root.pref-backup-export-accounts;
+                backup-export-settings <=> root.pref-backup-export-settings;
+                backup-last-notice: root.pref-backup-last-notice;
+                backup-last-notice-is-warn: root.pref-backup-last-notice-is-warn;
+                backup-preview-visible: root.pref-backup-preview-visible;
+                backup-preview-source: root.pref-backup-preview-source;
+                backup-preview-from: root.pref-backup-preview-from;
+                backup-preview-time: root.pref-backup-preview-time;
+                backup-preview-accounts-count: root.pref-backup-preview-accounts-count;
+                backup-preview-account-names: root.pref-backup-preview-account-names;
+                backup-preview-has-accounts: root.pref-backup-preview-has-accounts;
+                backup-preview-has-prefs: root.pref-backup-preview-has-prefs;
+                backup-preview-has-danmaku: root.pref-backup-preview-has-danmaku;
+                backup-preview-has-proxy: root.pref-backup-preview-has-proxy;
+                backup-preview-has-sync: root.pref-backup-preview-has-sync;
+                backup-preview-has-companion: root.pref-backup-preview-has-companion;
+                backup-preview-has-theme: root.pref-backup-preview-has-theme;
+                backup-preview-warnings: root.pref-backup-preview-warnings;
+                backup-sec-accounts <=> root.pref-backup-sec-accounts;
+                backup-sec-prefs <=> root.pref-backup-sec-prefs;
+                backup-sec-danmaku <=> root.pref-backup-sec-danmaku;
+                backup-sec-proxy <=> root.pref-backup-sec-proxy;
+                backup-sec-sync <=> root.pref-backup-sec-sync;
+                backup-sec-companion <=> root.pref-backup-sec-companion;
+                backup-sec-theme <=> root.pref-backup-sec-theme;
                 tab-matches(id, q) => { root.settings-tab-matches(id, q) }
                 set-dark-theme(v) => { root.set-dark-theme(v); }
                 set-detail-blur(v) => { root.set-detail-blur(v); }
@@ -1524,13 +1720,26 @@ export component MainWindow inherits Window {
                 save-preload(en, mb) => { root.save-preload(en, mb); }
                 save-proxy(t, h, p, u, pw) => { root.save-proxy(t, h, p, u, pw); }
                 save-writeback(en, r, p) => { root.save-writeback(en, r, p); }
+                refresh-writeback-status => { root.refresh-writeback-status(); }
+                retry-writeback(id) => { root.retry-writeback(id); }
+                clear-finished-writeback => { root.clear-finished-writeback(); }
                 start-trakt-auth => { root.start-trakt-auth(); }
+                cancel-trakt-auth => { root.cancel-trakt-auth(); }
                 logout-trakt => { root.logout-trakt(); }
                 login-bangumi-token(t) => { root.login-bangumi-token(t); }
                 logout-bangumi => { root.logout-bangumi(); }
                 delete-watch-history(id) => { root.delete-watch-history(id); }
                 clear-watch-history => { root.clear-watch-history(); }
                 scan-restore-history => { root.scan-restore-history(); }
+                scan-restore-next(off) => { root.scan-restore-next(off); }
+                restore-candidate(idx) => { root.restore-candidate(idx); }
+                dismiss-restore-report => { root.dismiss-restore-report(); }
+                webdav-save-config(ep, u, pw, pp, sa, sp, sh, sf, shr, sc) => { root.webdav-save-config(ep, u, pw, pp, sa, sp, sh, sf, shr, sc); }
+                webdav-test-connection(ep, u, pw) => { root.webdav-test-connection(ep, u, pw); }
+                webdav-sync-now => { root.webdav-sync-now(); }
+                webdav-disable => { root.webdav-disable(); }
+                webdav-resolve-initial(m) => { root.webdav-resolve-initial(m); }
+                webdav-dismiss-initial => { root.webdav-dismiss-initial(); }
                 unblock-item(id, n) => { root.unblock-item(id, n); }
                 clear-system-cache => { root.clear-system-cache(); }
                 open-data-dir => { root.open-data-dir(); }
@@ -1538,8 +1747,16 @@ export component MainWindow inherits Window {
                 save-update-settings(c, a, p) => { root.save-update-settings(c, a, p); }
                 check-update => { root.check-update(); }
                 download-install-update => { root.download-install-update(); }
+                cancel-update-download => { root.cancel-update-download(); }
+                ignore-update-version => { root.ignore-update-version(); }
+                restore-ignored-version => { root.restore-ignored-version(); }
+                clear-last-update-error => { root.clear-last-update-error(); }
+                open-update-release-page => { root.open-update-release-page(); }
                 export-backup => { root.export-backup(); }
+                export-backup-opts(a, s) => { root.export-backup-opts(a, s); }
                 import-backup => { root.import-backup(); }
+                confirm-backup-import(a, p, d, px, sy, co, th) => { root.confirm-backup-import(a, p, d, px, sy, co, th); }
+                cancel-backup-import => { root.cancel-backup-import(); }
                 export-qr-payload => { root.export-qr-payload(); }
                 import-qr-payload(p) => { root.import-qr-payload(p); }
                 copy-diagnostics => { root.copy-diagnostics(); }

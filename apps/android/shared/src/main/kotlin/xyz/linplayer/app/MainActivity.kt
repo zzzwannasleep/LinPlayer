@@ -53,6 +53,26 @@ open class MainActivity : ComponentActivity() {
     private val askStorage =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* 拒了就只是列不出文件,不拦流程 */ }
 
+    private val manageUnknownSources =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            xyz.linplayer.app.ui.pages.PendingInstallState.resumeIfPermitted(this) { msg ->
+                app.toast(msg, xyz.linplayer.app.data.ToastKind.Info)
+            }
+        }
+
+    fun launchUnknownSourcesSettings(intent: Intent) {
+        manageUnknownSources.launch(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::app.isInitialized && xyz.linplayer.app.ui.pages.PendingInstallState.isAwaitingPermission()) {
+            xyz.linplayer.app.ui.pages.PendingInstallState.resumeIfPermitted(this) { msg ->
+                app.toast(msg, xyz.linplayer.app.data.ToastKind.Info)
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // 开屏必须在 super.onCreate 之前装(U1.17)。
         // ★ 不挂 setKeepOnScreenCondition:核心层已经在 Application 里起好了,
@@ -88,10 +108,27 @@ open class MainActivity : ComponentActivity() {
         xyz.linplayer.app.ui.theme.PluginTheme.loadAtStartup(app.core, if (isTvMode) "android_tv" else "android")
 
         setContent {
-            LpTheme(darkOverride = when (xyz.linplayer.app.data.UiPrefs.theme.value) {
+            val darkOverride = when (xyz.linplayer.app.data.UiPrefs.theme.value) {
                 // 只给一种明暗的主题,系统切到另一种也保持它(D70)
                 "dark" -> true; "light" -> false; else -> xyz.linplayer.app.ui.theme.PluginTheme.forcedDark
-            }) {
+            }
+            val effectiveDark = darkOverride ?: androidx.compose.foundation.isSystemInDarkTheme()
+            val accent = xyz.linplayer.app.ui.theme.accentColorFor(
+                xyz.linplayer.app.data.UiPrefs.accent.value,
+                dark = effectiveDark,
+            )
+            val fontScale = xyz.linplayer.app.data.UiPrefs.fontScale.value
+            val radiusStyle = xyz.linplayer.app.data.UiPrefs.radiusStyle.value
+            androidx.compose.runtime.LaunchedEffect(radiusStyle) {
+                xyz.linplayer.app.ui.theme.LpR.applyScale(
+                    xyz.linplayer.app.ui.theme.LpR.scaleForStyle(radiusStyle)
+                )
+            }
+            LpTheme(
+                darkOverride = darkOverride,
+                accentOverride = accent,
+                fontScale = fontScale,
+            ) {
                 // 主题与「减少动态效果」报给插件宿主。挂在主题里面:切深浅色时这里会重组,
                 // 报的就是切完之后那一套(D558)
                 xyz.linplayer.app.plugin.ReportPluginEnv(app)
@@ -107,6 +144,37 @@ open class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             deepLink.collect { url ->
                 if (url == null) return@collect
+                if (url.startsWith("uhdnow://", ignoreCase = true)) {
+                    val uri = runCatching { android.net.Uri.parse(url) }.getOrNull()
+                    val code = uri?.getQueryParameter("code")?.trim().orEmpty()
+                    val state = uri?.getQueryParameter("state")?.trim().orEmpty()
+                    val pendingState = xyz.linplayer.app.data.UhdAuthPending.state
+                    val pendingServer = xyz.linplayer.app.data.UhdAuthPending.server
+                        .ifBlank { "https://www.uhdnow.com" }
+                    xyz.linplayer.app.data.UhdAuthPending.clear()
+                    if (code.isNotEmpty()) {
+                        if (pendingState.isNotEmpty() && state != pendingState) {
+                            app.toast("UHD 授权校验失败，请重试", xyz.linplayer.app.data.ToastKind.Error)
+                        } else {
+                            runCatching {
+                                app.core.callJson(
+                                    "uhd.loginCode",
+                                    JsonObject(
+                                        mapOf(
+                                            "server" to JsonPrimitive(pendingServer),
+                                            "code" to JsonPrimitive(code),
+                                        )
+                                    ),
+                                )
+                            }.onSuccess {
+                                app.refreshSession()
+                                app.toast("已连接 UHD（已自动同步线路与官方弹幕源）", xyz.linplayer.app.data.ToastKind.Ok)
+                            }.onFailure { app.report(it) }
+                        }
+                    }
+                    deepLink.value = null
+                    return@collect
+                }
                 runCatching {
                     app.core.callJson("account.parseDeepLink",
                         JsonObject(mapOf("url" to JsonPrimitive(url))))

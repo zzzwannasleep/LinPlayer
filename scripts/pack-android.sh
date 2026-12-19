@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Android 出包。照 scripts/pack-win.sh 的形状。
+# Android 出包。
 #
 #   bash scripts/pack-android.sh [abi ...]      # 默认只有 arm64-v8a(x86_64 要显式传)
 #   bash scripts/pack-android.sh tv             # TV 包 = armeabi-v7a【用户定 2026-09-14】
@@ -7,13 +7,14 @@
 # ★ 32 位包一律叫 `app-tv-armeabi-v7a-release.apk`:应用内更新靠名字里的 `-tv-`
 #   认 TV 包(core/system/update.go 的 assetKeywordSetsFor),改名前先改那儿。
 #
-# ☠ **「编译通过」不是交付。** 这个脚本的判据是「装得上的、已签名的 APK」,
+# ☠ **「编译通过」不是交付。** 这个脚本的判据是「装得上的、已正式签名的 APK」,
 #   而验签必须看**产物本身**:
 #     · `META-INF/*.RSA|*.EC|*.DSA` —— v1 证书
 #     · "APK Sig Block 42" 魔数 —— v2/v3 签名块
-#   ★ `keystore.properties` **写了 ≠ 用了**:release 变体没挂 signingConfig 会
-#     静默出 `-unsigned.apk`,它长得和正常包一模一样,直到用户去装才报
-#     「安装包无效」。所以下面第 3 步是硬闸门,不是提示。
+#     · `apksigner verify --print-certs` —— 硬拒绝 `CN=Android Debug`；
+#       若设 `ANDROID_CERT_SHA256` 则严格校验 Signer #1 证书指纹
+#     · `aapt2 dump badging` —— 校验并打印 `versionName` / `versionCode`
+#   ★ 仅显式传 `LP_ALLOW_DEBUG_SIGNING=1` 时才允许本地调试签名。
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -32,17 +33,39 @@ done
 [ ${#ABIS[@]} -eq 0 ] && ABIS=(arm64-v8a)
 apk_name() { [ "$1" = armeabi-v7a ] && echo "app-tv-$1-release.apk" || echo "app-$1-release.apk"; }
 
+BASE_VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT/apps/windows-slint/Cargo.toml" | head -n 1)"
+LP_VER="${LP_VERSION:-${BASE_VER:-2.0.0}-dev}"
+export LP_VERSION="$LP_VER"
+echo "版本: $LP_VER${LP_VERSION_CODE:+ (versionCode=$LP_VERSION_CODE)}"
+
 fail=0
 bad() { fail=$((fail + 1)); echo "  ✗ $1"; }
 ok()  { echo "  ✓ $1"; }
+
+find_build_tool() {
+  local name="$1"
+  local latest=""
+  if [ -d "$SDK/build-tools" ]; then
+    latest="$(ls -1 "$SDK/build-tools" 2>/dev/null | sort -V | tail -n 1 || true)"
+  fi
+  if [ -n "$latest" ]; then
+    for cand in \
+      "$SDK/build-tools/$latest/$name" \
+      "$SDK/build-tools/$latest/$name.bat" \
+      "$SDK/build-tools/$latest/$name.exe"; do
+      [ -f "$cand" ] && { echo "$cand"; return 0; }
+    done
+  fi
+  command -v "$name" 2>/dev/null || return 1
+}
 
 echo "== 1. native =="
 bash scripts/fetch-libmpv-android.sh "${ABIS[@]}" >/dev/null || { bad "libmpv 拉不到"; exit 1; }
 # 只有 TV 端需要内置 Mihomo 内核；手机端通过 no_mihomo 剥离，节省 ~43MB 未压缩体积
 if [ "$IS_TV" = 1 ]; then
-  bash scripts/build-core-android.sh "${ABIS[@]}" >/dev/null || { bad "核心层编不出来"; exit 1; }
+  LP_VERSION="$LP_VER" bash scripts/build-core-android.sh "${ABIS[@]}" >/dev/null || { bad "核心层编不出来"; exit 1; }
 else
-  LP_NO_MIHOMO=1 bash scripts/build-core-android.sh "${ABIS[@]}" >/dev/null || { bad "核心层编不出来"; exit 1; }
+  LP_VERSION="$LP_VER" LP_NO_MIHOMO=1 bash scripts/build-core-android.sh "${ABIS[@]}" >/dev/null || { bad "核心层编不出来"; exit 1; }
 fi
 ok "liblpcore.so + libmpv.so × ${#ABIS[@]}"
 
@@ -50,8 +73,26 @@ MOD="mobile"
 [ "$IS_TV" = 1 ] && MOD="tv"
 echo "== 2. :$MOD:assembleRelease =="
 abis_csv="$(IFS=,; echo "${ABIS[*]}")"
-( cd apps/android && ANDROID_HOME="$SDK" ./gradlew --no-daemon ":$MOD:assembleRelease" -Plp.abis="$abis_csv" -q ) \
+GRADLE_ARGS=(
+  --no-daemon
+  ":$MOD:assembleRelease"
+  "-Plp.abis=$abis_csv"
+  "-Plp.version=$LP_VER"
+  -q
+)
+if [ -n "${LP_VERSION_CODE:-}" ]; then
+  GRADLE_ARGS+=("-Plp.versionCode=$LP_VERSION_CODE")
+fi
+if [ "${LP_ALLOW_DEBUG_SIGNING:-0}" = "1" ]; then
+  GRADLE_ARGS+=("-Plp.allowDebugSigning=true")
+else
+  GRADLE_ARGS+=("-Plp.requireReleaseSigning=true")
+fi
+( cd apps/android && ANDROID_HOME="$SDK" ./gradlew "${GRADLE_ARGS[@]}" ) \
   || { bad ":$MOD:assembleRelease 失败"; exit 1; }
+
+APKSIGNER="$(find_build_tool apksigner || true)"
+AAPT2="$(find_build_tool aapt2 || true)"
 
 mkdir -p "$OUT"
 found=0
@@ -64,7 +105,7 @@ for abi in "${ABIS[@]}"; do
   base="$(apk_name "$abi")"
   cp -f "$apk" "$OUT/$base"
 
-  echo "== 3. 验签 $base =="
+  echo "== 3. 验签与元数据校验 $base =="
   # ☠ 名字里带 unsigned = 没挂 signingConfig。这是硬闸门
   case "$base" in
     *unsigned*) bad "$base 是未签名包 —— release 变体没挂 signingConfig" ; continue ;;
@@ -81,6 +122,57 @@ for abi in "${ABIS[@]}"; do
     ok "APK Sig Block 42 在"
   else
     bad "$base 里没有 APK Sig Block 42(v2/v3 签名缺失)"
+  fi
+
+  # apksigner 深度验签：硬拒绝 CN=Android Debug，并可选比对 ANDROID_CERT_SHA256
+  if [ -z "$APKSIGNER" ]; then
+    bad "找不到 apksigner ($SDK/build-tools/*/apksigner)，无法完成签名闸门校验"
+  else
+    if cert_out="$("$APKSIGNER" verify --print-certs "$OUT/$base" 2>&1)"; then
+      ok "apksigner 校验通过"
+      dn_line="$(grep -m1 -E 'Signer #1 certificate DN:' <<< "$cert_out" || true)"
+      sha_line="$(grep -m1 -E 'Signer #1 certificate SHA-256 digest:' <<< "$cert_out" || true)"
+      [ -n "$dn_line" ] && echo "  $dn_line"
+      [ -n "$sha_line" ] && echo "  $sha_line"
+      if [ "${LP_ALLOW_DEBUG_SIGNING:-0}" != "1" ] && grep -qi 'Android Debug' <<< "$cert_out"; then
+        bad "$base 使用了 Android Debug 签名证书，严禁进入正式出包"
+      fi
+      if [ -n "${ANDROID_CERT_SHA256:-}" ]; then
+        actual_sha="$(echo "$sha_line" | sed -E 's/^[^:]*:[[:space:]]*//' | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
+        expect_sha="$(echo "$ANDROID_CERT_SHA256" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
+        if [ -z "$actual_sha" ]; then
+          bad "未能从 apksigner 输出提取 Signer #1 SHA-256 指纹"
+        elif [ "$actual_sha" != "$expect_sha" ]; then
+          bad "签名证书 SHA-256 不匹配！期望=$expect_sha 实际=$actual_sha"
+        else
+          ok "签名证书 SHA-256 指纹匹配"
+        fi
+      fi
+    else
+      bad "apksigner 验签失败: $base"
+      echo "$cert_out" | sed 's/^/    /'
+    fi
+  fi
+
+  # aapt2 校验并打印 versionName / versionCode
+  if [ -z "$AAPT2" ]; then
+    bad "找不到 aapt2 ($SDK/build-tools/*/aapt2)，无法校验 versionName/versionCode"
+  else
+    badging="$("$AAPT2" dump badging "$OUT/$base" 2>&1 || true)"
+    pkg_line="$(grep -m1 '^package:' <<< "$badging" || true)"
+    apk_ver_name="$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<< "$pkg_line")"
+    apk_ver_code="$(sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" <<< "$pkg_line")"
+    echo "  APK versionName=$apk_ver_name versionCode=$apk_ver_code (期望 versionName=$LP_VER)"
+    if [ -z "$apk_ver_name" ] || [ -z "$apk_ver_code" ]; then
+      bad "无法从 $base 解析 versionName/versionCode"
+    elif [ "$apk_ver_name" != "$LP_VER" ]; then
+      bad "APK versionName ($apk_ver_name) 与 LP_VERSION ($LP_VER) 不一致"
+    else
+      ok "versionName 与 LP_VERSION 一致 ($apk_ver_name / $apk_ver_code)"
+    fi
+    if [ -n "${LP_VERSION_CODE:-}" ] && [ "$apk_ver_code" != "$LP_VERSION_CODE" ]; then
+      bad "APK versionCode ($apk_ver_code) 与 LP_VERSION_CODE ($LP_VERSION_CODE) 不一致"
+    fi
   fi
 
   # 全部 .so 已 strip 且 APK 启用 jniLibs 压缩（手机端不含 Mihomo 约 25-35MB，TV 端含 Mihomo 约 40-55MB）

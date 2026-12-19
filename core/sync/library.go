@@ -7,6 +7,7 @@ package sync
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"linplayer/core/bus"
 	"linplayer/core/config"
 	"linplayer/core/emby"
+	"linplayer/core/fsx"
 	"linplayer/core/paths"
 )
 
@@ -300,41 +302,109 @@ func dueEntries(entries []CalendarEntry, now time.Time, window time.Duration, se
 	return out
 }
 
-// calendarDue 开播提醒:两家账号「只看我追的」里新开播的。已提醒过的记在数据根下,不重复提醒。
-func calendarDue(ctx context.Context) []CalendarEntry {
-	var all []CalendarEntry
-	if a := Load("trakt"); a != nil {
-		all = append(all, TraktCalendar(ctx, a, 2, 4, true)...)
-	}
-	if a := Load("bangumi"); a != nil {
-		all = append(all, BangumiCalendar(ctx, a, true)...)
-	}
+var notifiedMu sync.Mutex
+
+func loadNotifiedLocked() notifiedFile {
 	var nf notifiedFile
-	if b, err := os.ReadFile(notifiedPath()); err == nil {
-		_ = json.Unmarshal(b, &nf)
+	p := notifiedPath()
+	b, err := os.ReadFile(p)
+	if err == nil {
+		if uerr := json.Unmarshal(b, &nf); uerr != nil {
+			bak, berr := fsx.BackupCorruptFile(p)
+			log.Printf("[sync] calendar_notified.json 已损坏(%v)，备份=%s err=%v，从空表恢复", uerr, bak, berr)
+			nf = notifiedFile{}
+		}
 	}
 	if nf.Seen == nil {
 		nf.Seen = map[string]int64{}
 	}
-	now := time.Now()
-	due := dueEntries(all, now, 24*time.Hour, nf.Seen)
+	return nf
+}
+
+func saveNotifiedLocked(nf notifiedFile, now time.Time) error {
 	for k, at := range nf.Seen { // 只留两周,文件不无限长
 		if now.Unix()-at > 14*24*3600 {
 			delete(nf.Seen, k)
 		}
 	}
-	if b, err := json.Marshal(nf); err == nil {
-		_ = os.WriteFile(notifiedPath(), b, 0o644)
+	b, err := json.Marshal(nf)
+	if err != nil {
+		return err
 	}
-	if due == nil {
-		due = []CalendarEntry{}
+	return fsx.WriteFileAtomic(notifiedPath(), b, 0o644)
+}
+
+// collectDueEntries 筛选未提醒过的已开播条目及其身份键，不原地修改 seen。
+func collectDueEntries(entries []CalendarEntry, now time.Time, window time.Duration, seen map[string]int64) ([]CalendarEntry, []string) {
+	seenCopy := make(map[string]int64, len(seen))
+	for k, v := range seen {
+		seenCopy[k] = v
 	}
-	return due
+	due := dueEntries(entries, now, window, seenCopy)
+	keys := make([]string, 0, len(due))
+	day := now.Format("2006-01-02")
+	for _, e := range due {
+		keys = append(keys, entryKey(e, day))
+	}
+	return due, keys
+}
+
+// calendarDueWithDeliver 开播提醒：两家账号「只看我追的」里新开播的。
+// ★ 仅在 deliver 返回 nil 后才将对应条目写入 calendar_notified.json，避免投递失败吞掉提醒。
+func calendarDueWithDeliver(ctx context.Context, deliver func([]CalendarEntry) error) ([]CalendarEntry, error) {
+	var all []CalendarEntry
+	var firstErr error
+	if a := Load("trakt"); a != nil {
+		all = append(all, TraktCalendar(ctx, a, 2, 4, true)...)
+	}
+	if a := Load("bangumi"); a != nil {
+		entries, err := BangumiCalendarWithErr(ctx, a, true)
+		if err != nil {
+			firstErr = err
+		} else {
+			all = append(all, entries...)
+		}
+	}
+	if len(all) == 0 && firstErr != nil {
+		return nil, firstErr
+	}
+
+	now := time.Now()
+	notifiedMu.Lock()
+	nf := loadNotifiedLocked()
+	due, keys := collectDueEntries(all, now, 24*time.Hour, nf.Seen)
+	notifiedMu.Unlock()
+
+	if len(due) == 0 {
+		return []CalendarEntry{}, nil
+	}
+	if deliver != nil {
+		if err := deliver(due); err != nil {
+			return nil, err
+		}
+	}
+
+	notifiedMu.Lock()
+	nf = loadNotifiedLocked()
+	for _, k := range keys {
+		nf.Seen[k] = now.Unix()
+	}
+	saveErr := saveNotifiedLocked(nf, now)
+	notifiedMu.Unlock()
+	if saveErr != nil {
+		return due, saveErr
+	}
+	return due, nil
+}
+
+// calendarDue 开播提醒：使用原子写与互斥锁保护，返回待通知条目并在落盘前不吞掉拉取错误。
+func calendarDue(ctx context.Context) ([]CalendarEntry, error) {
+	return calendarDueWithDeliver(ctx, nil)
 }
 
 func registerLibrary(version string) {
 	embyClient = emby.NewClient(version)
-	registerGated("sync.calendarLibrary", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
+	bus.Register("sync.calendarLibrary", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
 		var qs []libQuery
 		b, _ := json.Marshal(a["entries"])
 		if err := json.Unmarshal(b, &qs); err != nil {
@@ -342,10 +412,10 @@ func registerLibrary(version string) {
 		}
 		return calendarLibrary(ctx, qs)
 	})
-	registerGated("sync.calendarDue", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
+	bus.Register("sync.calendarDue", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
 		if !config.Current().PrefsOf().CalendarNotify {
 			return []CalendarEntry{}, nil
 		}
-		return calendarDue(ctx), nil
+		return calendarDue(ctx)
 	})
 }

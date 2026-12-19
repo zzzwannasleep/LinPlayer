@@ -6,6 +6,85 @@ import {
     CinemaToggle, CinemaSlider, CinemaInput, SegmentedControl, PillChip, SmoothScroll
 } from "../components.slint";
 
+export struct WritebackTaskRow {
+    task-id: string,
+    title: string,
+    target-server: string,
+    state: string,
+    state-label: string,
+    progress-text: string,
+    attempts: int,
+    last-error: string,
+}
+
+export struct RestoreCandidateRow {
+    index: int,
+    record-id: string,
+    source-title: string,
+    matched-title: string,
+    confidence: string,
+    confidence-label: string,
+    reason: string,
+    progress-text: string,
+}
+
+component SettingCheckRow inherits Rectangle {
+    in property <string> label;
+    in property <string> note: "";
+    in property <bool> checked: false;
+    in property <bool> available: true;
+    callback toggled(bool);
+
+    height: root.note != "" ? 42px : 32px;
+    border-radius: 7px;
+    background: root.available && ta.has-hover ? Theme.surface-hover : transparent;
+    opacity: root.available ? 1.0 : 0.45;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 10px;
+        alignment: start;
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 5px;
+                background: root.checked && root.available ? Theme.primary-bg : Theme.surface;
+                border-width: 1.5px;
+                border-color: root.checked && root.available ? Theme.primary-bg : Theme.border-strong;
+                Text {
+                    text: root.checked && root.available ? "✓" : "";
+                    color: Theme.primary-text;
+                    font-size: 11px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 1px;
+            horizontal-stretch: 1;
+            Text { text: root.label; color: Theme.text; font-size: 13px; font-weight: 500; overflow: elide; }
+            if root.note != "": Text { text: root.note; color: Theme.text-muted; font-size: 11.5px; overflow: elide; }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: root.available ? pointer : default;
+        clicked => {
+            if root.available {
+                root.toggled(!root.checked);
+            }
+        }
+    }
+}
+
 // ── 统一矩形圆角选择片（8px 圆角，替代胶囊样式） ────────────────────────────────
 component SettingChip inherits Rectangle {
     in property <string> label;
@@ -812,11 +891,55 @@ export component SettingsPage inherits Rectangle {
     in property <bool> writeback-enabled: false;
     in property <string> writeback-range: "all";
     in property <bool> writeback-progress: true;
+    in property <string> wb-status-summary: "";
+    in property <int> wb-pending: 0;
+    in property <int> wb-running: 0;
+    in property <int> wb-succeeded: 0;
+    in property <int> wb-failed: 0;
+    in property <string> wb-last-error: "";
+    in property <[WritebackTaskRow]> wb-tasks;
+    in property <bool> trakt-connected: false;
+    in property <bool> trakt-needs-reauth: false;
+    in property <bool> trakt-auth-pending: false;
     in property <string> trakt-user: "";
     in property <string> trakt-code-hint: "";
+    in property <bool> bangumi-connected: false;
+    in property <bool> bangumi-needs-reauth: false;
     in property <string> bangumi-user: "";
     in property <[WatchHistoryRow]> watch-history;
+    in property <bool> restore-report-visible: false;
+    in property <int> restore-scanned: 0;
+    in property <int> restore-total: 0;
+    in property <int> restore-auto-restored: 0;
+    in property <int> restore-updated: 0;
+    in property <bool> restore-truncated: false;
+    in property <int> restore-next-offset: 0;
+    in property <string> restore-errors-text: "";
+    in property <[RestoreCandidateRow]> restore-candidates;
     in property <[BlockedItemRow]> blocked-items;
+
+    // 5b: WebDAV 云端自动同步 (SPEC §4.7)
+    in property <bool> webdav-enabled: false;
+    in-out property <string> webdav-endpoint: "";
+    in-out property <string> webdav-username: "";
+    in property <bool> webdav-has-password: false;
+    in property <bool> webdav-has-passphrase: false;
+    in property <bool> webdav-etag-supported: true;
+    in property <string> webdav-state: "disabled";
+    in property <string> webdav-state-label: "未启用";
+    in property <string> webdav-last-sync-at: "";
+    in property <string> webdav-last-error: "";
+    in property <string> webdav-pending-plugins: "";
+    in-out property <bool> webdav-scope-accounts: false;
+    in-out property <bool> webdav-scope-prefs: true;
+    in-out property <bool> webdav-scope-history: true;
+    in-out property <bool> webdav-scope-favorites: true;
+    in-out property <bool> webdav-scope-hidden-resume: true;
+    in-out property <bool> webdav-scope-credentials: false;
+    in property <string> webdav-test-hint: "";
+    in property <bool> webdav-initial-visible: false;
+    in property <string> webdav-initial-summary: "";
+    in property <bool> webdav-local-empty: false;
 
     // 6: 快捷键与手势
     in property <[ShortcutRowData]> shortcuts-rows;
@@ -831,16 +954,62 @@ export component SettingsPage inherits Rectangle {
     in property <string> update-channel: "stable";
     in property <bool> update-auto: false;
     in-out property <string> update-proxy: "";
+    in property <[string]> update-proxies;
+    in property <[string]> update-proxy-labels;
+    in property <string> update-proxy-error: "";
+    in property <string> update-current-version: "";
+    in property <bool> update-can-self-update: true;
+    in property <bool> update-has-asset: false;
+    in property <string> update-html-url: "";
+    in property <string> update-latest-version: "";
+    in property <string> update-latest-tag: "";
+    in property <string> update-asset-name: "";
+    in property <string> update-asset-size: "";
     in property <bool> update-has-new: false;
+    in property <bool> update-ignored: false;
+    in property <string> update-ignored-version: "";
+    in property <string> update-last-error: "";
+    in property <bool> update-checking: false;
+    in property <bool> update-downloading: false;
+    in property <string> update-phase: "idle";
+    in property <int> update-progress: 0;
     in property <string> update-status: "";
     in property <string> update-notes: "";
     in-out property <string> transfer-payload: "";
+    in-out property <bool> backup-export-accounts: true;
+    in-out property <bool> backup-export-settings: true;
+    in property <string> backup-last-notice: "";
+    in property <bool> backup-last-notice-is-warn: false;
+    in property <bool> backup-preview-visible: false;
+    in property <string> backup-preview-source: "";
+    in property <string> backup-preview-from: "";
+    in property <string> backup-preview-time: "";
+    in property <int> backup-preview-accounts-count: 0;
+    in property <string> backup-preview-account-names: "";
+    in property <bool> backup-preview-has-accounts: false;
+    in property <bool> backup-preview-has-prefs: false;
+    in property <bool> backup-preview-has-danmaku: false;
+    in property <bool> backup-preview-has-proxy: false;
+    in property <bool> backup-preview-has-sync: false;
+    in property <bool> backup-preview-has-companion: false;
+    in property <bool> backup-preview-has-theme: false;
+    in property <string> backup-preview-warnings: "";
+    in-out property <bool> backup-sec-accounts: true;
+    in-out property <bool> backup-sec-prefs: true;
+    in-out property <bool> backup-sec-danmaku: true;
+    in-out property <bool> backup-sec-proxy: true;
+    in-out property <bool> backup-sec-sync: true;
+    in-out property <bool> backup-sec-companion: true;
+    in-out property <bool> backup-sec-theme: true;
 
     // 内部临时输入状态
     private property <string> nav-search: "";
     private property <string> new-dm-name: "";
     private property <string> new-dm-url: "";
     private property <string> bangumi-token-input: "";
+    private property <string> webdav-password-input: "";
+    private property <string> webdav-passphrase-input: "";
+    private property <bool> webdav-confirm-push-overwrite: false;
     private property <string> feedback-input: "";
     private property <string> editing-sc-id: "";
     private property <string> editing-sc-combo: "";
@@ -908,13 +1077,26 @@ export component SettingsPage inherits Rectangle {
     callback save-preload(bool, int);
     callback save-proxy(string, string, string, string, string);
     callback save-writeback(bool, string, bool);
+    callback refresh-writeback-status();
+    callback retry-writeback(string);
+    callback clear-finished-writeback();
     callback start-trakt-auth();
+    callback cancel-trakt-auth();
     callback logout-trakt();
     callback login-bangumi-token(string);
     callback logout-bangumi();
     callback delete-watch-history(string);
     callback clear-watch-history();
     callback scan-restore-history();
+    callback scan-restore-next(int);
+    callback restore-candidate(int);
+    callback dismiss-restore-report();
+    callback webdav-save-config(string, string, string, string, bool, bool, bool, bool, bool, bool);
+    callback webdav-test-connection(string, string, string);
+    callback webdav-sync-now();
+    callback webdav-disable();
+    callback webdav-resolve-initial(string);
+    callback webdav-dismiss-initial();
     callback unblock-item(string, string);
     callback clear-system-cache();
     callback open-data-dir();
@@ -922,8 +1104,16 @@ export component SettingsPage inherits Rectangle {
     callback save-update-settings(string, bool, string);
     callback check-update();
     callback download-install-update();
+    callback cancel-update-download();
+    callback ignore-update-version();
+    callback restore-ignored-version();
+    callback clear-last-update-error();
+    callback open-update-release-page();
     callback export-backup();
+    callback export-backup-opts(bool, bool);
     callback import-backup();
+    callback confirm-backup-import(bool, bool, bool, bool, bool, bool, bool);
+    callback cancel-backup-import();
     callback export-qr-payload();
     callback import-qr-payload(string);
     callback copy-diagnostics();
@@ -1110,7 +1300,12 @@ export component SettingsPage inherits Rectangle {
                         }
                         if root.active-tab == 7: VerticalLayout {
                             alignment: center;
-                            SettingActionBtn { label: "检查更新"; primary: true; clicked => { root.check-update(); } }
+                            SettingActionBtn {
+                                label: root.update-checking ? "检查中…" : "检查更新";
+                                primary: true;
+                                enabled: !root.update-checking;
+                                clicked => { root.check-update(); }
+                            }
                         }
                     }
                 }
@@ -3415,8 +3610,88 @@ export component SettingsPage inherits Rectangle {
 
                                 if root.writeback-enabled: SettingRow {
                                     title: "同步精确播放进度";
-                                    divider: false;
+                                    divider: true;
                                     VerticalLayout { alignment: center; CinemaToggle { checked: root.writeback-progress; toggled(v) => { root.save-writeback(true, root.writeback-range, v); } } }
+                                }
+
+                                // 回传队列状态面板 (S-3)
+                                VerticalLayout {
+                                    spacing: 8px;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: space-between;
+                                        Text {
+                                            text: root.wb-status-summary != "" ? ("回传队列：" + root.wb-status-summary) : "回传队列：暂无任务";
+                                            color: root.wb-failed > 0 ? Theme.danger : Theme.text-muted;
+                                            font-size: 12.5px;
+                                            vertical-alignment: center;
+                                            horizontal-stretch: 1;
+                                            overflow: elide;
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            SettingActionBtn { label: "刷新"; btn-height: 28px; clicked => { root.refresh-writeback-status(); } }
+                                            if root.wb-failed > 0: SettingActionBtn { label: "重试失败"; primary: true; btn-height: 28px; clicked => { root.retry-writeback(""); } }
+                                            SettingActionBtn { label: "清理已完成"; btn-height: 28px; clicked => { root.clear-finished-writeback(); } }
+                                        }
+                                    }
+
+                                    if root.wb-last-error != "": Rectangle {
+                                        height: wb-err-t.preferred-height + 14px;
+                                        border-radius: 7px;
+                                        background: Theme.danger-soft;
+                                        border-width: 1px;
+                                        border-color: Theme.danger;
+                                        wb-err-t := Text {
+                                            x: 10px; y: 7px;
+                                            width: parent.width - 20px;
+                                            text: "最近错误：" + root.wb-last-error;
+                                            color: Theme.danger;
+                                            font-size: 12px;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+
+                                    for t in root.wb-tasks: Rectangle {
+                                        height: t.last-error != "" ? 58px : 44px;
+                                        border-radius: 7px;
+                                        background: Theme.surface;
+                                        border-width: 1px;
+                                        border-color: t.state == "failed" ? Theme.danger : Theme.border-subtle;
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 8px;
+                                            spacing: 8px;
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                alignment: center;
+                                                spacing: 2px;
+                                                Text {
+                                                    text: t.title + " → " + t.target-server;
+                                                    color: Theme.text;
+                                                    font-size: 12.5px;
+                                                    font-weight: 600;
+                                                    overflow: elide;
+                                                }
+                                                Text {
+                                                    text: t.state-label + " · " + t.progress-text + (t.attempts > 0 ? (" · 重试 " + t.attempts + " 次") : "");
+                                                    color: t.state == "failed" ? Theme.danger : Theme.text-muted;
+                                                    font-size: 11.5px;
+                                                    overflow: elide;
+                                                }
+                                                if t.last-error != "": Text {
+                                                    text: t.last-error;
+                                                    color: Theme.danger;
+                                                    font-size: 11px;
+                                                    overflow: elide;
+                                                }
+                                            }
+                                            if t.state == "failed": VerticalLayout {
+                                                alignment: center;
+                                                SettingActionBtn { label: "重试"; primary: true; btn-height: 26px; clicked => { root.retry-writeback(t.task-id); } }
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
@@ -3425,19 +3700,28 @@ export component SettingsPage inherits Rectangle {
 
                                 SettingRow {
                                     title: "Trakt";
-                                    subtitle: root.trakt-user != "" ? ("已连接：" + root.trakt-user) : (root.trakt-code-hint != "" ? root.trakt-code-hint : "未连接");
-                                    if root.trakt-user == "": SettingActionBtn { label: "设备码授权"; primary: true; clicked => { root.start-trakt-auth(); } }
-                                    if root.trakt-user != "": SettingActionBtn { label: "断开"; danger: true; clicked => { root.logout-trakt(); } }
+                                    subtitle: root.trakt-connected
+                                        ? ((root.trakt-user != "" ? ("已连接：" + root.trakt-user) : "已连接") + (root.trakt-needs-reauth ? "（需重新授权）" : ""))
+                                        : (root.trakt-code-hint != "" ? root.trakt-code-hint : "未连接");
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        if !root.trakt-connected && !root.trakt-auth-pending: SettingActionBtn { label: "设备码授权"; primary: true; clicked => { root.start-trakt-auth(); } }
+                                        if !root.trakt-connected && root.trakt-auth-pending: SettingActionBtn { label: "取消授权"; danger: true; clicked => { root.cancel-trakt-auth(); } }
+                                        if root.trakt-connected && root.trakt-needs-reauth: SettingActionBtn { label: "重新授权"; primary: true; clicked => { root.start-trakt-auth(); } }
+                                        if root.trakt-connected: SettingActionBtn { label: "断开"; danger: true; clicked => { root.logout-trakt(); } }
+                                    }
                                 }
 
                                 SettingRow {
                                     title: "Bangumi 番组计划";
-                                    subtitle: root.bangumi-user != "" ? ("已连接：" + root.bangumi-user) : "输入 Access Token 连接";
+                                    subtitle: root.bangumi-connected
+                                        ? ((root.bangumi-user != "" ? ("已连接：" + root.bangumi-user) : "已连接") + (root.bangumi-needs-reauth ? "（需重新授权）" : ""))
+                                        : "输入 Access Token 连接";
                                     divider: false;
-                                    if root.bangumi-user != "": SettingActionBtn { label: "断开"; danger: true; clicked => { root.logout-bangumi(); } }
-                                    if root.bangumi-user == "": HorizontalLayout {
+                                    if root.bangumi-connected: SettingActionBtn { label: "断开"; danger: true; clicked => { root.logout-bangumi(); } }
+                                    if !root.bangumi-connected: HorizontalLayout {
                                         spacing: 8px;
-                                        CinemaInput { text <=> root.bangumi-token-input; placeholder: "粘贴 Token"; width: 180px; input-height: 36px; }
+                                        CinemaInput { text <=> root.bangumi-token-input; placeholder: "粘贴 Token"; password: true; width: 180px; input-height: 36px; }
                                         SettingActionBtn {
                                             label: "连接";
                                             primary: true;
@@ -3445,6 +3729,141 @@ export component SettingsPage inherits Rectangle {
                                                 root.login-bangumi-token(root.bangumi-token-input);
                                                 root.bangumi-token-input = "";
                                             }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // WebDAV 云端自动同步 (P3-3 / SPEC §4.7)
+                            SettingsPanel {
+                                title: "WebDAV 云同步";
+                                description: "零知识端到端加密 · 跨设备自动同步配置与记录";
+                                badge: root.webdav-state-label;
+
+                                VerticalLayout {
+                                    spacing: 8px;
+                                    CinemaInput { text <=> root.webdav-endpoint; placeholder: "WebDAV 地址（如 https://dav.example.com/linplayer/）"; input-height: 36px; }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        CinemaInput { text <=> root.webdav-username; placeholder: "用户名"; horizontal-stretch: 1; input-height: 36px; }
+                                        CinemaInput {
+                                            text <=> root.webdav-password-input;
+                                            placeholder: root.webdav-has-password ? "密码（已保存，留空不修改）" : "密码";
+                                            password: true;
+                                            horizontal-stretch: 1;
+                                            input-height: 36px;
+                                        }
+                                    }
+                                    CinemaInput {
+                                        text <=> root.webdav-passphrase-input;
+                                        placeholder: root.webdav-has-passphrase ? "端到端加密口令（已保存，留空不修改）" : "端到端加密口令（必填，不会上传云端）";
+                                        password: true;
+                                        input-height: 36px;
+                                    }
+
+                                    Text {
+                                        text: "同步范围（服务器账号与凭据默认关闭，开启后仅以加密形式同步）：";
+                                        color: Theme.text-muted;
+                                        font-size: 12px;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 2px;
+                                            SettingCheckRow { label: "服务器账号"; checked: root.webdav-scope-accounts; toggled(v) => { root.webdav-scope-accounts = v; } }
+                                            SettingCheckRow { label: "全局偏好设置"; checked: root.webdav-scope-prefs; toggled(v) => { root.webdav-scope-prefs = v; } }
+                                            SettingCheckRow { label: "观看历史"; checked: root.webdav-scope-history; toggled(v) => { root.webdav-scope-history = v; } }
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 2px;
+                                            SettingCheckRow { label: "收藏与换源链路"; checked: root.webdav-scope-favorites; toggled(v) => { root.webdav-scope-favorites = v; } }
+                                            SettingCheckRow { label: "隐藏续播"; checked: root.webdav-scope-hidden-resume; toggled(v) => { root.webdav-scope-hidden-resume = v; } }
+                                            SettingCheckRow { label: "代理与第三方凭据"; checked: root.webdav-scope-credentials; toggled(v) => { root.webdav-scope-credentials = v; } }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        SettingActionBtn {
+                                            label: root.webdav-enabled ? "保存配置" : "保存并启用";
+                                            primary: true;
+                                            clicked => {
+                                                root.webdav-save-config(
+                                                    root.webdav-endpoint,
+                                                    root.webdav-username,
+                                                    root.webdav-password-input,
+                                                    root.webdav-passphrase-input,
+                                                    root.webdav-scope-accounts,
+                                                    root.webdav-scope-prefs,
+                                                    root.webdav-scope-history,
+                                                    root.webdav-scope-favorites,
+                                                    root.webdav-scope-hidden-resume,
+                                                    root.webdav-scope-credentials,
+                                                );
+                                                root.webdav-password-input = "";
+                                                root.webdav-passphrase-input = "";
+                                            }
+                                        }
+                                        SettingActionBtn {
+                                            label: "测试连接";
+                                            clicked => {
+                                                root.webdav-test-connection(
+                                                    root.webdav-endpoint,
+                                                    root.webdav-username,
+                                                    root.webdav-password-input,
+                                                );
+                                            }
+                                        }
+                                        SettingActionBtn {
+                                            label: "立即同步";
+                                            enabled: root.webdav-enabled;
+                                            clicked => { root.webdav-sync-now(); }
+                                        }
+                                        if root.webdav-enabled: SettingActionBtn {
+                                            label: "断开连接";
+                                            danger: true;
+                                            clicked => { root.webdav-disable(); }
+                                        }
+                                    }
+
+                                    if root.webdav-last-sync-at != "" || !root.webdav-etag-supported: Text {
+                                        text: (root.webdav-last-sync-at != "" ? ("上次同步：" + root.webdav-last-sync-at) : "")
+                                            + (!root.webdav-etag-supported ? "  ·  服务器不支持 ETag 乐观锁，已降级校验" : "");
+                                        color: !root.webdav-etag-supported ? Theme.danger : Theme.text-muted;
+                                        font-size: 12px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    if root.webdav-test-hint != "": Text {
+                                        text: root.webdav-test-hint;
+                                        color: Theme.text-muted;
+                                        font-size: 12px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    if root.webdav-pending-plugins != "": Text {
+                                        text: "云端插件建议：" + root.webdav-pending-plugins;
+                                        color: Theme.text-muted;
+                                        font-size: 12px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    if root.webdav-last-error != "": Rectangle {
+                                        height: wd-err-t.preferred-height + 14px;
+                                        border-radius: 7px;
+                                        background: Theme.danger-soft;
+                                        border-width: 1px;
+                                        border-color: Theme.danger;
+                                        wd-err-t := Text {
+                                            x: 10px; y: 7px;
+                                            width: parent.width - 20px;
+                                            text: root.webdav-last-error;
+                                            color: Theme.danger;
+                                            font-size: 12px;
+                                            wrap: word-wrap;
                                         }
                                     }
                                 }
@@ -3491,6 +3910,108 @@ export component SettingsPage inherits Rectangle {
                                     SettingActionBtn { label: "清空记录"; danger: true; clicked => { root.clear-watch-history(); } }
                                 }
 
+                                // 跨服恢复扫描报告与人工确认候选 (S-6)
+                                if root.restore-report-visible: Rectangle {
+                                    border-radius: 9px;
+                                    background: Theme.surface;
+                                    border-width: 1px;
+                                    border-color: Theme.border-strong;
+                                    VerticalLayout {
+                                        padding: 12px;
+                                        spacing: 8px;
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            alignment: space-between;
+                                            Text {
+                                                text: "扫描结果：已扫描 " + root.restore-scanned + " / " + root.restore-total
+                                                    + " 条 · 自动恢复 " + root.restore-auto-restored
+                                                    + " 条 · 更新 " + root.restore-updated
+                                                    + " 条 · 待确认 " + root.restore-candidates.length + " 条";
+                                                color: Theme.text;
+                                                font-size: 12.5px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                                horizontal-stretch: 1;
+                                                wrap: word-wrap;
+                                            }
+                                            SettingActionBtn { label: "关闭"; btn-height: 26px; clicked => { root.dismiss-restore-report(); } }
+                                        }
+
+                                        if root.restore-truncated: HorizontalLayout {
+                                            spacing: 8px;
+                                            alignment: space-between;
+                                            Text {
+                                                text: "本批已截断，还有更多记录待扫描（下一页偏移：" + root.restore-next-offset + "）";
+                                                color: Theme.text-muted;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                                horizontal-stretch: 1;
+                                            }
+                                            SettingActionBtn {
+                                                label: "下一页";
+                                                primary: true;
+                                                btn-height: 28px;
+                                                clicked => { root.scan-restore-next(root.restore-next-offset); }
+                                            }
+                                        }
+
+                                        if root.restore-errors-text != "": Rectangle {
+                                            height: rr-err-t.preferred-height + 12px;
+                                            border-radius: 6px;
+                                            background: Theme.danger-soft;
+                                            rr-err-t := Text {
+                                                x: 8px; y: 6px;
+                                                width: parent.width - 16px;
+                                                text: "扫描警告：" + root.restore-errors-text;
+                                                color: Theme.danger;
+                                                font-size: 11.5px;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+
+                                        for cand in root.restore-candidates: Rectangle {
+                                            height: 62px;
+                                            border-radius: 7px;
+                                            background: Theme.surface-card;
+                                            border-width: 1px;
+                                            border-color: Theme.border-subtle;
+                                            HorizontalLayout {
+                                                padding-left: 10px;
+                                                padding-right: 8px;
+                                                spacing: 8px;
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1;
+                                                    alignment: center;
+                                                    spacing: 2px;
+                                                    Text {
+                                                        text: cand.source-title + " → " + cand.matched-title;
+                                                        color: Theme.text;
+                                                        font-size: 12.5px;
+                                                        font-weight: 600;
+                                                        overflow: elide;
+                                                    }
+                                                    Text {
+                                                        text: cand.confidence-label + " · " + cand.progress-text + " · " + cand.reason;
+                                                        color: Theme.text-muted;
+                                                        font-size: 11.5px;
+                                                        overflow: elide;
+                                                    }
+                                                }
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    SettingActionBtn {
+                                                        label: "确认恢复";
+                                                        primary: true;
+                                                        btn-height: 28px;
+                                                        clicked => { root.restore-candidate(cand.index); }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
                                 if root.watch-history.length == 0: Rectangle {
                                     height: 120px;
                                     border-radius: 9px;
@@ -3521,7 +4042,14 @@ export component SettingsPage inherits Rectangle {
                                                 alignment: center;
                                                 spacing: 2px;
                                                 Text { text: h.title; color: Theme.text; font-size: 13.5px; font-weight: 600; overflow: elide; }
-                                                Text { text: h.server-name + " · " + h.progress-text; color: Theme.text-muted; font-size: 12px; overflow: elide; }
+                                                Text {
+                                                    text: (h.subtitle != "" ? (h.subtitle + " · ") : "")
+                                                        + h.server-name + " · " + h.progress-text
+                                                        + (h.watched-at != "" ? (" · " + h.watched-at) : "");
+                                                    color: Theme.text-muted;
+                                                    font-size: 12px;
+                                                    overflow: elide;
+                                                }
                                             }
                                             VerticalLayout {
                                                 alignment: center;
@@ -3781,19 +4309,58 @@ export component SettingsPage inherits Rectangle {
                                 SettingsPanel {
                                     width: 100%;
                                     title: "备份与跨设备搬迁";
-                                    description: "含登录凭据，请勿公开分享";
+                                    description: "导入前必须预览确认；仅导出设置时自动剥离 6 类敏感凭据";
+
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        SettingCheckRow {
+                                            horizontal-stretch: 1;
+                                            label: "包含账号凭据";
+                                            note: "含服务器登录信息与同步令牌";
+                                            checked: root.backup-export-accounts;
+                                            toggled(v) => { root.backup-export-accounts = v; }
+                                        }
+                                        SettingCheckRow {
+                                            horizontal-stretch: 1;
+                                            label: "包含设置";
+                                            note: "偏好、主题、弹幕源与代理";
+                                            checked: root.backup-export-settings;
+                                            toggled(v) => { root.backup-export-settings = v; }
+                                        }
+                                    }
 
                                     HorizontalLayout {
                                         spacing: 10px;
                                         alignment: start;
-                                        SettingActionBtn { label: "导出备份"; primary: true; clicked => { root.export-backup(); } }
+                                        SettingActionBtn {
+                                            label: "导出备份";
+                                            primary: true;
+                                            enabled: root.backup-export-accounts || root.backup-export-settings;
+                                            clicked => { root.export-backup-opts(root.backup-export-accounts, root.backup-export-settings); }
+                                        }
                                         SettingActionBtn { label: "导入恢复"; clicked => { root.import-backup(); } }
                                         SettingActionBtn { label: "生成搬迁口令"; clicked => { root.export-qr-payload(); } }
                                     }
 
+                                    if root.backup-last-notice != "": Rectangle {
+                                        height: bk-note-t.preferred-height + 14px;
+                                        border-radius: 7px;
+                                        background: root.backup-last-notice-is-warn ? Theme.danger-soft : Theme.surface;
+                                        border-width: 1px;
+                                        border-color: root.backup-last-notice-is-warn ? Theme.danger : Theme.border-subtle;
+                                        bk-note-t := Text {
+                                            x: 10px; y: 7px;
+                                            width: parent.width - 20px;
+                                            text: root.backup-last-notice;
+                                            color: root.backup-last-notice-is-warn ? Theme.danger : Theme.text-muted;
+                                            font-size: 12px;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+
                                     HorizontalLayout {
                                         spacing: 8px;
-                                        CinemaInput { text <=> root.transfer-payload; placeholder: "粘贴搬迁口令"; horizontal-stretch: 1; input-height: 36px; }
+                                        CinemaInput { text <=> root.transfer-payload; placeholder: "粘贴 LPSYNC1: 搬迁口令"; horizontal-stretch: 1; input-height: 36px; }
                                         SettingActionBtn { label: "导入口令"; clicked => { root.import-qr-payload(root.transfer-payload); } }
                                     }
                                 }
@@ -3807,8 +4374,66 @@ export component SettingsPage inherits Rectangle {
                                 SettingsPanel {
                                     width: 100%;
                                     title: "软件更新";
-                                    description: root.update-status != "" ? root.update-status : ("当前版本 v" + root.app-version);
-                                    badge: root.update-has-new ? "发现新版" : ("v" + root.app-version);
+                                    description: root.update-status != ""
+                                        ? root.update-status
+                                        : ("当前版本 v" + (root.update-current-version != "" ? root.update-current-version : root.app-version));
+                                    badge: root.update-has-new
+                                        ? (root.update-ignored ? "已忽略" : "发现新版")
+                                        : ("v" + (root.update-current-version != "" ? root.update-current-version : root.app-version));
+
+                                    // 上次更新失败告警
+                                    if root.update-last-error != "": Rectangle {
+                                        border-radius: 9px;
+                                        background: Theme.danger-soft;
+                                        border-width: 1px;
+                                        border-color: Theme.danger;
+
+                                        VerticalLayout {
+                                            padding: 12px;
+                                            spacing: 8px;
+                                            Text {
+                                                text: "上次应用更新失败";
+                                                color: Theme.danger;
+                                                font-size: 13px;
+                                                font-weight: 700;
+                                            }
+                                            Text {
+                                                text: root.update-last-error;
+                                                color: Theme.text;
+                                                font-size: 12px;
+                                                wrap: word-wrap;
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                alignment: start;
+                                                SettingActionBtn {
+                                                    label: "清除提示";
+                                                    btn-height: 30px;
+                                                    clicked => { root.clear-last-update-error(); }
+                                                }
+                                                SettingActionBtn {
+                                                    label: root.update-checking ? "检查中…" : "重试检查";
+                                                    btn-height: 30px;
+                                                    primary: true;
+                                                    enabled: !root.update-checking;
+                                                    clicked => { root.check-update(); }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // 当前版本 + 检查更新按钮
+                                    SettingRow {
+                                        title: "当前版本";
+                                        subtitle: "v" + (root.update-current-version != "" ? root.update-current-version : root.app-version);
+                                        SettingActionBtn {
+                                            label: root.update-checking ? "检查中…" : "检查更新";
+                                            primary: !root.update-has-new;
+                                            enabled: !root.update-checking;
+                                            btn-height: 32px;
+                                            clicked => { root.check-update(); }
+                                        }
+                                    }
 
                                     SettingRow {
                                         title: "更新通道";
@@ -3823,6 +4448,7 @@ export component SettingsPage inherits Rectangle {
 
                                     SettingRow {
                                         title: "启动时自动检查";
+                                        subtitle: "默认关闭；播放视频期间不会打断弹窗";
                                         VerticalLayout {
                                             alignment: center;
                                             CinemaToggle {
@@ -3832,11 +4458,217 @@ export component SettingsPage inherits Rectangle {
                                         }
                                     }
 
-                                    HorizontalLayout {
+                                    // GitHub 代理预设快捷选择 + 自定义输入 + 校验反馈
+                                    VerticalLayout {
                                         spacing: 8px;
-                                        CinemaInput { text <=> root.update-proxy; placeholder: "GitHub 镜像前缀 (留空直连)"; horizontal-stretch: 1; input-height: 36px; }
-                                        SettingActionBtn { label: "保存"; clicked => { root.save-update-settings(root.update-channel, root.update-auto, root.update-proxy); } }
-                                        if root.update-has-new: SettingActionBtn { label: "下载安装"; primary: true; clicked => { root.download-install-update(); } }
+                                        Text {
+                                            text: "GitHub 加速代理（下载时直连失败会自动回退内置镜像）";
+                                            color: Theme.text-secondary;
+                                            font-size: 12px;
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            alignment: start;
+                                            SettingChip {
+                                                label: "直连";
+                                                chip-height: 28px;
+                                                active: root.update-proxy == "";
+                                                clicked => { root.save-update-settings(root.update-channel, root.update-auto, ""); }
+                                            }
+                                            for px[i] in root.update-proxies: SettingChip {
+                                                label: i < root.update-proxy-labels.length && root.update-proxy-labels[i] != ""
+                                                    ? root.update-proxy-labels[i]
+                                                    : px;
+                                                chip-height: 28px;
+                                                active: root.update-proxy == px;
+                                                clicked => { root.save-update-settings(root.update-channel, root.update-auto, px); }
+                                            }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            CinemaInput { text <=> root.update-proxy; placeholder: "自定义 https:// 镜像前缀 (留空直连)"; horizontal-stretch: 1; input-height: 36px; }
+                                            SettingActionBtn { label: "保存"; clicked => { root.save-update-settings(root.update-channel, root.update-auto, root.update-proxy); } }
+                                        }
+                                        if root.update-proxy-error != "": Text {
+                                            text: root.update-proxy-error;
+                                            color: Theme.danger;
+                                            font-size: 12px;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+
+                                    // 已忽略版本恢复入口
+                                    if root.update-ignored-version != "": Rectangle {
+                                        border-radius: 8px;
+                                        background: Theme.surface-pill;
+                                        border-width: 1px;
+                                        border-color: Theme.border;
+                                        HorizontalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 10px;
+                                            padding-top: 8px;
+                                            padding-bottom: 8px;
+                                            alignment: space-between;
+                                            spacing: 8px;
+                                            Text {
+                                                text: "已忽略版本：" + root.update-ignored-version;
+                                                color: Theme.text-secondary;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                            SettingActionBtn {
+                                                label: "恢复提醒";
+                                                btn-height: 28px;
+                                                clicked => { root.restore-ignored-version(); }
+                                            }
+                                        }
+                                    }
+
+                                    // 发现新版本详情卡片（更新说明 / 进度条 / 取消 / 忽略 / 发布页兜底）
+                                    if root.update-has-new: Rectangle {
+                                        border-radius: 10px;
+                                        background: Theme.surface-pill;
+                                        border-width: 1px;
+                                        border-color: root.update-ignored ? Theme.border : Theme.border-strong;
+
+                                        VerticalLayout {
+                                            padding: 13px;
+                                            spacing: 10px;
+
+                                            HorizontalLayout {
+                                                alignment: space-between;
+                                                spacing: 8px;
+                                                Text {
+                                                    text: "新版本 v" + root.update-latest-version + (root.update-asset-size != "" ? (" · " + root.update-asset-size) : "");
+                                                    color: Theme.text;
+                                                    font-size: 14px;
+                                                    font-weight: 700;
+                                                    vertical-alignment: center;
+                                                }
+                                                if root.update-asset-name != "": Text {
+                                                    text: root.update-asset-name;
+                                                    color: Theme.text-muted;
+                                                    font-size: 11px;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                    max-width: 240px;
+                                                }
+                                            }
+
+                                            // 可滚动多行更新说明（不截断）
+                                            if root.update-notes != "": Rectangle {
+                                                height: min(180px, max(64px, notes-txt.preferred-height + 20px));
+                                                border-radius: 8px;
+                                                background: Theme.bg;
+                                                border-width: 1px;
+                                                border-color: Theme.border;
+                                                clip: true;
+
+                                                Flickable {
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    content-width: self.width;
+                                                    content-height: notes-txt.preferred-height + 20px;
+                                                    interactive: notes-txt.preferred-height + 20px > self.height;
+
+                                                    notes-txt := Text {
+                                                        x: 10px;
+                                                        y: 10px;
+                                                        width: parent.width - 20px;
+                                                        text: root.update-notes;
+                                                        color: Theme.text-secondary;
+                                                        font-size: 12px;
+                                                        wrap: word-wrap;
+                                                    }
+                                                }
+                                            }
+
+                                            // 下载 / 校验 / 准备安装进度条
+                                            if root.update-downloading || root.update-phase == "verifying" || root.update-phase == "staging" || root.update-phase == "restarting" || root.update-phase == "failed": VerticalLayout {
+                                                spacing: 6px;
+                                                Rectangle {
+                                                    height: 6px;
+                                                    border-radius: 3px;
+                                                    background: Theme.border;
+                                                    clip: true;
+
+                                                    if root.update-progress >= 0: Rectangle {
+                                                        x: 0px;
+                                                        y: 0px;
+                                                        height: parent.height;
+                                                        width: parent.width * clamp(root.update-progress / 100.0, 0.02, 1.0);
+                                                        border-radius: 3px;
+                                                        background: root.update-phase == "failed" ? Theme.danger : Theme.primary-bg;
+                                                        animate width { duration: 180ms; }
+                                                    }
+
+                                                    if root.update-progress < 0: Rectangle {
+                                                        y: 0px;
+                                                        height: parent.height;
+                                                        width: parent.width * 0.32;
+                                                        x: parent.width * (Math.mod(animation-tick() / 1.1s, 1.0) * 1.32 - 0.32);
+                                                        border-radius: 3px;
+                                                        background: Theme.primary-bg;
+                                                    }
+                                                }
+                                                Text {
+                                                    text: root.update-status;
+                                                    color: root.update-phase == "failed" ? Theme.danger : Theme.text-secondary;
+                                                    font-size: 12px;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+
+                                            // 不可自更新 / 无安装包原因提示
+                                            if !root.update-downloading && (!root.update-can-self-update || !root.update-has-asset): Text {
+                                                text: !root.update-can-self-update
+                                                    ? "当前安装目录不可写，无法自动覆盖更新。请前往发布页手动下载，或将程序文件夹移至个人目录。"
+                                                    : "当前版本暂无适用于本平台的安装包，请前往发布页查看并手动下载。";
+                                                color: Theme.gold;
+                                                font-size: 12px;
+                                                wrap: word-wrap;
+                                            }
+
+                                            // 操作按钮行
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                alignment: start;
+
+                                                if root.update-downloading: SettingActionBtn {
+                                                    label: "取消下载";
+                                                    danger: true;
+                                                    btn-height: 34px;
+                                                    clicked => { root.cancel-update-download(); }
+                                                }
+
+                                                if !root.update-downloading && root.update-can-self-update && root.update-has-asset: SettingActionBtn {
+                                                    label: root.update-phase == "failed" ? "重试下载" : "下载并安装";
+                                                    primary: true;
+                                                    btn-height: 34px;
+                                                    clicked => { root.download-install-update(); }
+                                                }
+
+                                                if !root.update-downloading && (!root.update-can-self-update || !root.update-has-asset): SettingActionBtn {
+                                                    label: "前往发布页下载";
+                                                    primary: true;
+                                                    btn-height: 34px;
+                                                    clicked => { root.open-update-release-page(); }
+                                                }
+
+                                                if !root.update-downloading && !root.update-ignored: SettingActionBtn {
+                                                    label: "忽略此版本";
+                                                    btn-height: 34px;
+                                                    clicked => { root.ignore-update-version(); }
+                                                }
+
+                                                if !root.update-downloading && root.update-can-self-update && root.update-has-asset && root.update-html-url != "": SettingActionBtn {
+                                                    label: "发布页";
+                                                    btn-height: 34px;
+                                                    clicked => { root.open-update-release-page(); }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
 
@@ -3866,6 +4698,260 @@ export component SettingsPage inherits Rectangle {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── 备份 / 口令导入强制预览确认弹窗 (S-9) ──────────────────────────────────
+    if root.backup-preview-visible: Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        background: #00000088;
+
+        TouchArea { clicked => { root.cancel-backup-import(); } }
+
+        Rectangle {
+            width: min(560px, root.width - 48px);
+            height: bp-col.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 14px;
+            background: Theme.surface-card;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+
+            TouchArea {}
+
+            bp-col := VerticalLayout {
+                padding: 22px;
+                spacing: 12px;
+
+                Text { text: "确认合并导入备份"; color: Theme.text; font-size: 18px; font-weight: 700; }
+                Text {
+                    text: "来源：" + root.backup-preview-source
+                        + (root.backup-preview-from != "" ? (" · 导出端：" + root.backup-preview-from) : "")
+                        + (root.backup-preview-time != "" ? (" · 时间：" + root.backup-preview-time) : "");
+                    color: Theme.text-muted;
+                    font-size: 12.5px;
+                    wrap: word-wrap;
+                }
+
+                if root.backup-preview-warnings != "": Rectangle {
+                    height: bp-warn-t.preferred-height + 16px;
+                    border-radius: 8px;
+                    background: Theme.danger-soft;
+                    border-width: 1px;
+                    border-color: Theme.danger;
+                    bp-warn-t := Text {
+                        x: 12px; y: 8px;
+                        width: parent.width - 24px;
+                        text: root.backup-preview-warnings;
+                        color: Theme.danger;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+
+                Rectangle {
+                    border-radius: 9px;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 3px;
+                        Text { text: "请选择要合并恢复的模块（原位合并，不改动未勾选内容）："; color: Theme.text-muted; font-size: 12px; }
+                        SettingCheckRow {
+                            label: "服务器账号（" + root.backup-preview-accounts-count + " 个）";
+                            note: root.backup-preview-account-names != "" ? root.backup-preview-account-names : "此备份未包含账号";
+                            available: root.backup-preview-has-accounts;
+                            checked: root.backup-sec-accounts;
+                            toggled(v) => { root.backup-sec-accounts = v; }
+                        }
+                        SettingCheckRow {
+                            label: "偏好设置";
+                            note: root.backup-preview-has-prefs ? "按键级安全合并，保留本机新增项" : "此备份未包含偏好设置";
+                            available: root.backup-preview-has-prefs;
+                            checked: root.backup-sec-prefs;
+                            toggled(v) => { root.backup-sec-prefs = v; }
+                        }
+                        SettingCheckRow {
+                            label: "弹幕源";
+                            available: root.backup-preview-has-danmaku;
+                            checked: root.backup-sec-danmaku;
+                            toggled(v) => { root.backup-sec-danmaku = v; }
+                        }
+                        SettingCheckRow {
+                            label: "代理配置";
+                            available: root.backup-preview-has-proxy;
+                            checked: root.backup-sec-proxy;
+                            toggled(v) => { root.backup-sec-proxy = v; }
+                        }
+                        SettingCheckRow {
+                            label: "第三方同步账号（Trakt / Bangumi）";
+                            available: root.backup-preview-has-sync;
+                            checked: root.backup-sec-sync;
+                            toggled(v) => { root.backup-sec-sync = v; }
+                        }
+                        SettingCheckRow {
+                            label: "电视扫码遥控开关";
+                            available: root.backup-preview-has-companion;
+                            checked: root.backup-sec-companion;
+                            toggled(v) => { root.backup-sec-companion = v; }
+                        }
+                        SettingCheckRow {
+                            label: "界面主题";
+                            available: root.backup-preview-has-theme;
+                            checked: root.backup-sec-theme;
+                            toggled(v) => { root.backup-sec-theme = v; }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: end;
+                    SettingActionBtn { label: "取消"; clicked => { root.cancel-backup-import(); } }
+                    SettingActionBtn {
+                        label: "确认合并导入";
+                        primary: true;
+                        enabled: (root.backup-preview-has-accounts && root.backup-sec-accounts)
+                            || (root.backup-preview-has-prefs && root.backup-sec-prefs)
+                            || (root.backup-preview-has-danmaku && root.backup-sec-danmaku)
+                            || (root.backup-preview-has-proxy && root.backup-sec-proxy)
+                            || (root.backup-preview-has-sync && root.backup-sec-sync)
+                            || (root.backup-preview-has-companion && root.backup-sec-companion)
+                            || (root.backup-preview-has-theme && root.backup-sec-theme);
+                        clicked => {
+                            root.confirm-backup-import(
+                                root.backup-sec-accounts && root.backup-preview-has-accounts,
+                                root.backup-sec-prefs && root.backup-preview-has-prefs,
+                                root.backup-sec-danmaku && root.backup-preview-has-danmaku,
+                                root.backup-sec-proxy && root.backup-preview-has-proxy,
+                                root.backup-sec-sync && root.backup-preview-has-sync,
+                                root.backup-sec-companion && root.backup-preview-has-companion,
+                                root.backup-sec-theme && root.backup-preview-has-theme,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── WebDAV 首次接入三选一确认弹窗 (P3-3 / SPEC §4.5.3) ────────────────────
+    if root.webdav-initial-visible: Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        background: #00000088;
+
+        TouchArea { clicked => { root.webdav-confirm-push-overwrite = false; root.webdav-dismiss-initial(); } }
+
+        Rectangle {
+            width: min(540px, root.width - 48px);
+            height: wi-col.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 14px;
+            background: Theme.surface-card;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+
+            TouchArea {}
+
+            wi-col := VerticalLayout {
+                padding: 22px;
+                spacing: 12px;
+
+                Text { text: "检测到云端已有同步库"; color: Theme.text; font-size: 18px; font-weight: 700; }
+                Text {
+                    text: root.webdav-initial-summary != ""
+                        ? root.webdav-initial-summary
+                        : "请选择首次接入时的同步策略，避免空状态意外覆盖已有数据。";
+                    color: Theme.text-muted;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+
+                if root.webdav-local-empty: Rectangle {
+                    height: 38px;
+                    border-radius: 7px;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.primary-bg;
+                    Text {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        text: "检测到本地数据为空，强烈建议选择「以云端为准」。";
+                        color: Theme.text;
+                        font-size: 12.5px;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if root.webdav-confirm-push-overwrite: Rectangle {
+                    height: 46px;
+                    border-radius: 7px;
+                    background: Theme.danger-soft;
+                    border-width: 1px;
+                    border-color: Theme.danger;
+                    Text {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        text: "危险操作：将归档旧云端索引并用本地数据完全覆盖云端。请再次点击确认。";
+                        color: Theme.danger;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 8px;
+                    SettingActionBtn {
+                        label: "合并两端（推荐）";
+                        primary: !root.webdav-local-empty;
+                        btn-height: 38px;
+                        clicked => {
+                            root.webdav-confirm-push-overwrite = false;
+                            root.webdav-resolve-initial("merge");
+                        }
+                    }
+                    SettingActionBtn {
+                        label: root.webdav-local-empty ? "以云端为准（推荐新设备）" : "以云端为准（先备份本地）";
+                        primary: root.webdav-local-empty;
+                        btn-height: 38px;
+                        clicked => {
+                            root.webdav-confirm-push-overwrite = false;
+                            root.webdav-resolve-initial("pull_overwrite");
+                        }
+                    }
+                    SettingActionBtn {
+                        label: root.webdav-confirm-push-overwrite ? "再次点击确认覆盖云端" : "以本地为准（覆盖云端）";
+                        danger: true;
+                        btn-height: 38px;
+                        clicked => {
+                            if !root.webdav-confirm-push-overwrite {
+                                root.webdav-confirm-push-overwrite = true;
+                            } else {
+                                root.webdav-confirm-push-overwrite = false;
+                                root.webdav-resolve-initial("push_overwrite");
+                            }
+                        }
+                    }
+                    SettingActionBtn {
+                        label: "暂不处理";
+                        btn-height: 34px;
+                        clicked => {
+                            root.webdav-confirm-push-overwrite = false;
+                            root.webdav-dismiss-initial();
                         }
                     }
                 }

@@ -12,12 +12,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"linplayer/core/bus"
 	"linplayer/core/config"
+	"linplayer/core/emby"
 	"linplayer/core/httpx"
 	"linplayer/core/paths"
 )
@@ -70,7 +72,7 @@ func sniffMime(b []byte) string {
 // 我们把那坨 HTML **当成 png 落进缓存**,而 `IconGetAny` 是先查缓存的,
 // 从此**所有候选地址都不会再试**,图标永远出不来。
 // 两端的表现都是「一个字都不报,就是没有图标」:
-// Avalonia 的 Bitmap 和安卓的 BitmapFactory 解不开,各自 catch 掉。
+// Windows Native / Android 端解不开,各自 catch 掉。
 // 用户原话:「确认站点是有图标的」—— 对,坏在我们把错的那份缓存住了。
 func sniffImage(b []byte) (string, bool) {
 	switch {
@@ -104,7 +106,7 @@ func head(b []byte, n int) []byte {
 
 // decodable 两端解得开吗。
 //
-// ★ **SVG 解不开** —— Avalonia 的 Bitmap 和安卓的 BitmapFactory 都不认,
+// ★ **SVG 解不开** —— Windows Native 和 Android (BitmapFactory) 都不认,
 // 各自 catch 掉,界面上一个字都不报。既然如此就别把它当成「拿到了」:
 // 判失败,让候选列表继续往下试(官方 touchicon.png 多半是能用的那一条)。
 func decodable(mime string) bool { return mime != "image/svg+xml" }
@@ -155,7 +157,10 @@ func IconGetAny(ctx context.Context, serverID string, urls ...string) (string, e
 // ★ 不只一条：各 fork 的 web 目录不一样，有的只有 favicon。
 // 它们都是**免登录**的静态文件，不需要 api_key。
 func OfficialIconURLs(server string) []string {
-	b := strings.TrimRight(strings.TrimSpace(server), "/")
+	b, err := emby.NormServer(server)
+	if err != nil {
+		b = strings.TrimRight(strings.TrimSpace(server), "/")
+	}
 	if b == "" {
 		return nil
 	}
@@ -163,7 +168,7 @@ func OfficialIconURLs(server string) []string {
 	   ★ **根上那两条不能省**:反代常把 Emby 挂在子路径下、或者站点自己换过 web 目录,
 	     这时候 `/web/...` 全 404 而 `/favicon.ico` 好好的 —— 用户看到的就是
 	     「站点明明有图标,软件就是取不到」。 */
-	return []string{
+	cands := []string{
 		b + "/web/touchicon.png",
 		b + "/web/touchicon144.png",
 		b + "/web/apple-touch-icon.png",
@@ -171,6 +176,22 @@ func OfficialIconURLs(server string) []string {
 		b + "/web/favicon.ico",
 		b + "/favicon.ico",
 	}
+	if u, err := url.Parse(b); err == nil && u.Scheme != "" && u.Host != "" && strings.TrimRight(u.Path, "/") != "" {
+		origin := u.Scheme + "://" + u.Host
+		cands = append(cands,
+			origin+"/apple-touch-icon.png",
+			origin+"/favicon.ico",
+		)
+	}
+	seen := make(map[string]bool, len(cands))
+	out := make([]string, 0, len(cands))
+	for _, c := range cands {
+		if !seen[c] {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // IconGet 取图标：缓存命中直接返回；未命中则从 url 下载并缓存。

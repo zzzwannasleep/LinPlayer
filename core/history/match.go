@@ -20,6 +20,10 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"linplayer/core/config"
 )
 
 // TicksPerSec Emby 的时间单位:1 tick = 100ns。
@@ -28,8 +32,11 @@ const TicksPerSec int64 = 10_000_000
 // PositionToleranceTicks 已看进度容差:远端比本地记录落后超过 30s 才值得回写。
 const PositionToleranceTicks = 30 * TicksPerSec
 
-// MaxScanRecords 扫描恢复时最多看几条记录。
+// MaxScanRecords 扫描恢复时默认每页看几条记录。
 const MaxScanRecords = 15
+
+// MaxScanRecordsLimit 扫描恢复时单页最大记录数上限。
+const MaxScanRecordsLimit = 50
 
 // MediaKind 记录类型。wire 值与旧栈逐字一致。
 type MediaKind string
@@ -58,6 +65,9 @@ const (
 	// SourceInternal 内置播放器。**未知 / 缺省一律当它** —— 与旧栈的 fromWire 一致。
 	SourceInternal WriteSource = "internal_player"
 	SourceExternal WriteSource = "external_mpv"
+	// SourceCrossServerWriteback 跨服务器进度回传写入。
+	// ★ 凡来源为该标记的更新绝不再触发新一轮回传入队（防循环回传）。
+	SourceCrossServerWriteback WriteSource = "cross_server_writeback"
 )
 
 // Confidence 匹配置信度。
@@ -349,8 +359,10 @@ func BuildRecordID(scopeKey string, kind MediaKind, canonicalKey string) string 
 	return fmt.Sprintf("%s:%s:%s", scopeKey, kind, canonicalKey)
 }
 
-// ScopeKey `server:user_id`(server 是归一化后的 URL)。
-func ScopeKey(server, userID string) string { return server + ":" + userID }
+// ScopeKey 生成与备用线/CF 本地代理完全解耦的稳定规范化作用域键：CanonicalServer(server) + ":" + userID。
+func ScopeKey(server, userID string) string {
+	return config.CanonicalServer(server) + ":" + strings.TrimSpace(userID)
+}
 
 // ServerFromScope 从 scopeKey 还原 server。
 //
@@ -361,6 +373,44 @@ func ServerFromScope(scopeKey string) string {
 		return scopeKey[:i]
 	}
 	return scopeKey
+}
+
+// UserIDFromScope 从 scopeKey 还原 user_id。没有冒号时返回空串。
+func UserIDFromScope(scopeKey string) string {
+	if i := strings.LastIndex(scopeKey, ":"); i >= 0 {
+		return scopeKey[i+1:]
+	}
+	return ""
+}
+
+// ResolveCanonicalServer 将任意线路地址或 CF 本地反代地址还原为所属账号的规范服务器主键。
+// 找不到匹配账号时退回 config.CanonicalServer(rawServer)。
+func ResolveCanonicalServer(cfg *config.AppConfig, rawServer string) string {
+	raw := strings.TrimSpace(rawServer)
+	if raw == "" {
+		return ""
+	}
+	if cfg != nil {
+		if acc := cfg.Resolve(raw); acc != nil {
+			return config.CanonicalServer(acc.Server)
+		}
+		want := config.CanonicalServer(raw)
+		for i := range cfg.AccountList {
+			acc := &cfg.AccountList[i]
+			if config.CanonicalServer(acc.Server) == want {
+				return config.CanonicalServer(acc.Server)
+			}
+			for _, l := range acc.Lines {
+				if config.CanonicalServer(l.URL) == want {
+					return config.CanonicalServer(acc.Server)
+				}
+			}
+			if config.CanonicalServer(acc.ActiveLineURL()) == want {
+				return config.CanonicalServer(acc.Server)
+			}
+		}
+	}
+	return config.CanonicalServer(raw)
 }
 
 // ---------------------------------------------------------------- 指纹
@@ -426,21 +476,32 @@ func FingerprintOfRecord(r Record) Fingerprint {
 //
 // uniqueCandidate=true 表示「候选池里只有它」,此时把 weak 提升为 possible ——
 // 唯一候选下弱证据也够用。
-func MatchRecordToCandidate(record Record, candidate Candidate, candidateSeriesTmdbID *string, uniqueCandidate bool) MatchResult {
+// sameServer=false（跨服续播 / 跨服回传 / 换服恢复）时严禁使用 PresentationUniqueKey。
+func MatchRecordToCandidate(record Record, candidate Candidate, candidateSeriesTmdbID *string, uniqueCandidate, sameServer bool) MatchResult {
 	rp := FingerprintOfRecord(record)
 	cp, ok := FingerprintOfCandidate(candidate, candidateSeriesTmdbID)
 	if !ok || rp.MediaKind != cp.MediaKind {
 		return MatchResult{ConfNone, "类型不匹配"}
 	}
 
-	// PUK 一致 = 同一台服务器上的同一条目,最强证据
-	if rp.NormalizedPUK != nil && cp.NormalizedPUK != nil && *rp.NormalizedPUK == *cp.NormalizedPUK {
+	// PUK 一致仅在同一台服务器内有效 —— 跨服严禁用来判强匹配，否则不同服的撞车 PUK 会串片。
+	if sameServer && rp.NormalizedPUK != nil && cp.NormalizedPUK != nil && *rp.NormalizedPUK == *cp.NormalizedPUK {
 		return MatchResult{ConfStrong, "PresentationUniqueKey 匹配"}
 	}
 	if record.MediaKind == KindMovie {
 		return matchMovie(rp, cp, uniqueCandidate)
 	}
 	return matchEpisode(rp, cp, uniqueCandidate)
+}
+
+// MatchRecordSameServer 同服务器内匹配（允许使用 PresentationUniqueKey）。
+func MatchRecordSameServer(record Record, candidate Candidate, candidateSeriesTmdbID *string, uniqueCandidate bool) MatchResult {
+	return MatchRecordToCandidate(record, candidate, candidateSeriesTmdbID, uniqueCandidate, true)
+}
+
+// MatchRecordCrossServer 跨服务器匹配（严禁使用 PresentationUniqueKey）。
+func MatchRecordCrossServer(record Record, candidate Candidate, candidateSeriesTmdbID *string, uniqueCandidate bool) MatchResult {
+	return MatchRecordToCandidate(record, candidate, candidateSeriesTmdbID, uniqueCandidate, false)
 }
 
 // MatchCandidates 两台服务器上的两个条目是不是同一部片。
@@ -468,10 +529,18 @@ func MatchCandidates(self, other Candidate, selfSeriesTmdbID, otherSeriesTmdbID 
 func sameSome(l, r *string) bool { return l != nil && r != nil && *l == *r }
 func sameSomeI(l, r *int64) bool { return l != nil && r != nil && *l == *r }
 
+func absInt64(v int64) int64 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
 func matchMovie(record, candidate Fingerprint, unique bool) MatchResult {
 	sameTmdb := sameSome(record.TmdbID, candidate.TmdbID)
 	sameTitle := record.NormalizedTitle != "" && record.NormalizedTitle == candidate.NormalizedTitle
-	closeTitle := titlesCloseEnough(record.NormalizedTitle, candidate.NormalizedTitle)
+	yearConflict := record.Year != nil && candidate.Year != nil && absInt64(*record.Year-*candidate.Year) > 1
+	closeTitle := !yearConflict && titlesCloseEnough(record.NormalizedTitle, candidate.NormalizedTitle)
 	sameYear := sameSomeI(record.Year, candidate.Year)
 	samePathStem := sameSome(record.NormalizedPathStem, candidate.NormalizedPathStem)
 
@@ -484,10 +553,12 @@ func matchMovie(record, candidate Fingerprint, unique bool) MatchResult {
 		return MatchResult{ConfStrong, "标题 + TMDB 匹配"}
 	case sameTitle && sameYear:
 		return MatchResult{maybe, "标题 + 年份匹配"}
+	case closeTitle && sameYear && samePathStem:
+		return MatchResult{maybe, "标题 + 年份 + 文件名匹配"}
 	case closeTitle && samePathStem:
-		return MatchResult{maybe, "标题 + 文件名匹配"}
+		return MatchResult{ConfWeak, "标题 + 文件名匹配"}
 	case closeTitle && unique:
-		return MatchResult{ConfPossible, "标题接近且候选唯一"}
+		return MatchResult{ConfWeak, "标题接近但缺少年份或文件名佐证"}
 	}
 	return MatchResult{ConfNone, "电影关键信息不足"}
 }
@@ -519,12 +590,109 @@ func matchEpisode(record, candidate Fingerprint, unique bool) MatchResult {
 	return MatchResult{ConfNone, "剧集关键信息不足"}
 }
 
-// titlesCloseEnough 一方包含另一方也算接近(「某剧」vs「某剧 第一季」)。
+// titlesCloseEnough 收紧的标题接近判定：
+//   - 完全相等直接返回 true；
+//   - 包含匹配必须同时满足长度比例门槛（>= 0.55）；
+//   - 纯 CJK：至少 3 个汉字，或 2 个汉字且长度比 >= 0.6；
+//   - 纯 ASCII：至少 5 个字符且命中完整词边界；
+//   - 混合：至少 4 个字符且满足 ASCII 词边界。
 func titlesCloseEnough(l, r string) bool {
 	if l == "" || r == "" {
 		return false
 	}
-	return l == r || strings.Contains(l, r) || strings.Contains(r, l)
+	if l == r {
+		return true
+	}
+	short, long := l, r
+	shortLen := utf8.RuneCountInString(l)
+	longLen := utf8.RuneCountInString(r)
+	if shortLen > longLen {
+		short, long = r, l
+		shortLen, longLen = longLen, shortLen
+	}
+	ratio := float64(shortLen) / float64(longLen)
+	if ratio < 0.55 {
+		return false
+	}
+
+	hasHan := false
+	hasASCII := false
+	hanCount := 0
+	for _, ru := range short {
+		if unicode.Is(unicode.Han, ru) {
+			hasHan = true
+			hanCount++
+		} else if ru < 128 && ru != ' ' {
+			hasASCII = true
+		} else if ru != ' ' {
+			// 其他脚本按非 CJK/ASCII 保守处理
+			hasASCII = true
+		}
+	}
+
+	switch {
+	case hasHan && !hasASCII:
+		if hanCount >= 3 || (hanCount >= 2 && ratio >= 0.6) {
+			return strings.Contains(long, short)
+		}
+		return false
+	case !hasHan && hasASCII:
+		if shortLen < 5 {
+			return false
+		}
+		return containsWithASCIIWordBoundary(long, short)
+	default:
+		if shortLen < 4 {
+			return false
+		}
+		return containsWithASCIIWordBoundary(long, short)
+	}
+}
+
+func isASCIIAlphaNum(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+}
+
+func containsWithASCIIWordBoundary(haystack, needle string) bool {
+	if needle == "" {
+		return false
+	}
+	firstNeedle, _ := utf8.DecodeRuneInString(needle)
+	lastNeedle, _ := utf8.DecodeLastRuneInString(needle)
+	checkLeft := isASCIIAlphaNum(firstNeedle)
+	checkRight := isASCIIAlphaNum(lastNeedle)
+
+	offset := 0
+	for {
+		idx := strings.Index(haystack[offset:], needle)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(needle)
+
+		leftOK := true
+		if checkLeft && start > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(haystack[:start])
+			if isASCIIAlphaNum(prev) {
+				leftOK = false
+			}
+		}
+		rightOK := true
+		if checkRight && end < len(haystack) {
+			next, _ := utf8.DecodeRuneInString(haystack[end:])
+			if isASCIIAlphaNum(next) {
+				rightOK = false
+			}
+		}
+		if leftOK && rightOK {
+			return true
+		}
+		offset = start + 1
+		if offset >= len(haystack) {
+			return false
+		}
+	}
 }
 
 // ---------------------------------------------------------------- 进度

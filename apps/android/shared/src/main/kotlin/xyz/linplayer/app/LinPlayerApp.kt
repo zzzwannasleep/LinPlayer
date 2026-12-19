@@ -33,9 +33,18 @@ class LinPlayerApp : Application(), SingletonImageLoader.Factory {
         xyz.linplayer.app.data.Report.arm(this)
         // 数据根是应用私有目录:安卓上没有「绿色包同级 userdata/」那回事,
         // 也不需要 —— 卸载即清干净,而且不用任何存储权限
+        // SPEC §3.2: VERSION_NAME now carries full LP_VERSION (with -buildN).
+        // Pass empty string if blank/placeholder so core keeps its -ldflags version.
+        val lpVersion = BuildConfig.VERSION_NAME
+            .takeIf { it.isNotBlank() && it != "0.0.0" && it != "0.0.0-dev" }
+            .orEmpty()
+        val lpVariant = BuildConfig.APP_VARIANT.ifBlank {
+            if (packageName.endsWith(".tv")) "tv" else "mobile"
+        }
         core = CoreClient.start(
             dataDir = filesDir.absolutePath,
-            version = BuildConfig.VERSION_NAME,
+            version = lpVersion,
+            variant = lpVariant,
         )
     }
 

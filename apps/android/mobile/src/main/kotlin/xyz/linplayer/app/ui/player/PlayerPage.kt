@@ -16,6 +16,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -59,6 +60,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -90,12 +92,14 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
 import androidx.navigation.toRoute
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
+import xyz.linplayer.app.core.toJsonObject
 import xyz.linplayer.app.data.Item
 import xyz.linplayer.app.data.LocalApp
 import xyz.linplayer.app.data.ToastKind
@@ -106,6 +110,8 @@ import xyz.linplayer.app.data.dbl
 import xyz.linplayer.app.data.long
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
+import xyz.linplayer.app.player.ExoEventBridge
+import xyz.linplayer.app.player.ExoMediaMeta
 import xyz.linplayer.app.plugin.PluginPlayer
 import xyz.linplayer.app.ui.Route
 import xyz.linplayer.app.ui.components.Dim3
@@ -130,6 +136,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.math.sin
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -256,6 +263,24 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     var dmSearch by remember { mutableStateOf(false) }
     var srcSwitch by remember { mutableStateOf(false) }
 
+    // 同看房间（Watch Party）实时快照与同步守卫
+    val wp by app.watchParty.collectAsStateWithLifecycle()
+    val wpConnected = wp != null && wp.bool("connected")
+    val wpIsHost = wpConnected && isWatchPartyHost(wp)
+    val wpPhase = wp.str("phase").orEmpty()
+    val wpMemberCount = (wp?.get("members").arr().size).coerceAtLeast(if (wpConnected) 1 else 0)
+    val wpRevision = wp.long("revision") ?: 0L
+    val wpSnapshotWallMs = remember(wp) { System.currentTimeMillis() }
+
+    var suppressWpOutbound by remember { mutableStateOf(false) }
+    var lastHostAlignRev by remember { mutableLongStateOf(-1L) }
+    var lastMemberSeekAtMs by remember { mutableLongStateOf(0L) }
+    var lastHostSpeedEmitAtMs by remember { mutableLongStateOf(0L) }
+    var lastGuestSeekToastMs by remember { mutableLongStateOf(0L) }
+    var lastWpStatusSent by remember { mutableStateOf<String?>(null) }
+    var wpHostKickedOff by remember { mutableStateOf(false) }
+    var wpWasRingSpeedOpen by remember { mutableStateOf(false) }
+
     // 弹幕密度热力图
     var heat by remember { mutableStateOf<List<Float>>(emptyList()) }
     LaunchedEffect(DanmakuStyle.enabled.value, DanmakuStyle.heatmap.value, duration, activeItemId) {
@@ -339,6 +364,17 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         subOff = p.boolOrNull("sub_enabled") == false
     }
     val exo = rememberExoPlayer(engine == "exo", subLangPref)
+    val exoBridge = remember(exo) {
+        exo?.let { ExoEventBridge(it) { cmd, payload -> app.core.callJson(cmd, toJsonObject(payload)) } }
+    }
+    DisposableEffect(exoBridge) {
+        val bridge = exoBridge ?: return@DisposableEffect onDispose { }
+        bridge.attach(ExoMediaMeta(itemId = activeItemId, title = activeTitle))
+        onDispose { bridge.detach() }
+    }
+    LaunchedEffect(exoBridge, activeItemId, activeTitle) {
+        exoBridge?.updateMeta(ExoMediaMeta(itemId = activeItemId, title = activeTitle))
+    }
     var videoFit by remember { mutableStateOf(VideoFit.Source) }
     var srcAr by remember(route.itemId) { mutableFloatStateOf(route.ar) }
 
@@ -355,6 +391,17 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         }
         val d = runCatching { app.call("emby.itemDetail", args("item_id" to activeItemId)) }
             .getOrNull().obj()
+        if (d != null) {
+            exoBridge?.updateMeta(
+                ExoMediaMeta(
+                    itemId = activeItemId,
+                    title = d.str("name").takeUnless { it.isNullOrBlank() } ?: activeTitle,
+                    seriesName = d.str("series_name").orEmpty(),
+                    season = d.long("season_no")?.toInt() ?: 0,
+                    episode = d.long("episode_no")?.toInt() ?: 0,
+                )
+            )
+        }
         val season = d.str("season_id")
         hasEpisodes = season != null
         if (season != null) {
@@ -570,19 +617,193 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         }
     }
 
+    // 最新状态快照供手势与同看同步读取，避免因高频变化重启 pointerInput / 读到旧值
+    val latestPosition by rememberUpdatedState(position)
+    val latestDuration by rememberUpdatedState(duration)
+    val latestPaused by rememberUpdatedState(paused)
+    val latestSpeed by rememberUpdatedState(speed)
+    val latestWpConnected by rememberUpdatedState(wpConnected)
+    val latestWpIsHost by rememberUpdatedState(wpIsHost)
+    val latestWpRevision by rememberUpdatedState(wpRevision)
+    val latestRingSpeedOpen by rememberUpdatedState(ringSpeedOpen)
+
+    fun notifyGuestLockedSeek() {
+        val now = System.currentTimeMillis()
+        if (now - lastGuestSeekToastMs >= 1500L) {
+            lastGuestSeekToastMs = now
+            app.toast("当前由房主控制同步进度")
+        }
+    }
+
+    fun emitHostPlayback(
+        posSecs: Double,
+        wantPaused: Boolean,
+        wantSpeed: Double,
+        stateOverride: String? = null,
+    ) {
+        if (!latestWpConnected || !latestWpIsHost || suppressWpOutbound) return
+        val stateStr = stateOverride ?: if (wantPaused) "paused" else "playing"
+        val posMs = (posSecs.coerceAtLeast(0.0) * 1000.0).roundToLong().coerceAtMost(604_800_000L)
+        val clampedRate = wantSpeed.coerceIn(0.25, 3.0)
+        val rev = latestWpRevision
+        val payload = buildList<Pair<String, Any>> {
+            add("type" to "playback")
+            add("state" to stateStr)
+            add("position_ms" to posMs)
+            add("rate" to clampedRate)
+            if (rev > 0L) add("revision" to rev)
+        }
+        scope.launch {
+            runCatching { app.call("uhd.watchPartyControl", args(*payload.toTypedArray())) }
+        }
+    }
+
     // 控制分派
-    fun doSeek(t: Double) {
+    fun doSeek(t: Double, fromSync: Boolean = false) {
+        if (!fromSync && latestWpConnected && !latestWpIsHost) {
+            notifyGuestLockedSeek()
+            return
+        }
         val clamped = if (duration > 0) t.coerceIn(0.0, duration) else t.coerceAtLeast(0.0)
         if (exo != null) exo.seekTo((clamped * 1000).toLong())
         else scope.launch { runCatching { app.call("player.seek", args("pos" to clamped)) } }
+        if (!fromSync && latestWpConnected && latestWpIsHost) {
+            emitHostPlayback(clamped, latestPaused, latestSpeed)
+        }
     }
-    fun doPause(want: Boolean) {
+    fun doPause(want: Boolean, fromSync: Boolean = false) {
         if (exo != null) exo.playWhenReady = !want
         else scope.launch { runCatching { app.call("player.setPause", args("paused" to want)) } }
+        if (!fromSync && latestWpConnected && latestWpIsHost) {
+            emitHostPlayback(latestPosition, want, latestSpeed)
+        }
     }
-    fun doSpeed(v: Double) {
+    fun doSpeed(v: Double, fromSync: Boolean = false) {
         if (exo != null) exo.setPlaybackSpeed(v.toFloat())
         else scope.launch { runCatching { app.call("player.setSpeed", args("speed" to v)) } }
+        if (!fromSync && latestWpConnected && latestWpIsHost) {
+            val now = System.currentTimeMillis()
+            if (!latestRingSpeedOpen || now - lastHostSpeedEmitAtMs >= 250L) {
+                lastHostSpeedEmitAtMs = now
+                emitHostPlayback(latestPosition, latestPaused, v)
+            }
+        }
+    }
+
+    // 圆环倍速拖动结束时补发一次最终倍速，确保与成员端精确一致
+    LaunchedEffect(ringSpeedOpen, wpConnected, wpIsHost) {
+        if (wpWasRingSpeedOpen && !ringSpeedOpen && wpConnected && wpIsHost) {
+            emitHostPlayback(latestPosition, latestPaused, latestSpeed)
+        }
+        wpWasRingSpeedOpen = ringSpeedOpen
+    }
+
+    // 同看面板在断开连接后自动关闭
+    LaunchedEffect(wpConnected, panel) {
+        if (!wpConnected && panel == "watchparty") {
+            panel = null
+        }
+    }
+
+    // 房主：处理新成员加入引发的 aligning 对齐暂停，以及 preparing 状态首次起播
+    LaunchedEffect(wp, wpConnected, wpIsHost, everMoved, paused) {
+        if (!wpConnected || !wpIsHost) {
+            wpHostKickedOff = false
+            return@LaunchedEffect
+        }
+        if (wpPhase == "aligning" && wpRevision > 0L && lastHostAlignRev != wpRevision) {
+            lastHostAlignRev = wpRevision
+            suppressWpOutbound = true
+            try {
+                doPause(true, fromSync = true)
+            } finally {
+                suppressWpOutbound = false
+            }
+            emitHostPlayback(latestPosition, wantPaused = true, wantSpeed = latestSpeed, stateOverride = "paused")
+            app.toast("有新成员加入同看，已自动暂停对齐进度")
+        } else if (wpPhase == "preparing" && everMoved && !paused && !wpHostKickedOff) {
+            wpHostKickedOff = true
+            emitHostPlayback(latestPosition, wantPaused = false, wantSpeed = latestSpeed, stateOverride = "playing")
+        } else if (wpPhase != "preparing") {
+            wpHostKickedOff = false
+        }
+    }
+
+    // 成员：监听房间快照自动对齐播放态、倍速与进度（drift > 1.8s）
+    LaunchedEffect(wp, everMoved) {
+        val snap = wp ?: return@LaunchedEffect
+        if (!snap.bool("connected") || isWatchPartyHost(snap) || !everMoved) return@LaunchedEffect
+        val phase = snap.str("phase").orEmpty()
+        val posMs = snap.long("position_ms") ?: 0L
+        val serverMs = snap.long("server_ms") ?: 0L
+        val clockOffsetMs = snap.long("clock_offset_ms") ?: 0L
+        val rate = (snap.dbl("rate") ?: 1.0).takeIf { it > 0.0 }?.coerceIn(0.25, 3.0) ?: 1.0
+        val wantPaused = phase != "playing"
+        val targetMs = if (phase == "playing") {
+            val elapsed = if (serverMs > 0L) {
+                val estServerNow = System.currentTimeMillis() + clockOffsetMs
+                (estServerNow - serverMs).coerceAtLeast(0L)
+            } else {
+                (System.currentTimeMillis() - wpSnapshotWallMs).coerceAtLeast(0L)
+            }
+            posMs + (elapsed * rate).roundToLong()
+        } else {
+            posMs
+        }.coerceAtLeast(0L)
+
+        val localPosMs = (latestPosition.coerceAtLeast(0.0) * 1000.0).roundToLong()
+        val driftMs = abs(localPosMs - targetMs)
+        val nowMs = System.currentTimeMillis()
+        val needSeek = driftMs > 1800L && nowMs - lastMemberSeekAtMs >= 1800L
+        val needRate = abs(rate - latestSpeed) > 0.05
+        val needPause = wantPaused != latestPaused
+
+        if (!needSeek && !needRate && !needPause) return@LaunchedEffect
+
+        suppressWpOutbound = true
+        try {
+            if (needSeek) {
+                lastMemberSeekAtMs = nowMs
+                doSeek(targetMs / 1000.0, fromSync = true)
+            }
+            if (needRate) {
+                speed = rate
+                doSpeed(rate, fromSync = true)
+            }
+            if (needPause) {
+                doPause(wantPaused, fromSync = true)
+            }
+        } finally {
+            suppressWpOutbound = false
+        }
+    }
+
+    // 周期性上报客户端就绪 / 缓冲状态（状态变化时立即上报，其余每 ~3 秒心跳）
+    LaunchedEffect(wpConnected, buffering) {
+        if (!wpConnected) {
+            lastWpStatusSent = null
+            return@LaunchedEffect
+        }
+        val statusValue = if (buffering) "buffering" else "ready"
+        val sendStatus: suspend () -> Unit = {
+            val posMs = (latestPosition.coerceAtLeast(0.0) * 1000.0).roundToLong().coerceAtMost(604_800_000L)
+            val rev = latestWpRevision
+            val payload = buildList<Pair<String, Any>> {
+                add("type" to "status")
+                add("status" to statusValue)
+                add("position_ms" to posMs)
+                if (rev > 0L) add("revision" to rev)
+            }
+            runCatching { app.call("uhd.watchPartyControl", args(*payload.toTypedArray())) }
+            lastWpStatusSent = statusValue
+        }
+        if (lastWpStatusSent != statusValue) {
+            sendStatus()
+        }
+        while (true) {
+            delay(3000)
+            sendStatus()
+        }
     }
     fun doVolume(v: Float) {
         if (exo != null) exo.volume = v
@@ -595,9 +816,9 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         hudSeq++
     }
 
-    // 片头 / 片尾自动跳过
-    LaunchedEffect(position, introRange, outroRange, skipAuto, paused) {
-        if (!skipAuto || paused) return@LaunchedEffect
+    // 片头 / 片尾自动跳过（同看非房主成员禁用自动跳过，防止与房主进度脱节）
+    LaunchedEffect(position, introRange, outroRange, skipAuto, paused, wpConnected, wpIsHost) {
+        if (!skipAuto || paused || (wpConnected && !wpIsHost)) return@LaunchedEffect
         val intro = introRange
         if (intro != null && !skippedIntro && position in intro.start..(intro.end - 1.5)) {
             skippedIntro = true
@@ -698,11 +919,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     val pluginOverlays = xyz.linplayer.app.ui.plugin.rememberPlayerSurfaces("overlay")
     val pluginPanels = xyz.linplayer.app.ui.plugin.rememberPlayerSurfaces("panel")
 
-    // 最新状态快照供手势 lambda 读取，避免因 position/paused 变化重启 pointerInput
-    val latestPosition by rememberUpdatedState(position)
-    val latestDuration by rememberUpdatedState(duration)
-    val latestPaused by rememberUpdatedState(paused)
-    val latestSpeed by rememberUpdatedState(speed)
+    // 最新 UI 状态快照供手势 lambda 读取
     val latestSpeedMenuOpen by rememberUpdatedState(speedMenuOpen)
     val latestOsd by rememberUpdatedState(osd)
 
@@ -755,12 +972,16 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                                 dur > 0 && offset.x < w * 0.28f -> {
                                     val target = (latestPosition - 10.0).coerceAtLeast(0.0)
                                     doSeek(target)
-                                    showTimedHud(GestureHud.Seek(target, -10.0))
+                                    if (!(latestWpConnected && !latestWpIsHost)) {
+                                        showTimedHud(GestureHud.Seek(target, -10.0))
+                                    }
                                 }
                                 dur > 0 && offset.x > w * 0.72f -> {
                                     val target = (latestPosition + 10.0).coerceAtMost(dur)
                                     doSeek(target)
-                                    showTimedHud(GestureHud.Seek(target, +10.0))
+                                    if (!(latestWpConnected && !latestWpIsHost)) {
+                                        showTimedHud(GestureHud.Seek(target, +10.0))
+                                    }
                                 }
                                 else -> doPause(!latestPaused)
                             }
@@ -829,11 +1050,15 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                             axis = lockAxis(ax, ay, slop) ?: return@detectDragGestures
                         }
                         if (axis == DragAxis.H) {
-                            val dur = latestDuration
-                            if (dur > 0) {
-                                val d = ax - slop * kotlin.math.sign(ax)
-                                seekPreview = (seekStartPos + d / size.width * dur * 0.6)
-                                    .coerceIn(0.0, dur)
+                            if (latestWpConnected && !latestWpIsHost) {
+                                notifyGuestLockedSeek()
+                            } else {
+                                val dur = latestDuration
+                                if (dur > 0) {
+                                    val d = ax - slop * kotlin.math.sign(ax)
+                                    seekPreview = (seekStartPos + d / size.width * dur * 0.6)
+                                        .coerceIn(0.0, dur)
+                                }
                             }
                         } else {
                             val d = (ay - slop * kotlin.math.sign(ay)) / (size.height * VERTICAL_TRAVEL)
@@ -967,6 +1192,9 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                     outroRange = outroRange,
                     chapterMarkers = chapterMarkers,
                     pluginPanels = pluginPanels,
+                    wpConnected = wpConnected,
+                    wpMemberCount = wpMemberCount,
+                    wpBusy = wpIsBusyPhase(wpPhase),
                     onBack = leave,
                     onToggle = { doPause(!paused) },
                     onPrevEpisode = {
@@ -982,8 +1210,13 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                         scope.launch { startPlayback(next.id) }
                     },
                     onScrubPreview = { preview ->
-                        if (preview != null && seekPreview == null) seekStartPos = position
-                        seekPreview = preview
+                        if (preview != null && latestWpConnected && !latestWpIsHost) {
+                            notifyGuestLockedSeek()
+                            seekPreview = null
+                        } else {
+                            if (preview != null && seekPreview == null) seekStartPos = position
+                            seekPreview = preview
+                        }
                     },
                     onSeek = { t -> doSeek(t) },
                     onToggleSpeedMenu = { speedMenuOpen = !speedMenuOpen },
@@ -1114,6 +1347,9 @@ private fun Osd(
     outroRange: SkipRange?,
     chapterMarkers: List<Double>,
     pluginPanels: List<xyz.linplayer.app.ui.plugin.PlayerSurfaceInfo>,
+    wpConnected: Boolean,
+    wpMemberCount: Int,
+    wpBusy: Boolean,
     onBack: () -> Unit,
     onToggle: () -> Unit,
     onPrevEpisode: () -> Unit,
@@ -1147,16 +1383,28 @@ private fun Osd(
                 Marquee(title, Modifier.weight(1f).padding(end = Sp.x4))
             }
 
-            Text(
-                clockTime,
+            Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 2.dp),
-                color = Color.White.copy(alpha = 0.92f),
-                style = Lp.type.metaNum,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-            )
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(Sp.x4),
+            ) {
+                Text(
+                    clockTime,
+                    color = Color.White.copy(alpha = 0.92f),
+                    style = Lp.type.metaNum,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+                if (wpConnected) {
+                    WatchPartyTopPill(
+                        memberCount = wpMemberCount,
+                        busy = wpBusy,
+                        onClick = { onPanel("watchparty") },
+                    )
+                }
+            }
 
             Column(
                 modifier = Modifier
@@ -1281,6 +1529,36 @@ private fun Osd(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun WatchPartyTopPill(
+    memberCount: Int,
+    busy: Boolean,
+    onClick: () -> Unit,
+) {
+    val dotColor = if (busy) WpAmber else WpEmerald
+    val interaction = remember { MutableInteractionSource() }
+    val pillShape = RoundedCornerShape(LpRadius.pill)
+    Row(
+        Modifier
+            .lpPressScale(interaction)
+            .lpGlass(shape = pillShape, alpha = 0.68f, border = true)
+            .border(Dim.hairline, dotColor.copy(alpha = 0.35f), pillShape)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(horizontal = Sp.x10, vertical = Sp.x4),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Sp.x6),
+    ) {
+        WpBreathingDot(color = dotColor, sizeDp = 6)
+        Text(
+            "同看 · ${memberCount}人",
+            color = Color.White.copy(alpha = 0.95f),
+            style = Lp.type.metaNum,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
     }
 }
 

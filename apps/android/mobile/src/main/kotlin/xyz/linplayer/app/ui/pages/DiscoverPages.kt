@@ -46,6 +46,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import xyz.linplayer.app.data.Block
 import xyz.linplayer.app.data.LocalApp
@@ -56,6 +57,7 @@ import xyz.linplayer.app.data.dbl
 import xyz.linplayer.app.data.long
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
+import xyz.linplayer.app.data.strList
 import xyz.linplayer.app.ui.Route
 import xyz.linplayer.app.ui.components.BlockBox
 import xyz.linplayer.app.ui.components.Dim3
@@ -89,9 +91,12 @@ import xyz.linplayer.app.ui.theme.tnum
  *   拿去开详情页必然 404。点击一律走站内搜标题。
  */
 
-private val PodiumBadgeGold = Color(0xFFD9AE5F)
-private val PodiumBadgeSilver = Color(0xFFC0C0C6)
-private val PodiumBadgeBronze = Color(0xFF8E8E93)
+private val PodiumBadgeGoldDark = Color(0xFFD9AE5F)
+private val PodiumBadgeGoldLight = Color(0xFFA67312)
+private val PodiumBadgeSilverDark = Color(0xFFC0C0C6)
+private val PodiumBadgeSilverLight = Color(0xFF5E6472)
+private val PodiumBadgeBronzeDark = Color(0xFF8E8E93)
+private val PodiumBadgeBronzeLight = Color(0xFF9A5B25)
 
 @Composable
 private fun PageDisplayHeader(text: String, sub: String? = null) {
@@ -110,7 +115,7 @@ private fun PageDisplayHeader(text: String, sub: String? = null) {
 
 // ---------------------------------------------------------------- 排行榜
 
-/** 一条榜单。字段名照 `core/ranking/ranking.go` 的 `Entry`。 */
+/** 一条榜单。外部榜单字段名照 `core/ranking/ranking.go`；UHD 热播条目带 `detailType` 直达详情页。 */
 @androidx.compose.runtime.Immutable
 private data class Rank(
     val id: String,
@@ -120,6 +125,7 @@ private data class Rank(
     val rating: Double?,
     val subtitle: String?,
     val favorited: Boolean,
+    val detailType: String? = null,
 ) {
     companion object {
         fun list(e: kotlinx.serialization.json.JsonElement?): List<Rank> =
@@ -143,10 +149,13 @@ private data class Rank(
  *
  * ★ 取数失败必须向上报错,不许吞成空表。
  * ★ 分类空表（本地 build 无凭据）和取不到（命令失败）在界面上明确区分。
+ * ★ UHD 原生模式下置顶注入 3 个热播分类（调用 `uhd.hot`），点击直达站内详情页。
  */
 @Composable
 fun RankingPage(nav: NavController) {
     val app = LocalApp.current
+    val session by app.session.collectAsStateWithLifecycle()
+    val isUhd = session?.isUhd == true
     val list = rememberLazyListState()
     val scrolled = rememberScrolled(list)
 
@@ -156,27 +165,103 @@ fun RankingPage(nav: NavController) {
     var reload by remember { mutableStateOf(0) }
     var fetchTick by remember { mutableStateOf(0) }
 
-    LaunchedEffect(reload) {
-        cats = app.block("emby.rankingCategories").map { e ->
+    LaunchedEffect(reload, isUhd) {
+        val uhdCats = if (isUhd) {
+            listOf(
+                "uhd_hot_all" to "UHD 30 日热播",
+                "uhd_hot_movie" to "UHD 热门电影",
+                "uhd_hot_tv" to "UHD 热门剧集",
+            )
+        } else {
+            emptyList()
+        }
+        val remote = app.block("emby.rankingCategories").map { e ->
             e.arr().mapNotNull {
                 val o = it.obj() ?: return@mapNotNull null
                 // ★ 分类名的字段是 label,不是 name
                 (o.str("id") ?: return@mapNotNull null) to (o.str("label") ?: "榜单")
             }
         }
-        cur = cats.valueOrNull?.firstOrNull()?.first
+        cats = if (isUhd) {
+            Block.Ok(uhdCats + remote.valueOrNull.orEmpty())
+        } else {
+            remote
+        }
+        val available = cats.valueOrNull.orEmpty()
+        cur = when {
+            cur != null && available.any { it.first == cur } -> cur
+            isUhd -> "uhd_hot_all"
+            else -> available.firstOrNull()?.first
+        }
     }
     LaunchedEffect(cur, fetchTick) {
         val id = cur ?: return@LaunchedEffect
         block = Block.Loading
-        block = when (val r = app.block("emby.rankingFetch", args("category_id" to id))) {
-            is Block.Ok -> Block.Ok(Rank.list(r.value))
-            is Block.Fail -> r
-            else -> Block.Loading
+        block = if (id.startsWith("uhd_hot_")) {
+            val mediaType = when (id) {
+                "uhd_hot_movie" -> "movie"
+                "uhd_hot_tv" -> "tv"
+                else -> ""
+            }
+            val params = if (mediaType.isNotEmpty()) {
+                args("type" to mediaType, "limit" to 50)
+            } else {
+                args("limit" to 50)
+            }
+            when (val r = app.block("uhd.hot", params)) {
+                is Block.Ok -> Block.Ok(
+                    r.value.arr().mapIndexedNotNull { idx, el ->
+                        val o = el.obj() ?: return@mapIndexedNotNull null
+                        val itemId = o.str("id")?.takeIf { it.isNotBlank() } ?: return@mapIndexedNotNull null
+                        val title = (o.str("name") ?: o.str("title"))?.takeIf { it.isNotBlank() }
+                            ?: return@mapIndexedNotNull null
+                        val rawType = o.str("type_") ?: o.str("type") ?: ""
+                        val detailType = if (rawType.equals("Series", true) || rawType.equals("tv", true)) {
+                            "Series"
+                        } else {
+                            "Movie"
+                        }
+                        val poster = o.str("poster_url")?.takeIf { it.isNotBlank() }
+                            ?.let { app.proxiedImage(it, 330) }
+                        val year = o.long("year") ?: o.long("release_year")
+                        val genres = o.strList("genres").take(2).joinToString(" / ")
+                        val typeLabel = if (detailType == "Series") "剧集" else "电影"
+                        val sub = listOfNotNull(
+                            year?.takeIf { it > 0 }?.toString(),
+                            typeLabel,
+                            genres.takeIf { it.isNotBlank() },
+                        ).joinToString(" · ")
+                        Rank(
+                            id = itemId,
+                            rank = idx + 1,
+                            title = title,
+                            image = poster,
+                            rating = o.dbl("rating")?.takeIf { it > 0 },
+                            subtitle = sub.takeIf { it.isNotBlank() },
+                            favorited = o.bool("is_favorite"),
+                            detailType = detailType,
+                        )
+                    },
+                )
+                is Block.Fail -> r
+                else -> Block.Loading
+            }
+        } else {
+            when (val r = app.block("emby.rankingFetch", args("category_id" to id))) {
+                is Block.Ok -> Block.Ok(Rank.list(r.value))
+                is Block.Fail -> r
+                else -> Block.Loading
+            }
         }
     }
 
-    val open: (Rank) -> Unit = { nav.navigate(Route.Search(q = it.title)) }
+    val open: (Rank) -> Unit = { r ->
+        if (r.detailType != null) {
+            nav.navigate(Route.Detail(r.id, r.detailType))
+        } else {
+            nav.navigate(Route.Search(q = r.title))
+        }
+    }
 
     LpScaffold(
         title = if (scrolled) "排行榜" else null,
@@ -332,9 +417,9 @@ private fun Podium(top3: List<Rank>, open: (Rank) -> Unit) {
 private fun PodiumCard(r: Rank, m: Modifier, open: (Rank) -> Unit) {
     val c = Lp.colors
     val badgeColor = when (r.rank) {
-        1 -> PodiumBadgeGold
-        2 -> PodiumBadgeSilver
-        else -> PodiumBadgeBronze
+        1 -> if (c.isDark) PodiumBadgeGoldDark else PodiumBadgeGoldLight
+        2 -> if (c.isDark) PodiumBadgeSilverDark else PodiumBadgeSilverLight
+        else -> if (c.isDark) PodiumBadgeBronzeDark else PodiumBadgeBronzeLight
     }
 
     Column(m.pressable({ open(r) })) {
@@ -424,7 +509,7 @@ private fun RankRow(r: Rank, open: (Rank) -> Unit) {
 
 // ---------------------------------------------------------------- 追剧日历
 
-/** 一条放送。字段名照 `core/sync/calendar.go` 的 `CalendarEntry`。 */
+/** 一条放送。字段名照 `core/sync/calendar.go` 的 `CalendarEntry`；UHD 原生条目携带 `itemId / airDate / estimated`。 */
 @androidx.compose.runtime.Immutable
 private data class Air(
     val title: String,
@@ -439,6 +524,10 @@ private data class Air(
     val episode: Long? = null,
     /** 当前 Emby 服务器上的对应物(D366):playable = 这一集已入库,否则只是剧在库里。 */
     val hit: kotlinx.serialization.json.JsonObject? = null,
+    /** UHD 原生剧集 ID（非空时点击直达详情页）。 */
+    val itemId: String? = null,
+    val airDate: String? = null,
+    val estimated: Boolean = false,
 )
 
 private val weekLabels = listOf("一", "二", "三", "四", "五", "六", "日")
@@ -446,19 +535,87 @@ private val weekLabels = listOf("一", "二", "三", "四", "五", "六", "日")
 /**
  * 追剧日历(U1.14b)。
  * 全员直接可用（已移除赞助解锁门槛）；顶部紧凑 7 日弹簧指示条 + 按播出时刻分组的无边框列表。
+ * UHD 原生模式下切换为 UHD 7 日放送日历（`uhd.calendarDays` + `uhd.calendarItems`），点击直达详情页。
  */
 @Composable
 fun CalendarPage(nav: NavController) {
     val app = LocalApp.current
+    val session by app.session.collectAsStateWithLifecycle()
+    val isUhd = session?.isUhd == true
     var src by remember { mutableStateOf(0) } // 0 = Bangumi, 1 = Trakt
     var all by remember { mutableStateOf<Block<List<Air>>>(Block.Loading) }
+    var uhdDayCounts by remember { mutableStateOf<Map<Int, Int>>(emptyMap()) }
+    var uhdItemsByDay by remember { mutableStateOf<Map<Int, Block<List<Air>>>>(emptyMap()) }
     var reload by remember { mutableStateOf(0) }
     // 默认落在今天。java.time 的 DayOfWeek 就是 1=周一,和核心层同口径
     val today = java.time.LocalDate.now().dayOfWeek.value
     var day by remember { mutableStateOf(today) }
     var scrolled by remember { mutableStateOf(false) }
 
-    LaunchedEffect(src, reload) {
+    // UHD 原生模式：拉取 7 日汇总数量（uhd.calendarDays）
+    LaunchedEffect(isUhd, reload) {
+        if (!isUhd) return@LaunchedEffect
+        uhdItemsByDay = emptyMap()
+        val daysRes = app.block("uhd.calendarDays")
+        if (daysRes is Block.Ok) {
+            uhdDayCounts = daysRes.value.arr().mapNotNull { el ->
+                val o = el.obj() ?: return@mapNotNull null
+                val wd = (o.long("weekday") ?: return@mapNotNull null).toInt()
+                val total = (o.long("total") ?: 0L).toInt()
+                if (wd in 1..7) wd to total else null
+            }.toMap()
+        }
+    }
+
+    // UHD 原生模式：按选中星期懒加载放送条目（uhd.calendarItems）
+    LaunchedEffect(isUhd, day, reload) {
+        if (!isUhd) return@LaunchedEffect
+        val cached = uhdItemsByDay[day]
+        if (cached is Block.Ok) return@LaunchedEffect
+        uhdItemsByDay = uhdItemsByDay + (day to Block.Loading)
+        val res = app.block("uhd.calendarItems", args("weekday" to day))
+        val parsed = when (res) {
+            is Block.Ok -> Block.Ok(
+                res.value.arr().mapNotNull { el ->
+                    val o = el.obj() ?: return@mapNotNull null
+                    val itemId = o.str("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val title = o.str("title")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val schedule = o["schedule"].obj()
+                    val airDate = schedule.str("air_date")?.takeIf { it.isNotBlank() }
+                    val estimated = schedule.bool("estimated")
+                    val ratingRaw = o.dbl("rating") ?: 0.0
+                    val rating = if (ratingRaw > 0.0) ratingRaw / 10.0 else null
+                    val year = o.long("release_year")?.takeIf { it > 0 }
+                    val poster = o.str("poster_url")?.takeIf { it.isNotBlank() }
+                        ?.let { app.proxiedImage(it, 260) }
+                    val sub = when {
+                        airDate != null && estimated -> "$airDate · 预计更新"
+                        airDate != null -> airDate
+                        year != null -> "$year · 连载中"
+                        else -> "连载中"
+                    }
+                    Air(
+                        title = title,
+                        subtitle = sub,
+                        weekday = day,
+                        hhmm = null,
+                        at = null,
+                        image = poster,
+                        rating = rating,
+                        itemId = itemId,
+                        airDate = airDate,
+                        estimated = estimated,
+                    )
+                },
+            )
+            is Block.Fail -> res
+            else -> Block.Loading
+        }
+        uhdItemsByDay = uhdItemsByDay + (day to parsed)
+    }
+
+    LaunchedEffect(isUhd, src, reload) {
+        if (isUhd) return@LaunchedEffect
         all = Block.Loading
         val cmd = if (src == 0) "sync.bangumiCalendar" else "sync.traktCalendar"
         all = when (val r = app.block(cmd, args("only_mine" to false))) {
@@ -510,15 +667,18 @@ fun CalendarPage(nav: NavController) {
     }
 
     val openAir: (Air) -> Unit = { a ->
+        val uhdId = a.itemId
         val h = a.hit
-        if (h != null) {
-            if (h.bool("playable")) {
-                nav.navigate(Route.Player(h.str("item_id") ?: "", a.title))
-            } else {
-                nav.navigate(Route.Detail(h.str("series_id") ?: h.str("item_id") ?: "", "Series"))
+        when {
+            !uhdId.isNullOrBlank() -> nav.navigate(Route.Detail(uhdId, "Series"))
+            h != null -> {
+                if (h.bool("playable")) {
+                    nav.navigate(Route.Player(h.str("item_id") ?: "", a.title))
+                } else {
+                    nav.navigate(Route.Detail(h.str("series_id") ?: h.str("item_id") ?: "", "Series"))
+                }
             }
-        } else {
-            nav.navigate(Route.Search(q = a.title))
+            else -> nav.navigate(Route.Search(q = a.title))
         }
     }
 
@@ -531,45 +691,51 @@ fun CalendarPage(nav: NavController) {
         },
     ) { pad ->
         Column(Modifier.fillMaxSize()) {
-            // 数据源切换（Bangumi / Trakt）+ 本周统计
+            // 数据源切换（UHD 原生 / Bangumi / Trakt）+ 本周统计
             Row(
                 Modifier.fillMaxWidth()
                     .padding(horizontal = Sp.x16, vertical = Sp.x6),
                 horizontalArrangement = Arrangement.spacedBy(Sp.x8),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                LpPill("Bangumi", selected = src == 0, onClick = { src = 0 })
-                LpPill("Trakt", selected = src == 1, onClick = { src = 1 })
-                Spacer(Modifier.weight(1f))
-                all.valueOrNull?.let { rows ->
-                    Text("本周 ${rows.size} 集", color = Lp.colors.fg3, style = Lp.type.metaNum)
+                if (isUhd) {
+                    LpPill("UHD 原生日历", selected = true, onClick = {})
+                    Spacer(Modifier.weight(1f))
+                    val weekTotal = uhdDayCounts.values.sum()
+                    if (weekTotal > 0) {
+                        Text("本周 $weekTotal 部", color = Lp.colors.fg3, style = Lp.type.metaNum)
+                    }
+                } else {
+                    LpPill("Bangumi", selected = src == 0, onClick = { src = 0 })
+                    LpPill("Trakt", selected = src == 1, onClick = { src = 1 })
+                    Spacer(Modifier.weight(1f))
+                    all.valueOrNull?.let { rows ->
+                        Text("本周 ${rows.size} 集", color = Lp.colors.fg3, style = Lp.type.metaNum)
+                    }
                 }
             }
 
-            val counts = remember(all) {
+            val remoteCounts = remember(all) {
                 all.valueOrNull.orEmpty().groupingBy { it.weekday }.eachCount()
             }
+            val counts = if (isUhd) uhdDayCounts else remoteCounts
             WeekStrip(cur = day, today = today, counts = counts, onPick = { day = it })
             Hairline(Modifier.padding(horizontal = Sp.x16))
 
-            if (all is Block.Fail && src == 1) {
+            if (!isUhd && all is Block.Fail && src == 1) {
                 EmptyState(
                     "Trakt 未连接",
                     "前往「设置 → 同步」连接 Trakt 账号后即可查看剧集放送表。",
                     LpIcons.calendar,
                 )
             } else {
-                BlockBox(
-                    block = all,
-                    onRetry = { reload++ },
-                    skeleton = { CalendarSkeleton() },
-                ) { rows ->
-                    val dIn = lpTween<androidx.compose.ui.unit.IntOffset>(
-                        LpDuration.med, LpEasing.emphasizedDecelerate,
-                    )
-                    val dInFade = lpTween<Float>(LpDuration.fast)
-                    val dOut = lpTween<androidx.compose.ui.unit.IntOffset>(LpDuration.fast)
-                    val dOutFade = lpTween<Float>(LpDuration.fast)
+                val dIn = lpTween<androidx.compose.ui.unit.IntOffset>(
+                    LpDuration.med, LpEasing.emphasizedDecelerate,
+                )
+                val dInFade = lpTween<Float>(LpDuration.fast)
+                val dOut = lpTween<androidx.compose.ui.unit.IntOffset>(LpDuration.fast)
+                val dOutFade = lpTween<Float>(LpDuration.fast)
+                if (isUhd) {
                     AnimatedContent(
                         targetState = day,
                         transitionSpec = {
@@ -579,16 +745,57 @@ fun CalendarPage(nav: NavController) {
                                 (slideOutHorizontally(dOut) { if (fwd) -it / 12 else it / 12 } +
                                     fadeOut(dOutFade))
                         },
-                        label = "day",
+                        label = "uhdDay",
                         modifier = Modifier.weight(1f),
                     ) { d ->
-                        CalendarDayList(
-                            rows = rows.filter { it.weekday == d },
-                            isToday = d == today,
-                            pad = pad,
-                            onScrolled = { scrolled = it },
-                            onOpen = openAir,
-                        )
+                        val dayBlock = uhdItemsByDay[d] ?: Block.Loading
+                        BlockBox(
+                            block = dayBlock,
+                            onRetry = {
+                                uhdItemsByDay = uhdItemsByDay - d
+                                reload++
+                            },
+                            skeleton = { CalendarSkeleton() },
+                        ) { dayRows ->
+                            CalendarDayList(
+                                rows = dayRows,
+                                isToday = d == today,
+                                weekday = d,
+                                isUhd = true,
+                                pad = pad,
+                                onScrolled = { scrolled = it },
+                                onOpen = openAir,
+                            )
+                        }
+                    }
+                } else {
+                    BlockBox(
+                        block = all,
+                        onRetry = { reload++ },
+                        skeleton = { CalendarSkeleton() },
+                    ) { rows ->
+                        AnimatedContent(
+                            targetState = day,
+                            transitionSpec = {
+                                val fwd = targetState > initialState
+                                (slideInHorizontally(dIn) { if (fwd) it / 8 else -it / 8 } +
+                                    fadeIn(dInFade)) togetherWith
+                                    (slideOutHorizontally(dOut) { if (fwd) -it / 12 else it / 12 } +
+                                        fadeOut(dOutFade))
+                            },
+                            label = "day",
+                            modifier = Modifier.weight(1f),
+                        ) { d ->
+                            CalendarDayList(
+                                rows = rows.filter { it.weekday == d },
+                                isToday = d == today,
+                                weekday = d,
+                                isUhd = false,
+                                pad = pad,
+                                onScrolled = { scrolled = it },
+                                onOpen = openAir,
+                            )
+                        }
                     }
                 }
             }
@@ -704,6 +911,8 @@ private fun WeekStrip(
 private fun CalendarDayList(
     rows: List<Air>,
     isToday: Boolean,
+    weekday: Int,
+    isUhd: Boolean,
     pad: PaddingValues,
     onScrolled: (Boolean) -> Unit,
     onOpen: (Air) -> Unit,
@@ -717,9 +926,14 @@ private fun CalendarDayList(
     val scrolled = rememberScrolled(listState)
     LaunchedEffect(scrolled) { onScrolled(scrolled) }
 
-    val slots = rows.groupBy { it.hhmm ?: "待定" }.toSortedMap()
     val now = java.time.Instant.now()
-    val nextSlot = if (!isToday) null else slots.entries
+    val slots = if (isUhd) {
+        val header = if (isToday) "今日放送" else "周${weekLabels.getOrElse(weekday - 1) { "" }}放送"
+        mapOf(header to rows)
+    } else {
+        rows.groupBy { it.hhmm ?: "待定" }.toSortedMap()
+    }
+    val nextSlot = if (!isToday || isUhd) null else slots.entries
         .firstOrNull { e -> e.value.any { it.at != null && it.at.isAfter(now) } }?.key
 
     LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = pad) {
@@ -728,7 +942,7 @@ private fun CalendarDayList(
                 TimeSlotHeader(hhmm = hhmm, count = list.size, isNext = hhmm == nextSlot)
             }
             list.forEachIndexed { idx, a ->
-                item("air-$hhmm-$idx-${a.title}") {
+                item("air-$hhmm-$idx-${a.itemId ?: a.title}") {
                     if (idx > 0) {
                         Hairline(Modifier.padding(start = 74.dp, end = Sp.x16))
                     }
@@ -738,7 +952,11 @@ private fun CalendarDayList(
         }
         item("note") {
             Dim3(
-                "放送表来自 Bangumi / Trakt；可在设置 → 同步中绑定账号。",
+                if (isUhd) {
+                    "放送表来自 UHD 原生 7 日日历；点击条目直达剧集详情。"
+                } else {
+                    "放送表来自 Bangumi / Trakt；可在设置 → 同步中绑定账号。"
+                },
                 Modifier.padding(horizontal = Sp.x16, vertical = Sp.x12),
                 maxLines = 2,
             )
@@ -805,12 +1023,22 @@ private fun CalendarRow(a: Air, now: java.time.Instant, onOpen: () -> Unit) {
             if (sub != null) {
                 Dim3(sub, Modifier.padding(top = Sp.x2), maxLines = 1)
             }
-            if (cd != null || a.hit != null) {
+            if (cd != null || a.hit != null || !a.itemId.isNullOrBlank()) {
                 Spacer(Modifier.height(Sp.x6))
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(Sp.x6),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (!a.itemId.isNullOrBlank()) {
+                        Text(
+                            if (a.estimated) "预计更新" else "UHD 日历",
+                            Modifier.clip(RoundedCornerShape(LpRadius.tag))
+                                .background(if (a.estimated) c.goldDim else c.okDim)
+                                .padding(horizontal = Sp.x8, vertical = 2.dp),
+                            color = if (a.estimated) c.gold else c.ok,
+                            style = Lp.type.meta.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Medium),
+                        )
+                    }
                     if (cd != null) {
                         val (label, soon) = cd
                         Text(

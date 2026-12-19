@@ -2,6 +2,7 @@ package xyz.linplayer.app.ui.pages
 
 import android.app.Activity
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,6 +43,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -90,6 +93,7 @@ import xyz.linplayer.app.ui.components.ToneChip
 import xyz.linplayer.app.ui.components.lpGlass
 import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.components.rememberScrolled
+import xyz.linplayer.app.ui.theme.Dim
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpIcons
 import xyz.linplayer.app.ui.theme.LpRadius
@@ -124,7 +128,31 @@ internal fun SourceCard(item: JsonObject, onOpen: () -> Unit, m: Modifier = Modi
                 fontSize = 10.sp,
                 maxLines = 1,
             )
-            if (progress in 0.0..1.0) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(progress.toFloat()).height(3.dp).background(Lp.colors.acc))
+            if (progress in 0.0..1.0) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(22.dp)
+                        .background(
+                            Brush.verticalGradient(listOf(Color.Transparent, Color(0xB3000000))),
+                        ),
+                )
+                Box(
+                    Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .background(Color.White.copy(alpha = 0.30f)),
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(progress.toFloat())
+                            .height(3.dp)
+                            .background(Color.White),
+                    )
+                }
+            }
         }
         Body(item.str("title") ?: "", Modifier.padding(top = Sp.x6), maxLines = 1)
         item.yearText().takeIf { it.isNotEmpty() }?.let { Dim3(it) }
@@ -454,11 +482,13 @@ fun SwitchSourceDialog(nav: NavController, serverId: String, item: JsonObject, l
         Column(verticalArrangement = Arrangement.spacedBy(Sp.x2)) {
             if (!done) Dim3("找其它源…")
             else if (cands.isEmpty()) Dim2("别的源里都没找到这部片。可以给更多源打开「允许聚合」。")
-            LpGlassSurface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(LpRadius.card),
-                alpha = 0.68f,
-                border = true,
+            val listShape = RoundedCornerShape(LpRadius.card)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(listShape)
+                    .background(Lp.colors.s2)
+                    .border(Dim.hairline, Lp.colors.line, listShape),
             ) {
                 LazyColumn(Modifier.fillMaxWidth().height(360.dp)) {
                     items(cands) { c ->
@@ -611,11 +641,13 @@ private fun setDrafts(r: JsonObject?, picked: MutableMap<String, Boolean>, set: 
 private fun PickDialog(title: String, rows: List<Triple<String, String, String>>, picked: MutableMap<String, Boolean>, onCancel: () -> Unit, onOk: () -> Unit) {
     LpDialog(onCancel, title) {
         Column {
-            LpGlassSurface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(LpRadius.card),
-                alpha = 0.68f,
-                border = true,
+            val listShape = RoundedCornerShape(LpRadius.card)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(listShape)
+                    .background(Lp.colors.s2)
+                    .border(Dim.hairline, Lp.colors.line, listShape),
             ) {
                 LazyColumn(Modifier.fillMaxWidth().height(360.dp)) {
                     items(rows, key = { it.first }) { (id, name, why) ->

@@ -69,6 +69,8 @@ object Route {
         val src: String? = null,
     )
     @Serializable data object AddServer                                       // U1.2 的「添加」版式
+    @Serializable data object Uhd                                             // UHD 中心（概览/媒体库/测速/同看）
+    @Serializable data object AddUhdServer                                    // 预设为 UHD 模式的添加服务器页
 }
 
 /**

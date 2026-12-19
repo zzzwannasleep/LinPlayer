@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
@@ -117,47 +118,44 @@ fun LpScaffold(
 @Composable
 fun LpImmersive(
     m: Modifier = Modifier,
-    scrolled: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") scrolled: Boolean = false,
     bar: @Composable RowScope.() -> Unit = {},
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val c = Lp.colors
-    val glassAlpha by animateFloatAsState(
-        if (scrolled) 1f else 0f,
-        lpTween(LpDuration.med, LpEasing.standard),
-        label = "immBarA",
-    )
-    Box(m.fillMaxSize().background(xyz.linplayer.app.ui.plugin.pageBg(c.bg))) {
-        content(contentInsets())
-        Column(Modifier.fillMaxWidth().translucentBarBg(glassAlpha)) {
-            Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
-            Row(
-                Modifier.fillMaxWidth().height(Dim.topBar).padding(horizontal = Sp.x12),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Sp.x8),
-            ) { bar() }
-            if (glassAlpha > 0.01f) {
-                Box(
-                    Modifier.fillMaxWidth()
-                        .height(Dim.hairline)
-                        .graphicsLayer { alpha = glassAlpha }
-                        .background(c.line2),
-                )
+    val haze = rememberLpHazeState()
+    CompositionLocalProvider(LocalLpHazeState provides haze) {
+        Box(m.fillMaxSize().background(xyz.linplayer.app.ui.plugin.pageBg(c.bg))) {
+            Box(Modifier.fillMaxSize().lpHazeSource(haze)) {
+                content(contentInsets())
+            }
+            Column(Modifier.fillMaxWidth()) {
+                Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+                Row(
+                    Modifier.fillMaxWidth().height(Dim.topBar).padding(horizontal = Sp.x12),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+                ) { bar() }
             }
         }
     }
 }
 
-/** 顶栏渐变半透明玻璃底（随 `fraction` 0f..1f 平滑过渡，避免突然出现色块）。 */
+/** 顶栏渐变半透明玻璃底（随 `fraction` 0f..1f 平滑过渡，基于 `Lp.colors.glassTop/glassBottom`）。 */
 @Composable
 private fun Modifier.translucentBarBg(fraction: Float): Modifier {
     if (fraction <= 0.01f) return this
     val c = Lp.colors
-    val top = if (c.isDark) Color(0xFF1B1B1F).copy(alpha = 0.84f * fraction)
-    else Color(0xFFFFFFFF).copy(alpha = 0.90f * fraction)
-    val bottom = if (c.isDark) Color(0xFF0B0B0D).copy(alpha = 0.88f * fraction)
-    else Color(0xFFF3F3F6).copy(alpha = 0.86f * fraction)
-    return this.background(Brush.verticalGradient(listOf(top, bottom)))
+    val topAlpha = (if (c.isDark) 0.60f else 0.70f) * fraction
+    val bottomAlpha = (if (c.isDark) 0.64f else 0.72f) * fraction
+    return this.background(
+        Brush.verticalGradient(
+            listOf(
+                c.glassTop.copy(alpha = topAlpha),
+                c.glassBottom.copy(alpha = bottomAlpha),
+            )
+        )
+    )
 }
 
 /** 内容区该留的白:系统导航条 + 底栏。 */
@@ -264,7 +262,12 @@ fun LpTabBar(
     }
     Column(
         Modifier.fillMaxWidth()
-            .lpGlass(shape = RectangleShape, alpha = 0.84f, border = false)
+            .lpGlass(
+                shape = RectangleShape,
+                alpha = if (c.isDark) 0.68f else 0.78f,
+                border = false,
+                blurRadius = 22.dp,
+            )
             .navigationBarsPadding()
     ) {
         Box(Modifier.fillMaxWidth().height(Dim.hairline).background(c.line2))

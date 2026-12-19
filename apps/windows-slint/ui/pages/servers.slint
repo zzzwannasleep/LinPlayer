@@ -19,6 +19,9 @@ export component ServersPage inherits Rectangle {
     in-out property <bool> batch-modal-open: false;
     in property <[BatchPreviewItem]> batch-preview-items;
 
+    // 表单可受控清空的路径输入（反代子路径）
+    in-out property <string> form-path: "";
+
     private property <int> source-tab: 0; // 0 = Emby, 1 = UHD, 2 = 本地文件夹
     private property <string> form-name: "";
     private property <string> form-url: "";
@@ -52,11 +55,12 @@ export component ServersPage inherits Rectangle {
     private property <string> batch-fallback-user: "";
     private property <string> batch-fallback-pass: "";
 
-    callback add-server(string, string, string, string);
+    callback add-server(string, string, string, string, string);
     callback add-uhd-server(string, string, string, string);
     callback add-uhd-code(string, string, string);
     callback open-uhd-authorize(string);
-    callback test-connection(string);
+    callback test-connection(string, string, string, string);
+    pure callback compose-server-url(string, string) -> string;
     callback select-server(string);
     callback remove-server(string);
     callback move-server(int, int);
@@ -162,6 +166,22 @@ export component ServersPage inherits Rectangle {
                             }
                         }
 
+                        VerticalLayout {
+                            alignment: start;
+                            spacing: 6px;
+                            Text { text: "路径（可选）"; color: Theme.text-secondary; font-size: 12px; font-weight: 500; }
+                            CinemaInput {
+                                text <=> root.form-path;
+                                placeholder: "/emby（反代子路径，可留空）";
+                            }
+                            if root.form-path != "" && root.compose-server-url(root.form-url, root.form-path) != "": Text {
+                                text: "实际地址：" + root.compose-server-url(root.form-url, root.form-path);
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+                        }
+
                         HorizontalLayout {
                             spacing: 12px;
                             VerticalLayout {
@@ -181,7 +201,7 @@ export component ServersPage inherits Rectangle {
                                     placeholder: "登录密码";
                                     password: true;
                                     accepted => {
-                                        root.add-server(root.form-name, root.form-url, root.form-user, root.form-pass);
+                                        root.add-server(root.form-name, root.form-url, root.form-path, root.form-user, root.form-pass);
                                     }
                                 }
                             }
@@ -210,13 +230,13 @@ export component ServersPage inherits Rectangle {
                                 horizontal-stretch: 1;
                                 btn-height: 38px;
                                 clicked => {
-                                    root.add-server(root.form-name, root.form-url, root.form-user, root.form-pass);
+                                    root.add-server(root.form-name, root.form-url, root.form-path, root.form-user, root.form-pass);
                                 }
                             }
                             GlassButton {
                                 label: "测试连接";
                                 btn-height: 38px;
-                                clicked => { root.test-connection(root.form-url); }
+                                clicked => { root.test-connection(root.form-url, root.form-path, root.form-user, root.form-pass); }
                             }
                         }
                     }
@@ -815,7 +835,7 @@ export component ServersPage inherits Rectangle {
                 HorizontalLayout {
                     spacing: 8px;
                     CinemaInput { text <=> root.new-line-name; placeholder: "线路名称(如 电信直连)"; width: 150px; }
-                    CinemaInput { text <=> root.new-line-url; placeholder: "https://..."; horizontal-stretch: 1; }
+                    CinemaInput { text <=> root.new-line-url; placeholder: "https://example.com:8920/emby"; horizontal-stretch: 1; }
                     AccentButton {
                         label: "添加";
                         btn-height: 36px;

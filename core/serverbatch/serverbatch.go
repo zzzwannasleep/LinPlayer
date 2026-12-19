@@ -25,6 +25,7 @@
 package serverbatch
 
 import (
+	"net"
 	"net/url"
 	"regexp"
 	"strings"
@@ -70,6 +71,7 @@ var (
 	reBlockHeader   = regexp.MustCompile(`创建用户|【\s*服务器\s*】|账号信息|开通成功`)
 	reParenNote     = regexp.MustCompile(`[（(].*$`)
 	reTrailingPunct = regexp.MustCompile(`[，,。；;、\)）】\]]+$`)
+	reScheme        = regexp.MustCompile(`(?i)^(https?):/*`)
 )
 
 var userKeys = []string{
@@ -252,17 +254,68 @@ func hostOf(raw string) string {
 	return "线路"
 }
 
-// NormalizeURL 规范化服务器地址:缺协议时补 https://。
+// NormalizeURL 规范化服务器地址:
+// 修畸形/重复协议、缺协议时补 https://、小写 scheme 与 host、去除默认端口(:80/:443)、
+// 丢弃 query/fragment、折叠连续斜杠、剥离 /web/index.html 与 /web、去尾斜杠。
 func NormalizeURL(raw string) string {
-	u := strings.TrimSpace(raw)
-	if u == "" {
+	s := strings.TrimSpace(raw)
+	if s == "" {
 		return ""
 	}
-	lower := strings.ToLower(u)
-	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
-		return u
+	scheme := ""
+	for {
+		m := reScheme.FindStringSubmatch(s)
+		if m == nil {
+			break
+		}
+		scheme, s = strings.ToLower(m[1]), s[len(m[0]):]
 	}
-	return "https://" + u
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if scheme == "" {
+		scheme = "https"
+	}
+	out := scheme + "://" + s
+	u, err := url.Parse(out)
+	if err != nil || u.Host == "" {
+		return strings.TrimRight(out, "/")
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	hostname := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		u.Host = net.JoinHostPort(hostname, port)
+	} else if strings.Contains(hostname, ":") {
+		u.Host = "[" + hostname + "]"
+	} else {
+		u.Host = hostname
+	}
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
+	u.RawFragment = ""
+	p := u.Path
+	for strings.Contains(p, "//") {
+		p = strings.ReplaceAll(p, "//", "/")
+	}
+	p = strings.TrimRight(p, "/")
+	for {
+		lp := strings.ToLower(p)
+		switch {
+		case lp == "/web/index.html" || strings.HasSuffix(lp, "/web/index.html"):
+			p = strings.TrimRight(p[:len(p)-len("/web/index.html")], "/")
+		case lp == "/web" || strings.HasSuffix(lp, "/web"):
+			p = strings.TrimRight(p[:len(p)-len("/web")], "/")
+		default:
+			u.Path = p
+			return strings.TrimRight(u.String(), "/")
+		}
+	}
 }
 
 // BuildIconURL 服务器图标地址。

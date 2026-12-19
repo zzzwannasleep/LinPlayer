@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 
 	"linplayer/core/bus"
+	"linplayer/core/cloudsync"
 	"linplayer/core/config"
 	"linplayer/core/httpx"
+	"linplayer/core/system"
 )
 
 func registerProxyCommands() {
@@ -46,6 +48,8 @@ func registerProxyCommands() {
 			return nil, bus.NewErr(bus.EInternal, "配置保存失败: %v", err)
 		}
 		httpx.SetProxy(p.ProxyURL()) // 立刻生效:三个客户端一起作废
+		system.InvalidateUpdateCache()
+		cloudsync.Default().ResetBackoff()
 		return nil, nil
 	})
 }

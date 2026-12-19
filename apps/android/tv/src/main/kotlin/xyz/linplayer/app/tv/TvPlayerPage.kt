@@ -42,6 +42,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import xyz.linplayer.app.core.CoreException
+import xyz.linplayer.app.core.toJsonObject
 import xyz.linplayer.app.data.AppState
 import xyz.linplayer.app.data.Item
 import xyz.linplayer.app.data.LocalApp
@@ -53,6 +54,8 @@ import xyz.linplayer.app.data.dbl
 import xyz.linplayer.app.data.long
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
+import xyz.linplayer.app.player.ExoEventBridge
+import xyz.linplayer.app.player.ExoMediaMeta
 import xyz.linplayer.app.plugin.PluginPlayer
 import xyz.linplayer.app.ui.pages.Version
 import xyz.linplayer.app.ui.pages.args
@@ -190,8 +193,7 @@ fun TvPlayerPage(r: TvRoute.Player) {
     val ui = remember { PlayerUi() }
 
     /* 壁纸的三个暂停条件之一(D443)。取**页面在不在**而不是插件的
-       `player.start` / `player.end`:那两条事件只在核心层的插件运行时里发,
-       过不了 FFI;而 ExoPlayer 那一路连 `player.status` 都不发。 */
+       `player.start` / `player.end`:那两条事件只在核心层的插件运行时里发,过不了 FFI。 */
     DisposableEffect(Unit) {
         xyz.linplayer.app.ui.plugin.WallpaperGate.set(xyz.linplayer.app.ui.plugin.WallpaperGate.PLAYER, true)
         onDispose { xyz.linplayer.app.ui.plugin.WallpaperGate.set(xyz.linplayer.app.ui.plugin.WallpaperGate.PLAYER, false) }
@@ -209,6 +211,17 @@ fun TvPlayerPage(r: TvRoute.Player) {
         subOffPref = p.boolOrNull("sub_enabled") == false
     }
     val exo = rememberExoPlayer(engine == "exo", subLangPref)
+    val exoBridge = remember(exo) {
+        exo?.let { ExoEventBridge(it) { cmd, payload -> app.core.callJson(cmd, toJsonObject(payload)) } }
+    }
+    DisposableEffect(exoBridge) {
+        val bridge = exoBridge ?: return@DisposableEffect onDispose { }
+        bridge.attach(ExoMediaMeta(itemId = target.itemId, title = target.title))
+        onDispose { bridge.detach() }
+    }
+    LaunchedEffect(exoBridge, target.itemId, target.title) {
+        exoBridge?.updateMeta(ExoMediaMeta(itemId = target.itemId, title = target.title))
+    }
     DisposableEffect(exo) {
         val e = exo ?: return@DisposableEffect onDispose { }
         val l = object : androidx.media3.common.Player.Listener {
@@ -309,6 +322,17 @@ fun TvPlayerPage(r: TvRoute.Player) {
         }
         if (target.localEntry || target.download) return@LaunchedEffect
         val d = runCatching { app.call("emby.itemDetail", args("item_id" to target.itemId)) }.getOrNull().obj()
+        if (d != null) {
+            exoBridge?.updateMeta(
+                ExoMediaMeta(
+                    itemId = target.itemId,
+                    title = d.str("name").takeUnless { it.isNullOrBlank() } ?: target.title,
+                    seriesName = d.str("series_name").orEmpty(),
+                    season = d.long("season_no")?.toInt() ?: 0,
+                    episode = d.long("episode_no")?.toInt() ?: 0,
+                )
+            )
+        }
         ui.seasonId = d.str("season_id"); ui.seriesId = d.str("series_id")
         ui.browseSeasonId = ui.seasonId
         if (d.str("type_") == "Episode") {

@@ -54,3 +54,11 @@ func unprotect(b []byte) ([]byte, error) {
 	defer procFree.Call(uintptr(unsafe.Pointer(out.data)))
 	return out.bytes(), nil
 }
+
+// RegisterMasterKeyProtector Windows 下默认使用 DPAPI，保留统一导出签名供宿主跨平台调用。
+func RegisterMasterKeyProtector(_, _ func([]byte) ([]byte, error)) {}
+
+// KeystoreLevel 返回当前平台的主密钥保护等级。
+func KeystoreLevel() string { return "os_keyring" }
+
+func needsReprotect(_ []byte) bool { return false }

@@ -142,9 +142,14 @@ func TestMatchPUK最强(t *testing.T) {
 	r.PresentationKey, c.PresentationKey = sp("PUK-1"), sp("puk-1") // 大小写不同也要认
 	r.TmdbID, c.TmdbID = sp("550"), sp("999")                       // TMDB 故意对不上
 	r.Title, c.Name = "完全不同的名字", "另一个名字"
-	got := MatchRecordToCandidate(r, c, nil, false)
+	got := MatchRecordSameServer(r, c, nil, false)
 	if got.Confidence != ConfStrong {
-		t.Fatalf("PUK 一致该是 strong,实得 %+v", got)
+		t.Fatalf("同服 PUK 一致该是 strong,实得 %+v", got)
+	}
+	// 跨服严禁使用 PUK
+	cross := MatchRecordCrossServer(r, c, nil, true)
+	if cross.Confidence == ConfStrong || cross.Confidence.IsTrusted() {
+		t.Fatalf("跨服 PUK 撞车严禁判强/可信,实得 %+v", cross)
 	}
 }
 
@@ -155,7 +160,7 @@ func TestMatch两边都没有TMDB不算匹配(t *testing.T) {
 	r.Year, c.Year = nil, nil
 	r.Title, c.Name = "甲片", "乙片"
 	r.MediaPath, c.Path = nil, nil
-	got := MatchRecordToCandidate(r, c, nil, false)
+	got := MatchRecordToCandidate(r, c, nil, false, false)
 	if got.Confidence != ConfNone {
 		t.Fatalf("信息全无该判 none,实得 %+v —— 否则会从别的片子的进度开始播", got)
 	}
@@ -168,10 +173,10 @@ func TestMatch两边都没有TMDB不算匹配(t *testing.T) {
 func TestMatch唯一候选提升置信度(t *testing.T) {
 	r, c := movieRecord(), movieCandidate()
 	r.TmdbID, c.TmdbID = nil, nil // 只剩标题 + 年份
-	if got := MatchRecordToCandidate(r, c, nil, false); got.Confidence != ConfWeak {
+	if got := MatchRecordToCandidate(r, c, nil, false, false); got.Confidence != ConfWeak {
 		t.Fatalf("非唯一候选下该是 weak,实得 %+v", got)
 	}
-	if got := MatchRecordToCandidate(r, c, nil, true); got.Confidence != ConfPossible {
+	if got := MatchRecordToCandidate(r, c, nil, true, false); got.Confidence != ConfPossible {
 		t.Fatalf("唯一候选下该提升成 possible,实得 %+v", got)
 	}
 	// weak 不可信,possible 可信 —— 这条决定了会不会真去续播
@@ -189,17 +194,17 @@ func TestMatchEpisode(t *testing.T) {
 		SeriesTmdbID: sp("s1"), SeasonNumber: ip(1), EpisodeNo: ip(3)}
 	c := Candidate{Type: "Episode", Name: "第 3 集", SeriesName: sp("某剧"),
 		SeasonNo: ip(1), EpisodeNo: ip(3)}
-	if got := MatchRecordToCandidate(r, c, sp("s1"), false); got.Confidence != ConfStrong {
+	if got := MatchRecordToCandidate(r, c, sp("s1"), false, false); got.Confidence != ConfStrong {
 		t.Fatalf("剧 TMDB + 季集号该 strong,实得 %+v", got)
 	}
 	// 剧 TMDB 对不上,只剩剧名 + 季集号 → 非唯一候选下只有 weak
-	if got := MatchRecordToCandidate(r, c, sp("别的剧"), false); got.Confidence != ConfWeak {
+	if got := MatchRecordToCandidate(r, c, sp("别的剧"), false, false); got.Confidence != ConfWeak {
 		t.Fatalf("只剩剧名+季集号该 weak,实得 %+v", got)
 	}
 	// 季集号不同 = 不是同一集,再像也不行
 	c2 := c
 	c2.EpisodeNo = ip(4)
-	if got := MatchRecordToCandidate(r, c2, sp("s1"), true); got.Confidence != ConfNone {
+	if got := MatchRecordToCandidate(r, c2, sp("s1"), true, false); got.Confidence != ConfNone {
 		t.Fatalf("季集号不同必须 none,实得 %+v —— 否则会跳到别的一集", got)
 	}
 }
@@ -208,12 +213,12 @@ func TestMatchEpisode(t *testing.T) {
 func TestMatch类型必须一致(t *testing.T) {
 	r := movieRecord()
 	c := Candidate{Type: "Episode", Name: "Fight Club", TmdbID: sp("550")}
-	if got := MatchRecordToCandidate(r, c, nil, true); got.Confidence != ConfNone {
+	if got := MatchRecordToCandidate(r, c, nil, true, false); got.Confidence != ConfNone {
 		t.Fatalf("类型不同必须 none,实得 %+v", got)
 	}
 	// 非 Movie/Episode 的候选(比如整部剧)也不该匹配
 	c2 := Candidate{Type: "Series", Name: "Fight Club", TmdbID: sp("550")}
-	if got := MatchRecordToCandidate(r, c2, nil, true); got.Confidence != ConfNone {
+	if got := MatchRecordToCandidate(r, c2, nil, true, false); got.Confidence != ConfNone {
 		t.Fatalf("Series 类型不该匹配,实得 %+v", got)
 	}
 }
@@ -297,7 +302,7 @@ func TestMatch都没有TMDB时同名也不能算强匹配(t *testing.T) {
 	r.Title, c.Name = "同名的片子", "同名的片子"
 	r.Year, c.Year = nil, nil
 	r.MediaPath, c.Path = nil, nil
-	if got := MatchRecordToCandidate(r, c, nil, false); got.Confidence == ConfStrong {
+	if got := MatchRecordToCandidate(r, c, nil, false, false); got.Confidence == ConfStrong {
 		t.Fatalf("都没有 TMDB 时不该判成 strong,实得 %+v —— 两部同名的不同片子会被当成同一部", got)
 	}
 
@@ -306,7 +311,69 @@ func TestMatch都没有TMDB时同名也不能算强匹配(t *testing.T) {
 	ce := Candidate{Type: "Episode", Name: "第 3 集", SeriesName: sp("另一部剧"),
 		SeasonNo: ip(1), EpisodeNo: ip(3)}
 	// 两边都没有剧 TMDB,剧名还不同 —— 只有季集号一样,不该算匹配上
-	if got := MatchRecordToCandidate(re, ce, nil, false); got.Confidence != ConfNone {
+	if got := MatchRecordToCandidate(re, ce, nil, false, false); got.Confidence != ConfNone {
 		t.Fatalf("只有季集号相同不该算匹配,实得 %+v —— 不同剧的第 1 季第 3 集会串台", got)
+	}
+}
+
+// S-10 验收：跨服严禁 PUK 强匹配，短片名严禁裸 Contains 误匹配。
+func TestMatchCrossServer_NoPUKAndNoShortTitleFalseMatch(t *testing.T) {
+	// 1) 跨服同 PUK 且无其他匹配证据 → 必须 ConfNone
+	r := Record{MediaKind: KindMovie, Title: "完全不同的甲片", PresentationKey: sp("same-puk-123")}
+	c := Candidate{Type: "Movie", Name: "完全不同的乙片", PresentationKey: sp("SAME-PUK-123")}
+	if got := MatchRecordCrossServer(r, c, nil, true); got.Confidence != ConfNone {
+		t.Fatalf("跨服同 PUK 无其他证据必须 none,实得 %+v", got)
+	}
+
+	// 2) 短片名不能通过裸 Contains 误匹配
+	shortPairs := []struct{ a, b string }{
+		{"她", "她的故事"},
+		{"it", "digital"},
+		{"up", "superman"},
+		{"us", "focus"},
+		{"her", "other"},
+		{"dune", "fortune"},
+		{"love", "love actually in paris"},
+		{"star", "star wars"},
+		{"matrix", "matrixes"},
+	}
+	for _, p := range shortPairs {
+		rec := Record{MediaKind: KindMovie, Title: p.a}
+		cand := Candidate{Type: "Movie", Name: p.b}
+		got := MatchRecordCrossServer(rec, cand, nil, true)
+		if got.Confidence.IsTrusted() {
+			t.Errorf("短片名 %q vs %q 不该被信任,实得 %+v", p.a, p.b, got)
+		}
+		if titlesCloseEnough(NormalizeText(p.a), NormalizeText(p.b)) {
+			t.Errorf("titlesCloseEnough(%q, %q) 应为 false", p.a, p.b)
+		}
+	}
+
+	// 3) 符合长度比例与词边界的标题：无年份/文件名佐证时最高仅 weak（不自动跨服续播）
+	recClose := Record{MediaKind: KindMovie, Title: "The Matrix"}
+	candClose := Candidate{Type: "Movie", Name: "Matrix"}
+	if got := MatchRecordCrossServer(recClose, candClose, nil, true); got.Confidence != ConfWeak {
+		t.Fatalf("无年份和文件名佐证的 closeTitle 最高应为 weak,实得 %+v", got)
+	}
+
+	// 4) 年份冲突（差 > 1）时 closeTitle 判 false
+	recY := Record{MediaKind: KindMovie, Title: "The Matrix", Year: ip(1999)}
+	candY := Candidate{Type: "Movie", Name: "Matrix", Year: ip(2021)}
+	if got := MatchRecordCrossServer(recY, candY, nil, true); got.Confidence != ConfNone {
+		t.Fatalf("年份冲突时应为 none,实得 %+v", got)
+	}
+
+	// 5) 同 TMDB + 标题 → ConfStrong
+	recS := Record{MediaKind: KindMovie, Title: "Fight Club", TmdbID: sp("550")}
+	candS := Candidate{Type: "Movie", Name: "Fight Club", TmdbID: sp("550")}
+	if got := MatchRecordCrossServer(recS, candS, nil, false); got.Confidence != ConfStrong {
+		t.Fatalf("同 TMDB+标题应为 strong,实得 %+v", got)
+	}
+
+	// 6) closeTitle + 同年份 + 同文件名 + unique → ConfPossible (IsTrusted)
+	recP := Record{MediaKind: KindMovie, Title: "The Matrix", Year: ip(1999), MediaPath: sp("/movies/The Matrix (1999).mkv")}
+	candP := Candidate{Type: "Movie", Name: "Matrix", Year: ip(1999), Path: sp("/m/The Matrix (1999).mkv")}
+	if got := MatchRecordCrossServer(recP, candP, nil, true); got.Confidence != ConfPossible {
+		t.Fatalf("closeTitle+同年份+同文件名(唯一)应为 possible,实得 %+v", got)
 	}
 }

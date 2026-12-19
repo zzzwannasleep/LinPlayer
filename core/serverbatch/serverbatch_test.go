@@ -190,11 +190,14 @@ func TestParseShareText_没线路的块要丢掉(t *testing.T) {
 // 悄悄改协议的表现是「填对了地址却连不上」。
 func TestNormalizeURL(t *testing.T) {
 	cases := map[string]string{
-		"a.com":         "https://a.com",
-		"  a.com:8096 ": "https://a.com:8096",
-		"http://a.com":  "http://a.com",
-		"HTTPS://a.com": "HTTPS://a.com",
-		"   ":           "",
+		"a.com":                                    "https://a.com",
+		"  a.com:8096 ":                            "https://a.com:8096",
+		"http://a.com":                             "http://a.com",
+		"HTTPS://a.com":                            "https://a.com",
+		"https:/a.com/emby/":                       "https://a.com/emby",
+		"http://https://a.com/emby/web/index.html": "https://a.com/emby",
+		"https://a.com:443//emby///web/":           "https://a.com/emby",
+		"   ":                                      "",
 	}
 	for in, want := range cases {
 		if got := NormalizeURL(in); got != want {

@@ -1,5 +1,7 @@
 package xyz.linplayer.app.ui.pages
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -58,6 +60,7 @@ import xyz.linplayer.app.MainActivity
 import xyz.linplayer.app.core.CoreException
 import xyz.linplayer.app.data.LocalApp
 import xyz.linplayer.app.data.ToastKind
+import xyz.linplayer.app.data.UhdAuthPending
 import xyz.linplayer.app.data.arr
 import xyz.linplayer.app.data.bool
 import xyz.linplayer.app.data.obj
@@ -72,6 +75,7 @@ import xyz.linplayer.app.ui.components.LpField
 import xyz.linplayer.app.ui.components.LpPill
 import xyz.linplayer.app.ui.components.LpScaffold
 import xyz.linplayer.app.ui.components.PrimaryButton
+import xyz.linplayer.app.ui.components.UhdBrandIcon
 import xyz.linplayer.app.ui.components.lpGlass
 import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.theme.LocalMotionScale
@@ -94,17 +98,19 @@ fun GatePage(
     onDone: suspend () -> Unit,
     embedded: Boolean = false,
     onBrowseLocal: (() -> Unit)? = null,
+    initialMode: Int = 0,
 ) {
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val ctx = LocalContext.current
 
-    // 0 = 手动输入, 1 = 批量导入
-    var mode by remember { mutableIntStateOf(0) }
+    // 0 = 手动输入, 1 = 批量导入, 2 = UHD
+    var mode by remember { mutableIntStateOf(initialMode.coerceIn(0, 2)) }
 
     // 手动输入状态
     var server by remember { mutableStateOf("") }
+    var path by remember { mutableStateOf("") }
     var user by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
     var hint by remember { mutableStateOf<String?>(null) }
@@ -120,6 +126,16 @@ fun GatePage(
     var parsedBlocks by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
     var batchHint by remember { mutableStateOf<String?>(null) }
     var batchBusy by remember { mutableStateOf(false) }
+
+    // UHD 原生登录状态：0 = 账号密码, 1 = 授权码登录, 2 = 浏览器一键授权
+    var uhdSubMode by remember { mutableIntStateOf(0) }
+    var uhdServer by remember { mutableStateOf("https://www.uhdnow.com") }
+    var uhdUser by remember { mutableStateOf("") }
+    var uhdPass by remember { mutableStateOf("") }
+    var uhdCode by remember { mutableStateOf("") }
+    var uhdName by remember { mutableStateOf("") }
+    var uhdHint by remember { mutableStateOf<String?>(null) }
+    var uhdBusy by remember { mutableStateOf(false) }
 
     // 插件服务器类型
     var pluginForms by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
@@ -154,7 +170,7 @@ fun GatePage(
     }
 
     LaunchedEffect(Unit) {
-        runCatching { focus.requestFocus() }
+        if (mode == 0) runCatching { focus.requestFocus() }
     }
 
     LaunchedEffect(Unit) {
@@ -187,15 +203,18 @@ fun GatePage(
         selfCheckLogin = false
         busy = true
         try {
+            val finalServer = composeServerUrl(server, path)
+            val normPath = normalizeServerPath(path)
             app.call(
                 "emby.login",
                 JsonObject(
-                    mapOf(
-                        "server" to JsonPrimitive(withScheme(server)),
-                        "username" to JsonPrimitive(user),
-                        "password" to JsonPrimitive(pass),
-                        "device_id" to JsonPrimitive(app.deviceId()),
-                    )
+                    buildMap {
+                        put("server", JsonPrimitive(finalServer))
+                        if (normPath.isNotEmpty()) put("path", JsonPrimitive(normPath))
+                        put("username", JsonPrimitive(user))
+                        put("password", JsonPrimitive(pass))
+                        put("device_id", JsonPrimitive(app.deviceId()))
+                    }
                 ),
             )
             onDone()
@@ -206,24 +225,77 @@ fun GatePage(
         }
     }
 
+    fun runUhd(block: suspend () -> Unit) {
+        uhdBusy = true
+        uhdHint = null
+        scope.launch {
+            try {
+                block()
+            } catch (e: CoreException) {
+                uhdHint = e.advice
+            } catch (e: Throwable) {
+                uhdHint = e.message
+            } finally {
+                uhdBusy = false
+            }
+        }
+    }
+
+    suspend fun openUhdAuthorize(savePending: Boolean) {
+        val base = withScheme(uhdServer.trim().ifBlank { "https://www.uhdnow.com" })
+        val res = app.call(
+            "uhd.buildAuthorizeUrl",
+            args(
+                "server" to base,
+                "callback" to "uhdnow://linplayer/auth",
+                "client" to "LinPlayer",
+            ),
+        ).obj()
+        val authUrl = res.str("url")
+        val state = res.str("state").orEmpty()
+        if (authUrl.isNullOrBlank()) {
+            uhdHint = "未能生成授权地址，请检查站点地址。"
+            return
+        }
+        if (savePending) {
+            UhdAuthPending.server = base
+            UhdAuthPending.state = state
+        }
+        runCatching {
+            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
+        }.onSuccess {
+            uhdHint = if (savePending) {
+                "已打开浏览器，完成授权后将自动返回 LinPlayer。"
+            } else {
+                "已打开浏览器，请登录并复制 8 位授权码回填到上方输入框。"
+            }
+        }.onFailure {
+            uhdHint = "无法打开系统浏览器：${it.message}"
+        }
+    }
+
     val body = @Composable {
         Column(Modifier.fillMaxWidth().imePadding()) {
             H1("连接到你的媒体服务器")
             Spacer(Modifier.height(Sp.x6))
             Dim2(
-                if (mode == 0) "填写服务器地址与账号即可登录，也可以先测试连通性。"
-                else "粘贴分享文本或线路清单，自动解析并逐条测通导入。"
+                when (mode) {
+                    0 -> "填写服务器地址与账号即可登录，也可以先测试连通性。"
+                    1 -> "粘贴分享文本或线路清单，自动解析并逐条测通导入。"
+                    else -> "支持账号密码、授权码与浏览器一键授权，自动同步线路与官方弹幕源。"
+                }
             )
             Spacer(Modifier.height(Sp.x20))
 
-            // 手动输入 / 批量导入 弹簧分段切换
+            // 手动输入 / 批量导入 / UHD 弹簧分段切换
             SpringSegmentedToggle(
-                options = listOf("手动输入", "批量导入"),
+                options = listOf("手动输入", "批量导入", "UHD"),
                 selectedIndex = mode,
                 onSelect = {
                     mode = it
                     hint = null
                     batchHint = null
+                    uhdHint = null
                 },
             )
 
@@ -297,6 +369,22 @@ fun GatePage(
                             )
                             Spacer(Modifier.height(Sp.x12))
                             LpField(
+                                value = path,
+                                onChange = { path = it },
+                                placeholder = "/emby（反代子路径，可留空）",
+                                label = "路径（可选）",
+                            )
+                            val previewUrl = remember(server, path) { composeServerUrl(server, path) }
+                            if (path.isNotBlank() && previewUrl.isNotEmpty()) {
+                                Spacer(Modifier.height(Sp.x6))
+                                Text(
+                                    text = "实际地址：$previewUrl",
+                                    color = Lp.colors.fg3,
+                                    style = Lp.type.meta,
+                                )
+                            }
+                            Spacer(Modifier.height(Sp.x12))
+                            LpField(
                                 value = user,
                                 onChange = { user = it },
                                 placeholder = "用户名",
@@ -320,15 +408,18 @@ fun GatePage(
                                 onClick = {
                                     keyboard?.hide()
                                     runManual {
+                                        val finalServer = composeServerUrl(server, path)
+                                        val normPath = normalizeServerPath(path)
                                         app.call(
                                             "emby.login",
                                             JsonObject(
-                                                mapOf(
-                                                    "server" to JsonPrimitive(withScheme(server)),
-                                                    "username" to JsonPrimitive(user),
-                                                    "password" to JsonPrimitive(pass),
-                                                    "device_id" to JsonPrimitive(app.deviceId()),
-                                                )
+                                                buildMap {
+                                                    put("server", JsonPrimitive(finalServer))
+                                                    if (normPath.isNotEmpty()) put("path", JsonPrimitive(normPath))
+                                                    put("username", JsonPrimitive(user))
+                                                    put("password", JsonPrimitive(pass))
+                                                    put("device_id", JsonPrimitive(app.deviceId()))
+                                                }
                                             ),
                                         )
                                         onDone()
@@ -345,14 +436,17 @@ fun GatePage(
                                     busy = true
                                     scope.launch {
                                         try {
+                                            val finalServer = composeServerUrl(server, path)
+                                            val normPath = normalizeServerPath(path)
                                             val d = app.call(
                                                 "account.testConnection",
                                                 JsonObject(
-                                                    mapOf(
-                                                        "server" to JsonPrimitive(withScheme(server)),
-                                                        "username" to JsonPrimitive(user),
-                                                        "password" to JsonPrimitive(pass),
-                                                    )
+                                                    buildMap {
+                                                        put("server", JsonPrimitive(finalServer))
+                                                        if (normPath.isNotEmpty()) put("path", JsonPrimitive(normPath))
+                                                        put("username", JsonPrimitive(user))
+                                                        put("password", JsonPrimitive(pass))
+                                                    }
                                                 ),
                                             ).obj()
                                             val who = d.str("user_name").orEmpty()
@@ -378,7 +472,7 @@ fun GatePage(
                             )
                         }
                     }
-                } else {
+                } else if (currentMode == 1) {
                     // 批量导入模式
                     Column(Modifier.fillMaxWidth()) {
                         LpField(
@@ -534,6 +628,195 @@ fun GatePage(
                             kind = BtnKind.Secondary,
                             loading = batchBusy,
                         )
+                    }
+                } else {
+                    // UHD 原生登录模式
+                    Column(Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .lpGlass(shape = RoundedCornerShape(LpRadius.panel), alpha = 0.78f, border = true)
+                                .padding(horizontal = Sp.x16, vertical = Sp.x12),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            UhdBrandIcon(size = 40.dp)
+                            Spacer(Modifier.width(Sp.x12))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = "连接 UHD 原生服务",
+                                    color = Lp.colors.fg,
+                                    style = Lp.type.body.copy(fontWeight = FontWeight.SemiBold),
+                                )
+                                Text(
+                                    text = "登录后自动同步线路与官方弹幕源",
+                                    color = Lp.colors.fg3,
+                                    style = Lp.type.meta,
+                                    modifier = Modifier.padding(top = Sp.x2),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(Sp.x16))
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+                        ) {
+                            LpPill("账号密码", selected = uhdSubMode == 0, onClick = { uhdSubMode = 0; uhdHint = null })
+                            LpPill("授权码登录", selected = uhdSubMode == 1, onClick = { uhdSubMode = 1; uhdHint = null })
+                            LpPill("浏览器一键授权", selected = uhdSubMode == 2, onClick = { uhdSubMode = 2; uhdHint = null })
+                        }
+                        Spacer(Modifier.height(Sp.x16))
+
+                        LpField(
+                            value = uhdServer,
+                            onChange = { uhdServer = it },
+                            placeholder = "https://www.uhdnow.com",
+                            label = "站点地址",
+                        )
+                        Spacer(Modifier.height(Sp.x12))
+
+                        when (uhdSubMode) {
+                            0 -> {
+                                LpField(
+                                    value = uhdUser,
+                                    onChange = { uhdUser = it },
+                                    placeholder = "用户名或邮箱",
+                                    label = "用户名",
+                                )
+                                Spacer(Modifier.height(Sp.x12))
+                                LpField(
+                                    value = uhdPass,
+                                    onChange = { uhdPass = it },
+                                    placeholder = "密码",
+                                    password = true,
+                                    label = "密码",
+                                )
+                                Spacer(Modifier.height(Sp.x12))
+                                LpField(
+                                    value = uhdName,
+                                    onChange = { uhdName = it },
+                                    placeholder = "可选，例如：UHD 主站",
+                                    label = "显示名称",
+                                )
+                                uhdHint?.let {
+                                    Spacer(Modifier.height(Sp.x12))
+                                    Text(it, color = Lp.colors.fg2, style = Lp.type.meta)
+                                }
+                                Spacer(Modifier.height(Sp.x20))
+                                PrimaryButton(
+                                    text = "登录 UHD",
+                                    onClick = {
+                                        keyboard?.hide()
+                                        val base = withScheme(uhdServer.trim().ifBlank { "https://www.uhdnow.com" })
+                                        val u = uhdUser.trim()
+                                        if (u.isEmpty() || uhdPass.isEmpty()) {
+                                            uhdHint = "请填写用户名和密码。"
+                                            return@PrimaryButton
+                                        }
+                                        runUhd {
+                                            val params = buildMap<String, JsonPrimitive> {
+                                                put("server", JsonPrimitive(base))
+                                                put("username", JsonPrimitive(u))
+                                                put("password", JsonPrimitive(uhdPass))
+                                                if (uhdName.isNotBlank()) put("name", JsonPrimitive(uhdName.trim()))
+                                            }
+                                            app.call("uhd.login", JsonObject(params))
+                                            app.toast("已连接 UHD（已自动同步线路与官方弹幕源）", ToastKind.Ok)
+                                            onDone()
+                                        }
+                                    },
+                                    m = Modifier.fillMaxWidth(),
+                                    loading = uhdBusy,
+                                )
+                            }
+
+                            1 -> {
+                                LpField(
+                                    value = uhdCode,
+                                    onChange = { uhdCode = it },
+                                    placeholder = "请输入 8 位授权码",
+                                    label = "授权码",
+                                )
+                                Spacer(Modifier.height(Sp.x10))
+                                LpButton(
+                                    text = "打开浏览器获取",
+                                    onClick = {
+                                        keyboard?.hide()
+                                        runUhd { openUhdAuthorize(savePending = false) }
+                                    },
+                                    m = Modifier.fillMaxWidth(),
+                                    kind = BtnKind.Secondary,
+                                    loading = uhdBusy,
+                                )
+                                Spacer(Modifier.height(Sp.x12))
+                                LpField(
+                                    value = uhdName,
+                                    onChange = { uhdName = it },
+                                    placeholder = "可选，例如：UHD 主站",
+                                    label = "显示名称",
+                                )
+                                uhdHint?.let {
+                                    Spacer(Modifier.height(Sp.x12))
+                                    Text(it, color = Lp.colors.fg2, style = Lp.type.meta)
+                                }
+                                Spacer(Modifier.height(Sp.x20))
+                                PrimaryButton(
+                                    text = "使用授权码登录",
+                                    onClick = {
+                                        keyboard?.hide()
+                                        val base = withScheme(uhdServer.trim().ifBlank { "https://www.uhdnow.com" })
+                                        val code = uhdCode.trim()
+                                        if (code.isEmpty()) {
+                                            uhdHint = "请输入 8 位授权码。"
+                                            return@PrimaryButton
+                                        }
+                                        runUhd {
+                                            val params = buildMap<String, JsonPrimitive> {
+                                                put("server", JsonPrimitive(base))
+                                                put("code", JsonPrimitive(code))
+                                                if (uhdName.isNotBlank()) put("name", JsonPrimitive(uhdName.trim()))
+                                            }
+                                            app.call("uhd.loginCode", JsonObject(params))
+                                            app.toast("已连接 UHD（已自动同步线路与官方弹幕源）", ToastKind.Ok)
+                                            onDone()
+                                        }
+                                    },
+                                    m = Modifier.fillMaxWidth(),
+                                    loading = uhdBusy,
+                                )
+                            }
+
+                            else -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .lpGlass(shape = RoundedCornerShape(LpRadius.panel), alpha = 0.72f, border = true)
+                                        .padding(Sp.x16),
+                                    verticalArrangement = Arrangement.spacedBy(Sp.x6),
+                                ) {
+                                    Text(
+                                        text = "一键唤起浏览器完成登录授权",
+                                        color = Lp.colors.fg,
+                                        style = Lp.type.body.copy(fontWeight = FontWeight.Medium),
+                                    )
+                                    Dim2("点击下方按钮后将在系统浏览器中打开授权页面，确认后自动通过 uhdnow://linplayer/auth 回调返回 LinPlayer 并完成登录。")
+                                    Dim3("若部分手机浏览器拦截了自动跳转，可复制网页上显示的 8 位授权码，切到「授权码登录」填入完成登录。")
+                                }
+                                uhdHint?.let {
+                                    Spacer(Modifier.height(Sp.x12))
+                                    Text(it, color = Lp.colors.fg2, style = Lp.type.meta)
+                                }
+                                Spacer(Modifier.height(Sp.x20))
+                                PrimaryButton(
+                                    text = "前往浏览器一键授权",
+                                    onClick = {
+                                        keyboard?.hide()
+                                        runUhd { openUhdAuthorize(savePending = true) }
+                                    },
+                                    m = Modifier.fillMaxWidth(),
+                                    loading = uhdBusy,
+                                )
+                            }
+                        }
                     }
                 }
             }

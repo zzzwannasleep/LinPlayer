@@ -3,8 +3,11 @@ package datasource
 // 数据源收藏(D20 D326):数据源没有服务端收藏,宿主本地存条目快照;卸载插件、删订阅后照样保留(D333)。
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -13,6 +16,7 @@ import (
 
 	"linplayer/core/bus"
 	"linplayer/core/config"
+	"linplayer/core/fsx"
 	"linplayer/core/history"
 	"linplayer/core/paths"
 )
@@ -28,21 +32,38 @@ var favMu sync.Mutex
 func favFile() string { return filepath.Join(paths.Root(), "source_favorites.json") }
 
 func loadFavs() []favEntry {
+	f := favFile()
+	b, err := os.ReadFile(f)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("datasource: 读取 %s 失败: %v", f, err)
+		}
+		return nil
+	}
+	if len(bytes.TrimSpace(b)) == 0 {
+		return nil
+	}
 	var v []favEntry
-	b, err := os.ReadFile(favFile())
-	if err == nil {
-		_ = json.Unmarshal(b, &v)
+	if err := json.Unmarshal(b, &v); err != nil {
+		if bak, berr := fsx.BackupCorruptFile(f); berr == nil {
+			log.Printf("datasource: %s 已损坏(%v)，已备份至 %s 并重置为空", f, err, bak)
+		} else {
+			log.Printf("datasource: %s 已损坏(%v)，备份失败(%v)，已重置为空", f, err, berr)
+		}
+		return nil
 	}
 	return v
 }
 
 func saveFavs(v []favEntry) error {
-	b, _ := json.Marshal(v)
-	tmp := favFile() + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	if v == nil {
+		v = []favEntry{}
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, favFile())
+	return fsx.WriteFileAtomic(favFile(), b, 0o644)
 }
 
 func favKey(sid, id string) string { return sid + "\x00" + id }
@@ -172,19 +193,93 @@ type link struct{ From, To string } // 「服务器#条目 id」
 
 func linkFile() string { return filepath.Join(paths.Root(), "source_links.json") }
 
+func loadLinksLocked() []link {
+	f := linkFile()
+	b, err := os.ReadFile(f)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("datasource: 读取 %s 失败: %v", f, err)
+		}
+		return nil
+	}
+	if len(bytes.TrimSpace(b)) == 0 {
+		return nil
+	}
+	var ls []link
+	if err := json.Unmarshal(b, &ls); err != nil {
+		if bak, berr := fsx.BackupCorruptFile(f); berr == nil {
+			log.Printf("datasource: %s 已损坏(%v)，已备份至 %s 并重置为空", f, err, bak)
+		} else {
+			log.Printf("datasource: %s 已损坏(%v)，备份失败(%v)，已重置为空", f, err, berr)
+		}
+		return nil
+	}
+	return ls
+}
+
+func saveLinksLocked(ls []link) error {
+	if ls == nil {
+		ls = []link{}
+	}
+	b, err := json.Marshal(ls)
+	if err != nil {
+		return err
+	}
+	return fsx.WriteFileAtomic(linkFile(), b, 0o644)
+}
+
+func dedupLinks(ls []link) ([]link, bool) {
+	seen := make(map[string]bool, len(ls))
+	out := make([]link, 0, len(ls))
+	changed := false
+	for _, l := range ls {
+		if l.From == "" || l.To == "" || l.From == "#" || l.To == "#" || l.From == l.To {
+			changed = true
+			continue
+		}
+		a, b := l.From, l.To
+		if a > b {
+			a, b = b, a
+		}
+		key := a + "\x00" + b
+		if seen[key] {
+			changed = true
+			continue
+		}
+		seen[key] = true
+		out = append(out, l)
+	}
+	return out, changed
+}
+
 // cmdLinkSwitch 用户从 A 换到 B 播放时记一条链路;历史合并只靠它,不靠片名猜(D431)。
 func cmdLinkSwitch(ctx context.Context, _ int64, a map[string]any) (any, error) {
 	from := str(a, "from_server") + "#" + str(a, "from_item")
 	to := str(a, "to_server") + "#" + str(a, "to_item")
+	if from == "#" || to == "#" || from == to {
+		return nil, nil
+	}
 	favMu.Lock()
 	defer favMu.Unlock()
-	var ls []link
-	if b, err := os.ReadFile(linkFile()); err == nil {
-		_ = json.Unmarshal(b, &ls)
+	ls := loadLinksLocked()
+	ls, deduped := dedupLinks(ls)
+	exists := false
+	for _, l := range ls {
+		if (l.From == from && l.To == to) || (l.From == to && l.To == from) {
+			exists = true
+			break
+		}
+	}
+	if exists {
+		if deduped {
+			if err := saveLinksLocked(ls); err != nil {
+				return nil, bus.NewErr(bus.EInternal, "保存失败: %v", err)
+			}
+		}
+		return nil, nil
 	}
 	ls = append(ls, link{From: from, To: to})
-	b, _ := json.Marshal(ls)
-	if err := os.WriteFile(linkFile(), b, 0o644); err != nil {
+	if err := saveLinksLocked(ls); err != nil {
 		return nil, bus.NewErr(bus.EInternal, "保存失败: %v", err)
 	}
 	return nil, nil
@@ -192,10 +287,9 @@ func cmdLinkSwitch(ctx context.Context, _ int64, a map[string]any) (any, error) 
 
 // mergeLinked 有换源链路相连的记录合并成一条,取进度最远的(A 10%、B 30% → 显示 B)。
 func mergeLinked(in []HistoryEntry) []HistoryEntry {
-	var ls []link
-	if b, err := os.ReadFile(linkFile()); err == nil {
-		_ = json.Unmarshal(b, &ls)
-	}
+	favMu.Lock()
+	ls := loadLinksLocked()
+	favMu.Unlock()
 	parent := map[string]string{}
 	var find func(string) string
 	find = func(x string) string {

@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -46,6 +47,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -65,27 +67,38 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
 import androidx.navigation.toRoute
@@ -116,7 +129,6 @@ import xyz.linplayer.app.ui.components.ErrorState
 import xyz.linplayer.app.ui.components.Hairline
 import xyz.linplayer.app.ui.components.Layer
 import xyz.linplayer.app.ui.components.LocalTabClearance
-import xyz.linplayer.app.ui.components.LpIconButton
 import xyz.linplayer.app.ui.components.LpImmersive
 import xyz.linplayer.app.ui.components.LpPill
 import xyz.linplayer.app.ui.components.LpRow
@@ -128,6 +140,7 @@ import xyz.linplayer.app.ui.components.PrimaryButton
 import xyz.linplayer.app.ui.components.SectionTitle
 import xyz.linplayer.app.ui.components.dissolve
 import xyz.linplayer.app.ui.components.lpGlass
+import xyz.linplayer.app.ui.components.lpMediaGlass
 import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.plugin.AnchorScope
 import xyz.linplayer.app.ui.plugin.Anchored
@@ -147,11 +160,45 @@ import xyz.linplayer.app.ui.theme.LpSpring
 import xyz.linplayer.app.ui.theme.Sp
 import xyz.linplayer.app.ui.theme.lpPressScale
 import xyz.linplayer.app.ui.theme.lpTween
+import xyz.linplayer.app.ui.theme.tnum
 
 /* ───────────────────────────── 数据 ───────────────────────────── */
 
 /** 一位演职人员。 */
-internal data class Person(val id: String, val name: String, val role: String? = null)
+internal data class Person(
+    val id: String,
+    val name: String,
+    val role: String? = null,
+    val imageUrl: String? = null,
+)
+
+/** 已创建的同看房间信息（用于弹窗展示与一键跳转）。 */
+private data class CreatedWatchParty(
+    val invite: String,
+    val itemId: String,
+    val title: String,
+)
+
+/** 同看双人线性图标（对齐 LpIcons 24×24、strokeWidth 1.9f 规范）。 */
+private val WatchPartyIcon: ImageVector by lazy {
+    val b = ImageVector.Builder(
+        name = "watchParty",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    )
+    val d = "M15 9.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0M5.5 19v-1.2a4.2 4.2 0 0 1 4.2-4.2h4.6a4.2 4.2 0 0 1 4.2 4.2V19M18.2 7.5a2.2 2.2 0 0 1 0 4.4M21.5 19v-1a3 3 0 0 0-2-2.8M5.8 7.5a2.2 2.2 0 0 0 0 4.4M2.5 19v-1a3 3 0 0 1 2-2.8"
+    b.addPath(
+        PathParser().parsePathString(d).toNodes(),
+        fill = null,
+        stroke = SolidColor(Color.Black),
+        strokeLineWidth = 1.9f,
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round,
+    )
+    b.build()
+}
 
 /**
  * 这一版画面的宽高比。拿不到就 0。
@@ -172,7 +219,7 @@ internal fun arOf(v: Version?): Float {
 /**
  * 详情页（纯移动竖屏 Monochrome Gallery：剧集 / 电影 / 合集 + 单集详情）。
  *
- * - 剧 / 影：满屏顶部剧照（~51% 屏高）底部溶解融入纯黑/纯白画布，无左侧叠放小海报，居中 Logo/主标题 + 单行 Meta + 通栏胶囊主播放键 + 4 枚单色动作。
+ * - 剧 / 影：满屏顶部竖版封面（~58% 屏高）底部溶解融入纯黑/纯白画布，无左侧叠放小海报，居中 Logo + 条目名（或 Display 主标题）+ 单行 Meta + 通栏胶囊主播放键 + 4 枚单色动作。
  * - 单集：满宽 16:9 剧照 + 居中毛玻璃播放键 + 标题/Meta/进度条 + 通栏主播放键 + 横滑配置药丸（版本/音频/字幕/线路，均打开 LpSheet）+ 底部复用的横滑分集卡带（自动滚到当前集，无上下集按钮）。
  */
 @Composable
@@ -181,6 +228,8 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
     val route = entry.toRoute<Route.Detail>()
     var currentItemId by rememberSaveable(route.itemId) { mutableStateOf(route.itemId) }
     val app = LocalApp.current
+    val session by app.session.collectAsStateWithLifecycle()
+    val clipboard = LocalClipboardManager.current
     val c = Lp.colors
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
@@ -200,6 +249,8 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
     var audioLang by remember { mutableStateOf<String?>(null) }
     var subLang by remember { mutableStateOf<String?>(null) }
     var sheet by remember { mutableStateOf<String?>(null) }
+    var creatingParty by remember { mutableStateOf(false) }
+    var createdParty by remember { mutableStateOf<CreatedWatchParty?>(null) }
     var expandedSelector by remember(currentItemId) { mutableStateOf<String?>(null) }
     var serverId by remember { mutableStateOf<String?>(null) }
     var serverName by remember { mutableStateOf<String?>(null) }
@@ -227,6 +278,8 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                     id = p.str("id") ?: return@mapNotNull null,
                     name = p.str("name") ?: "",
                     role = p.str("role")?.takeIf { r -> r.isNotBlank() },
+                    imageUrl = p.str("image_url")?.takeIf { r -> r.isNotBlank() }
+                        ?: p.str("photo_url")?.takeIf { r -> r.isNotBlank() },
                 )
             }
 
@@ -365,7 +418,7 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
     }
 
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
-    val heroHeight = (screenHeightDp * 0.51f).dp.coerceIn(340.dp, 500.dp)
+    val heroHeight = (screenHeightDp * 0.58f).dp.coerceIn(380.dp, 540.dp)
     val density = LocalDensity.current
     val collapseThresholdPx = with(density) {
         (if (isEpisode) 140.dp else (heroHeight - 96.dp)).toPx()
@@ -386,11 +439,11 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
     LpImmersive(
         scrolled = scrolledPastHero,
         bar = {
-            if (scrolledPastHero) {
-                LpIconButton(LpIcons.back, "返回", onClick = { nav.popBackStack() })
-            } else {
-                DetailGlassIconButton(LpIcons.back, "返回", onClick = { nav.popBackStack() })
-            }
+            DetailGlassIconButton(
+                icon = LpIcons.back,
+                desc = "返回",
+                onClick = { nav.popBackStack() },
+            )
             Text(
                 text = title,
                 color = c.fg,
@@ -402,11 +455,11 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                     .padding(horizontal = Sp.x6)
                     .graphicsLayer { alpha = titleAlpha },
             )
-            if (scrolledPastHero) {
-                LpIconButton(LpIcons.more, "更多", onClick = { sheet = "more" })
-            } else {
-                DetailGlassIconButton(LpIcons.more, "更多", onClick = { sheet = "more" })
-            }
+            DetailGlassIconButton(
+                icon = LpIcons.more,
+                desc = "更多",
+                onClick = { sheet = "more" },
+            )
         },
     ) { pad ->
         val bottomInset = pad.calculateBottomPadding() + Sp.x8
@@ -496,25 +549,68 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                         }
                     }
 
-                    // 主播放按钮 + 4 枚单色轻量动作（收藏 / 已看 / 下载 / 换源）
+                    // 主播放按钮 + 轻量动作（收藏 / 已看 / 下载 / [同看] / 换源）
                     item("actions") {
                         Anchored(PluginAnchors.DETAIL_ACTIONS) {
                             if (isBoxSet) return@Anchored
                             val resume = d.dbl("resume_secs") ?: 0.0
                             val runtime = d.dbl("runtime_secs") ?: 0.0
+                            val uhdTargetId = if (isSeries) {
+                                d.str("resume_item_id")?.takeIf { it.isNotBlank() }
+                                    ?: d.str("next_up_item_id")?.takeIf { it.isNotBlank() }
+                            } else {
+                                null
+                            }
+                            val uhdNextLabel = if (isSeries) {
+                                d.str("next_up_label")?.takeIf { it.isNotBlank() }
+                            } else {
+                                null
+                            }
                             val nextEp = episodes.firstOrNull { !it.played } ?: episodes.firstOrNull()
-                            val playTarget = if (isSeries) (nextEp?.id ?: currentItemId) else currentItemId
+                            val targetEp = uhdTargetId?.let { tid -> episodes.firstOrNull { it.id == tid } } ?: nextEp
+                            val playTarget = if (isSeries) (uhdTargetId ?: nextEp?.id ?: currentItemId) else currentItemId
                             val playText = when {
                                 resume > 0 && runtime > resume ->
                                     "继续观看 · 还剩 ${fmtDur(runtime - resume)}"
-                                isSeries && nextEp != null ->
-                                    "播放 S${nextEp.seasonNo ?: 1}E${nextEp.episodeNo ?: 1}"
+                                isSeries && uhdNextLabel != null ->
+                                    uhdNextLabel
+                                isSeries && targetEp != null && targetEp.resumeSecs > 0 ->
+                                    "继续播放 · S${targetEp.seasonNo ?: 1}E${targetEp.episodeNo ?: 1}"
+                                isSeries && targetEp != null ->
+                                    "播放 S${targetEp.seasonNo ?: 1}E${targetEp.episodeNo ?: 1}"
                                 else -> "播放"
                             }
-                            val playProgress = if (runtime > 0 && resume > 0) {
-                                (resume / runtime).toFloat().coerceIn(0f, 1f)
-                            } else {
-                                0f
+                            val playProgress = when {
+                                runtime > 0 && resume > 0 -> (resume / runtime).toFloat().coerceIn(0f, 1f)
+                                isSeries && targetEp != null && targetEp.progress > 0f -> targetEp.progress
+                                else -> 0f
+                            }
+                            val onCreateWatchParty: () -> Unit = {
+                                if (!creatingParty) {
+                                    creatingParty = true
+                                    val wpItemId = if (isSeries) playTarget else currentItemId
+                                    val wpTitle = title.ifBlank { "同看影片" }
+                                    scope.launch {
+                                        try {
+                                            val res = app.call(
+                                                "uhd.watchPartyCreate",
+                                                args("item_id" to wpItemId),
+                                            )
+                                            val invite = res.obj().str("invite").orEmpty()
+                                            app.refreshWatchParty()
+                                            createdParty = CreatedWatchParty(
+                                                invite = invite,
+                                                itemId = wpItemId,
+                                                title = wpTitle,
+                                            )
+                                            sheet = "watchPartyCreated"
+                                        } catch (e: Throwable) {
+                                            app.report(e)
+                                        } finally {
+                                            creatingParty = false
+                                        }
+                                    }
+                                }
                             }
                             Column(Modifier.fillMaxWidth().padding(top = Sp.x16)) {
                                 DetailPlayButton(
@@ -527,9 +623,12 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                                 DetailActionRow(
                                     favorite = favorite,
                                     played = played,
+                                    showWatchParty = session?.isUhd == true,
+                                    creatingParty = creatingParty,
                                     onFavorite = onToggleFavorite,
                                     onPlayed = onTogglePlayed,
                                     onDownload = onDownload,
+                                    onWatchParty = onCreateWatchParty,
                                     onSwitchSource = { switching = true },
                                 )
                             }
@@ -765,6 +864,81 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
             onDismiss = { sheet = null },
         )
 
+        "watchPartyCreated" -> {
+            val party = createdParty
+            if (party != null) {
+                LpSheet(
+                    onDismiss = { sheet = null },
+                    title = "同看房间已创建",
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        if (party.title.isNotBlank()) {
+                            Text(
+                                text = party.title,
+                                color = c.fg2,
+                                style = Lp.type.body,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(Modifier.height(Sp.x16))
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(LpRadius.card))
+                                .background(c.s2)
+                                .border(Dim.hairline, c.line, RoundedCornerShape(LpRadius.card))
+                                .padding(horizontal = Sp.x16, vertical = Sp.x16),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = "房间邀请码",
+                                color = c.fg3,
+                                style = Lp.type.meta,
+                            )
+                            Spacer(Modifier.height(Sp.x6))
+                            Text(
+                                text = party.invite.ifBlank { "—" },
+                                color = c.fg,
+                                style = Lp.type.display.tnum().copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    letterSpacing = 4.sp,
+                                ),
+                                textAlign = TextAlign.Center,
+                            )
+                            if (party.invite.isNotBlank()) {
+                                Spacer(Modifier.height(Sp.x12))
+                                LpPill(
+                                    text = "复制邀请码",
+                                    selected = false,
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(party.invite))
+                                        app.toast("已复制邀请码：${party.invite}", ToastKind.Ok)
+                                    },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(Sp.x16))
+                        PrimaryButton(
+                            text = "立即进入播放",
+                            icon = LpIcons.play,
+                            onClick = {
+                                sheet = null
+                                nav.navigate(Route.Player(party.itemId, party.title))
+                            },
+                            m = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(Sp.x6))
+                    }
+                }
+            }
+        }
+
         "more" -> LpSheet(onDismiss = { sheet = null }, title = title.ifBlank { "更多" }) {
             Column {
                 OptRow(
@@ -811,12 +985,11 @@ private fun DetailGlassIconButton(
     onClick: () -> Unit,
 ) {
     val src = remember { MutableInteractionSource() }
-    val shape = RoundedCornerShape(LpRadius.pill)
     Box(
         modifier = Modifier
             .size(40.dp)
             .lpPressScale(src, pressedScale = 0.92f)
-            .lpGlass(shape = shape, alpha = 0.72f, border = true)
+            .lpMediaGlass(shape = CircleShape, border = true, blurRadius = 18.dp)
             .clickable(interactionSource = src, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -860,12 +1033,13 @@ private fun DetailCoverImage(
         m = modifier,
         corner = LpRadius.none,
         scale = ContentScale.Crop,
+        alignment = Alignment.TopCenter,
     )
 }
 
 /**
  * 剧 / 影顶部全宽大图（纯移动竖屏：无左侧叠放小海报）。
- * 顶部压暗保顶栏可读性，底部使用 [dissolve] 平滑溶入 `Lp.colors.bg`，底部居中放置艺术字 Logo 或 Display 标题。
+ * 深浅双模式统一采用与首页 Hero 一致的主题融底渐变，底部居中放置艺术字 Logo 或 Display 标题。
  */
 @Composable
 private fun SeriesHero(
@@ -878,8 +1052,35 @@ private fun SeriesHero(
     val c = Lp.colors
     val title = d.str("name") ?: ""
     val tagline = d.str("tagline")?.takeIf { it.isNotBlank() }
+    val verticalStops = remember(c.isDark, c.bg) {
+        if (c.isDark) {
+            arrayOf(
+                0.00f to Color.Black.copy(alpha = 0.45f),
+                0.24f to Color.Transparent,
+                0.46f to Color.Transparent,
+                0.72f to c.bg.copy(alpha = 0.52f),
+                0.90f to c.bg.copy(alpha = 0.88f),
+                1.00f to c.bg,
+            )
+        } else {
+            arrayOf(
+                0.00f to c.bg.copy(alpha = 0.40f),
+                0.20f to Color.Transparent,
+                0.58f to Color.Transparent,
+                0.78f to c.bg.copy(alpha = 0.65f),
+                0.93f to c.bg.copy(alpha = 0.94f),
+                1.00f to c.bg,
+            )
+        }
+    }
 
-    Box(Modifier.fillMaxWidth().height(heroHeight)) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(heroHeight)
+            .clipToBounds()
+            .background(c.bg),
+    ) {
         Box(
             Modifier
                 .fillMaxSize()
@@ -890,8 +1091,7 @@ private fun SeriesHero(
                         heroHeight.toPx()
                     }
                     translationY = off * 0.35f
-                }
-                .dissolve(0.46f, 0.99f),
+                },
         ) {
             DetailCoverImage(
                 app = app,
@@ -899,17 +1099,13 @@ private fun SeriesHero(
                 itemId = itemId,
                 modifier = Modifier.fillMaxSize(),
             )
-            // 顶部轻暗幕保障状态栏与返回按钮可读性
-            Box(
-                Modifier.fillMaxSize().background(
-                    Brush.verticalGradient(
-                        0.00f to Color.Black.copy(alpha = 0.48f),
-                        0.26f to Color.Transparent,
-                        1.00f to Color.Transparent,
-                    ),
-                ),
-            )
         }
+        // 双模式统一主题融底渐变（顶部浅色轻霜托住深色状态栏，深色轻暗幕，底部平滑融入 c.bg）
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(colorStops = verticalStops)),
+        )
 
         Column(
             modifier = Modifier
@@ -918,8 +1114,10 @@ private fun SeriesHero(
                 .padding(horizontal = Sp.x20, vertical = Sp.x4),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            val logoUrl = d.str("logo_url")?.takeIf { it.isNotBlank() }?.let { app.proxiedImage(it, 240) }
+                ?: app.imageUrl(itemId, "Logo", 240)
             DetailArtTitle(
-                logoUrl = app.imageUrl(itemId, "Logo", 240),
+                logoUrl = logoUrl,
                 fallback = title,
             )
             if (tagline != null) {
@@ -937,9 +1135,12 @@ private fun SeriesHero(
     }
 }
 
-/** 剧 / 影居中艺术字（取不到 Logo 时回落为 Display 排版标题）。 */
+/** 剧 / 影居中艺术字（成功加载 Logo 时在其下方展示条目名称；取不到 Logo 时回落为 Display 排版标题）。 */
 @Composable
-private fun DetailArtTitle(logoUrl: String?, fallback: String) {
+private fun DetailArtTitle(
+    logoUrl: String?,
+    fallback: String,
+) {
     val c = Lp.colors
     val painter = rememberAsyncImagePainter(logoUrl)
     val st by painter.state.collectAsState()
@@ -954,12 +1155,38 @@ private fun DetailArtTitle(logoUrl: String?, fallback: String) {
         val maxH = 74f
         val h = minOf(maxH, maxW / ar)
         val w = h * ar
-        Image(
-            painter = painter,
-            contentDescription = fallback,
-            modifier = Modifier.size(w.dp, h.dp),
-            contentScale = ContentScale.Fit,
-        )
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.size(w.dp, h.dp)) {
+                // 双模式可读性保护：浅色模式用柔暗投影托住浅色 Logo，深色模式用轻白晕托住深色 Logo
+                Image(
+                    painter = painter,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .matchParentSize()
+                        .offset(y = if (!c.isDark) 1.5.dp else 0.5.dp)
+                        .alpha(if (!c.isDark) 0.45f else 0.28f),
+                    contentScale = ContentScale.Fit,
+                    colorFilter = ColorFilter.tint(if (!c.isDark) Color.Black else Color.White),
+                )
+                Image(
+                    painter = painter,
+                    contentDescription = fallback,
+                    modifier = Modifier.matchParentSize(),
+                    contentScale = ContentScale.Fit,
+                )
+            }
+            if (fallback.isNotBlank()) {
+                Spacer(Modifier.height(Sp.x8))
+                Text(
+                    text = fallback,
+                    color = c.fg,
+                    style = Lp.type.section,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     } else if (fallback.isNotBlank()) {
         Text(
             text = fallback,
@@ -1073,8 +1300,8 @@ private fun EpisodeHero(
                 Box(
                     Modifier.fillMaxSize().background(
                         Brush.verticalGradient(
-                            0.00f to Color.Black.copy(alpha = 0.48f),
-                            0.35f to Color.Transparent,
+                            0.00f to if (c.isDark) Color.Black.copy(alpha = 0.45f) else c.bg.copy(alpha = 0.40f),
+                            0.30f to Color.Transparent,
                             1.00f to Color.Transparent,
                         ),
                     ),
@@ -1087,7 +1314,7 @@ private fun EpisodeHero(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .size(56.dp)
-                    .lpGlass(shape = playShape, alpha = 0.78f, border = true)
+                    .lpMediaGlass(shape = playShape, border = true, blurRadius = 18.dp)
                     .pressable(onClick = onPlay, onLongClick = onLongPlay),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1095,7 +1322,7 @@ private fun EpisodeHero(
                     LpIcons.play,
                     contentDescription = "播放",
                     modifier = Modifier.size(24.dp),
-                    tint = Color.White,
+                    tint = c.fg,
                 )
             }
         }
@@ -1328,21 +1555,28 @@ private fun DetailPlayButton(
     }
 }
 
-/** 单排 4 枚单色轻量图标动作：收藏（红心）、已看（绿勾）、下载、换源（无分享按钮）。 */
+/** 单排轻量图标动作：收藏（红心）、已看（绿勾）、下载、[同看（仅 UHD 原生）]、换源。 */
 @Composable
 private fun DetailActionRow(
     favorite: Boolean,
     played: Boolean,
+    showWatchParty: Boolean = false,
+    creatingParty: Boolean = false,
     onFavorite: () -> Unit,
     onPlayed: () -> Unit,
     onDownload: () -> Unit,
+    onWatchParty: () -> Unit = {},
     onSwitchSource: () -> Unit,
 ) {
     val c = Lp.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = Sp.x16, end = Sp.x16, top = Sp.x12),
+            .padding(
+                start = if (showWatchParty) Sp.x8 else Sp.x16,
+                end = if (showWatchParty) Sp.x8 else Sp.x16,
+                top = Sp.x12,
+            ),
         horizontalArrangement = Arrangement.SpaceEvenly,
     ) {
         MonoActionButton(
@@ -1350,6 +1584,7 @@ private fun DetailActionRow(
             label = "收藏",
             active = favorite,
             activeTint = c.bad,
+            compact = showWatchParty,
             onClick = onFavorite,
         )
         MonoActionButton(
@@ -1357,6 +1592,7 @@ private fun DetailActionRow(
             label = "已看",
             active = played,
             activeTint = c.ok,
+            compact = showWatchParty,
             onClick = onPlayed,
         )
         MonoActionButton(
@@ -1364,13 +1600,25 @@ private fun DetailActionRow(
             label = "下载",
             active = false,
             activeTint = c.fg,
+            compact = showWatchParty,
             onClick = onDownload,
         )
+        if (showWatchParty) {
+            MonoActionButton(
+                icon = WatchPartyIcon,
+                label = if (creatingParty) "创建中" else "同看",
+                active = creatingParty,
+                activeTint = c.gold,
+                compact = true,
+                onClick = onWatchParty,
+            )
+        }
         MonoActionButton(
             icon = LpIcons.search,
             label = "换源",
             active = false,
             activeTint = c.fg,
+            compact = showWatchParty,
             onClick = onSwitchSource,
         )
     }
@@ -1382,6 +1630,7 @@ private fun MonoActionButton(
     label: String,
     active: Boolean,
     activeTint: Color,
+    compact: Boolean = false,
     onClick: () -> Unit,
 ) {
     val c = Lp.colors
@@ -1389,7 +1638,7 @@ private fun MonoActionButton(
         modifier = Modifier
             .clip(RoundedCornerShape(LpRadius.card))
             .pressable(onClick)
-            .padding(horizontal = Sp.x12, vertical = Sp.x6),
+            .padding(horizontal = if (compact) Sp.x8 else Sp.x12, vertical = Sp.x6),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
@@ -2072,6 +2321,17 @@ private fun AllEpisodesSheet(
                             if (ep.progress > 0f) {
                                 Box(
                                     Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .height(22.dp)
+                                        .background(
+                                            Brush.verticalGradient(
+                                                listOf(Color.Transparent, Color(0xB3000000)),
+                                            ),
+                                        ),
+                                )
+                                Box(
+                                    Modifier
                                         .align(Alignment.BottomStart)
                                         .fillMaxWidth()
                                         .height(2.5.dp)
@@ -2148,7 +2408,8 @@ private fun CastRow(
                     .clickable(interactionSource = src, indication = null) { onPersonClick(p) },
             ) {
                 NetImage(
-                    url = app.imageUrl(p.id, "Primary", 220),
+                    url = p.imageUrl?.let { app.proxiedImage(it, 220) }
+                        ?: app.imageUrl(p.id, "Primary", 220),
                     desc = p.name,
                     m = Modifier
                         .fillMaxWidth()

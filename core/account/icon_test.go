@@ -160,7 +160,7 @@ func TestIconGetAny_全不通要报错(t *testing.T) {
 // 反代 / SPA 常把不存在的静态文件回成一份 200 的 `index.html`。
 // 原来这里认不出格式就一律当 png 落盘,而缓存是 IconGetAny 的**第一道判断** ——
 // 从那一刻起所有候选地址一条都不会再试,图标永远出不来,而且两端都不报错
-// (Avalonia 的 Bitmap / 安卓的 BitmapFactory 各自 catch 掉)。
+// (Windows Native / Android 的 BitmapFactory 各自 catch 掉)。
 // 用户原话:「确认站点是有图标的」—— 对,坏的是我们把错的那份缓存住了。
 //
 // 判据两条:① 那一条要判失败;② 后面真有图的那条还能被试到。
@@ -209,5 +209,26 @@ func TestIconGet_SVG判失败而不是静默无图(t *testing.T) {
 	defer srv.Close()
 	if _, err := IconGet(context.Background(), id, srv.URL+"/logo.svg"); err == nil {
 		t.Fatal("SVG 该判失败 —— 判成功的话界面上是一个碎图标,而且缓存被它占住了")
+	}
+}
+
+func TestOfficialIconURLs_SubpathFallbackToOrigin(t *testing.T) {
+	got := OfficialIconURLs("https://a.example.com/emby/")
+	wantTail := []string{
+		"https://a.example.com/emby/favicon.ico",
+		"https://a.example.com/apple-touch-icon.png",
+		"https://a.example.com/favicon.ico",
+	}
+	if len(got) != 8 {
+		t.Fatalf("子路径应有 8 条去重候选(含站点根兜底),实得 %d: %v", len(got), got)
+	}
+	for i, w := range wantTail {
+		if got[5+i] != w {
+			t.Errorf("got[%d] = %q, want %q", 5+i, got[5+i], w)
+		}
+	}
+	root := OfficialIconURLs("https://a.example.com")
+	if len(root) != 6 {
+		t.Fatalf("无子路径不应重复追加站点根候选,实得 %d: %v", len(root), root)
 	}
 }

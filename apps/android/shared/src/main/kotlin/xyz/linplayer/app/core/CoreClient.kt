@@ -95,14 +95,14 @@ class CoreClient private constructor() : LinPlayerCommands, CorePort {
          *
          * ABI 先协商再 init(SPEC §5.0):版本错配的表现不是报错,是崩溃或静默乱码。
          */
-        fun start(dataDir: String, version: String): CoreClient =
+        fun start(dataDir: String, version: String, variant: String = ""): CoreClient =
             instance ?: synchronized(this) {
                 instance ?: CoreClient().also { c ->
                     val abi = Native.abiVersion()
                     check(abi == LinPlayerAbi.VERSION) {
                         "核心层 ABI 是 $abi,本程序按 ${LinPlayerAbi.VERSION} 编译 —— 版本对不上,不能继续"
                     }
-                    val cfg = """{"dataDir":${q(dataDir)},"platform":"android","version":${q(version)}}"""
+                    val cfg = """{"dataDir":${q(dataDir)},"platform":"android","version":${q(version)},"variant":${q(variant)}}"""
                     check(Native.init(cfg) == 0) { "核心层初始化失败" }
                     c.startPump()
                     instance = c

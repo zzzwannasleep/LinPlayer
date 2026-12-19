@@ -1,6 +1,8 @@
 package config
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
 	"strings"
@@ -82,8 +84,129 @@ func TestMergeAccounts_合并不是覆盖(t *testing.T) {
 	}
 	for _, a := range got {
 		if a.Server == "https://a.example" && a.UserName != "新的" {
-			t.Fatal("同 server 的应当被导入项覆盖")
+			t.Fatal("同 server 的应当用导入项的非空凭据更新")
 		}
+	}
+	if got[1].Server != "https://a.example" {
+		t.Fatalf("原位合并应当保持既有账号索引位置不变，实得 %+v", got)
+	}
+}
+
+func TestMergeAccounts_CanonicalInPlacePreservesLocalMetaAndRest(t *testing.T) {
+	localRemark := "本地备注"
+	localIcon := "https://icon.local/a.png"
+	localLineRemark := "本地线路备注"
+	existing := []Account{{
+		Server:           "https://Emby.Example:443",
+		Token:            "old-tok",
+		UserID:           "u1",
+		UserName:         "old-user",
+		Name:             "主力服",
+		Remark:           &localRemark,
+		IconURL:          &localIcon,
+		AllowInsecureTLS: true,
+		ActiveLine:       1,
+		Lines: []ServerLine{
+			{ID: "l1", Name: "主线", URL: "https://emby.example/"},
+			{ID: "l2", Name: "备线", URL: "https://cdn.emby.example", Remark: &localLineRemark},
+		},
+	}}
+	existing[0].SetRestValue("uhd_mode", "anime")
+	existing[0].SetRestValue("source_kind", "uhd")
+
+	incRemark := "导入备注"
+	inc := Account{
+		Server:   "https://emby.example/",
+		Token:    "new-tok",
+		UserName: "new-user",
+		Name:     "导入服名",
+		Remark:   &incRemark,
+		Lines: []ServerLine{
+			{ID: "l1-new", Name: "主线新名", URL: "https://emby.example"},
+			{ID: "l3", Name: "新增线路", URL: "https://edge.emby.example"},
+		},
+	}
+	inc.SetRestValue("extra_key", "kept")
+
+	got := MergeAccounts(existing, []Account{inc})
+	if len(got) != 1 {
+		t.Fatalf("大小写/默认端口/尾斜杠不同但应识别为同服，实得 %d 条: %+v", len(got), got)
+	}
+	a := got[0]
+	if a.Token != "new-tok" || a.UserName != "new-user" || a.UserID != "u1" {
+		t.Fatalf("凭据合并错误: token=%q user=%q uid=%q", a.Token, a.UserName, a.UserID)
+	}
+	if a.Name != "主力服" || a.Remark == nil || *a.Remark != "本地备注" || a.IconURL == nil || *a.IconURL != localIcon {
+		t.Fatalf("本地元数据被覆盖: %+v", a)
+	}
+	if !a.AllowInsecureTLS || a.DirectLineURL() != "https://cdn.emby.example" {
+		t.Fatalf("本地 TLS 或活跃线路被破坏: insecure=%v line=%q", a.AllowInsecureTLS, a.DirectLineURL())
+	}
+	if len(a.Lines) != 3 {
+		t.Fatalf("线路应只增不删并集为 3 条，实得 %d: %+v", len(a.Lines), a.Lines)
+	}
+	var uhdMode string
+	_ = json.Unmarshal(a.RestValue("uhd_mode"), &uhdMode)
+	if uhdMode != "anime" || a.SourceKind() != "uhd" {
+		t.Fatalf("rest 键丢失: uhd_mode=%q source_kind=%q", uhdMode, a.SourceKind())
+	}
+	var extra string
+	_ = json.Unmarshal(a.RestValue("extra_key"), &extra)
+	if extra != "kept" {
+		t.Fatalf("incoming 新增 rest 键未合并: %q", extra)
+	}
+}
+
+func TestTransfer_PreservesRestKeysInRoundTrip(t *testing.T) {
+	a := ta("https://uhd.example", "alice")
+	a.SetRestValue("source_kind", "uhd")
+	a.SetRestValue("uhd_mode", "anime")
+	out, err := DecodeTransfer(EncodeTransfer([]Account{a}, 123))
+	if err != nil || len(out) != 1 {
+		t.Fatalf("解码失败: %v len=%d", err, len(out))
+	}
+	var mode string
+	if json.Unmarshal(out[0].RestValue("uhd_mode"), &mode) != nil || mode != "anime" {
+		t.Fatalf("uhd_mode 未透传: %s", out[0].RestValue("uhd_mode"))
+	}
+}
+
+func TestDecodeTransfer_RejectsGzipBomb(t *testing.T) {
+	// 构造一个压缩率极高、解压后 > 8MB 的合法 gzip 载荷。
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	chunk := bytes.Repeat([]byte("A"), 64*1024)
+	for i := 0; i < (9*1024*1024)/len(chunk); i++ {
+		if _, err := gz.Write(chunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	payload := transferPrefix + base64.URLEncoding.EncodeToString(buf.Bytes())
+	if _, err := DecodeTransfer(payload); err == nil || !strings.Contains(err.Error(), "8MB") {
+		t.Fatalf("解压超过 8MB 应当被拒绝，实得 err=%v", err)
+	}
+}
+
+func TestDecodeTransferWithStats_ReportsSkippedCount(t *testing.T) {
+	good := EncodeTransfer([]Account{ta("https://a.example", "小明")}, 1)
+	body, _ := strings.CutPrefix(good, transferPrefix)
+	gzb, _ := base64.URLEncoding.DecodeString(body)
+	raw := gunzipForTest(t, gzb)
+	var c map[string]any
+	if json.Unmarshal(raw, &c) != nil {
+		t.Fatal("夹具本身就坏了")
+	}
+	arr := c["configs"].([]any)
+	c["configs"] = append(arr, base64.StdEncoding.EncodeToString([]byte("0123456789abcdef")), 12345)
+	out, skipped, err := DecodeTransferWithStats(reencodeForTest(t, c))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 1 || skipped != 2 {
+		t.Fatalf("期望解出 1 条、跳过 2 条，实得 out=%d skipped=%d", len(out), skipped)
 	}
 }
 

@@ -55,6 +55,10 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
     private val _loggedIn = MutableStateFlow<Boolean?>(null)
     val loggedIn: StateFlow<Boolean?> = _loggedIn.asStateFlow()
 
+    /** 当前活跃的 UHD 同看房间快照（未进房或断开时为 null）。 */
+    private val _watchParty = MutableStateFlow<JsonObject?>(null)
+    val watchParty: StateFlow<JsonObject?> = _watchParty.asStateFlow()
+
     /** 缓存失效广播。`scope` 是 `data.invalidate` 的 scope 字段。 */
     private val _invalidate = MutableSharedFlow<String>(extraBufferCapacity = 32)
     val invalidate: SharedFlow<String> = _invalidate
@@ -68,6 +72,10 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
                 when (ev.name) {
                     "data.invalidate" -> _invalidate.tryEmit((ev.data as? JsonObject).str("scope") ?: "all")
                     "account.status" -> _invalidate.tryEmit("accounts")
+                    "uhd.watchPartyState" -> {
+                        val obj = ev.data as? JsonObject
+                        _watchParty.value = if (obj != null && obj.bool("connected")) obj else null
+                    }
                 }
             }
         }
@@ -91,9 +99,20 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
         _activeSource.value = accounts.firstOrNull { it.isActive && it.plugin != null }
         _hasAnyAccount.value = accounts.isNotEmpty()
         _loggedIn.value = s != null || accounts.isNotEmpty()
+        if (s?.isUhd == true) refreshWatchParty() else _watchParty.value = null
     }
 
     suspend fun refreshSession() = boot()
+
+    /** 拉取当前 UHD 同看房间快照；非 UHD 会话或未连接时清空。 */
+    suspend fun refreshWatchParty() {
+        if (!isUhd) {
+            _watchParty.value = null
+            return
+        }
+        val obj = runCatching { call("uhd.watchPartyStatus") }.getOrNull().obj()
+        _watchParty.value = if (obj != null && obj.bool("connected")) obj else null
+    }
 
     /**
      * 发一条命令,**自动把会话四件套并进参数**。
@@ -169,14 +188,19 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
         return "$base/img?src=${Uri.encode(upstream)}&h=${ladder(height)}"
     }
 
-    /** 条目图片地址：UHD 优先走核心层回填的 poster_url / backdrop_url，Emby 自动回落 /Items/{id}/Images/...。 */
-    fun itemImageUrl(item: Item, kind: String = "Primary", height: Int = 330): String? {
-        val direct = when (kind) {
-            "Backdrop" -> item.backdropUrl ?: item.posterUrl
-            else -> item.posterUrl ?: item.backdropUrl
-        }
-        if (!direct.isNullOrEmpty()) return proxiedImage(direct, height)
-        return imageUrl(item.id, kind, height)
+    /** 条目图片地址：UHD 优先走核心层回填的 logo_url / backdrop_url / poster_url，Emby 自动回落 /Items/{id}/Images/...。 */
+    fun itemImageUrl(item: Item, kind: String = "Primary", height: Int = 330): String? = when (kind) {
+        "Logo" -> item.logoUrl?.takeIf { it.isNotEmpty() }?.let { proxiedImage(it, height) }
+            ?: imageUrl(item.id, "Logo", height)
+        "Backdrop" -> item.backdropUrl?.takeIf { it.isNotEmpty() }?.let { proxiedImage(it, height) }
+            ?: if (!isUhd) {
+                imageUrl(item.id, "Backdrop", height)
+            } else {
+                item.posterUrl?.takeIf { it.isNotEmpty() }?.let { proxiedImage(it, height) }
+            }
+        else -> (item.posterUrl?.takeIf { it.isNotEmpty() } ?: item.backdropUrl?.takeIf { it.isNotEmpty() })
+            ?.let { proxiedImage(it, height) }
+            ?: imageUrl(item.id, kind, height)
     }
 
     /** 媒体库封面地址：支持 UHD 合集直连海报与 Emby 媒体库封面。 */
@@ -185,9 +209,10 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
         return imageUrl(view.id, "Primary", height)
     }
 
-    /** 详情页 JSON 对象图片地址：支持 UHD 直连 backdrop_url / poster_url。 */
+    /** 详情页 JSON 对象图片地址：支持 UHD 直连 logo_url / backdrop_url / poster_url。 */
     fun detailImageUrl(d: JsonObject?, fallbackId: String?, kind: String = "Primary", height: Int = 330): String? {
         val direct = when (kind) {
+            "Logo" -> d.str("logo_url")?.takeIf { it.isNotBlank() }
             "Backdrop" -> d.str("backdrop_url")?.takeIf { it.isNotBlank() } ?: d.str("poster_url")?.takeIf { it.isNotBlank() }
             else -> d.str("poster_url")?.takeIf { it.isNotBlank() } ?: d.str("backdrop_url")?.takeIf { it.isNotBlank() }
         }
@@ -220,6 +245,17 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
 
 @Immutable data class Toast(val text: String, val kind: ToastKind)
 enum class ToastKind { Info, Ok, Error }
+
+/** 记录 UHD 浏览器一键授权发起时的站点与 state，供 `uhdnow://` 回调校验。 */
+object UhdAuthPending {
+    @Volatile var server: String = "https://www.uhdnow.com"
+    @Volatile var state: String = ""
+
+    fun clear() {
+        server = "https://www.uhdnow.com"
+        state = ""
+    }
+}
 
 val LocalApp = staticCompositionLocalOf<AppState> { error("AppState 还没提供") }
 

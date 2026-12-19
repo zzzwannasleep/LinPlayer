@@ -26,6 +26,7 @@ import (
 	"linplayer/core/account"
 	"linplayer/core/blocklist"
 	"linplayer/core/bus"
+	"linplayer/core/cloudsync"
 	"linplayer/core/commands"
 	"linplayer/core/config"
 	"linplayer/core/datasource"
@@ -101,6 +102,7 @@ func lp_init(configJSON *C.char) (ret C.int32_t) {
 			DataDir  string `json:"dataDir"`
 			Platform string `json:"platform"`
 			Version  string `json:"version"`
+			Variant  string `json:"variant"`
 		}
 		_ = json.Unmarshal([]byte(cfg), &hostCfg)
 
@@ -110,15 +112,20 @@ func lp_init(configJSON *C.char) (ret C.int32_t) {
 		//   迁移随后看见目标已存在就跳过 → 旧根里的账号 / token 永远搬不过来。
 		//   顺序错了不报错,只是用户升级后「服务器全没了」(SPEC §16.1)。
 		paths.SetRoot(hostCfg.DataDir)
-		if hostCfg.Version != "" {
-			system.Version = hostCfg.Version
-		}
+		// ★ 透传端型变体（mobile / tv / desktop），避免只靠 ABI 猜包型。
+		system.SetVariant(hostCfg.Variant)
+		// ★ 版本守卫:若编译期已通过 -ldflags -X 注入权威版本（含 -buildN 等），
+		//   禁止宿主传来的裸 x.y.z 将其覆盖，避免更新后陷入无限提示更新死循环。
+		versionWarn := system.ApplyHostVersion(hostCfg.Version)
 
 		// ★ UA 里要带版本,而版本刚从宿主传进来 —— 必须排在注册命令之前:
 		//   注册的那一刻就可能有请求发出去,版本没设好的话发出去的是 LinPlayer/0.0.0。
 		httpx.SetVersion(system.Version)
 
 		bus.Init()
+		if versionWarn != "" {
+			bus.Logf("warn", "%s", versionWarn)
+		}
 
 		/* ★ 独显钉死要**尽量早**:它写的是 Windows 的 per-exe 显卡偏好,
 		   而这个偏好是**进程启动时**被 DXGI 读走的。排在宿主建 GL 上下文
@@ -128,6 +135,7 @@ func lp_init(configJSON *C.char) (ret C.int32_t) {
 
 		// ★ 全部命令走**唯一入口**(见 core/commands 的包注释:两处手写清单会静默漂移)
 		commands.RegisterAll(system.Version)
+		cloudsync.RegisterCommands()
 
 		// ★ 起本地 HTTP 数据通道(SPEC §6)。地址和 token 通过**首个事件**告知宿主 ——
 		//   三端的图片加载器要拿它拼 `/img?src=`,拿不到就是「一张图都没有」。
@@ -187,6 +195,8 @@ func lp_init(configJSON *C.char) (ret C.int32_t) {
 		   在那儿保存等于把用户的账号清空(2026-09-12 自检当场撞到)。
 		   放后台:它要起 PowerShell,同步跑就是几百毫秒的冷启动税。 */
 		go system.RepairShortcutsIfMoved()
+		// 后台顺手清理遗留的 cache/update 旧目录及已完成更新的暂存/脚本残留。
+		go system.CleanupUpdateDir()
 
 		// ★ 代理同理:配置里存着代理,冷启动不装上的话「设置里明明开着,
 		//   重启之后就不走代理了」—— 而且一声不吭。
@@ -194,6 +204,10 @@ func lp_init(configJSON *C.char) (ret C.int32_t) {
 			httpx.SetProxy(u)
 			bus.Logf("info", "已启用出网代理(回环地址不走代理)")
 		}
+
+		// 启动 WebDAV 自动云同步调度器（必须在 config.Load 与 httpx.SetProxy 之后）
+		cloudsync.Default().SetHostInfo(hostCfg.Platform, system.Version)
+		cloudsync.Default().Start()
 
 		bus.Logf("info", "核心层已启动 ABI=%d 平台=%s 数据根=%s 命令=%d 条",
 			LP_ABI, hostCfg.Platform, paths.Root(), len(bus.Commands()))
@@ -266,6 +280,8 @@ func lp_shutdown() {
 	   没记进索引的长度上 —— 下次启动按文件实际大小恢复所以不会坏,但索引里的进度
 	   明显偏小,用户看到的是「上次明明下了一半,怎么回到 10% 了」。 */
 	download.Close()
+	// 停止 WebDAV 自动同步后台调度器
+	cloudsync.Default().Stop()
 	// 插件 KV 在运行时内存里批量落盘,退出时不卸下运行时就丢最后半秒的写入
 	plugin.Default().Shutdown()
 	// ★ 停在 bus.Shutdown 之前:队列一发 EOF 消费者就走了,再有日志也没人收。

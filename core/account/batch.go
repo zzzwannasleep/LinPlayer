@@ -50,8 +50,11 @@ func serverLines(b *serverbatch.Block) []config.ServerLine {
 	out := make([]config.ServerLine, 0, len(b.Lines))
 	for _, l := range b.Lines {
 		u := serverbatch.NormalizeURL(l.URL)
+		if u == "" {
+			continue
+		}
 		out = append(out, config.ServerLine{
-			ID: strings.TrimRight(u, "/"), Name: l.Name, URL: u,
+			ID: u, Name: l.Name, URL: u,
 		})
 	}
 	return out

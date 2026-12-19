@@ -1,9 +1,17 @@
 package history
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"linplayer/core/config"
+	"linplayer/core/net/cf"
 )
 
 func newStore(t *testing.T) *Store {
@@ -292,4 +300,243 @@ func ticks(p *int64) any {
 		return nil
 	}
 	return *p / TicksPerSec
+}
+
+// S-4 验收：连续两次损坏 JSON 均生成不同 .bad.<ts> 备份，不覆盖既有备份且返回空文档。
+func TestLoadDocument_CorruptCreatesTimestampedBak(t *testing.T) {
+	s := newStore(t)
+	if err := os.WriteFile(s.path, []byte("{bad json 1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.LoadDocument(); len(got.Records) != 0 {
+		t.Fatal("第一次损坏应返回空文档")
+	}
+	time.Sleep(5 * time.Millisecond)
+	if err := os.WriteFile(s.path, []byte("{bad json 2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.LoadDocument(); len(got.Records) != 0 {
+		t.Fatal("第二次损坏应返回空文档")
+	}
+	entries, err := os.ReadDir(filepath.Dir(s.path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	badCount := 0
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), filepath.Base(s.path)+".bad.") {
+			badCount++
+		}
+	}
+	if badCount != 2 {
+		t.Fatalf("期望生成 2 份独立 .bad.* 备份，实际 %d", badCount)
+	}
+}
+
+// S-8：Capture 未传 ForcePlayed 时，已有 Played==true 记录不因从头试看而被静默抹回 false。
+func TestCapture_DoesNotClobberPlayedWithoutForcePlayed(t *testing.T) {
+	s := newStore(t)
+	scope := ScopeKey("https://a.example", "u1")
+	cand := epCandidate("ep1")
+
+	// 先标记为已看完
+	yes := true
+	r1 := s.Capture(CaptureOpts{
+		ScopeKey: scope, Candidate: cand, SeriesTmdbID: sp("s1"),
+		ForcePlayed: &yes, Force: true,
+	})
+	if r1 == nil || !r1.Played {
+		t.Fatal("前提不成立：应为已看完")
+	}
+
+	// 普通播放进度上报（未传 ForcePlayed）从头试看 5 秒
+	r2 := s.Capture(CaptureOpts{
+		ScopeKey: scope, Candidate: cand, SeriesTmdbID: sp("s1"),
+		PositionTicks: 5 * TicksPerSec, WatchedThresholdPercent: 90, Force: true,
+	})
+	if r2 == nil || !r2.Played {
+		t.Fatalf("未传 ForcePlayed 时不该把已看记录抹回未看，实得 %+v", r2)
+	}
+
+	// 显式传 ForcePlayed=false 才允许重置为未看
+	no := false
+	r3 := s.Capture(CaptureOpts{
+		ScopeKey: scope, Candidate: cand, SeriesTmdbID: sp("s1"),
+		ForcePlayed: &no, Force: true,
+	})
+	if r3 == nil || r3.Played {
+		t.Fatalf("显式 ForcePlayed=false 应重置为未看，实得 %+v", r3)
+	}
+}
+
+// S-5：ScopeKey 与备用线和 CF 本地反代端口彻底解耦。
+func TestScopeKey_IndependentOfActiveLineAndCFProxy(t *testing.T) {
+	lineURL := "https://cdn.emby.example"
+	localCF := "http://127.0.0.1:45678"
+	cf.Bind(lineURL, localCF)
+	defer cf.Unbind(lineURL)
+
+	cfg := &config.AppConfig{
+		AccountList: []config.Account{
+			{
+				Server:     "https://Emby.Example:443/",
+				UserID:     "u1",
+				ActiveLine: 0,
+				Lines: []config.ServerLine{
+					{ID: "cdn", Name: "CDN", URL: lineURL},
+				},
+			},
+		},
+	}
+
+	want := "https://emby.example"
+	for _, raw := range []string{
+		"https://Emby.Example:443/",
+		lineURL,
+		localCF,
+	} {
+		if got := ResolveCanonicalServer(cfg, raw); got != want {
+			t.Errorf("ResolveCanonicalServer(%q) = %q, want %q", raw, got, want)
+		}
+	}
+	if ScopeKey("https://Emby.Example:443/", " u1 ") != ScopeKey("https://emby.example", "u1") {
+		t.Fatal("ScopeKey 应做规范化归一化")
+	}
+}
+
+// S-5：旧备用线/非规范 URL 自动幂等迁移并合并同条目，保留无法归属的本地反代孤儿记录。
+func TestScopeKey_MigrationAndMerge(t *testing.T) {
+	s := newStore(t)
+	first1 := int64(1000)
+	first2 := int64(2000)
+	legacy := Document{
+		SchemaVersion: 1,
+		Records: []Record{
+			{
+				RecordID:          "https://MAIN.EXAMPLE/:u1:movie:movie:tmdb:550",
+				ScopeKey:          "https://MAIN.EXAMPLE/:u1",
+				MediaKind:         KindMovie,
+				CanonicalKey:      "movie:tmdb:550",
+				TmdbID:            sp("550"),
+				Title:             "Fight Club",
+				LastPositionTicks: 300 * TicksPerSec,
+				Played:            false,
+				PlayCount:         2,
+				LastPlayedAt:      5000,
+				FirstPlayedAt:     &first2,
+			},
+			{
+				RecordID:          "https://line2.example:u1:movie:movie:tmdb:550",
+				ScopeKey:          "https://line2.example:u1",
+				MediaKind:         KindMovie,
+				CanonicalKey:      "movie:tmdb:550",
+				TmdbID:            sp("550"),
+				Title:             "Fight Club",
+				LastPositionTicks: 600 * TicksPerSec,
+				Played:            true,
+				PlayCount:         1,
+				LastPlayedAt:      4000,
+				FirstPlayedAt:     &first1,
+			},
+			{
+				RecordID:          "http://127.0.0.1:54321:u1:movie:movie:tmdb:999",
+				ScopeKey:          "http://127.0.0.1:54321:u1",
+				MediaKind:         KindMovie,
+				CanonicalKey:      "movie:tmdb:999",
+				Title:             "Orphan Movie",
+				LastPositionTicks: 100 * TicksPerSec,
+			},
+		},
+	}
+	b, _ := json.MarshalIndent(legacy, "", "  ")
+	if err := os.WriteFile(s.path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	accs := []config.Account{
+		{
+			Server: "https://main.example",
+			UserID: "u1",
+			Lines:  []config.ServerLine{{ID: "l2", Name: "备用", URL: "https://line2.example"}},
+		},
+	}
+	migrated, merged, err := s.MigrateScopes(accs)
+	if err != nil {
+		t.Fatalf("MigrateScopes 失败: %v", err)
+	}
+	if migrated != 2 || merged != 1 {
+		t.Fatalf("期望 migrated=2 merged=1, 实得 migrated=%d merged=%d", migrated, merged)
+	}
+	if _, err := os.Stat(s.path + ".pre-scope-mig.bak"); err != nil {
+		t.Fatalf("应生成迁移前备份 .pre-scope-mig.bak: %v", err)
+	}
+
+	all := s.LoadAll()
+	if len(all) != 2 {
+		t.Fatalf("合并后应保留 1 条主记录 + 1 条孤儿记录，实得 %d", len(all))
+	}
+	mainRecs := s.LoadScope("https://main.example:u1")
+	if len(mainRecs) != 1 {
+		t.Fatalf("主服 scope 应有 1 条合并记录，实得 %d", len(mainRecs))
+	}
+	m := mainRecs[0]
+	if !m.Played || m.LastPositionTicks != 600*TicksPerSec || m.LastPlayedAt != 5000 || m.EffectiveFirstPlayedAt() != 1000 || m.PlayCount != 2 {
+		t.Fatalf("合并字段不符合预期: %+v", m)
+	}
+	if len(s.LoadScope("http://127.0.0.1:54321:u1")) != 1 {
+		t.Fatal("无法归属的 127.0.0.1 孤儿记录必须保留")
+	}
+
+	// 幂等性验证
+	m2, mg2, err := s.MigrateScopes(accs)
+	if err != nil || m2 != 0 || mg2 != 0 {
+		t.Fatalf("第二次迁移应幂等(0,0), 实得 (%d,%d,%v)", m2, mg2, err)
+	}
+}
+
+// S-8：32 协程并发 Capture + RecordWritebackResult 无丢写、无竞态。
+func TestConcurrent_HistoryCaptureAndWriteback(t *testing.T) {
+	s := newStore(t)
+	scope := ScopeKey("https://concurrent.example", "u1")
+	const workers = 32
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		i := i
+		go func() {
+			defer wg.Done()
+			id := fmt.Sprintf("item-%d", i)
+			cand := epCandidate(id)
+			cand.SeriesName = sp(fmt.Sprintf("剧-%d", i))
+			rec := s.Capture(CaptureOpts{
+				ScopeKey:                scope,
+				Candidate:               cand,
+				PositionTicks:           int64((i+1)*10) * TicksPerSec,
+				WatchedThresholdPercent: 90,
+				Force:                   true,
+			})
+			if rec == nil {
+				t.Errorf("Capture returned nil for %s", id)
+				return
+			}
+			// 并发用较旧的进度回传，不应覆盖更新的本地进度
+			if err := s.RecordWritebackResult(*rec, false, 5*TicksPerSec); err != nil {
+				t.Errorf("RecordWritebackResult failed for %s: %v", id, err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	all := s.LoadScope(scope)
+	if len(all) != workers {
+		t.Fatalf("并发写入丢记录: 期望 %d 条，实得 %d 条", workers, len(all))
+	}
+	for _, r := range all {
+		if r.LastPositionTicks < 10*TicksPerSec {
+			t.Errorf("旧回传进度覆盖了较新进度: %+v", r)
+		}
+		if r.LastWriteSource != SourceCrossServerWriteback {
+			t.Errorf("RecordWritebackResult 应打上 cross_server_writeback 标记: %+v", r)
+		}
+	}
 }

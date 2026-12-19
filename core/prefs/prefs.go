@@ -427,14 +427,20 @@ func RegisterCommands(version string) {
 			Channel: p.UpdateChannel, AutoCheck: p.UpdateAutoCheck,
 			Proxy: p.UpdateProxy, Proxies: system.GithubProxies,
 			CurrentVersion: version, CanSelfUpdate: system.CanSelfUpdate(),
+			IgnoredVersion:  p.UpdateIgnoredVersion,
+			LastUpdateError: system.ReadLastUpdateError(),
 		}, nil
 	})
 	bus.Register("prefs.setUpdateSettings", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
 		c := config.Current()
 		p := c.PrefsOf()
+		invalidateCache := false
 		if ch, ok := a["channel"].(string); ok {
 			if ch != "stable" && ch != "prerelease" {
 				return nil, bus.NewErr(bus.EInvalid, "未知的更新渠道: %s", ch)
+			}
+			if p.UpdateChannel != ch {
+				invalidateCache = true
 			}
 			p.UpdateChannel = ch
 		}
@@ -443,9 +449,28 @@ func RegisterCommands(version string) {
 		}
 		if v, ok := a["proxy"].(string); ok {
 			// 空串是合法值(=直连),所以判的是「传没传」不是「是不是空」
-			p.UpdateProxy = strings.TrimRight(strings.TrimSpace(v), "/")
+			norm, err := system.ValidateProxyURL(v)
+			if err != nil {
+				return nil, bus.NewErr(bus.EInvalid, "%v", err)
+			}
+			if p.UpdateProxy != norm {
+				invalidateCache = true
+			}
+			p.UpdateProxy = norm
 		}
-		return p, save(c, p)
+		if v, ok := a["ignored_version"].(string); ok {
+			p.UpdateIgnoredVersion = strings.TrimSpace(v)
+		}
+		if v, ok := a["clear_last_error"].(bool); ok && v {
+			system.ClearLastUpdateError()
+		}
+		if err := save(c, p); err != nil {
+			return nil, err
+		}
+		if invalidateCache {
+			system.InvalidateUpdateCache()
+		}
+		return p, nil
 	})
 
 	// ---- 观感 ----
@@ -539,4 +564,8 @@ type UpdateSettings struct {
 	CurrentVersion string `json:"current_version"`
 	// 先问再做 —— 覆盖到一半才发现没权限,用户手上就是个装不上也回不去的半吊子。
 	CanSelfUpdate bool `json:"can_self_update"`
+	// IgnoredVersion 用户选择忽略的更新版本 tag（如 v2.0.0-build105）。
+	IgnoredVersion string `json:"ignored_version"`
+	// LastUpdateError 若检测到上次桌面覆盖脚本失败标记，返回诊断摘要。
+	LastUpdateError string `json:"last_update_error,omitempty"`
 }

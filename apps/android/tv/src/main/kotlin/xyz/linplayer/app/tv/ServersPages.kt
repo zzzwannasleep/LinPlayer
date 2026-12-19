@@ -529,12 +529,14 @@ fun LinesPage(r: TvRoute.Lines) {
                             TvSidePanel("添加线路", { overlay.close() }) {
                                 Box(Modifier.padding(horizontal = TvSp.x6)) { TvTextField(n, { n = it }, "名称", 218.dp, Modifier.memo("line.new.name", initial = true)) }
                                 Spacer(Modifier.height(TvSp.x6))
-                                Box(Modifier.padding(horizontal = TvSp.x6)) { TvTextField(u, { u = it }, "https://", 218.dp, Modifier.memo("line.new.url")) }
+                                Box(Modifier.padding(horizontal = TvSp.x6)) { TvTextField(u, { u = it }, "https://example.com/emby", 218.dp, Modifier.memo("line.new.url")) }
+                                TvText("地址可含反代子路径，如 /emby", t.meta, TvC.fg3, Modifier.padding(horizontal = TvSp.x6, vertical = TvSp.x4))
                                 PanelItem("添加", onClick = {
-                                    if (u.isBlank()) return@PanelItem
+                                    val normalized = xyz.linplayer.app.ui.pages.composeServerUrl(u)
+                                    if (normalized.isBlank()) return@PanelItem
                                     scope.launch {
                                         val base = if (realLines) lines.map { it.name to it.url } else emptyList()
-                                        runCatching { saveLines(base + (n.trim().ifBlank { "线路 ${base.size + 1}" } to xyz.linplayer.app.ui.pages.withScheme(u))) }
+                                        runCatching { saveLines(base + (n.trim().ifBlank { "线路 ${base.size + 1}" } to normalized)) }
                                             .onSuccess { overlay.close(); reload++ }.onFailure { app.report(it) }
                                     }
                                 })

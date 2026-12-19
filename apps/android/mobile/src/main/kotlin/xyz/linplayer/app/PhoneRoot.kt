@@ -47,11 +47,15 @@ import xyz.linplayer.app.data.ToastKind
 import xyz.linplayer.app.ui.Route
 import androidx.compose.animation.slideInVertically
 import xyz.linplayer.app.ui.components.LocalChromeVisible
+import xyz.linplayer.app.ui.components.LocalLpHazeState
 import xyz.linplayer.app.ui.components.LocalTabReselect
 import xyz.linplayer.app.ui.components.LpRowSkeleton
 import xyz.linplayer.app.ui.components.LpTabBar
 import xyz.linplayer.app.ui.components.Skeleton
+import xyz.linplayer.app.ui.components.WatchPartySystemNotifier
 import xyz.linplayer.app.ui.components.lpGlass
+import xyz.linplayer.app.ui.components.lpHazeSource
+import xyz.linplayer.app.ui.components.rememberLpHazeState
 import xyz.linplayer.app.ui.pages.AggregatePage
 import xyz.linplayer.app.ui.pages.CalendarPage
 import xyz.linplayer.app.ui.pages.DetailPage
@@ -69,6 +73,7 @@ import xyz.linplayer.app.ui.pages.SearchPage
 import xyz.linplayer.app.ui.pages.ServersPage
 import xyz.linplayer.app.ui.pages.SettingsPage
 import xyz.linplayer.app.ui.pages.SettingsSubPage
+import xyz.linplayer.app.ui.pages.UhdPage
 import xyz.linplayer.app.ui.player.PlayerPage
 import xyz.linplayer.app.data.str
 import xyz.linplayer.app.ui.switchTab
@@ -96,8 +101,7 @@ fun PhoneRoot(app: AppState) {
         val loggedIn by app.loggedIn.collectAsStateWithLifecycle()
         LaunchedEffect(Unit) { app.boot() }
 
-        Box(Modifier.fillMaxSize().background(
-            xyz.linplayer.app.ui.plugin.pageBg(Lp.colors.bg))) {
+        Box(Modifier.fillMaxSize().background(Lp.colors.bg)) {
             // 壁纸垫在最底下(SPEC 11.5):它在内容之前组合,所以永远画在内容下面
             xyz.linplayer.app.ui.plugin.WallpaperLayer()
             // 草稿画廊:`am start ... -e lp_page 'drafts:<n>'`。
@@ -135,11 +139,40 @@ private fun MainShell() {
     val app = LocalApp.current
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
-    // 「启动时自动检查更新」。放在登录之后:没进门就先弹更新是打扰
-    var newVersion by androidx.compose.runtime.remember {
-        androidx.compose.runtime.mutableStateOf<kotlinx.serialization.json.JsonObject?>(null)
+    val route = entry?.destination?.route.orEmpty()
+    val inPlayer = isPlayerRoute(route)
+
+    // 「启动时自动检查更新」。放在登录之后:没进门就先弹更新是打扰。
+    // 播放中检出新版本则暂存到 pendingOffer，退出播放页且未忽略后再弹出。
+    var newVersion by remember {
+        mutableStateOf<kotlinx.serialization.json.JsonObject?>(null)
     }
-    LaunchedEffect(Unit) { newVersion = xyz.linplayer.app.ui.pages.autoCheckUpdate(app) }
+    var pendingOffer by remember {
+        mutableStateOf<kotlinx.serialization.json.JsonObject?>(null)
+    }
+    val currentInPlayer by androidx.compose.runtime.rememberUpdatedState(inPlayer)
+    val cachedUpdate by xyz.linplayer.app.ui.pages.UpdateCheckCache.state.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        val found = xyz.linplayer.app.ui.pages.autoCheckUpdate(app) ?: return@LaunchedEffect
+        if (currentInPlayer) {
+            pendingOffer = found
+        } else {
+            newVersion = found
+        }
+    }
+    LaunchedEffect(inPlayer, pendingOffer, cachedUpdate) {
+        val pending = pendingOffer ?: return@LaunchedEffect
+        if (inPlayer) return@LaunchedEffect
+        val tag = pending.str("tag")
+        val isIgnoredNow = cachedUpdate.ignored &&
+            !tag.isNullOrBlank() &&
+            cachedUpdate.update.str("tag") == tag
+        pendingOffer = null
+        if (!isIgnoredNow) {
+            newVersion = pending
+        }
+    }
     xyz.linplayer.app.ui.pages.UpdateFlow(newVersion) { newVersion = null }
 
     /* 插件的 nav.* 接到这个栈上(SPEC 7.9)。绑在 MainShell 而不是 PhoneRoot:
@@ -157,7 +190,6 @@ private fun MainShell() {
         onDispose { xyz.linplayer.app.plugin.PluginNav.host = null }
     }
 
-    val route = entry?.destination?.route.orEmpty()
     val tab = when {
         route.endsWith("Home") -> 0
         route.endsWith("Aggregate") -> 1
@@ -203,6 +235,7 @@ private fun MainShell() {
 
     val tabReselect = remember { MutableSharedFlow<Int>(extraBufferCapacity = 1) }
     val chromeVisible = remember { mutableStateOf(true) }
+    val shellHaze = rememberLpHazeState()
     LaunchedEffect(tab) { chromeVisible.value = true }
     val motionScale = LocalMotionScale.current
     val durFast = (LpDuration.fast * motionScale).toInt().coerceAtLeast(0)
@@ -218,10 +251,11 @@ private fun MainShell() {
             if (tab >= 0) Dim.tabClearance else 0.dp,
         LocalTabReselect provides tabReselect,
         LocalChromeVisible provides chromeVisible,
+        LocalLpHazeState provides shellHaze,
     ) {
         xyz.linplayer.app.ui.plugin.LoadTakeovers()
         Box(Modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().lpHazeSource(shellHaze)) {
                 NavHost(
                     navController = nav,
                     startDestination = Route.Home,
@@ -311,6 +345,14 @@ private fun MainShell() {
                                     onBrowseLocal = { nav.navigate(Route.Browse) },
                                 )
                             }
+                            lpScreen<Route.AddUhdServer> {
+                                GatePage(
+                                    onDone = { app.refreshSession(); nav.popBackStack() },
+                                    embedded = true,
+                                    initialMode = 2,
+                                )
+                            }
+                            lpScreen<Route.Uhd> { UhdPage(nav) }
                             lpScreen<Route.Player> { PlayerPage(nav, it) }
                         }
                     }
@@ -328,9 +370,15 @@ private fun MainShell() {
                             nav.switchTab(when (it) { 0 -> Route.Home; 1 -> Route.Aggregate; else -> Route.Favorites })
                         }
                     }
+                    WatchPartySystemNotifier(nav = nav)
                 }
         }
     }
+
+private fun isPlayerRoute(route: String): Boolean {
+    val head = route.substringBefore("?").substringBefore("/")
+    return head.endsWith("Player") || route.endsWith("Player")
+}
 
 private inline fun <reified T : Any> NavGraphBuilder.lpScreen(
     noinline content: @Composable (NavBackStackEntry) -> Unit,
@@ -412,6 +460,7 @@ internal fun officialRoute(route: String, p: (String) -> String?): Any? = when (
     "ranking" -> Route.Ranking
     "calendar" -> Route.Calendar
     "servers" -> Route.Servers
+    "uhd" -> Route.Uhd
     "player" -> Route.Player(p("id") ?: p("itemId") ?: "", p("title") ?: "播放")
     "plugins" -> Route.Plugins(p("tab")?.toIntOrNull() ?: 0)
     "settings" -> Route.Settings

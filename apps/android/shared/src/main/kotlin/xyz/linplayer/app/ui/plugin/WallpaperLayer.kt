@@ -61,7 +61,12 @@ fun WallpaperLayer() {
         core.events.collect { if (it.name == "plugin.wallpaper") Wallpaper.set(it.data.obj()) }
     }
 
-    val w = Wallpaper.content ?: return
+    val localPath = UiPrefs.localWallpaper.value
+    val localFile = remember(localPath) {
+        localPath.takeIf { it.isNotBlank() }?.let { java.io.File(it) }?.takeIf { it.isFile }
+    }
+    val w = Wallpaper.content
+    if (localFile == null && w == null) return
     val blur = if (canBlurWallpaper) UiPrefs.wallBlur.value else 0f
     val dim = UiPrefs.wallDim.value
 
@@ -72,17 +77,26 @@ fun WallpaperLayer() {
             .let { if (blur > 0f) it.blur(MaxBlur * blur) else it }
             .alpha(1f - dim)
     ) {
-        when (val kind = w.str("kind")) {
-            "image" -> ImageWall(w)
+        if (localFile != null) {
+            Image(
+                rememberAsyncImagePainter(localFile), null,
+                Modifier.fillMaxSize().background(Color(0x00000000)),
+                contentScale = ContentScale.Crop,
+            )
+            return@Box
+        }
+        val wall = w ?: return@Box
+        when (val kind = wall.str("kind")) {
+            "image" -> ImageWall(wall)
             "canvas" -> PluginSurface(
-                plugin = w.str("plugin").orEmpty(), target = w.str("block").orEmpty(),
+                plugin = wall.str("plugin").orEmpty(), target = wall.str("block").orEmpty(),
                 kind = "block", modifier = Modifier.fillMaxSize(), claimInitialFocus = false,
             )
             /* 播放页上**整层卸掉**,不只是暂停:两个非 overlay 的 SurfaceView 谁在上面
                是未定的,留着的表现是正片「有声音没画面」—— 而那一眼看着像播放坏了。 */
-            "video" -> if (WallpaperGate.inPlayer) Unit else VideoWall(w)
+            "video" -> if (WallpaperGate.inPlayer) Unit else VideoWall(wall)
             // 着色器壁纸这一端还没做:安卓上要另起一条 GL 通道,而那件事还没有地基
-            "shader" -> Logs.w(TAG, "着色器壁纸安卓端还没做,这一张不画(${w.str("file")})")
+            "shader" -> Logs.w(TAG, "着色器壁纸安卓端还没做,这一张不画(${wall.str("file")})")
             else -> Logs.w(TAG, "认不出来的壁纸类型:$kind")
         }
     }

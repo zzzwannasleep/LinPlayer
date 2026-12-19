@@ -33,6 +33,34 @@ pub struct ContextTarget {
     pub blocked: bool,
 }
 
+#[derive(Clone, Default, Debug)]
+#[allow(dead_code)]
+pub struct UpdateInfoCache {
+    pub tag: String,
+    pub version: String,
+    pub name: String,
+    pub notes: String,
+    pub html_url: String,
+    pub asset_name: String,
+    pub asset_url: String,
+    pub asset_size: i64,
+    pub published_at: String,
+    pub prerelease: bool,
+    pub can_self_update: bool,
+    pub ignored: bool,
+    pub current: String,
+    pub last_update_error: String,
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct UpdateRuntimeState {
+    pub latest: Option<UpdateInfoCache>,
+    pub pending_offer: Option<UpdateInfoCache>,
+    pub last_error_prompted: bool,
+    pub downloading: bool,
+    pub checking: bool,
+}
+
 #[derive(Clone)]
 pub struct AppCtx {
     pub core: CoreClient,
@@ -60,6 +88,7 @@ pub struct AppCtx {
     pub is_admin: Arc<RwLock<bool>>,
     pub can_download: Arc<RwLock<bool>>,
     pub context_target: Arc<RwLock<ContextTarget>>,
+    pub update_state: Arc<RwLock<UpdateRuntimeState>>,
     pub app_version: String,
 }
 

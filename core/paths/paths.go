@@ -98,7 +98,7 @@ func TempDir() string { return sub("temp") }
 func EnsureDirs() error {
 	for _, d := range []string{
 		LogsDir(), ImageCache(), MetaCache(), PrefetchCache(), ShadersDir(),
-		ShaderCacheDir(), ShaderSourceDir(),
+		ShaderCacheDir(), ShaderSourceDir(), UpdateDir(),
 	} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return err
@@ -106,6 +106,11 @@ func EnsureDirs() error {
 	}
 	return nil
 }
+
+// UpdateDir 应用更新专用目录。**独立于 cache/**,清理缓存绝不碰它。
+// 存放待安装更新包、.part 续传临时文件、.sha256 校验标记、staged/、backup/、
+// 覆盖脚本及 last-update-error.json。
+func UpdateDir() string { return sub("update") }
 
 // DownloadsDir 下载目录。**用户的资产**,清缓存不许碰。
 func DownloadsDir() string { return sub("downloads") }

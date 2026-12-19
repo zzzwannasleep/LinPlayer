@@ -309,3 +309,165 @@ func TestActiveLineURL只改写当前那条线(t *testing.T) {
 		t.Fatalf("DirectLineURL 不该被改写: %q", got)
 	}
 }
+
+func TestCanonicalServerAndCanonicalKey(t *testing.T) {
+	cf.Clear()
+	defer cf.Clear()
+
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"", ""},
+		{"   ", ""},
+		{"  HTTPS://Emby.Example.COM/  ", "https://emby.example.com"},
+		{"https://Emby.Example.COM:443/", "https://emby.example.com"},
+		{"http://Emby.Example.COM:80/emby///", "http://emby.example.com/emby"},
+		{"https://emby.example.com:8443/emby/", "https://emby.example.com:8443/emby"},
+		{"http://[::1]:80/", "http://[::1]"},
+		{"http://[::1]:8096/", "http://[::1]:8096"},
+		{"https://[::1]:443/emby/", "https://[::1]/emby"},
+		{"not-a-url/", "not-a-url"},
+	}
+	for _, tc := range cases {
+		if got := CanonicalServer(tc.raw); got != tc.want {
+			t.Errorf("CanonicalServer(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	// CanonicalKey 与 ActiveLineURL / CF 本地反代端口彻底解耦
+	a := acc("  HTTPS://Primary.Example.COM:443/  ")
+	a.Lines = []ServerLine{
+		{ID: "1", URL: "https://cdn1.example.com"},
+		{ID: "2", URL: "https://cdn2.example.com"},
+	}
+	a.ActiveLine = 1
+	cf.Bind("https://cdn2.example.com", "http://127.0.0.1:43210")
+
+	if got := a.ActiveLineURL(); got != "http://127.0.0.1:43210" {
+		t.Fatalf("前提不成立: ActiveLineURL 应走本地反代, 实得 %q", got)
+	}
+	if got := a.CanonicalKey(); got != "https://primary.example.com" {
+		t.Fatalf("CanonicalKey 不得受 ActiveLineURL/CF 反代影响: got=%q", got)
+	}
+	var nilAcc *Account
+	if got := nilAcc.CanonicalKey(); got != "" {
+		t.Fatalf("nil Account.CanonicalKey 应返回空串: got=%q", got)
+	}
+}
+
+func TestUpsert_KeyLevelRestMerge(t *testing.T) {
+	c := defaults()
+	var old Account
+	if err := json.Unmarshal([]byte(`{
+		"server": "https://s",
+		"token": "old-tok",
+		"source_kind": "uhd",
+		"source": {"cookie": "KEEP-COOKIE"},
+		"legacy_flag": "keep"
+	}`), &old); err != nil {
+		t.Fatal(err)
+	}
+	c.Upsert(old)
+
+	var fresh Account
+	if err := json.Unmarshal([]byte(`{
+		"server": "https://s",
+		"token": "new-tok",
+		"uhd_mode": true,
+		"legacy_flag": "updated"
+	}`), &fresh); err != nil {
+		t.Fatal(err)
+	}
+	c.Upsert(fresh)
+
+	got := c.Find("https://s")
+	if got == nil {
+		t.Fatal("找不到合并后的账号")
+	}
+	if got.Token != "new-tok" {
+		t.Fatalf("token 未更新: %q", got.Token)
+	}
+	if string(got.RestValue("source_kind")) != `"uhd"` {
+		t.Fatalf("旧 rest 键 source_kind 被冲掉: %s", got.RestValue("source_kind"))
+	}
+	if !strings.Contains(string(got.RestValue("source")), "KEEP-COOKIE") {
+		t.Fatalf("旧 rest 键 source 被冲掉: %s", got.RestValue("source"))
+	}
+	if string(got.RestValue("uhd_mode")) != "true" {
+		t.Fatalf("新 rest 键 uhd_mode 未写入: %s", got.RestValue("uhd_mode"))
+	}
+	if string(got.RestValue("legacy_flag")) != `"updated"` {
+		t.Fatalf("同名 rest 键未按新值覆盖: %s", got.RestValue("legacy_flag"))
+	}
+}
+
+func TestRemove_CleansAssociatedPrefsMetadata(t *testing.T) {
+	c := defaults()
+	a := acc("https://A.example.com/")
+	a.Lines = []ServerLine{
+		{ID: "l1", URL: "https://a-cdn1.example.com/"},
+		{ID: "l2", URL: "https://a-cdn2.example.com:443"},
+	}
+	b := acc("https://b.example.com")
+	b.Lines = []ServerLine{{ID: "b1", URL: "https://b-cdn.example.com"}}
+	c.Upsert(a)
+	c.Upsert(b) // b 为活跃
+
+	p := c.PrefsOf()
+	p.PrefetchServers = []string{"https://a.example.com", "https://b.example.com"}
+	p.PrefetchLines = []string{"https://a-cdn1.example.com", "https://a.example.com/", "https://b-cdn.example.com"}
+	p.HideCollectionServers = []string{"https://A.example.com/", "https://b.example.com"}
+	p.CFPinnedLines = map[string]string{
+		"https://a-cdn2.example.com/": "1.2.3.4",
+		"https://a.example.com":       "1.2.3.5",
+		"https://b-cdn.example.com":   "5.6.7.8",
+	}
+	if err := c.SetPrefs(p); err != nil {
+		t.Fatal(err)
+	}
+
+	if !c.Remove("https://a.example.com") {
+		t.Fatal("应当支持按规范化键移除账号")
+	}
+	if c.ActiveAccount() == nil || c.ActiveAccount().Server != "https://b.example.com" {
+		t.Fatalf("移除非活跃账号后 Active 应仍指向 b，实得 %v", c.ActiveAccount())
+	}
+
+	after := c.PrefsOf()
+	if len(after.PrefetchServers) != 1 || after.PrefetchServers[0] != "https://b.example.com" {
+		t.Fatalf("PrefetchServers 清理异常: %v", after.PrefetchServers)
+	}
+	if len(after.PrefetchLines) != 1 || after.PrefetchLines[0] != "https://b-cdn.example.com" {
+		t.Fatalf("PrefetchLines 清理异常: %v", after.PrefetchLines)
+	}
+	if len(after.HideCollectionServers) != 1 || after.HideCollectionServers[0] != "https://b.example.com" {
+		t.Fatalf("HideCollectionServers 清理异常: %v", after.HideCollectionServers)
+	}
+	if len(after.CFPinnedLines) != 1 || after.CFPinnedLines["https://b-cdn.example.com"] != "5.6.7.8" {
+		t.Fatalf("CFPinnedLines 清理异常: %v", after.CFPinnedLines)
+	}
+}
+
+func TestFindResolveUpsert_CanonicalFallback(t *testing.T) {
+	c := defaults()
+	a := acc("https://Emby.Example.COM:443/emby/")
+	a.Name = "我的服"
+	a.Lines = []ServerLine{{ID: "l1", URL: "https://CDN.Example.COM:443/emby/"}}
+	c.Upsert(a)
+
+	if got := c.Find("https://emby.example.com/emby"); got == nil || got.Name != "我的服" {
+		t.Fatalf("Find 应支持 CanonicalServer 回退匹配, 实得 %+v", got)
+	}
+	if got := c.Resolve("https://cdn.example.com/emby"); got == nil || got.Name != "我的服" {
+		t.Fatalf("Resolve 应支持线路 CanonicalServer 回退匹配, 实得 %+v", got)
+	}
+
+	c.Upsert(Account{Server: "https://emby.example.com/emby", Token: "new-tok", UserID: "u"})
+	if len(c.AccountList) != 1 {
+		t.Fatalf("Upsert 应按 CanonicalServer 去重合并而不是新增重复账号, 实得 %d 条", len(c.AccountList))
+	}
+	if c.AccountList[0].Token != "new-tok" || c.AccountList[0].Name != "我的服" {
+		t.Fatalf("合并结果异常: %+v", c.AccountList[0])
+	}
+}

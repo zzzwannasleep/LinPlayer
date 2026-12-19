@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
-"""插件 UI 的三端一致门禁(SPEC 7.4 7.5 7.6,D41 D44 D319 D555)。
+"""插件 UI 的端一致门禁(SPEC 7.4 7.5 7.6,D41 D44 D319 D555)。
+
+注:旧 Windows C# Avalonia 桌面壳已下线;现阶段校验现役
+Android(手机/TV)渲染器与贡献表接线,Windows Native(Slint)校验待后续接入。
 
 判据只有一条,但它是整章里最容易悄悄失守的一条:
 **SDK 放行的东西,壳不许静默忽略。**
 
 查六件事:
-  1. `plugin-sdk.d.ts` 声明的每个组件,桌面与安卓渲染器都要**认得**。
+  1. `plugin-sdk.d.ts` 声明的每个组件,现役渲染器(安卓;Slint 待接入)都要**认得**。
      认不得的走 D319 的占位块 —— 那是给「老宿主 + 新插件」留的,
      不是给「我们自己还没写」留的。两者在截图上长得一模一样,所以只能靠这里分。
   2. 组件声明的**属性**也要有人接。组件名对上不代表能用:`Chip.selected`
      一端认一端不认,表现是「选中的和没选中的长得一样」,不报错。
-  3. SPEC 7.6 的 transition / animation:要么两端都实现,要么别在 `.d.ts` 里放行。
+  3. SPEC 7.6 的 transition / animation:要么现役渲染器实现,要么别在 `.d.ts` 里放行。
   4. `.d.ts` 里的 hooks 要进 SDKHooks 名单,挂载那一侧按名单走(D514 的 hooks 那一半)。
   5. 核心层为贡献点开的**取贡献表命令**(`plugin.anchors` / `plugin.sidebar` …),
-     **三个壳**(桌面 / 手机 / TV)都得真去要。要不要得到是运行期的事,这里只查
+     **现役安卓两个壳**(手机 / TV;Slint 桌面壳待接入)都得真去要。要不要得到是运行期的事,这里只查
      **有没有这条调用** —— 不调的表现是「插件声明了入口,界面上一个都看不见」,
      而三边全绿:manifest 合法、lp check 通过、核心层返回正确。2026-09-21 就是这么漏掉
      `plugin.sidebar` 的:直播插件装上之后没有任何入口,用户报「甚至不知道哪里打开」;
@@ -40,10 +43,7 @@ for _s in (sys.stdout, sys.stderr):
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 GEN = ROOT / "core/plugin/rt/sdkspec_gen.go"
 DTS = ROOT / "docs/plugin-system/api/plugin-sdk.d.ts"
-DESKTOP = [
-    ROOT / "apps/windows/LinPlayer.Desktop/Views/PluginUi.cs",
-    ROOT / "apps/windows/LinPlayer.Desktop/Views/PluginUiComponents.cs",
-]
+# 旧桌面 C# Avalonia 壳已下线;Windows Native(Slint)渲染器校验待后续接入。
 ANDROID = [
     ROOT / "apps/android/shared/src/main/kotlin/xyz/linplayer/app/ui/plugin/PluginRender.kt",
     ROOT / "apps/android/shared/src/main/kotlin/xyz/linplayer/app/ui/plugin/PluginComponents.kt",
@@ -53,7 +53,6 @@ ANDROID = [
 # token 表有**两份用处**,要分开查:一份是报给核心层的(plugin.setEnv),
 # 一份是渲染器解 `token:名字` 用的。合成一个文件集去搜的话,
 # 只要报的那一份里有这个名字,渲染器认不认得都看不出来 —— 实测注入过,门禁不红。
-DESKTOP_ENV = [ROOT / "apps/windows/LinPlayer.Desktop/Views/PluginShell.cs"]
 ANDROID_ENV = [ROOT / "apps/android/shared/src/main/kotlin/xyz/linplayer/app/plugin/PluginEnv.kt"]
 RT_UI = ROOT / "core/plugin/rt/ui.go"
 
@@ -239,7 +238,7 @@ def anchor_commands_wired():
                 proxies.setdefault(c, set()).update(names)
 
     shells = {
-        "桌面": body(ROOT / "apps/windows/LinPlayer.Desktop", "*.cs"),
+        # 旧桌面 C# Avalonia 壳已下线;Slint 桌面壳贡献表校验待接入。
         # 手机壳 = 安卓树去掉 tv/;TV 壳 = 只看 tv/。两边各自算。
         "手机": body(andr, "*.kt", skip=("/app/tv/",)),
         "TV": body(andr / "tv", "*.kt"),
@@ -330,10 +329,9 @@ def main():
     if len(comps) < 30:
         sys.exit("只读到 %d 个组件 —— 生成器八成坏了" % len(comps))
 
-    desk_text, andr_text = read(DESKTOP), read(ANDROID)
-    # 桌面:`"View" or "Column" => ...`;安卓:`"Row", "ChipGroup" -> ...`
+    andr_text = read(ANDROID)
+    # 安卓:`"Row", "ChipGroup" -> ...`;旧桌面 C# 壳已下线,Slint 校验待后续接入。
     shells = (
-        ("桌面", desk_text, arms(desk_text, r'((?:"[A-Za-z#]+"\s*(?:or\s*)?)+)=>')),
         ("安卓", andr_text, arms(andr_text, r'((?:"[A-Za-z#]+"\s*,?\s*)+)->')),
     )
 
@@ -370,7 +368,7 @@ def main():
     if len(tokens) < 20:
         fail.append("从 SPEC 20.4 只读到 %d 个 token 名 —— 那张表的写法变了,这一关等于没跑" % len(tokens))
     else:
-        for name, text in (("桌面渲染器", desk_text), ("安卓渲染器", andr_text)):
+        for name, text in (("安卓渲染器", andr_text),):
             miss = [t for t in tokens if ('"%s"' % t) not in text]
             if miss:
                 fail.append("%s认不得这 %d 个主题 token(SPEC 20.4 D556),样式里写 token:名字 会落空:\n    %s"
@@ -379,8 +377,7 @@ def main():
                 print("  ✓ %s:%d 个主题 token 都认得" % (name, len(tokens)))
         # 报给核心层的那一侧要**引用**渲染器那张表,不是自己再抄一份 ——
         # 抄一份的话改一个名字只会有一处失效,而那一处的表现只是「颜色不对」
-        for name, text, ref in (("桌面", read(DESKTOP_ENV), "PluginTokens"),
-                                ("安卓", read(ANDROID_ENV), "TOKEN_COLOR_NAMES")):
+        for name, text, ref in (("安卓", read(ANDROID_ENV), "TOKEN_COLOR_NAMES"),):
             if ref not in text:
                 fail.append("%s报给核心层的那份 token 表没有引用渲染器的 %s —— "
                             "两张表会分叉,而分叉的表现只是「颜色不对」" % (name, ref))
@@ -394,7 +391,7 @@ def main():
             fail.append("SPEC 7.6 的 style.%s 在 %s 没有实现 —— 插件写了动效连一条 warn 都收不到"
                         % (key, "/".join(gaps)))
         else:
-            print("  ✓ style.%s:两端都实现了" % key)
+            print("  ✓ style.%s:现役渲染器(安卓)已实现" % key)
 
     # 4. hooks(D514 的另一半)。「每个 hook 真能调」由 rt/sdk_contract_test.go 在真运行时里验,
     #    那才是判据;这里只挡「名单没生成」和「挂载不按名单走」这两种把门禁架空的改法。

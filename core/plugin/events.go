@@ -3,7 +3,7 @@ package plugin
 // 应用事件的**来源**(SPEC 9.1 的事件那一节,D94)。
 //
 // 两路来源:
-//   · 播放类由核心层自己的 `player.status` / `player.fileLoaded` 推导 ——
+//   · 播放类由核心层自己的 `player.status` / `player.reportExternalState` 推导 ——
 //     状态机在这儿,壳不该也推一遍;
 //   · 导航、服务器切换、前后台由壳报(`plugin.appEvent`):只有壳知道用户在哪一页。
 //
@@ -13,18 +13,61 @@ package plugin
 import (
 	"context"
 	"encoding/json"
+	"math"
+	"strings"
 	"sync"
 
 	"linplayer/core/bus"
 	"linplayer/core/plugin/rt"
 )
 
+type playerItemMeta struct {
+	title      string
+	seriesName string
+	season     float64
+	episode    float64
+}
+
 type playerSnapshot struct {
+	itemID       string
+	position     float64 // 最后有效位置（仅在 itemID 非空且 >= 0 时更新）
+	duration     float64 // 最后有效时长（> 0 时更新）
+	paused       bool
+	eof          bool
+	endEmitted   bool   // 本次播放会话是否已发出过 player.end
+	endedForItem string // 已发出过 player.end 的条目 ID（严格防双发）
+	buffering    bool
+	started      bool
+	meta         playerItemMeta
+}
+
+type playerStatusInput struct {
+	ItemID     string  `json:"item_id"`
+	Position   float64 `json:"position"`
+	Duration   float64 `json:"duration"`
+	Paused     *bool   `json:"paused"`
+	Playing    *bool   `json:"playing"`
+	EOF        bool    `json:"eof"`
+	Buffering  bool    `json:"buffering"`
+	Event      string  `json:"event"`
+	Title      string  `json:"title"`
+	SeriesName string  `json:"series_name"`
+	Season     float64 `json:"season"`
+	Episode    float64 `json:"episode"`
+	Engine     string  `json:"engine"`
+	Error      string  `json:"error"`
+}
+
+type pendingPlayerEvent struct {
+	name      string
 	itemID    string
+	position  float64
+	duration  float64
 	paused    bool
-	eof       bool
+	reason    string
 	buffering bool
-	started   bool
+	meta      playerItemMeta
+	isBufOnly bool
 }
 
 var (
@@ -32,62 +75,310 @@ var (
 	evLast playerSnapshot
 )
 
+func resetPlayerEventsForTest() {
+	evMu.Lock()
+	evLast = playerSnapshot{}
+	evMu.Unlock()
+}
+
+func isValidPos(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0
+}
+
+func isValidDur(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0
+}
+
+func mergeMeta(base, incoming playerItemMeta) playerItemMeta {
+	out := base
+	if incoming.title != "" {
+		out.title = incoming.title
+	}
+	if incoming.seriesName != "" {
+		out.seriesName = incoming.seriesName
+	}
+	if incoming.season > 0 {
+		out.season = incoming.season
+	}
+	if incoming.episode > 0 {
+		out.episode = incoming.episode
+	}
+	return out
+}
+
+func buildNowPlaying(itemID string, pos, dur float64, meta playerItemMeta) map[string]any {
+	np := nowPlaying(itemID, pos, dur)
+	if item, ok := np["item"].(map[string]any); ok {
+		if meta.title != "" && strOf(item["title"]) == "" {
+			item["title"] = meta.title
+		}
+		if meta.seriesName != "" && strOf(item["seriesName"]) == "" {
+			item["seriesName"] = meta.seriesName
+		}
+		if meta.season > 0 {
+			if _, has := item["seasonNo"]; !has {
+				item["seasonNo"] = meta.season
+			}
+		}
+		if meta.episode > 0 {
+			if _, has := item["episodeNo"]; !has {
+				item["episodeNo"] = meta.episode
+			}
+		}
+	}
+	return np
+}
+
 // onPlayerStatus 由 core/commands 把 `player.status` 事件转进来。
 func onPlayerStatus(raw json.RawMessage) {
-	var s struct {
-		ItemID    string  `json:"item_id"`
-		Position  float64 `json:"position"`
-		Duration  float64 `json:"duration"`
-		Paused    bool    `json:"paused"`
-		EOF       bool    `json:"eof"`
-		Buffering bool    `json:"buffering"`
-	}
+	var s playerStatusInput
 	if json.Unmarshal(raw, &s) != nil {
 		return
 	}
-	now := playerSnapshot{itemID: s.ItemID, paused: s.Paused, eof: s.EOF, buffering: s.Buffering}
-	// 形状由定义源说了算(见 nowplaying.go):item / positionSec / durationSec
-	np := nowPlaying(s.ItemID, s.Position, s.Duration)
-	np["paused"] = s.Paused
+	applyPlayerStatus(s)
+}
+
+func applyPlayerStatus(s playerStatusInput) {
+	evName := strings.ToLower(strings.TrimSpace(s.Event))
+	hasPaused := s.Paused != nil
+	paused := false
+	if s.Paused != nil {
+		paused = *s.Paused
+	}
+	if s.Playing != nil && (evName == "" || evName == "status" || evName == "seek" || evName == "eof") {
+		paused = !*s.Playing
+		hasPaused = true
+	}
+	eof := s.EOF
+	isStop := false
+	switch evName {
+	case "pause":
+		paused = true
+		hasPaused = true
+	case "resume", "start":
+		paused = false
+		hasPaused = true
+	case "eof":
+		eof = true
+	case "stop":
+		isStop = true
+	case "episode_change":
+		eof = false
+	}
+
+	inMeta := playerItemMeta{
+		title:      strings.TrimSpace(s.Title),
+		seriesName: strings.TrimSpace(s.SeriesName),
+		season:     s.Season,
+		episode:    s.Episode,
+	}
+
+	var pending []pendingPlayerEvent
 
 	evMu.Lock()
 	prev := evLast
-	// started 只在真有条目时置位:没起播时 status 里 item_id 是空的,
-	// 不判这一下的话应用一启动就会发一条 player.start
-	now.started = s.ItemID != ""
-	evLast = now
-	evMu.Unlock()
+	now := playerSnapshot{}
+
+	switch {
+	case isStop:
+		now.started = false
+		now.itemID = ""
+	case s.ItemID != "":
+		now.started = true
+		now.itemID = s.ItemID
+	case eof && prev.started:
+		// 外部内核发 event="eof" 且未重复传 item_id 时，沿用当前在播条目
+		now.started = true
+		now.itemID = prev.itemID
+	default:
+		now.started = false
+		now.itemID = ""
+	}
 
 	switch {
 	case now.started && !prev.started:
-		rt.EmitAppEvent("player.start", np)
-	case now.started && prev.started && now.itemID != prev.itemID:
-		rt.EmitAppEvent("player.episodeChange", np)
-	case !now.started && prev.started:
-		reason := "stop"
-		if prev.eof {
-			reason = "eof"
+		// 起播
+		if isValidPos(s.Position) {
+			now.position = s.Position
 		}
-		end := nowPlaying(prev.itemID, s.Position, s.Duration)
-		end["reason"] = reason
-		rt.EmitAppEvent("player.end", end)
-	}
-	if now.started && prev.started {
-		if now.paused != prev.paused {
-			if now.paused {
-				rt.EmitAppEvent("player.pause", np)
-			} else {
-				rt.EmitAppEvent("player.resume", np)
+		if isValidDur(s.Duration) {
+			now.duration = s.Duration
+		}
+		now.paused = paused
+		now.eof = eof
+		now.buffering = s.Buffering
+		now.endEmitted = false
+		now.endedForItem = ""
+		now.meta = inMeta
+		pending = append(pending, pendingPlayerEvent{
+			name:     "player.start",
+			itemID:   now.itemID,
+			position: now.position,
+			duration: now.duration,
+			paused:   now.paused,
+			meta:     now.meta,
+		})
+		if now.eof {
+			endPos := now.position
+			if now.duration > endPos {
+				endPos = now.duration
+			}
+			now.endEmitted = true
+			now.endedForItem = now.itemID
+			pending = append(pending, pendingPlayerEvent{
+				name:     "player.end",
+				itemID:   now.itemID,
+				position: endPos,
+				duration: now.duration,
+				paused:   now.paused,
+				reason:   "eof",
+				meta:     now.meta,
+			})
+		}
+
+	case now.started && prev.started && now.itemID != prev.itemID:
+		// 切集：先对上一集补发 player.end（带上一集最后有效位置），再发 player.episodeChange
+		if !(prev.endEmitted && prev.endedForItem == prev.itemID) {
+			pending = append(pending, pendingPlayerEvent{
+				name:     "player.end",
+				itemID:   prev.itemID,
+				position: prev.position,
+				duration: prev.duration,
+				paused:   prev.paused,
+				reason:   "switch",
+				meta:     prev.meta,
+			})
+		}
+		if isValidPos(s.Position) {
+			now.position = s.Position
+		}
+		if isValidDur(s.Duration) {
+			now.duration = s.Duration
+		}
+		now.paused = paused
+		now.eof = eof
+		now.buffering = s.Buffering
+		now.endEmitted = false
+		now.endedForItem = ""
+		now.meta = inMeta
+		pending = append(pending, pendingPlayerEvent{
+			name:     "player.episodeChange",
+			itemID:   now.itemID,
+			position: now.position,
+			duration: now.duration,
+			paused:   now.paused,
+			meta:     now.meta,
+		})
+
+	case !now.started && prev.started:
+		// 停播：若当前条目已发过 player.end（例如自然播完 EOF 后关播放器），严禁双发
+		now.endEmitted = prev.endEmitted
+		now.endedForItem = prev.endedForItem
+		if !(prev.endEmitted && prev.endedForItem == prev.itemID) {
+			endPos := prev.position
+			// 若停播帧明确携带了同条目的有效正位置，或此前未记录过位置，则采纳；
+			// 停播瞬间归零（s.Position == 0）时保留 prev.position，避免恒算 0%。
+			if isValidPos(s.Position) && s.Position > 0 && (s.ItemID == prev.itemID || prev.position == 0) {
+				endPos = s.Position
+			}
+			endDur := prev.duration
+			if endDur <= 0 && isValidDur(s.Duration) {
+				endDur = s.Duration
+			}
+			reason := "stop"
+			if prev.eof {
+				reason = "eof"
+			}
+			now.endEmitted = true
+			now.endedForItem = prev.itemID
+			pending = append(pending, pendingPlayerEvent{
+				name:     "player.end",
+				itemID:   prev.itemID,
+				position: endPos,
+				duration: endDur,
+				paused:   prev.paused,
+				reason:   reason,
+				meta:     prev.meta,
+			})
+		}
+
+	case now.started && prev.started && now.itemID == prev.itemID:
+		// 同条目状态更新
+		now.position = prev.position
+		if isValidPos(s.Position) {
+			// EOF 帧若瞬间把 position 归零，则保留上一帧有效位置
+			if !(eof && s.Position == 0 && prev.position > 0) {
+				now.position = s.Position
 			}
 		}
-		if now.eof && !prev.eof {
-			eof := nowPlaying(now.itemID, s.Position, s.Duration)
-			eof["reason"] = "eof"
-			rt.EmitAppEvent("player.end", eof)
+		now.duration = prev.duration
+		if isValidDur(s.Duration) {
+			now.duration = s.Duration
+		}
+		now.paused = prev.paused
+		if hasPaused {
+			now.paused = paused
+		}
+		now.eof = eof
+		now.buffering = s.Buffering
+		now.endEmitted = prev.endEmitted
+		now.endedForItem = prev.endedForItem
+		now.meta = mergeMeta(prev.meta, inMeta)
+
+		if now.paused != prev.paused && !(now.eof && !prev.eof) {
+			name := "player.resume"
+			if now.paused {
+				name = "player.pause"
+			}
+			pending = append(pending, pendingPlayerEvent{
+				name:     name,
+				itemID:   now.itemID,
+				position: now.position,
+				duration: now.duration,
+				paused:   now.paused,
+				meta:     now.meta,
+			})
+		}
+		if now.eof && !prev.eof && !(prev.endEmitted && prev.endedForItem == now.itemID) {
+			eofPos := now.position
+			if now.duration > eofPos {
+				eofPos = now.duration
+			}
+			now.endEmitted = true
+			now.endedForItem = now.itemID
+			pending = append(pending, pendingPlayerEvent{
+				name:     "player.end",
+				itemID:   now.itemID,
+				position: eofPos,
+				duration: now.duration,
+				paused:   now.paused,
+				reason:   "eof",
+				meta:     now.meta,
+			})
 		}
 		if now.buffering != prev.buffering {
-			rt.EmitAppEvent("player.buffering", map[string]any{"buffering": now.buffering})
+			pending = append(pending, pendingPlayerEvent{
+				name:      "player.buffering",
+				buffering: now.buffering,
+				isBufOnly: true,
+			})
 		}
+	}
+
+	evLast = now
+	evMu.Unlock()
+
+	for _, ev := range pending {
+		if ev.isBufOnly {
+			rt.EmitAppEvent(ev.name, map[string]any{"buffering": ev.buffering})
+			continue
+		}
+		payload := buildNowPlaying(ev.itemID, ev.position, ev.duration, ev.meta)
+		payload["paused"] = ev.paused
+		if ev.reason != "" {
+			payload["reason"] = ev.reason
+		}
+		rt.EmitAppEvent(ev.name, payload)
 	}
 }
 
@@ -100,6 +391,19 @@ func registerEvents() {
 		}
 		rt.EmitAppEvent(name, a["data"])
 		return nil, nil
+	})
+	// 外部播放内核（如 Android ExoPlayer）状态与生命周期上报，统一喂入同一状态机。
+	bus.Register("player.reportExternalState", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
+		b, err := json.Marshal(a)
+		if err != nil {
+			return nil, bus.NewErr(bus.EInvalid, "参数序列化失败: %v", err)
+		}
+		var s playerStatusInput
+		if err := json.Unmarshal(b, &s); err != nil {
+			return nil, bus.NewErr(bus.EInvalid, "参数格式错误: %v", err)
+		}
+		applyPlayerStatus(s)
+		return map[string]any{"ok": true}, nil
 	})
 }
 

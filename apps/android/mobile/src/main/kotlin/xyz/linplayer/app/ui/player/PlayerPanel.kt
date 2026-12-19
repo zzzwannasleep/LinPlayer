@@ -2,6 +2,11 @@ package xyz.linplayer.app.ui.player
 
 import android.content.res.Configuration
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -47,18 +52,24 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
 import xyz.linplayer.app.data.Item
 import xyz.linplayer.app.data.LocalApp
 import xyz.linplayer.app.data.ToastKind
@@ -84,6 +95,7 @@ import xyz.linplayer.app.ui.theme.LpTheme
 import xyz.linplayer.app.ui.theme.Sp
 import xyz.linplayer.app.ui.theme.lpPressScale
 import xyz.linplayer.app.ui.theme.lpTween
+import xyz.linplayer.app.ui.theme.tnum
 import java.util.Locale
 
 /* 抽屉固定使用暗色无边框玻璃单色阶，不随系统浅色主题漂移。 */
@@ -241,6 +253,7 @@ private fun DrawerContent(
             "episodes" -> "选集"
             "quality" -> "画面增强"
             "ratio" -> "画面比例"
+            "watchparty" -> "同看房间"
             else -> "更多"
         }
     }
@@ -357,6 +370,12 @@ private fun DrawerContent(
                 app = app,
                 scope = scope,
                 displayHz = displayHz,
+                onClose = onClose,
+                modifier = Modifier.fillMaxWidth().weight(1f),
+            )
+            kind == "watchparty" -> WatchPartySheet(
+                app = app,
+                scope = scope,
                 onClose = onClose,
                 modifier = Modifier.fillMaxWidth().weight(1f),
             )
@@ -1564,4 +1583,502 @@ private fun StepKey(glyph: String, onClick: () -> Unit) = Box(
     contentAlignment = Alignment.Center,
 ) {
     Text(glyph, color = DrawerFg, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+}
+
+/* ── 同看房间（Watch Party） ────────────────────────────────────────────────── */
+
+internal val WpAmber = Color(0xFFF59E0B)
+internal val WpEmerald = Color(0xFF22C55E)
+
+internal fun wpPhaseLabel(phase: String): String = when (phase) {
+    "preparing" -> "等待房主起播"
+    "loading" -> "正在加载"
+    "aligning" -> "对齐进度中"
+    "waiting" -> "等待房主恢复"
+    "playing" -> "同步播放中"
+    "paused" -> "已暂停"
+    "buffering" -> "缓冲中"
+    "ended" -> "已播完"
+    else -> "待同步"
+}
+
+internal fun wpMemberStatusLabel(st: String): String = when (st) {
+    "ready" -> "已就绪"
+    "loading" -> "加载中"
+    "buffering" -> "缓冲中"
+    "error" -> "异常"
+    "gesture" -> "待确认"
+    else -> "在线"
+}
+
+internal fun wpIsBusyPhase(phase: String): Boolean =
+    phase == "buffering" || phase == "aligning" || phase == "loading"
+
+internal fun isWatchPartyHost(wp: JsonObject?): Boolean {
+    if (wp == null) return false
+    if (wp.bool("is_host")) return true
+    val hostId = wp.str("host_id")
+    val selfId = wp.str("self_user_id")
+    return !hostId.isNullOrEmpty() && hostId == selfId
+}
+
+@Composable
+internal fun WpBreathingDot(color: Color, sizeDp: Int = 7) {
+    val motionScale = LocalMotionScale.current
+    val dotAlpha = if (motionScale > 0f) {
+        val transition = rememberInfiniteTransition(label = "wpDot")
+        val a by transition.animateFloat(
+            initialValue = 1f,
+            targetValue = 0.35f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "wpDotAlpha",
+        )
+        a
+    } else {
+        1f
+    }
+    Box(
+        Modifier
+            .size(sizeDp.dp)
+            .alpha(dotAlpha)
+            .clip(CircleShape)
+            .background(color),
+    )
+}
+
+@Composable
+private fun WatchPartySheet(
+    app: xyz.linplayer.app.data.AppState,
+    scope: kotlinx.coroutines.CoroutineScope,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val wp by app.watchParty.collectAsStateWithLifecycle()
+    val clipboard = LocalClipboardManager.current
+    var busy by remember { mutableStateOf(false) }
+
+    val snap = wp
+    if (snap == null || !snap.bool("connected")) {
+        DrawerMuted("当前未连接到同看房间", modifier)
+        return
+    }
+
+    val roomId = snap.str("id").orEmpty()
+    val invite = snap.str("invite").orEmpty()
+    val hostId = snap.str("host_id").orEmpty()
+    val selfUserId = snap.str("self_user_id").orEmpty()
+    val isHost = isWatchPartyHost(snap)
+    val locked = snap.bool("locked")
+    val phase = snap.str("phase").orEmpty()
+    val mediaTitle = snap.str("media_title").orEmpty()
+    val maxMembers = snap.long("max_members")?.toInt() ?: 0
+    val members = snap["members"].arr().mapNotNull { it.obj() }
+    val phaseColor = if (wpIsBusyPhase(phase)) WpAmber else WpEmerald
+    val cardShape = RoundedCornerShape(LpRadius.card)
+    val pillShape = RoundedCornerShape(LpRadius.pill)
+
+    Column(modifier) {
+        // 阶段徽章与影片标题
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(bottom = Sp.x8),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Sp.x6),
+        ) {
+            Row(
+                Modifier
+                    .clip(pillShape)
+                    .background(phaseColor.copy(alpha = 0.16f))
+                    .border(Dim.hairline, phaseColor.copy(alpha = 0.42f), pillShape)
+                    .padding(horizontal = Sp.x10, vertical = Sp.x4),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Sp.x6),
+            ) {
+                WpBreathingDot(phaseColor, sizeDp = 6)
+                Text(
+                    wpPhaseLabel(phase),
+                    color = phaseColor,
+                    style = Lp.type.meta,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+            }
+            if (locked) {
+                Text(
+                    "已锁定",
+                    Modifier
+                        .clip(RoundedCornerShape(LpRadius.tag))
+                        .background(DrawerSurfaceHi)
+                        .padding(horizontal = Sp.x6, vertical = 2.dp),
+                    color = Lp.colors.gold,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+            }
+        }
+        if (mediaTitle.isNotBlank()) {
+            Text(
+                mediaTitle,
+                Modifier.padding(bottom = Sp.x8),
+                color = DrawerFg2,
+                style = Lp.type.meta,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        // 邀请码行（等宽数字 + 复制按钮）
+        if (invite.isNotBlank()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(cardShape)
+                    .background(DrawerSurface)
+                    .border(Dim.hairline, Color.White.copy(alpha = 0.10f), cardShape)
+                    .padding(horizontal = Sp.x12, vertical = Sp.x10),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("邀请码", color = DrawerFg3, fontSize = 11.sp)
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        invite,
+                        color = DrawerFg,
+                        style = Lp.type.section.tnum().copy(
+                            fontFamily = FontFamily.Monospace,
+                            letterSpacing = 1.6.sp,
+                        ),
+                        maxLines = 1,
+                    )
+                }
+                val copyInteraction = remember { MutableInteractionSource() }
+                Box(
+                    Modifier
+                        .lpPressScale(copyInteraction)
+                        .clip(pillShape)
+                        .background(DrawerPillBg)
+                        .clickable(interactionSource = copyInteraction, indication = null) {
+                            clipboard.setText(AnnotatedString(invite))
+                            app.toast("已复制邀请码", ToastKind.Ok)
+                        }
+                        .padding(horizontal = Sp.x12, vertical = Sp.x6),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "复制邀请码",
+                        color = DrawerPillFg,
+                        style = Lp.type.meta,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            }
+            Spacer(Modifier.height(Sp.x8))
+        }
+
+        // 成员列表
+        val countLabel = if (maxMembers > 0) "${members.size}/$maxMembers" else "${members.size}"
+        DrawerSectionTitle("房间成员 ($countLabel)")
+
+        LazyColumn(
+            Modifier.fillMaxWidth().weight(1f),
+            verticalArrangement = Arrangement.spacedBy(Sp.x6),
+        ) {
+            if (members.isEmpty()) {
+                item("wp_empty_members") {
+                    DrawerMuted("等待其他成员加入…")
+                }
+            } else {
+                items(
+                    members,
+                    key = { it.str("user_id") ?: it.str("name") ?: it.hashCode().toString() },
+                ) { member ->
+                    val uid = member.str("user_id").orEmpty()
+                    val name = member.str("name")?.takeIf { it.isNotBlank() } ?: "成员"
+                    val online = member.boolOrNull("online") ?: true
+                    val rawStatus = member.str("status").orEmpty()
+                    val isMemberHost = hostId.isNotEmpty() && uid == hostId
+                    val isSelf = selfUserId.isNotEmpty() && uid == selfUserId
+                    val dotColor = when {
+                        !online -> DrawerFg3
+                        rawStatus == "buffering" || rawStatus == "loading" -> WpAmber
+                        rawStatus == "ready" -> WpEmerald
+                        rawStatus == "error" -> Lp.colors.bad
+                        else -> DrawerFg2
+                    }
+                    val statusText = if (!online) "离线" else wpMemberStatusLabel(rawStatus)
+
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(cardShape)
+                            .background(DrawerSurface)
+                            .border(
+                                Dim.hairline,
+                                if (isMemberHost) Lp.colors.gold.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.08f),
+                                cardShape,
+                            )
+                            .padding(horizontal = Sp.x12, vertical = Sp.x8),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isMemberHost) Lp.colors.goldDim else DrawerSurfaceHi)
+                                    .border(
+                                        Dim.hairline,
+                                        if (isMemberHost) Lp.colors.gold.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.14f),
+                                        CircleShape,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    name.take(1).uppercase(Locale.ROOT),
+                                    color = if (isMemberHost) Lp.colors.gold else DrawerFg,
+                                    style = Lp.type.meta,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            Spacer(Modifier.width(Sp.x10))
+                            Column(Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(Sp.x6),
+                                ) {
+                                    Text(
+                                        name,
+                                        color = DrawerFg,
+                                        style = Lp.type.body,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (isMemberHost) {
+                                        Text(
+                                            "房主",
+                                            Modifier
+                                                .clip(RoundedCornerShape(LpRadius.tag))
+                                                .background(Lp.colors.goldDim)
+                                                .padding(horizontal = Sp.x6, vertical = 1.dp),
+                                            color = Lp.colors.gold,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                        )
+                                    } else if (isSelf) {
+                                        Text(
+                                            "我",
+                                            Modifier
+                                                .clip(RoundedCornerShape(LpRadius.tag))
+                                                .background(DrawerSurfaceHi)
+                                                .padding(horizontal = Sp.x6, vertical = 1.dp),
+                                            color = DrawerFg2,
+                                            fontSize = 10.sp,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(2.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(Sp.x4),
+                                ) {
+                                    Box(Modifier.size(5.dp).clip(CircleShape).background(dotColor))
+                                    Text(statusText, color = dotColor, fontSize = 11.sp, maxLines = 1)
+                                }
+                            }
+                        }
+
+                        if (isHost && !isMemberHost && uid.isNotEmpty()) {
+                            Spacer(Modifier.height(Sp.x6))
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(Sp.x6, Alignment.End),
+                            ) {
+                                WpActionPill(
+                                    label = "移交房主",
+                                    enabled = !busy,
+                                    onClick = {
+                                        busy = true
+                                        scope.launch {
+                                            runCatching {
+                                                val p = buildList<Pair<String, Any>> {
+                                                    if (roomId.isNotEmpty()) add("room_id" to roomId)
+                                                    add("user_id" to uid)
+                                                }
+                                                app.call("uhd.watchPartyTransferHost", args(*p.toTypedArray()))
+                                            }.onSuccess {
+                                                app.toast("已移交房主权限", ToastKind.Ok)
+                                            }.onFailure { app.report(it) }
+                                            busy = false
+                                        }
+                                    },
+                                )
+                                WpActionPill(
+                                    label = "踢出",
+                                    danger = true,
+                                    enabled = !busy,
+                                    onClick = {
+                                        busy = true
+                                        scope.launch {
+                                            runCatching {
+                                                val p = buildList<Pair<String, Any>> {
+                                                    if (roomId.isNotEmpty()) add("room_id" to roomId)
+                                                    add("user_id" to uid)
+                                                }
+                                                app.call("uhd.watchPartyKick", args(*p.toTypedArray()))
+                                            }.onSuccess {
+                                                app.toast("已移出该成员", ToastKind.Ok)
+                                            }.onFailure { app.report(it) }
+                                            busy = false
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 底部房主与离开操作区
+        Spacer(Modifier.height(Sp.x8))
+        Box(Modifier.fillMaxWidth().height(Dim.hairline).background(Color.White.copy(alpha = 0.12f)))
+        Spacer(Modifier.height(Sp.x10))
+
+        if (isHost) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+            ) {
+                WpFooterButton(
+                    label = if (locked) "解锁房间" else "锁定房间",
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        busy = true
+                        scope.launch {
+                            val nextLocked = !locked
+                            runCatching {
+                                val p = buildList<Pair<String, Any>> {
+                                    if (roomId.isNotEmpty()) add("room_id" to roomId)
+                                    add("locked" to nextLocked)
+                                }
+                                app.call("uhd.watchPartySetLocked", args(*p.toTypedArray()))
+                            }.onSuccess {
+                                app.toast(if (nextLocked) "房间已锁定" else "房间已解锁", ToastKind.Ok)
+                            }.onFailure { app.report(it) }
+                            busy = false
+                        }
+                    },
+                )
+                WpFooterButton(
+                    label = "解散房间",
+                    danger = true,
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        busy = true
+                        scope.launch {
+                            runCatching {
+                                val p = if (roomId.isNotEmpty()) args("room_id" to roomId) else null
+                                app.call("uhd.watchPartyClose", p)
+                            }.onSuccess {
+                                app.toast("同看房间已解散", ToastKind.Ok)
+                                onClose()
+                            }.onFailure { app.report(it) }
+                            busy = false
+                        }
+                    },
+                )
+            }
+            Spacer(Modifier.height(Sp.x8))
+        }
+
+        WpFooterButton(
+            label = "退出房间",
+            danger = !isHost,
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                busy = true
+                scope.launch {
+                    runCatching {
+                        val p = if (roomId.isNotEmpty()) args("room_id" to roomId) else null
+                        app.call("uhd.watchPartyLeave", p)
+                    }.onSuccess {
+                        app.toast("已退出同看房间")
+                        onClose()
+                    }.onFailure { app.report(it) }
+                    busy = false
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun WpActionPill(
+    label: String,
+    danger: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(LpRadius.pill)
+    val fg = if (danger) Lp.colors.bad else DrawerFg2
+    val bg = if (danger) Lp.colors.badDim else DrawerSurfaceHi
+    val border = if (danger) Lp.colors.bad.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.14f)
+    Box(
+        Modifier
+            .alpha(if (enabled) 1f else 0.45f)
+            .lpPressScale(interaction)
+            .clip(shape)
+            .background(bg)
+            .border(Dim.hairline, border, shape)
+            .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick)
+            .padding(horizontal = Sp.x10, vertical = Sp.x4),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = fg, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+    }
+}
+
+@Composable
+private fun WpFooterButton(
+    label: String,
+    danger: Boolean = false,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(LpRadius.card)
+    val fg = if (danger) Lp.colors.bad else DrawerFg
+    val bg = if (danger) Lp.colors.badDim else DrawerSurfaceHi
+    val border = if (danger) Lp.colors.bad.copy(alpha = 0.32f) else Color.White.copy(alpha = 0.14f)
+    Box(
+        modifier
+            .heightIn(min = 40.dp)
+            .alpha(if (enabled) 1f else 0.45f)
+            .lpPressScale(interaction)
+            .clip(shape)
+            .background(bg)
+            .border(Dim.hairline, border, shape)
+            .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick)
+            .padding(horizontal = Sp.x12, vertical = Sp.x8),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = fg, style = Lp.type.meta, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
 }

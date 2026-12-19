@@ -1,5 +1,7 @@
 package xyz.linplayer.app.ui.pages
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -24,6 +26,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
@@ -55,6 +58,7 @@ import xyz.linplayer.app.ui.components.Skeleton
 import xyz.linplayer.app.ui.components.lpGlass
 import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.components.rememberScrolled
+import xyz.linplayer.app.ui.theme.Dim
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpIcons
 import xyz.linplayer.app.ui.theme.LpRadius
@@ -289,17 +293,17 @@ private fun AddFolderDialog(
             Spacer(Modifier.height(Sp.x10))
             Dim3("常用位置")
             Spacer(Modifier.height(Sp.x6))
-            LpGlassSurface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(LpRadius.card),
-                alpha = 0.68f,
-                border = true,
+            val listShape = RoundedCornerShape(LpRadius.card)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(listShape)
+                    .background(Lp.colors.s2)
+                    .border(Dim.hairline, Lp.colors.line, listShape),
             ) {
-                Column(Modifier.fillMaxWidth()) {
-                    common.forEachIndexed { idx, p ->
-                        if (idx > 0) Hairline(Modifier.padding(start = Sp.x16))
-                        OptRow(p, onClick = { path = p }, selected = path == p)
-                    }
+                common.forEachIndexed { idx, p ->
+                    if (idx > 0) Hairline(Modifier.padding(start = Sp.x16))
+                    OptRow(p, onClick = { path = p }, selected = path == p)
                 }
             }
         }

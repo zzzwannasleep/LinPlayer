@@ -91,6 +91,10 @@ func RestoreFallbackTicks(r Record, item Candidate) (int64, bool) {
 // 这个模块最危险的 bug 是「不崩,只是悄悄少恢复了几条」,那种事没人会发现。
 type RestoreReport struct {
 	Scanned          int                `json:"scanned"`
+	TotalRecords     int                `json:"total_records"`
+	Offset           int                `json:"offset"`
+	NextOffset       int                `json:"next_offset"`
+	Truncated        bool               `json:"truncated"`
 	AutoRestored     int                `json:"auto_restored"`
 	PromptCandidates []RestoreCandidate `json:"prompt_candidates"`
 	UpdatedRecords   int                `json:"updated_records"`
@@ -126,14 +130,9 @@ func reportTriplet(ctx context.Context, c *emby.Client, s *emby.Session,
 	return c.ReportStopped(ctx, s, t, secs)
 }
 
-// RestoreOne 把一条候选真的回写到服务器,成功则更新本地记录。
-//
-// 返回 (false, nil) = 没什么可写(不算失败);返回 error = 请求失败。
-//
-// ★ 与旧实现的差异:旧的一律返回 false 把失败吞了。**让失败冒出来** ——
-// 「恢复了 0 条」和「恢复失败了 8 条」对用户是两件事。
-func RestoreOne(ctx context.Context, c *emby.Client, s *emby.Session,
-	st *Store, cand RestoreCandidate) (bool, error) {
+// restoreOneRemoteOnly 只执行服务器回写（含兜底），不落盘本地记录，供 RestoreOne 与 ScanRestorePage 复用避免重复写盘。
+func restoreOneRemoteOnly(ctx context.Context, c *emby.Client, s *emby.Session,
+	cand RestoreCandidate) (bool, error) {
 	r, item := cand.Record, cand.MatchedItem
 	t := reportTarget(s, item.ID)
 
@@ -159,14 +158,31 @@ func RestoreOne(ctx context.Context, c *emby.Client, s *emby.Session,
 			return false, fmt.Errorf("%v;兜底上报也失败: %v", err, e2)
 		}
 	}
+	return true, nil
+}
 
-	upd := r
-	id := item.ID
+// RestoreOne 把一条候选真的回写到服务器,成功则更新本地记录。
+//
+// 返回 (false, nil) = 没什么可写(不算失败);返回 error = 请求失败或本地写盘失败。
+//
+// ★ 与旧实现的差异:旧的一律返回 false 把失败吞了。**让失败冒出来** ——
+// 「恢复了 0 条」和「恢复失败了 8 条」对用户是两件事。
+func RestoreOne(ctx context.Context, c *emby.Client, s *emby.Session,
+	st *Store, cand RestoreCandidate) (bool, error) {
+	done, err := restoreOneRemoteOnly(ctx, c, s, cand)
+	if err != nil || !done {
+		return done, err
+	}
+
+	upd := cand.Record
+	id := cand.MatchedItem.ID
 	upd.LastEmbyItemID = &id
 	now := nowMs()
 	upd.RestoredAt = &now
 	upd.MatchConfidence = cand.Confidence
-	_ = st.SaveRecord(upd, nil)
+	if saveErr := st.SaveRecord(upd, nil); saveErr != nil {
+		return true, fmt.Errorf("已回写服务器，但更新本地记录失败: %w", saveErr)
+	}
 	return true, nil
 }
 
@@ -196,6 +212,9 @@ func seriesTmdb(ctx context.Context, c *emby.Client, s *emby.Session,
 // 随便挑的后果是把进度写到另一部片上,而且看起来一切正常。
 func resolveCandidate(ctx context.Context, c *emby.Client, s *emby.Session, r Record,
 	cache map[string]*string, errs *[]string) (*Candidate, *MatchResult) {
+	targetCanon := identityServerOf(s)
+	sameServer := targetCanon != "" && ServerFromScope(r.ScopeKey) == targetCanon
+
 	// 1) 上次那个条目 id 还在不在。ItemForHistory 带全字段,强匹配判据才齐。
 	if r.LastEmbyItemID != nil && *r.LastEmbyItemID != "" {
 		id := *r.LastEmbyItemID
@@ -206,7 +225,7 @@ func resolveCandidate(ctx context.Context, c *emby.Client, s *emby.Session, r Re
 			*errs = append(*errs, fmt.Sprintf("取条目 %s 失败(改走搜索): %v", id, err))
 		} else if item != nil {
 			cand := CandidateFromItem(*item)
-			m := MatchRecordToCandidate(r, cand, seriesTmdb(ctx, c, s, cand, cache), true)
+			m := MatchRecordToCandidate(r, cand, seriesTmdb(ctx, c, s, cand, cache), true, sameServer)
 			if m.Confidence != ConfNone {
 				return &cand, &m
 			}
@@ -250,7 +269,7 @@ func resolveCandidate(ctx context.Context, c *emby.Client, s *emby.Session, r Re
 	var matches []int
 	var results []MatchResult
 	for i, p := range pool {
-		m := MatchRecordToCandidate(r, p.c, p.st, false)
+		m := MatchRecordToCandidate(r, p.c, p.st, false, sameServer)
 		if m.Confidence != ConfNone {
 			matches = append(matches, i)
 			results = append(results, m)
@@ -275,29 +294,61 @@ func resolveCandidate(ctx context.Context, c *emby.Client, s *emby.Session, r Re
 	}
 	// 只剩一个候选 → 它就是「唯一候选」,按 unique 重算(weak 会升成 possible)。
 	i := matches[0]
-	m := MatchRecordToCandidate(r, pool[i].c, pool[i].st, true)
+	m := MatchRecordToCandidate(r, pool[i].c, pool[i].st, true, sameServer)
 	return &pool[i].c, &m
 }
 
-// ScanRestore 换服 / 重装后,把本地记录推回服务器。
-//
-// ponytail: 逐条串行。15 条 × 数个请求,后台跑得起;真嫌慢再按记录并发,
-// 但那样 seriesTmdb 的缓存要换成带锁的。
+// clampRestorePage 归一化恢复扫描分页参数（limit 默认 15，上限 50）。
+func clampRestorePage(offset, limit int) (int, int) {
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 {
+		limit = MaxScanRecords
+	}
+	if limit > MaxScanRecordsLimit {
+		limit = MaxScanRecordsLimit
+	}
+	return offset, limit
+}
+
+// ScanRestore 换服 / 重装后,把本地记录推回服务器（默认第一页，15 条）。
 func ScanRestore(ctx context.Context, c *emby.Client, s *emby.Session,
 	st *Store, scopeKey string) RestoreReport {
-	rep := RestoreReport{PromptCandidates: []RestoreCandidate{}, Errors: []string{}}
+	return ScanRestorePage(ctx, c, s, st, scopeKey, 0, MaxScanRecords)
+}
+
+// ScanRestorePage 分页扫描并恢复本地观看记录。
+//
+// ★ 单轮结束时通过 st.SaveRecords 一次性批量写盘，避免 RestoreOne 与末尾 pending 重复写盘，
+// 并显式把写盘错误写入 report.Errors。
+func ScanRestorePage(ctx context.Context, c *emby.Client, s *emby.Session,
+	st *Store, scopeKey string, offset, limit int) RestoreReport {
+	offset, limit = clampRestorePage(offset, limit)
+	rep := RestoreReport{
+		Offset:           offset,
+		PromptCandidates: []RestoreCandidate{},
+		Errors:           []string{},
+	}
 	records := st.LoadScope(scopeKey)
-	if len(records) == 0 {
+	rep.TotalRecords = len(records)
+	if len(records) == 0 || offset >= len(records) {
+		rep.NextOffset = len(records)
+		rep.Truncated = false
 		return rep
 	}
+	end := offset + limit
+	if end > len(records) {
+		end = len(records)
+	}
+	rep.NextOffset = end
+	rep.Truncated = end < len(records)
+
 	cache := map[string]*string{}
-	// ★ 按 recordId 覆盖:同一条记录在一轮里可能被更新两次(先匹配后回写)。
+	// ★ 按 recordId 覆盖:同一条记录在一轮里只落一次盘。
 	pending := map[string]Record{}
 
-	for i, r := range records {
-		if i >= MaxScanRecords {
-			break
-		}
+	for _, r := range records[offset:end] {
 		rep.Scanned++
 		item, m := resolveCandidate(ctx, c, s, r, cache, &rep.Errors)
 		if item == nil || m == nil {
@@ -313,7 +364,7 @@ func ScanRestore(ctx context.Context, c *emby.Client, s *emby.Session,
 			pending[r.RecordID] = upd
 		case ActionAuto:
 			cand := RestoreCandidate{Record: upd, MatchedItem: *item, Confidence: m.Confidence, Reason: m.Reason}
-			done, err := RestoreOne(ctx, c, s, st, cand)
+			done, err := restoreOneRemoteOnly(ctx, c, s, cand)
 			switch {
 			case err != nil:
 				rep.Errors = append(rep.Errors, fmt.Sprintf("恢复「%s」失败: %v", r.Title, err))
@@ -333,13 +384,14 @@ func ScanRestore(ctx context.Context, c *emby.Client, s *emby.Session,
 	}
 
 	if len(pending) > 0 {
-		rep.UpdatedRecords = len(pending)
 		out := make([]Record, 0, len(pending))
 		for _, v := range pending {
 			out = append(out, v)
 		}
-		for _, v := range out {
-			_ = st.SaveRecord(v, nil)
+		if err := st.SaveRecords(out); err != nil {
+			rep.Errors = append(rep.Errors, fmt.Sprintf("保存恢复后的本地记录失败: %v", err))
+		} else {
+			rep.UpdatedRecords = len(out)
 		}
 	}
 	return rep

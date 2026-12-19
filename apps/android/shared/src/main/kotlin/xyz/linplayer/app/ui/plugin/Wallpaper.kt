@@ -48,8 +48,9 @@ object Wallpaper {
         private set
 
     fun set(o: JsonObject?) {
-        content = o
-        if (o != null) Logs.w(TAG, "换上 ${o["plugin"]} 的 ${o["kind"]} 壁纸")
+        val valid = o?.takeIf { !it.str("kind").isNullOrBlank() }
+        content = valid
+        if (valid != null) Logs.w(TAG, "换上 ${valid["plugin"]} 的 ${valid["kind"]} 壁纸")
     }
 }
 
@@ -67,7 +68,12 @@ internal fun imageRef(d: JsonObject?): String {
     return (v as? JsonObject).str("url") ?: ""
 }
 
-/** 有壁纸时页面底色让开 —— 不让的话壁纸永远被第一层不透明底盖住。 */
+/** 有壁纸（本机壁纸或插件/主题壁纸）时页面底色让开 —— 不让的话壁纸永远被第一层不透明底盖住。 */
 @androidx.compose.runtime.Composable
-fun pageBg(official: androidx.compose.ui.graphics.Color): androidx.compose.ui.graphics.Color =
-    if (Wallpaper.content == null) official else androidx.compose.ui.graphics.Color.Transparent
+fun pageBg(official: androidx.compose.ui.graphics.Color): androidx.compose.ui.graphics.Color {
+    val localPath = xyz.linplayer.app.data.UiPrefs.localWallpaper.value
+    val hasLocal = localPath.isNotBlank() && java.io.File(localPath).isFile
+    val hasPluginWall = !Wallpaper.content?.str("kind").isNullOrBlank()
+    return if (hasLocal || hasPluginWall) androidx.compose.ui.graphics.Color.Transparent
+    else official
+}

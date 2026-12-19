@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImagePainter
 import coil3.compose.rememberAsyncImagePainter
 import xyz.linplayer.app.data.Item
+import xyz.linplayer.app.data.UiPrefs
 import xyz.linplayer.app.ui.theme.LpDuration
 import xyz.linplayer.app.ui.theme.LpEasing
 import xyz.linplayer.app.ui.theme.LpIcons
@@ -68,6 +69,7 @@ fun NetImage(
     m: Modifier = Modifier,
     corner: androidx.compose.ui.unit.Dp = LpRadius.card,
     scale: ContentScale = ContentScale.Crop,
+    alignment: Alignment = Alignment.Center,
 ) {
     Box(m.clip(RoundedCornerShape(corner))) {
         if (url.isNullOrEmpty()) {
@@ -95,6 +97,7 @@ fun NetImage(
         }
         androidx.compose.foundation.Image(
             painter = painter, contentDescription = desc, contentScale = scale,
+            alignment = alignment,
             modifier = Modifier.fillMaxSize().graphicsLayer { this.alpha = alpha },
         )
     }
@@ -174,9 +177,9 @@ fun MediaCard(
         }
         if (showCaption) {
             Spacer(Modifier.height(Sp.x6))
-            // 一行 + 省略号:片名长短差别极大,不收会把行高撑成两三行,整条轨道高度乱跳
+            val titleLines = UiPrefs.cardTitleLines.value.coerceIn(1, 2)
             Text(item.cardTitle, color = c.fg, fontSize = 13.sp, lineHeight = CapTitleLh,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                maxLines = titleLines, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
             item.cardSub?.let {
                 Text(it, color = c.fg3, fontSize = 11.sp, lineHeight = CapSubLh, maxLines = 1,
                     modifier = Modifier.padding(top = 1.dp))
@@ -210,14 +213,15 @@ fun WideCard(
 private fun Badge(item: Item, m: Modifier) {
     val c = Lp.colors
     val tagShape = RoundedCornerShape(LpRadius.tag)
+    val showRating = UiPrefs.showRatingBadge.value
     when {
         item.isSeries && item.unplayed > 0 -> Box(
-            m.lpGlass(shape = tagShape, alpha = 0.76f, border = true)
+            m.lpMediaGlass(shape = tagShape, border = true)
                 .padding(horizontal = 6.dp, vertical = 2.dp),
         ) {
             Text(
                 item.unplayed.toString(),
-                color = Color.White,
+                color = c.fg,
                 style = androidx.compose.ui.text.TextStyle(
                     fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
                 ).tnum(),
@@ -229,8 +233,8 @@ private fun Badge(item: Item, m: Modifier) {
             contentAlignment = Alignment.Center,
         ) { Icon(LpIcons.check, "已看完", Modifier.size(11.dp), tint = Color.White) }
 
-        !item.isSeries && item.rating != null -> Box(
-            m.lpGlass(shape = tagShape, alpha = 0.76f, border = true)
+        showRating && !item.isSeries && item.rating != null -> Box(
+            m.lpMediaGlass(shape = tagShape, border = true)
                 .padding(horizontal = 6.dp, vertical = 2.dp),
         ) {
             Text(
@@ -270,7 +274,8 @@ private val CapSubLh = 14.sp
 
 @Composable
 private fun captionHeight(): Dp = with(LocalDensity.current) {
-    Sp.x6 + CapTitleLh.toDp() + 1.dp + CapSubLh.toDp() + 2.dp
+    val lines = UiPrefs.cardTitleLines.value.coerceIn(1, 2)
+    Sp.x6 + CapTitleLh.toDp() * lines + 1.dp + CapSubLh.toDp() + 2.dp
 }
 
 /** 一条轨道该多高 = 封面 + 文字区。**两处轨道(真卡 / 骨架)共用它**,否则骨架和真卡不等高。 */

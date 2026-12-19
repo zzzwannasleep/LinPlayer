@@ -1,7 +1,9 @@
 package account
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +13,7 @@ import (
 
 	"linplayer/core/bus"
 	"linplayer/core/config"
+	"linplayer/core/emby"
 	"linplayer/core/net/localserve"
 	"linplayer/core/net/tlspolicy"
 	"linplayer/core/paths"
@@ -451,5 +454,103 @@ func TestSyncImageAllowlist_自签名白名单也要一起刷(t *testing.T) {
 	SyncImageAllowlist()
 	if !tlspolicy.AllowsHost("self-signed.invalid:8920") {
 		t.Fatal("冷启动同步之后仍没放行 —— 表现是「勾了允许自签名却还是连不上」")
+	}
+}
+
+func TestSyncLines_EmbyUsesActiveLineURL(t *testing.T) {
+	setup(t)
+	deadMain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer deadMain.Close()
+
+	backupLine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"data":[{"name":"新线路","url":"https://new-line.example.invalid"}]}`))
+	}))
+	defer backupLine.Close()
+
+	c := config.Current()
+	c.Upsert(config.Account{
+		Server: deadMain.URL,
+		Token:  "tok",
+		UserID: "u",
+		Lines: []config.ServerLine{
+			{ID: "main", Name: "主线", URL: deadMain.URL},
+			{ID: "backup", Name: "备线", URL: backupLine.URL},
+		},
+		ActiveLine: 1,
+	})
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	got := call(t, 801, "account.syncLines", map[string]any{"server_id": deadMain.URL})
+	if n, _ := got["added"].(float64); n != 1 {
+		t.Fatalf("应通过当前生效备用线同步到 1 条新线路，实得 %v", got["added"])
+	}
+}
+
+func TestSyncLines_UHDErrorClassification(t *testing.T) {
+	setup(t)
+	prevHook := SyncLinesHook
+	defer func() { SyncLinesHook = prevHook }()
+
+	c := config.Current()
+	acc := config.Account{Server: "https://uhd.example.invalid", Token: "tok", UserID: "u"}
+	acc.SetRestValue("source_kind", "uhd")
+	c.Upsert(acc)
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	callErrCode := func(seq int64) string {
+		b, _ := json.Marshal(map[string]any{"server_id": acc.Server})
+		if err := bus.Call(seq, "account.syncLines", string(b)); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			ev := bus.NextEvent(200)
+			if len(ev) == 0 {
+				continue
+			}
+			var e struct {
+				T   string `json:"t"`
+				Seq int64  `json:"seq"`
+				OK  bool   `json:"ok"`
+				Err *struct {
+					Code string `json:"code"`
+				} `json:"err"`
+			}
+			if json.Unmarshal(ev, &e) != nil || e.T != "result" || e.Seq != seq {
+				continue
+			}
+			if e.OK || e.Err == nil {
+				t.Fatalf("seq %d 应返回错误", seq)
+			}
+			return e.Err.Code
+		}
+		t.Fatalf("seq %d 超时", seq)
+		return ""
+	}
+
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"401 鉴权错误", &emby.StatusError{Status: 401, What: "同步"}, bus.EAuth},
+		{"网络超时", errors.New("dial tcp: i/o timeout"), bus.ENetwork},
+		{"500 服务端错误", &emby.StatusError{Status: 500, What: "同步"}, bus.EUpstream},
+		{"保留 bus.Err", &bus.Err{Code: bus.ENetwork, Msg: "net down", Retryable: true}, bus.ENetwork},
+	}
+	for i, tc := range cases {
+		SyncLinesHook = func(_ context.Context, _ *config.Account) (int, error) {
+			return 0, tc.err
+		}
+		if code := callErrCode(int64(900 + i)); code != tc.want {
+			t.Errorf("%s: got code %s, want %s", tc.name, code, tc.want)
+		}
 	}
 }

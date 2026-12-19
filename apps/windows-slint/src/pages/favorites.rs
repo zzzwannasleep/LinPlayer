@@ -340,15 +340,6 @@ struct FavSeriesDto {
     episodes: Vec<FavEpDto>,
 }
 
-fn emby_primary_url(server: &str, item_id: &str) -> String {
-    let base = server.trim_end_matches('/');
-    if base.is_empty() || item_id.is_empty() {
-        String::new()
-    } else {
-        format!("{base}/emby/Items/{item_id}/Images/Primary?maxWidth=400&quality=90")
-    }
-}
-
 fn parse_favorites_grouped(
     v: &Value,
     server: &str,
@@ -413,7 +404,7 @@ fn parse_favorites_grouped(
                     },
                     subtitle: year.clone(),
                     rating: rating.clone(),
-                    poster_url: emby_primary_url(server, &group_key),
+                    poster_url: images::emby_image_url(server, &group_key, "Primary"),
                     is_series_favorited: false,
                     episodes: Vec::new(),
                 }
@@ -443,7 +434,7 @@ fn parse_favorites_grouped(
                     poster_url: if !poster_url.is_empty() {
                         poster_url.clone()
                     } else {
-                        emby_primary_url(server, &item_id)
+                        images::emby_image_url(server, &item_id, "Primary")
                     },
                     is_series_favorited: true,
                     episodes: Vec::new(),

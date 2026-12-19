@@ -7,7 +7,6 @@ package history
 
 import (
 	"context"
-
 	"encoding/json"
 
 	"linplayer/core/bus"
@@ -15,6 +14,63 @@ import (
 	"linplayer/core/emby"
 	"linplayer/core/system"
 )
+
+// HistoryListItem 面向 UI 的观看历史列表项：完全保留 Record 原有 JSON 字段，
+// 并增量附带 server_name（来源已移除时为「已移除服务器」并置 removed=true）。
+type HistoryListItem struct {
+	Record
+	ServerName string `json:"server_name"`
+	Removed    bool   `json:"removed,omitempty"`
+}
+
+func identityServerOf(s *emby.Session) string {
+	if s == nil {
+		return ""
+	}
+	return ResolveCanonicalServer(config.Snapshot(), s.Server)
+}
+
+func resolveAccountByServer(cfg *config.AppConfig, rawServer string) *config.Account {
+	if cfg == nil || rawServer == "" {
+		return nil
+	}
+	if acc := cfg.Resolve(rawServer); acc != nil {
+		return acc
+	}
+	want := config.CanonicalServer(rawServer)
+	for i := range cfg.AccountList {
+		acc := &cfg.AccountList[i]
+		if config.CanonicalServer(acc.Server) == want {
+			return acc
+		}
+		for _, l := range acc.Lines {
+			if config.CanonicalServer(l.URL) == want {
+				return acc
+			}
+		}
+		if config.CanonicalServer(acc.ActiveLineURL()) == want {
+			return acc
+		}
+	}
+	return nil
+}
+
+func decorateRecords(records []Record) []HistoryListItem {
+	cfg := config.Snapshot()
+	out := make([]HistoryListItem, 0, len(records))
+	for _, r := range records {
+		srv := ServerFromScope(r.ScopeKey)
+		item := HistoryListItem{Record: r}
+		if acc := resolveAccountByServer(cfg, srv); acc != nil {
+			item.ServerName = acc.DisplayName()
+		} else {
+			item.ServerName = "已移除服务器"
+			item.Removed = true
+		}
+		out = append(out, item)
+	}
+	return out
+}
 
 var store *Store
 
@@ -56,14 +112,17 @@ func markPlayedLocally(ctx context.Context, s *emby.Session, itemID string, play
 	if _, ok := MediaKindFromItemType(cand.Type); !ok {
 		return // 剧 / 季 / 合集这类不落记录,和 Capture 的口径一致
 	}
-	Shared().Capture(CaptureOpts{
-		ScopeKey:     ScopeKey(s.Server, s.UserID),
+	rec := Shared().Capture(CaptureOpts{
+		ScopeKey:     ScopeKey(identityServerOf(s), s.UserID),
 		Candidate:    cand,
 		SeriesTmdbID: seriesTmdbOf(ctx, s, cand),
 		Source:       SourceInternal,
 		ForcePlayed:  &played,
 		Force:        true, // 用户的动作,不许被 10 秒节流吃掉
 	})
+	if rec != nil {
+		SharedWriteback().EnqueueFromRecord(*rec)
+	}
 }
 
 // seriesTmdbOf 分集要带剧的 TMDB id,否则跨服匹配降级。取不到就算了(返回 nil)。
@@ -77,7 +136,13 @@ func seriesTmdbOf(ctx context.Context, s *emby.Session, c Candidate) *string {
 // RegisterCommands 由 lp_init 调用。
 func RegisterCommands() {
 	store = Default()
+	if migrated, merged, err := store.MigrateScopes(config.Snapshot().AccountList); err != nil {
+		bus.Logf("warn", "watch_history 启动 ScopeKey 迁移失败: %v", err)
+	} else if migrated > 0 || merged > 0 {
+		bus.Logf("info", "watch_history 启动 ScopeKey 迁移完成: migrated=%d merged=%d", migrated, merged)
+	}
 	emby.OnPlayedChanged = markPlayedLocally
+	SharedWriteback().Start()
 
 	// watchHistoryList 观看记录列表。
 	//
@@ -85,13 +150,13 @@ func RegisterCommands() {
 	// 因为跨服记录正是那一页存在的理由)。
 	bus.Register("emby.watchHistoryList", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
 		if only, _ := a["current_only"].(bool); only {
-			acc := config.Current().ActiveAccount()
+			acc := config.Snapshot().ActiveAccount()
 			if acc == nil {
-				return []Record{}, nil
+				return []HistoryListItem{}, nil
 			}
-			return Shared().LoadScope(ScopeKey(acc.Server, acc.UserID)), nil
+			return decorateRecords(Shared().LoadScope(ScopeKey(acc.Server, acc.UserID))), nil
 		}
-		return Shared().LoadAll(), nil
+		return decorateRecords(Shared().LoadAll()), nil
 	})
 
 	bus.Register("emby.watchHistoryDelete", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
@@ -119,12 +184,13 @@ func RegisterCommands() {
 	})
 
 	registerRestoreCommands()
+	registerWritebackCommands()
 }
 
 // sessionOf 从参数里取会话;缺了就回落到当前活跃账号。
 //
-// ★ 回落是必要的:恢复扫描是个「换服 / 重装之后跑一次」的动作,
-// 调用点常常在设置页,而那儿手边没有会话参数。
+// ★ HTTP 请求地址使用 acc.ActiveLineURL()（兼容备用线与 CF 优选），
+//   而 ScopeKey 统一通过 identityServerOf(s) 还原为账号规范主键 acc.Server。
 func sessionOf(a map[string]any) (*emby.Session, error) {
 	get := func(k string) string { v, _ := a[k].(string); return v }
 	s := &emby.Session{
@@ -134,22 +200,38 @@ func sessionOf(a map[string]any) (*emby.Session, error) {
 	if s.Server != "" && s.UserID != "" {
 		return s, nil
 	}
-	acc := config.Current().ActiveAccount()
+	c := config.Snapshot()
+	acc := c.ActiveAccount()
 	if acc == nil {
 		return nil, bus.NewErr(bus.EInvalid, "没有活跃的服务器账号")
 	}
-	c := config.Current()
 	return &emby.Session{
-		Server: acc.Server, Token: acc.Token,
+		Server: acc.ActiveLineURL(), Token: acc.Token,
 		UserID: acc.UserID, DeviceID: c.DeviceID,
+		SourceKind: acc.SourceKind(),
 	}, nil
 }
 
+func intArg(a map[string]any, key string, def int) int {
+	switch v := a[key].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case json.Number:
+		if i, err := v.Int64(); err == nil {
+			return int(i)
+		}
+	}
+	return def
+}
+
 func registerRestoreCommands() {
-	// emby.watchHistoryScanRestore —— 换服 / 重装后把本地记录推回服务器。
+	// emby.watchHistoryScanRestore —— 换服 / 重装后把本地记录推回服务器（支持 offset/limit 分页）。
 	//
-	// ★★ 报告里的 errors 一定要透出去:这个功能最危险的 bug 是
-	//   「不崩,只是悄悄少恢复了几条」—— 没有 errors 的话没人会发现。
+	// ★★ 报告里的 errors / truncated / next_offset / total_records 一定要透出去。
 	// ★ prompt_candidates 是**要用户拍板**的那一批(可能匹配但不确定),
 	//   调用方拿去逐条问,确认了再调 watchHistoryRestoreCandidate。
 	bus.Register("emby.watchHistoryScanRestore", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
@@ -157,7 +239,9 @@ func registerRestoreCommands() {
 		if err != nil {
 			return nil, err
 		}
-		return ScanRestore(ctx, emby.Default(), s, Shared(), ScopeKey(s.Server, s.UserID)), nil
+		offset := intArg(a, "offset", 0)
+		limit := intArg(a, "limit", MaxScanRecords)
+		return ScanRestorePage(ctx, emby.Default(), s, Shared(), ScopeKey(identityServerOf(s), s.UserID), offset, limit), nil
 	})
 
 	// emby.watchHistoryRestoreCandidate —— 用户确认了某条候选,真的写回去。

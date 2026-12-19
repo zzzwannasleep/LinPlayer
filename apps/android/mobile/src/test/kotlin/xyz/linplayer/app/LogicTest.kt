@@ -32,8 +32,10 @@ import xyz.linplayer.app.ui.pages.CHANNEL_LABELS
 import xyz.linplayer.app.ui.pages.channelCode
 import xyz.linplayer.app.ui.pages.channelLabel
 import xyz.linplayer.app.ui.pages.proxyLabel
+import xyz.linplayer.app.ui.pages.composeServerUrl
 import xyz.linplayer.app.ui.pages.cornerCode
 import xyz.linplayer.app.ui.pages.cornerLabel
+import xyz.linplayer.app.ui.pages.normalizeServerPath
 import xyz.linplayer.app.ui.pages.withScheme
 import xyz.linplayer.app.ui.player.VideoFit
 import xyz.linplayer.app.ui.player.assCarrier
@@ -90,8 +92,56 @@ class LogicTest {
     @Test fun `地址没写协议时补 http`() {
         assertEquals("http://example.test:8096", withScheme("example.test:8096"))
         assertEquals("https://a.test", withScheme("https://a.test"))
+        assertEquals("https://a.test", withScheme("https://a.test/"))
+        assertEquals("https://a.test/emby", withScheme("https://a.test/emby///"))
         assertEquals("http://a.test", withScheme("  http://a.test  "))
+        assertEquals("https://a.test:443", withScheme("a.test:443"))
+        assertEquals("https://a.test:8443/emby", withScheme("a.test:8443/emby/"))
+        assertEquals("http://a.test:4430", withScheme("a.test:4430"))
+        assertEquals("https://[::1]:443/emby", withScheme("[::1]:443/emby/"))
+        assertEquals("http://[::1]:8096", withScheme("[::1]:8096/"))
+        assertEquals("", withScheme("https://"))
         assertEquals("", withScheme("   "))
+    }
+
+    @Test fun `反代子路径规范化与防双拼`() {
+        assertEquals("", normalizeServerPath(""))
+        assertEquals("", normalizeServerPath("   ///   "))
+        assertEquals("/emby", normalizeServerPath("emby"))
+        assertEquals("/emby", normalizeServerPath("///emby///"))
+        assertEquals("/emby", normalizeServerPath("/emby/web/index.html#!/home"))
+        assertEquals("/emby", normalizeServerPath("/emby/WEB/"))
+        assertEquals("", normalizeServerPath("/web/index.html"))
+        assertEquals("", normalizeServerPath("web"))
+        assertEquals("/a/b", normalizeServerPath(" /a//b/?x=1#y "))
+
+        // 基本拼接与尾斜杠清理
+        assertEquals("https://a.com/emby", composeServerUrl("https://a.com/", "emby"))
+        assertEquals("https://a.com/xxx/emby", composeServerUrl("https://a.com/xxx/", "/emby/"))
+        assertEquals("http://a.com:8096/emby", composeServerUrl("a.com:8096", "emby"))
+        assertEquals("https://a.com:443/emby", composeServerUrl("a.com:443/", "/emby"))
+        assertEquals("https://a.com:8443/media/emby", composeServerUrl("a.com:8443/media", "emby/"))
+
+        // 剥离 query / fragment / /web 尾缀
+        assertEquals("https://a.com/emby", composeServerUrl("https://a.com/emby/web/index.html#!/home"))
+        assertEquals("https://a.com/emby", composeServerUrl("https://a.com/emby/web/?foo=bar#baz"))
+        assertEquals("https://a.com", composeServerUrl("https://a.com/web/index.html"))
+        assertEquals("https://a.com/myweb", composeServerUrl("https://a.com/myweb/"))
+        assertEquals("https://a.com/emby", composeServerUrl("https://a.com//emby//web/"))
+
+        // 防双拼（忽略大小写 + 路径段边界）
+        assertEquals("https://a.com/emby", composeServerUrl("https://a.com/emby", "/emby"))
+        assertEquals("https://a.com/EMBY", composeServerUrl("https://a.com/EMBY", "emby"))
+        assertEquals("https://a.com/xxx/emby", composeServerUrl("https://a.com/xxx/emby/", "/emby"))
+        assertEquals("https://a.com/xxx/emby", composeServerUrl("https://a.com/xxx/emby/web/index.html", "/emby/"))
+        assertEquals("https://a.com/myemby/emby", composeServerUrl("https://a.com/myemby", "/emby"))
+        assertEquals("https://a.com/a/b", composeServerUrl("https://a.com/a/b", "/a/b"))
+        assertEquals("https://a.com/x/a/b", composeServerUrl("https://a.com/x/a/b", "a/b"))
+
+        // 空主机时不返回孤立路径
+        assertEquals("", composeServerUrl("", "/emby"))
+        assertEquals("", composeServerUrl("https://", "/emby"))
+        assertEquals("", composeServerUrl("   ", "   "))
     }
 
     /** 剧集**恒带剧名** —— Emby 的 Episode.Name 只是「第 35 集」,单看无意义。 */

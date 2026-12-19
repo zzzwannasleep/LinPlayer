@@ -17,9 +17,12 @@ package config
 //   UI 必须显示这句警示 —— 用户会把备份文件发到群里。
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
+	"regexp"
 	"strings"
 )
 
@@ -36,9 +39,12 @@ const backupSettingsKey = "linplayer_settings"
 //     会话会互相踢掉,而报出来的是「一登录另一台就掉线」,谁也想不到是备份带的。
 //   - active 是账号列表的**下标**。导入是合并不是覆盖,合并之后同一个下标
 //     指的不是同一台服务器了。
+//
+// Theme / CompanionEnabled 使用指针类型，区分「字段未携带」与「显式设为 false/空串」，
+// 防止老备份缺少 companion_enabled 时静默关掉电视扫码遥控。
 type backupSettings struct {
-	Theme            string          `json:"theme,omitempty"`
-	CompanionEnabled bool            `json:"companion_enabled"`
+	Theme            *string         `json:"theme,omitempty"`
+	CompanionEnabled *bool           `json:"companion_enabled,omitempty"`
 	Prefs            json.RawMessage `json:"prefs,omitempty"`
 	DanmakuSources   json.RawMessage `json:"danmaku_sources,omitempty"`
 	Proxy            json.RawMessage `json:"proxy,omitempty"`
@@ -46,41 +52,291 @@ type backupSettings struct {
 	SyncBangumi      json.RawMessage `json:"sync_bangumi,omitempty"`
 }
 
+// BackupSections 细粒度导入勾选项。未传字段默认跟随 legacy 的 accounts/settings 布尔。
+type BackupSections struct {
+	Accounts       *bool `json:"accounts,omitempty"`
+	Prefs          *bool `json:"prefs,omitempty"`
+	DanmakuSources *bool `json:"danmaku_sources,omitempty"`
+	Proxy          *bool `json:"proxy,omitempty"`
+	SyncAccounts   *bool `json:"sync_accounts,omitempty"`
+	Companion      *bool `json:"companion,omitempty"`
+	Theme          *bool `json:"theme,omitempty"`
+}
+
+func (s BackupSections) resolve(withAccounts, withSettings bool) resolvedSections {
+	pick := func(p *bool, def bool) bool {
+		if p != nil {
+			return *p
+		}
+		return def
+	}
+	return resolvedSections{
+		accounts:       pick(s.Accounts, withAccounts),
+		prefs:          pick(s.Prefs, withSettings),
+		danmakuSources: pick(s.DanmakuSources, withSettings),
+		proxy:          pick(s.Proxy, withSettings),
+		syncAccounts:   pick(s.SyncAccounts, withSettings),
+		companion:      pick(s.Companion, withSettings),
+		theme:          pick(s.Theme, withSettings),
+	}
+}
+
+type resolvedSections struct {
+	accounts       bool
+	prefs          bool
+	danmakuSources bool
+	proxy          bool
+	syncAccounts   bool
+	companion      bool
+	theme          bool
+}
+
+var (
+	uhdDanmuPathRe   = regexp.MustCompile(`(?i)/api/v1/danmu/[^/?#]+`)
+	secretKeyCheckRe = regexp.MustCompile(`(?i)"(access_token|refresh_token|api_key|calendar_unlock_order)"\s*:\s*"[^"]+"`)
+)
+
+// isNonEmptyJSON 判断原始 JSON 在去除空白后是否非空且不为 null。
+func isNonEmptyJSON(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
+}
+
+// hasURLCredential 判断弹幕源 URL 是否携带 query 凭据参数或 userinfo。
+func hasURLCredential(rawURL string) bool {
+	s := strings.TrimSpace(rawURL)
+	if s == "" {
+		return false
+	}
+	if uhdDanmuPathRe.MatchString(s) {
+		return true
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return false
+	}
+	if u.User != nil {
+		return true
+	}
+	q := u.Query()
+	for k, vals := range q {
+		lk := strings.ToLower(k)
+		if lk == "token" || lk == "key" || lk == "api_key" || lk == "authorization" {
+			for _, v := range vals {
+				if strings.TrimSpace(v) != "" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// SanitizeSettingsForShare 在「仅导出设置」时彻底剥离 6 类敏感凭据，
+// 返回脱敏后的设置与实际被剥离的凭据类别列表：
+//  1. trakt_token
+//  2. bangumi_token
+//  3. proxy_credentials
+//  4. ai_api_key
+//  5. calendar_unlock_order
+//  6. uhd_danmaku_token
+func SanitizeSettingsForShare(st backupSettings) (backupSettings, []string) {
+	out := st
+	var stripped []string
+
+	// ① Trakt Token
+	if isNonEmptyJSON(out.SyncTrakt) {
+		out.SyncTrakt = nil
+		stripped = append(stripped, "trakt_token")
+	}
+
+	// ② Bangumi Token
+	if isNonEmptyJSON(out.SyncBangumi) {
+		out.SyncBangumi = nil
+		stripped = append(stripped, "bangumi_token")
+	}
+
+	// ③ 代理账密（保留非敏感 type / host / port / proxy_media）
+	if isNonEmptyJSON(out.Proxy) {
+		var pm map[string]json.RawMessage
+		if json.Unmarshal(out.Proxy, &pm) == nil && pm != nil {
+			removed := false
+			for _, k := range []string{"username", "password"} {
+				if raw, ok := pm[k]; ok && isNonEmptyJSON(raw) {
+					var s string
+					if json.Unmarshal(raw, &s) == nil && s != "" {
+						pm[k] = json.RawMessage(`""`)
+						removed = true
+					}
+				}
+			}
+			if removed {
+				if nb, err := json.Marshal(pm); err == nil {
+					out.Proxy = nb
+				}
+				stripped = append(stripped, "proxy_credentials")
+			}
+		}
+	}
+
+	// ④ AI API Key 与 ⑤ 爱发电订单号
+	if isNonEmptyJSON(out.Prefs) {
+		var pm map[string]json.RawMessage
+		if json.Unmarshal(out.Prefs, &pm) == nil && pm != nil {
+			prefsChanged := false
+
+			if rawAI, ok := pm["ai_translate"]; ok && isNonEmptyJSON(rawAI) {
+				var aiMap map[string]json.RawMessage
+				if json.Unmarshal(rawAI, &aiMap) == nil && aiMap != nil {
+					if rawKey, ok := aiMap["api_key"]; ok && isNonEmptyJSON(rawKey) {
+						var k string
+						if json.Unmarshal(rawKey, &k) == nil && strings.TrimSpace(k) != "" {
+							delete(aiMap, "api_key")
+							if nb, err := json.Marshal(aiMap); err == nil {
+								pm["ai_translate"] = nb
+							}
+							prefsChanged = true
+							stripped = append(stripped, "ai_api_key")
+						}
+					}
+				}
+			}
+
+			if rawOrder, ok := pm["calendar_unlock_order"]; ok && isNonEmptyJSON(rawOrder) {
+				var order string
+				if json.Unmarshal(rawOrder, &order) == nil && strings.TrimSpace(order) != "" {
+					delete(pm, "calendar_unlock_order")
+					prefsChanged = true
+					stripped = append(stripped, "calendar_unlock_order")
+				} else if err := json.Unmarshal(rawOrder, &order); err != nil {
+					delete(pm, "calendar_unlock_order")
+					prefsChanged = true
+					stripped = append(stripped, "calendar_unlock_order")
+				}
+			}
+
+			if prefsChanged {
+				if nb, err := json.Marshal(pm); err == nil {
+					out.Prefs = nb
+				}
+			}
+		}
+	}
+
+	// ⑥ UHD 弹幕源 URL Token 或带凭据的内置/自定义源
+	if isNonEmptyJSON(out.DanmakuSources) {
+		var arr []json.RawMessage
+		if json.Unmarshal(out.DanmakuSources, &arr) == nil && arr != nil {
+			kept := make([]json.RawMessage, 0, len(arr))
+			removed := false
+			for _, item := range arr {
+				var m map[string]any
+				if json.Unmarshal(item, &m) != nil || m == nil {
+					kept = append(kept, item)
+					continue
+				}
+				id, _ := m["id"].(string)
+				apiURL, _ := m["api_url"].(string)
+				tok, _ := m["token"].(string)
+				appSecret, _ := m["app_secret"].(string)
+				if id == "uhd-builtin" || hasURLCredential(apiURL) || strings.TrimSpace(tok) != "" || strings.TrimSpace(appSecret) != "" {
+					removed = true
+					continue
+				}
+				kept = append(kept, item)
+			}
+			if removed {
+				if nb, err := json.Marshal(kept); err == nil {
+					out.DanmakuSources = nb
+				}
+				stripped = append(stripped, "uhd_danmaku_token")
+			}
+		}
+	}
+
+	return out, stripped
+}
+
+// VerifyNoLeakedSecrets 对「仅导出设置」的输出 JSON 执行二次断言扫描，
+// 防止未来新增敏感字段漏改导致意外外泄。
+func VerifyNoLeakedSecrets(payload []byte) error {
+	if m := secretKeyCheckRe.FindSubmatch(payload); len(m) > 1 {
+		return fmt.Errorf("导出脱敏自检失败：检测到残留敏感字段 %s", string(m[1]))
+	}
+	if uhdDanmuPathRe.Match(payload) {
+		return fmt.Errorf("导出脱敏自检失败：检测到残留 /api/v1/danmu/ 令牌路径")
+	}
+	return nil
+}
+
 // EncodeBackup 出一份备份文件的内容。
 //
 // `withAccounts=false` = 只备份设置,不带任何凭据 —— 想把自己的设置发给别人时用的
 // 那一档。没有这一档的话,「分享我的设置」这件事只能靠手抄。
 func EncodeBackup(c *AppConfig, exportTimeUnix int64, withAccounts, withSettings bool) ([]byte, error) {
-	accounts := c.AccountList
+	b, _, err := EncodeBackupWithReport(c, exportTimeUnix, withAccounts, withSettings)
+	return b, err
+}
+
+// EncodeBackupWithReport 出一份备份文件内容，并返回被自动剥离的敏感凭据类别。
+func EncodeBackupWithReport(c *AppConfig, exportTimeUnix int64, withAccounts, withSettings bool) ([]byte, []string, error) {
+	snap := c.Snapshot()
+	accounts := snap.AccountList
 	if !withAccounts {
 		accounts = nil
 	}
 	container := buildContainer(accounts, exportTimeUnix)
+	var stripped []string
 	if withSettings {
-		b, err := json.Marshal(backupSettings{
-			Theme:            c.Theme,
-			CompanionEnabled: c.CompanionEnabled,
-			Prefs:            c.Prefs,
-			DanmakuSources:   c.DanmakuSources,
-			Proxy:            c.Proxy,
-			SyncTrakt:        c.SyncTrakt,
-			SyncBangumi:      c.SyncBangumi,
-		})
+		theme := snap.Theme
+		companion := snap.CompanionEnabled
+		st := backupSettings{
+			Theme:            &theme,
+			CompanionEnabled: &companion,
+			Prefs:            snap.Prefs,
+			DanmakuSources:   snap.DanmakuSources,
+			Proxy:            snap.Proxy,
+			SyncTrakt:        snap.SyncTrakt,
+			SyncBangumi:      snap.SyncBangumi,
+		}
+		if !withAccounts {
+			st, stripped = SanitizeSettingsForShare(st)
+		}
+		b, err := json.Marshal(st)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		container[backupSettingsKey] = json.RawMessage(b)
 	}
 	// 缩进过的:备份文件是用户会打开看一眼的东西,压成一行没有任何好处。
-	return json.MarshalIndent(container, "", "  ")
+	out, err := json.MarshalIndent(container, "", "  ")
+	if err != nil {
+		return nil, nil, err
+	}
+	if !withAccounts {
+		if err := VerifyNoLeakedSecrets(out); err != nil {
+			return nil, nil, err
+		}
+	}
+	return out, stripped, nil
 }
 
 // BackupPreview 导入前先看清楚要还原什么。
 type BackupPreview struct {
-	From        string `json:"from"`
-	ExportTime  int64  `json:"export_time"`
-	Accounts    int    `json:"accounts"`
-	HasSettings bool   `json:"has_settings"`
+	From            string   `json:"from"`
+	ExportTime      int64    `json:"export_time"`
+	Accounts        int      `json:"accounts"`
+	HasAccounts     bool     `json:"has_accounts"`
+	AccountNames    []string `json:"account_names,omitempty"`
+	SkippedAccounts int      `json:"skipped_accounts,omitempty"`
+	HasSettings     bool     `json:"has_settings"`
+	HasPrefs        bool     `json:"has_prefs"`
+	HasDanmaku      bool     `json:"has_danmaku"`
+	HasProxy        bool     `json:"has_proxy"`
+	HasSyncAccounts bool     `json:"has_sync_accounts"`
+	HasCompanion    bool     `json:"has_companion"`
+	HasTheme        bool     `json:"has_theme"`
+	Warnings        []string `json:"warnings,omitempty"`
 }
 
 // DecodeBackup 解一份备份文件。
@@ -89,11 +345,20 @@ type BackupPreview struct {
 // 这是完全会发生的事,而报「不是备份文件」帮不了他。
 func DecodeBackup(raw []byte) (map[string]any, error) {
 	if s := strings.TrimSpace(string(raw)); strings.HasPrefix(s, transferPrefix) {
-		accounts, err := DecodeTransfer(s)
+		accounts, skipped, err := DecodeTransferWithStats(s)
 		if err != nil {
 			return nil, err
 		}
-		return buildContainer(accounts, 0), nil
+		container := buildContainer(accounts, 0)
+		// 保留原始二维码载荷中的跳过计数，以便 preview/import 上报损坏条目数。
+		if skipped > 0 {
+			arr, _ := container["configs"].([]any)
+			for i := 0; i < skipped; i++ {
+				arr = append(arr, "")
+			}
+			container["configs"] = arr
+		}
+		return container, nil
 	}
 	var container map[string]any
 	if err := json.Unmarshal(raw, &container); err != nil {
@@ -109,60 +374,164 @@ func DecodeBackup(raw []byte) (map[string]any, error) {
 
 // PreviewBackup 只读不写,给导入确认框用。
 func PreviewBackup(container map[string]any) BackupPreview {
-	p := BackupPreview{Accounts: len(accountsFromContainer(container))}
+	accounts, skipped := accountsFromContainerWithStats(container)
+	p := BackupPreview{
+		Accounts:        len(accounts),
+		HasAccounts:     len(accounts) > 0,
+		SkippedAccounts: skipped,
+	}
+	if len(accounts) > 0 {
+		limit := len(accounts)
+		if limit > 10 {
+			limit = 10
+		}
+		p.AccountNames = make([]string, 0, limit)
+		for i := 0; i < limit; i++ {
+			name := strings.TrimSpace(accounts[i].DisplayName())
+			if name == "" {
+				name = "(未命名服务器)"
+			}
+			p.AccountNames = append(p.AccountNames, name)
+		}
+	}
 	p.From, _ = container["from"].(string)
 	if v, ok := container["export_time"].(float64); ok {
 		p.ExportTime = int64(v)
 	}
-	_, p.HasSettings = container[backupSettingsKey]
+	if skipped > 0 {
+		p.Warnings = append(p.Warnings, fmt.Sprintf("检测到 %d 条无法解密或已损坏的账号条目，导入时将自动跳过。", skipped))
+	}
+	if raw, ok := container[backupSettingsKey]; ok && raw != nil {
+		p.HasSettings = true
+		if b, err := json.Marshal(raw); err == nil {
+			var st backupSettings
+			if json.Unmarshal(b, &st) == nil {
+				p.HasPrefs = isNonEmptyJSON(st.Prefs)
+				p.HasDanmaku = isNonEmptyJSON(st.DanmakuSources)
+				p.HasProxy = isNonEmptyJSON(st.Proxy)
+				p.HasSyncAccounts = isNonEmptyJSON(st.SyncTrakt) || isNonEmptyJSON(st.SyncBangumi)
+				p.HasCompanion = st.CompanionEnabled != nil
+				p.HasTheme = st.Theme != nil && *st.Theme != ""
+				if p.HasSyncAccounts {
+					p.Warnings = append(p.Warnings, "该备份包含第三方同步账号令牌（Trakt / Bangumi），导入后将覆盖对应已连接状态。")
+				}
+			}
+		}
+	}
 	return p
+}
+
+// ApplyBackupResult 一次备份合并导入的详细结果。
+type ApplyBackupResult struct {
+	Imported         int
+	Skipped          int
+	SettingsRestored bool
 }
 
 // ApplyBackup 把备份写回配置。**调用方负责 Save。**
 //
 // 返回 (导入的账号数, 有没有还原设置)。
 func ApplyBackup(c *AppConfig, container map[string]any, withAccounts, withSettings bool) (int, bool) {
-	n := 0
-	if withAccounts {
-		incoming := accountsFromContainer(container)
-		n = len(incoming)
-		// ★★ **合并不是覆盖**(同 configImportQr):覆盖的话用户在这台机器上
-		//   已经加好的服务器会被抹掉,而他以为只是「把老机器上的搬过来」。
-		c.AccountList = MergeAccounts(c.AccountList, incoming)
-		if c.Active == nil && len(c.AccountList) > 0 {
-			zero := 0
-			c.Active = &zero
+	res := ApplyBackupWithSections(c, container, withAccounts, withSettings, BackupSections{})
+	return res.Imported, res.SettingsRestored
+}
+
+// ApplyBackupWithSections 支持细粒度 sections 勾选的安全合并导入。**调用方负责 Save。**
+func ApplyBackupWithSections(c *AppConfig, container map[string]any, withAccounts, withSettings bool, sections BackupSections) ApplyBackupResult {
+	sec := sections.resolve(withAccounts, withSettings)
+	var res ApplyBackupResult
+
+	if sec.accounts {
+		incoming, skipped := accountsFromContainerWithStats(container)
+		res.Imported = len(incoming)
+		res.Skipped = skipped
+
+		hadActive := c.Active != nil
+		prevActiveCanon := ""
+		if a := c.ActiveAccount(); a != nil {
+			prevActiveCanon = a.CanonicalKey()
 		}
+
+		// ★★ **原位合并不是覆盖**(同 configImportQr):保留本地元数据、线路与 rest 扩展键，
+		//   并按 CanonicalKey 锚定当前活跃账号避免下标漂移。
+		c.AccountList = MergeAccounts(c.AccountList, incoming)
+		anchorActiveByCanonical(c, prevActiveCanon, hadActive)
 	}
+
 	raw, ok := container[backupSettingsKey]
-	if !withSettings || !ok {
-		return n, false
+	if !ok || raw == nil {
+		return res
+	}
+	if !sec.prefs && !sec.danmakuSources && !sec.proxy && !sec.syncAccounts && !sec.companion && !sec.theme {
+		return res
 	}
 	b, err := json.Marshal(raw)
 	if err != nil {
-		return n, false
+		return res
 	}
 	var st backupSettings
 	if json.Unmarshal(b, &st) != nil {
-		return n, false
+		return res
 	}
-	if st.Theme != "" {
-		c.Theme = st.Theme
+
+	restoredAny := false
+	if sec.theme && st.Theme != nil && *st.Theme != "" {
+		c.Theme = *st.Theme
+		restoredAny = true
 	}
-	c.CompanionEnabled = st.CompanionEnabled
-	assign := func(dst *json.RawMessage, src json.RawMessage) {
-		if len(src) > 0 {
-			*dst = src
+	if sec.companion && st.CompanionEnabled != nil {
+		c.CompanionEnabled = *st.CompanionEnabled
+		restoredAny = true
+	}
+	assignIfValid := func(dst *json.RawMessage, src json.RawMessage) {
+		if isNonEmptyJSON(src) {
+			*dst = cloneRaw(src)
+			restoredAny = true
 		}
 	}
-	assign(&c.DanmakuSources, st.DanmakuSources)
-	assign(&c.Proxy, st.Proxy)
-	assign(&c.SyncTrakt, st.SyncTrakt)
-	assign(&c.SyncBangumi, st.SyncBangumi)
-	if len(st.Prefs) > 0 {
-		c.Prefs = dropDeadPaths(st.Prefs)
+	if sec.danmakuSources {
+		assignIfValid(&c.DanmakuSources, st.DanmakuSources)
 	}
-	return n, true
+	if sec.proxy {
+		assignIfValid(&c.Proxy, st.Proxy)
+	}
+	if sec.syncAccounts {
+		assignIfValid(&c.SyncTrakt, st.SyncTrakt)
+		assignIfValid(&c.SyncBangumi, st.SyncBangumi)
+	}
+	if sec.prefs && isNonEmptyJSON(st.Prefs) {
+		c.Prefs = mergePrefsJSON(c.Prefs, dropDeadPaths(st.Prefs))
+		restoredAny = true
+	}
+
+	res.SettingsRestored = restoredAny
+	return res
+}
+
+// mergePrefsJSON 在现有 Prefs JSON 上做键级合并，避免旧备份或精简备份抹掉本机字段与未知键。
+// 若 incoming 为非法 JSON 对象，安全忽略并保留本地 existing。
+func mergePrefsJSON(existing, incoming json.RawMessage) json.RawMessage {
+	var incMap map[string]json.RawMessage
+	if json.Unmarshal(incoming, &incMap) != nil || incMap == nil {
+		return cloneRaw(existing)
+	}
+	baseMap := map[string]json.RawMessage{}
+	if isNonEmptyJSON(existing) {
+		if json.Unmarshal(existing, &baseMap) != nil || baseMap == nil {
+			baseMap = map[string]json.RawMessage{}
+		}
+	}
+	for k, v := range incMap {
+		if !isNonEmptyJSON(v) {
+			continue
+		}
+		baseMap[k] = cloneRaw(v)
+	}
+	out, err := json.Marshal(baseMap)
+	if err != nil {
+		return cloneRaw(existing)
+	}
+	return out
 }
 
 // machineLocalPathKeys 偏好里存**这台机器的绝对路径**的那几个键。

@@ -133,7 +133,9 @@ button.pri:disabled{opacity:.5}
 
     <h2>添加 Emby 服务器</h2>
     <label>服务器地址</label>
-    <input id="a-server" placeholder="https://" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false">
+    <input id="a-server" placeholder="https://example.com 或 https://example.com/emby" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false">
+    <label>路径（可选，反代子路径，如 /emby）</label>
+    <input id="a-path" placeholder="/emby" autocapitalize="off" autocomplete="off" spellcheck="false">
     <label>用户名</label>
     <input id="a-user" autocapitalize="off" autocomplete="off">
     <label>密码</label>
@@ -389,10 +391,15 @@ async function busy(btn, label, fn) {
 $("a-go").onclick = () => busy($("a-go"), "连接中…", async () => {
   $("a-err").textContent = "";
   try {
-    await api("emby.login", {
-      server: $("a-server").value.trim(), username: $("a-user").value.trim(), password: $("a-pass").value,
-    });
-    $("a-server").value = $("a-user").value = $("a-pass").value = "";
+    const payload = {
+      server: $("a-server").value.trim(),
+      username: $("a-user").value.trim(),
+      password: $("a-pass").value,
+    };
+    const path = $("a-path").value.trim();
+    if (path) payload.path = path;
+    await api("emby.login", payload);
+    $("a-server").value = $("a-path").value = $("a-user").value = $("a-pass").value = "";
     toast("已添加并登录");
     loadAccounts();
   } catch (e) { $("a-err").textContent = String(e.message); }

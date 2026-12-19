@@ -16,6 +16,9 @@ import (
 	"sync"
 	"time"
 
+	"linplayer/core/bus"
+	"linplayer/core/config"
+	"linplayer/core/fsx"
 	"linplayer/core/httpx"
 	"linplayer/core/paths"
 )
@@ -163,6 +166,9 @@ func BangumiForceRefresh(ctx context.Context, failed *Account) *Account {
 
 // bangumiUserKey 返回用于 GET /v0/users/{username}/collections 的用户标识（优先数字 UserID）。
 // ★ Bangumi v0 的读收藏接口不支持字面量 `-`（传 `-` 会 404），仅写接口支持 `-`。
+// ★ 并发安全：落盘 UserID/Username 时持 bangumiRefreshMu 读取最新持久化账号并经 config.Update 仅补填元数据，
+//
+//	严禁拿调用方传入的旧对象整块覆盖刚刚被刷新过的 Token。
 func bangumiUserKey(ctx context.Context, a *Account) string {
 	if a == nil {
 		return ""
@@ -172,13 +178,42 @@ func bangumiUserKey(ctx context.Context, a *Account) string {
 	}
 	name, uid := bangumiProfile(ctx, a.AccessToken)
 	if uid != "" {
-		u := uid
-		a.UserID = &u
-		if name != "" && (a.Username == nil || *a.Username == "") {
-			n := name
-			a.Username = &n
-		}
-		_ = Save("bangumi", a)
+		bangumiRefreshMu.Lock()
+		_ = config.Update(func(c *config.AppConfig) error {
+			if len(c.SyncBangumi) == 0 {
+				return nil
+			}
+			var cur Account
+			if json.Unmarshal(c.SyncBangumi, &cur) != nil || cur.AccessToken == "" {
+				return nil
+			}
+			// 仅当持久化 Token 仍与本次查询一致时才补填元数据，避免覆盖新 Token
+			if cur.AccessToken != a.AccessToken {
+				return nil
+			}
+			changed := false
+			if cur.UserID == nil || *cur.UserID == "" {
+				u := uid
+				cur.UserID = &u
+				changed = true
+			}
+			if name != "" && (cur.Username == nil || *cur.Username == "") {
+				n := name
+				cur.Username = &n
+				changed = true
+			}
+			if !changed {
+				return nil
+			}
+			cur.Service = "bangumi"
+			b, err := json.Marshal(&cur)
+			if err != nil {
+				return err
+			}
+			c.SyncBangumi = b
+			return nil
+		})
+		bangumiRefreshMu.Unlock()
 		return uid
 	}
 	if a.Username != nil && *a.Username != "" {
@@ -308,12 +343,17 @@ func mirrorImage(u string) *string {
 const (
 	bangumiDataURL     = "https://unpkg.com/bangumi-data@0.3/dist/data.json"
 	broadcastTTLSecs   = 7 * 24 * 3600 // 数据集更新不频繁,一周足够
+	broadcastRetryWait = 5 * time.Minute
 	broadcastCacheName = "bangumi_broadcast.json"
 )
 
 var (
-	bcastOnce sync.Once
-	bcastIdx  map[string]string
+	bcastMu         sync.Mutex
+	bcastLoaded     bool
+	bcastRetryAfter time.Time
+	bcastIdx        map[string]string
+	bcastNow        = time.Now
+	bcastDataURL    = bangumiDataURL
 )
 
 func broadcastCachePath() string { return filepath.Join(paths.CacheDir(), broadcastCacheName) }
@@ -330,100 +370,205 @@ func broadcastStart(b string) string {
 
 // broadcastIndex 拉 bangumi-data(约 7.4MB)→ **只留 id→起始时刻的小索引**(约 1800 条)→ 写盘。
 //
-// ★ 下次直接读那份小缓存,不再拉大文件。取不到就整体没时刻,**不影响放送表本身**。
+// ★ 下次直接读那份小缓存,不再拉大文件。失败后冷却 5 分钟可重试,不再永久锁死。
 func broadcastIndex(ctx context.Context) map[string]string {
-	bcastOnce.Do(func() {
-		bcastIdx = map[string]string{}
-		path := broadcastCachePath()
-		if st, err := os.Stat(path); err == nil && time.Since(st.ModTime()).Seconds() <= broadcastTTLSecs {
-			if raw, err := os.ReadFile(path); err == nil {
-				if json.Unmarshal(raw, &bcastIdx) == nil {
-					return
-				}
-				bcastIdx = map[string]string{}
+	bcastMu.Lock()
+	defer bcastMu.Unlock()
+
+	now := bcastNow()
+	if bcastLoaded && bcastIdx != nil {
+		return bcastIdx
+	}
+	if !bcastRetryAfter.IsZero() && now.Before(bcastRetryAfter) {
+		if bcastIdx == nil {
+			bcastIdx = map[string]string{}
+		}
+		return bcastIdx
+	}
+
+	idx := map[string]string{}
+	path := broadcastCachePath()
+	if st, err := os.Stat(path); err == nil && now.Sub(st.ModTime()).Seconds() <= broadcastTTLSecs {
+		if raw, err := os.ReadFile(path); err == nil {
+			if json.Unmarshal(raw, &idx) == nil && len(idx) > 0 {
+				bcastIdx = idx
+				bcastLoaded = true
+				bcastRetryAfter = time.Time{}
+				return bcastIdx
+			}
+			idx = map[string]string{}
+		}
+	}
+
+	b, code, err := httpx.GetJSON(ctx, httpx.Client(), bcastDataURL, nil)
+	if err != nil || code != 200 {
+		bcastRetryAfter = now.Add(broadcastRetryWait)
+		if bcastIdx == nil {
+			bcastIdx = map[string]string{}
+		}
+		return bcastIdx // 拉不到进入冷却,不影响放送表本身
+	}
+	var doc struct {
+		Items []struct {
+			Broadcast string `json:"broadcast"`
+			Sites     []struct {
+				Site string `json:"site"`
+				ID   string `json:"id"`
+			} `json:"sites"`
+		} `json:"items"`
+	}
+	if json.Unmarshal(b, &doc) != nil {
+		bcastRetryAfter = now.Add(broadcastRetryWait)
+		if bcastIdx == nil {
+			bcastIdx = map[string]string{}
+		}
+		return bcastIdx
+	}
+	for _, it := range doc.Items {
+		start := broadcastStart(it.Broadcast)
+		if start == "" {
+			continue
+		}
+		for _, s := range it.Sites {
+			if s.Site == "bangumi" && s.ID != "" {
+				idx[s.ID] = start
 			}
 		}
-		b, code, err := httpx.GetJSON(ctx, httpx.Client(), bangumiDataURL, nil)
-		if err != nil || code != 200 {
-			return // 拉不到就没时刻,放送表照出
+	}
+	if len(idx) > 0 {
+		if out, err := json.Marshal(idx); err == nil {
+			_ = fsx.WriteFileAtomic(path, out, 0o644)
 		}
-		var doc struct {
-			Items []struct {
-				Broadcast string `json:"broadcast"`
-				Sites     []struct {
-					Site string `json:"site"`
-					ID   string `json:"id"`
-				} `json:"sites"`
-			} `json:"items"`
-		}
-		if json.Unmarshal(b, &doc) != nil {
-			return
-		}
-		for _, it := range doc.Items {
-			start := broadcastStart(it.Broadcast)
-			if start == "" {
-				continue
-			}
-			for _, s := range it.Sites {
-				if s.Site == "bangumi" && s.ID != "" {
-					bcastIdx[s.ID] = start
-				}
-			}
-		}
-		if len(bcastIdx) > 0 {
-			if out, err := json.Marshal(bcastIdx); err == nil {
-				_ = os.MkdirAll(filepath.Dir(path), 0o755)
-				_ = os.WriteFile(path, out, 0o644)
-			}
-		}
-	})
+	}
+	bcastIdx = idx
+	bcastLoaded = true
+	bcastRetryAfter = time.Time{}
 	return bcastIdx
 }
 
-// BangumiCalendar 当季放送表。onlyMine=true 只留「在看」的。
+const (
+	bgmCollectionsLimit    = 50
+	bgmCollectionsMaxPages = 10
+)
+
+// fetchBangumiWatching 分页拉取用户「在看」动画 ID 集合，遇到 401/5xx/网络错误时向上透传错误。
+func fetchBangumiWatching(ctx context.Context, a *Account) (map[int64]bool, error) {
+	valid := BangumiEnsureValid(ctx, a)
+	if valid == nil {
+		return nil, bus.NewErr(bus.EAuth, "Bangumi 登录已过期,请重新连接")
+	}
+	ukey := bangumiUserKey(ctx, valid)
+	if ukey == "" {
+		return nil, bus.NewErr(bus.EAuth, "无法获取 Bangumi 用户标识,请重新连接")
+	}
+
+	watching := map[int64]bool{}
+	token := valid.AccessToken
+	refreshedOnce := false
+
+	for page := 0; page < bgmCollectionsMaxPages; page++ {
+		offset := page * bgmCollectionsLimit
+		u := fmt.Sprintf("%s/v0/users/%s/collections?subject_type=2&type=3&limit=%d&offset=%d",
+			BangumiAPIOfficial, url.PathEscape(ukey), bgmCollectionsLimit, offset)
+		b, code, err := httpx.GetJSON(ctx, httpx.Client(), u,
+			http.Header{"Authorization": {"Bearer " + token}})
+		if err == nil && code == 401 && !refreshedOnce {
+			refreshedOnce = true
+			if fresh := BangumiForceRefresh(ctx, valid); fresh != nil {
+				valid = fresh
+				token = fresh.AccessToken
+				if newKey := bangumiUserKey(ctx, fresh); newKey != "" {
+					ukey = newKey
+					u = fmt.Sprintf("%s/v0/users/%s/collections?subject_type=2&type=3&limit=%d&offset=%d",
+						BangumiAPIOfficial, url.PathEscape(ukey), bgmCollectionsLimit, offset)
+				}
+				b, code, err = httpx.GetJSON(ctx, httpx.Client(), u,
+					http.Header{"Authorization": {"Bearer " + token}})
+			}
+		}
+		if err != nil {
+			return nil, &bus.Err{Code: bus.ENetwork, Msg: fmt.Sprintf("拉取 Bangumi 在看列表失败: %v", err), Retryable: true}
+		}
+		if code == 401 {
+			return nil, bus.NewErr(bus.EAuth, "Bangumi 登录已过期,请重新连接")
+		}
+		if code < 200 || code >= 300 {
+			return nil, &bus.Err{
+				Code:      bus.EUpstream,
+				Msg:       fmt.Sprintf("Bangumi 在看列表返回 HTTP %d", code),
+				Retryable: code == 429 || code >= 500,
+			}
+		}
+		var j struct {
+			Total int `json:"total"`
+			Data  []struct {
+				SubjectID int64 `json:"subject_id"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(b, &j); err != nil {
+			return nil, &bus.Err{Code: bus.EUpstream, Msg: "Bangumi 在看列表返回的不是有效 JSON"}
+		}
+		for _, it := range j.Data {
+			watching[it.SubjectID] = true
+		}
+		if len(j.Data) == 0 {
+			break
+		}
+		if j.Total > 0 {
+			if offset+len(j.Data) >= j.Total {
+				break
+			}
+		} else if len(j.Data) < bgmCollectionsLimit {
+			break
+		}
+	}
+	return watching, nil
+}
+
+// BangumiCalendar 当季放送表。onlyMine=true 只留「在看」的（兼容旧签名，错误时返回空切片而非 nil）。
 func BangumiCalendar(ctx context.Context, a *Account, onlyMine bool) []CalendarEntry {
+	out, err := BangumiCalendarWithErr(ctx, a, onlyMine)
+	if err != nil || out == nil {
+		return []CalendarEntry{}
+	}
+	return out
+}
+
+// BangumiCalendarWithErr 当季放送表。onlyMine=true 时分页拉取在看列表，并在上游 401/5xx/网络错误时向上透传错误。
+func BangumiCalendarWithErr(ctx context.Context, a *Account, onlyMine bool) ([]CalendarEntry, error) {
 	out := []CalendarEntry{}
 
-	// 1) 只看我追的:先取在看动画(subject_type=2, type=3)的 id 集合(要登录)
-	watching := map[int64]bool{}
+	// 1) 只看我追的:先分页取在看动画(subject_type=2, type=3)的 id 集合(要登录)
+	var watching map[int64]bool
 	if onlyMine {
-		valid := BangumiEnsureValid(ctx, a)
-		if valid == nil {
-			return out
-		}
-		ukey := bangumiUserKey(ctx, valid)
-		if ukey == "" {
-			return out
-		}
-		u := fmt.Sprintf("%s/v0/users/%s/collections?subject_type=2&type=3&limit=50", BangumiAPIOfficial, url.PathEscape(ukey))
-		b, code, err := httpx.GetJSON(ctx, httpx.Client(), u,
-			http.Header{"Authorization": {"Bearer " + valid.AccessToken}})
-		if err == nil && code == 401 {
-			if fresh := BangumiForceRefresh(ctx, valid); fresh != nil {
-				b, code, err = httpx.GetJSON(ctx, httpx.Client(), u,
-					http.Header{"Authorization": {"Bearer " + fresh.AccessToken}})
-			}
-		}
-		if err == nil && code == 200 {
-			var j struct {
-				Data []struct {
-					SubjectID int64 `json:"subject_id"`
-				} `json:"data"`
-			}
-			if json.Unmarshal(b, &j) == nil {
-				for _, it := range j.Data {
-					watching[it.SubjectID] = true
-				}
-			}
+		var err error
+		watching, err = fetchBangumiWatching(ctx, a)
+		if err != nil {
+			return nil, err
 		}
 		if len(watching) == 0 {
-			return out
+			return out, nil
 		}
 	}
 
 	// 2) 当季放送表（优先拉 Bangumi；当非「仅看我追的」且非本地测试桩时同时合并 Bilibili 新番时间表，
 	//    即使 Bangumi 官方 502 也能直接展示完整本周新番+国创时间表及精确时刻）
 	b, code, err := httpx.GetJSON(ctx, httpx.Client(), BangumiAPIOfficial+"/calendar", nil)
+	if onlyMine {
+		if err != nil {
+			return nil, &bus.Err{Code: bus.ENetwork, Msg: fmt.Sprintf("拉取 Bangumi 放送表失败: %v", err), Retryable: true}
+		}
+		if code == 401 {
+			return nil, bus.NewErr(bus.EAuth, "Bangumi 登录已过期,请重新连接")
+		}
+		if code < 200 || code >= 300 {
+			return nil, &bus.Err{
+				Code:      bus.EUpstream,
+				Msg:       fmt.Sprintf("Bangumi 放送表返回 HTTP %d", code),
+				Retryable: code == 429 || code >= 500,
+			}
+		}
+	}
 	if err == nil && code == 200 {
 		var groups []struct {
 			Weekday struct {
@@ -521,5 +666,5 @@ func BangumiCalendar(ctx context.Context, a *Account, onlyMine bool) []CalendarE
 			}
 		}
 	}
-	return out
+	return out, nil
 }

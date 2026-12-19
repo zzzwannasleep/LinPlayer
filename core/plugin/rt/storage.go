@@ -20,10 +20,36 @@ import (
 
 	"golang.org/x/net/publicsuffix"
 
+	"linplayer/core/bus"
+	"linplayer/core/fsx"
 	"linplayer/core/paths"
 )
 
 // ---------------------------------------------------------------- KV
+
+// kvRegistry 追踪所有打开中的 kvStore，供退出或切后台时调用 FlushAll 统一落盘。
+var kvRegistry = struct {
+	mu     sync.Mutex
+	stores map[*kvStore]struct{}
+}{stores: map[*kvStore]struct{}{}}
+
+// FlushAll 对所有打开中的插件 KV 表执行同步落盘，返回首个错误（如有）。
+func FlushAll() error {
+	kvRegistry.mu.Lock()
+	list := make([]*kvStore, 0, len(kvRegistry.stores))
+	for s := range kvRegistry.stores {
+		list = append(list, s)
+	}
+	kvRegistry.mu.Unlock()
+
+	var firstErr error
+	for _, s := range list {
+		if err := s.Flush(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
 
 // kvStore 每插件一张表:读直接返回,写入内存立即生效,后台批量落盘。
 type kvStore struct {
@@ -31,6 +57,7 @@ type kvStore struct {
 	flushMu sync.Mutex
 	path    string
 	m       map[string]json.RawMessage
+	gen     uint64
 	dirty   bool
 	closed  bool
 	t       *time.Timer
@@ -40,14 +67,21 @@ func openKV(dir string) (*kvStore, error) {
 	s := &kvStore{path: filepath.Join(dir, "kv.json"), m: map[string]json.RawMessage{}}
 	b, err := os.ReadFile(s.path)
 	if err == nil {
-		if json.Unmarshal(b, &s.m) != nil {
-			// 坏文件不能挡住插件启动:备份一份再从空表开始
-			_ = os.Rename(s.path, s.path+".bad")
+		if uerr := json.Unmarshal(b, &s.m); uerr != nil {
+			// 坏文件不能挡住插件启动:用 BackupCorruptFile 留痕（不覆写旧 .bad）再从空表开始
+			if bak, berr := fsx.BackupCorruptFile(s.path); berr != nil {
+				bus.Logf("warn", "插件 KV 文件损坏且备份失败: %s (%v; backup err=%v)", s.path, uerr, berr)
+			} else {
+				bus.Logf("warn", "插件 KV 文件损坏，已备份至 %s 并重建: %v", bak, uerr)
+			}
 			s.m = map[string]json.RawMessage{}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
+	kvRegistry.mu.Lock()
+	kvRegistry.stores[s] = struct{}{}
+	kvRegistry.mu.Unlock()
 	return s, nil
 }
 
@@ -67,6 +101,7 @@ func (s *kvStore) Set(k string, v json.RawMessage) {
 	} else {
 		s.m[k] = v
 	}
+	s.gen++
 	s.dirty = true
 	if !s.closed && s.t == nil {
 		s.t = time.AfterFunc(500*time.Millisecond, s.flush)
@@ -99,6 +134,12 @@ func (s *kvStore) All() map[string]json.RawMessage {
 }
 
 func (s *kvStore) flush() {
+	_ = s.Flush()
+}
+
+// Flush 同步将未落盘的 KV 变更原子写入磁盘。
+// 必须先写盘成功再清除 dirty 标志；写失败时保留 dirty = true 并记录告警。
+func (s *kvStore) Flush() error {
 	s.flushMu.Lock()
 	defer s.flushMu.Unlock()
 	s.mu.Lock()
@@ -108,18 +149,32 @@ func (s *kvStore) flush() {
 	}
 	if !s.dirty {
 		s.mu.Unlock()
-		return
+		return nil
 	}
+	snapGen := s.gen
 	b, err := json.Marshal(s.m)
-	s.dirty = false
 	s.mu.Unlock()
-	if err == nil {
-		_ = writeFileAtomic(s.path, b)
+	if err != nil {
+		bus.Logf("warn", "插件 KV 序列化失败（保留脏标记待重试）: %s (%v)", s.path, err)
+		return err
 	}
+	if err := writeFileAtomic(s.path, b); err != nil {
+		bus.Logf("warn", "插件 KV 落盘失败（保留脏标记待重试）: %s (%v)", s.path, err)
+		return err
+	}
+	s.mu.Lock()
+	if s.gen == snapGen {
+		s.dirty = false
+	}
+	s.mu.Unlock()
+	return nil
 }
 
 // Close 停止后台落盘定时器并同步完成最后一次落盘，确保返回后不再写盘。
 func (s *kvStore) Close() {
+	kvRegistry.mu.Lock()
+	delete(kvRegistry.stores, s)
+	kvRegistry.mu.Unlock()
 	s.mu.Lock()
 	s.closed = true
 	if s.t != nil {
@@ -131,14 +186,7 @@ func (s *kvStore) Close() {
 }
 
 func writeFileAtomic(p string, b []byte) error {
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return err
-	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, p)
+	return fsx.WriteFileAtomic(p, b, 0o600)
 }
 
 // ---------------------------------------------------------------- 密钥区
@@ -179,8 +227,22 @@ func loadSecrets(p string) (*secretStore, error) {
 		return nil, err
 	}
 	plain, err := unseal(b)
-	if err != nil || json.Unmarshal(plain, &s.m) != nil {
-		// 主密钥变了(换机器拷数据)时解不开:当作空,不挡插件启动
+	if err != nil {
+		// 主密钥变化或密文损坏:必须备份原文件留痕并明确告警，严禁静默覆盖丢密钥
+		if bak, berr := fsx.BackupCorruptFile(s.path); berr != nil {
+			bus.Logf("warn", "插件密钥区解不开（主密钥变化或密文损坏）且备份失败: %s (%v; backup err=%v)", s.path, err, berr)
+		} else {
+			bus.Logf("warn", "插件密钥区解不开（主密钥变化或密文损坏），已备份至 %s: %v", bak, err)
+		}
+		s.m = map[string]string{}
+		return s, nil
+	}
+	if uerr := json.Unmarshal(plain, &s.m); uerr != nil {
+		if bak, berr := fsx.BackupCorruptFile(s.path); berr != nil {
+			bus.Logf("warn", "插件密钥区 JSON 损坏且备份失败: %s (%v; backup err=%v)", s.path, uerr, berr)
+		} else {
+			bus.Logf("warn", "插件密钥区 JSON 损坏，已备份至 %s: %v", bak, uerr)
+		}
 		s.m = map[string]string{}
 	}
 	return s, nil
@@ -218,30 +280,52 @@ func (s *secretStore) save(plain []byte) error {
 }
 
 var (
-	keyOnce sync.Once
-	keyVal  []byte
-	keyErr  error
+	keyMu     sync.Mutex
+	keyLoaded bool
+	keyVal    []byte
+	keyErr    error
 )
 
 // masterKey 全部插件共用的一把主密钥,放 <数据根>/plugins/.key,落盘前经系统密钥库保护。
 func masterKey() ([]byte, error) {
-	keyOnce.Do(func() {
-		p := filepath.Join(paths.Root(), "plugins", ".key")
-		if b, err := os.ReadFile(p); err == nil {
-			keyVal, keyErr = unprotect(b)
-			if keyErr == nil && len(keyVal) == 32 {
-				return
+	keyMu.Lock()
+	defer keyMu.Unlock()
+	if keyLoaded {
+		return keyVal, keyErr
+	}
+	keyLoaded = true
+	p := filepath.Join(paths.Root(), "plugins", ".key")
+	if b, err := os.ReadFile(p); err == nil {
+		k, uerr := unprotect(b)
+		if uerr == nil && len(k) == 32 {
+			keyVal = k
+			// 旧版明文或可升级的封装格式（LPK1 -> LPK2）在成功读取后平滑迁移重封装
+			if needsReprotect(b) {
+				if wrapped, perr := protect(keyVal); perr != nil {
+					bus.Logf("warn", "插件主密钥重封装失败（保留现有文件）: %v", perr)
+				} else if werr := writeFileAtomic(p, wrapped); werr != nil {
+					bus.Logf("warn", "插件主密钥迁移写盘失败（保留现有文件）: %v", werr)
+				}
 			}
+			return keyVal, nil
 		}
-		keyVal = make([]byte, 32)
-		if _, keyErr = rand.Read(keyVal); keyErr != nil {
-			return
+		if bak, berr := fsx.BackupCorruptFile(p); berr != nil {
+			bus.Logf("warn", "插件主密钥文件无法解封且备份失败: %s (%v; backup err=%v)", p, uerr, berr)
+		} else {
+			bus.Logf("warn", "插件主密钥文件无法解封，已备份至 %s 后重新生成: %v", bak, uerr)
 		}
-		var wrapped []byte
-		if wrapped, keyErr = protect(keyVal); keyErr == nil {
-			keyErr = writeFileAtomic(p, wrapped)
-		}
-	})
+	} else if !errors.Is(err, os.ErrNotExist) {
+		keyErr = err
+		return nil, keyErr
+	}
+	keyVal = make([]byte, 32)
+	if _, keyErr = rand.Read(keyVal); keyErr != nil {
+		return nil, keyErr
+	}
+	var wrapped []byte
+	if wrapped, keyErr = protect(keyVal); keyErr == nil {
+		keyErr = writeFileAtomic(p, wrapped)
+	}
 	return keyVal, keyErr
 }
 

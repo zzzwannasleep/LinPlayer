@@ -10,11 +10,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
 	"strings"
+
+	"linplayer/core/httpx"
 )
 
 // ClientName 是 X-Emby-Authorization 里的 Client 字段。
@@ -53,7 +57,32 @@ type LoginResult struct {
 // reScheme 开头的协议,斜杠**给几个算几个**(零个也认)。
 var reScheme = regexp.MustCompile(`(?i)^(https?):/*`)
 
-// NormServer 归一化服务器地址:认协议、补协议、去尾斜杠。
+// collapseSlashes 折叠路径中的连续斜杠。
+func collapseSlashes(p string) string {
+	for strings.Contains(p, "//") {
+		p = strings.ReplaceAll(p, "//", "/")
+	}
+	return p
+}
+
+// stripWebSuffix 剥离常见 Emby Web 入口尾缀(大小写不敏感,边界对齐到 '/')。
+func stripWebSuffix(p string) string {
+	p = strings.TrimRight(collapseSlashes(p), "/")
+	for {
+		lp := strings.ToLower(p)
+		switch {
+		case lp == "/web/index.html" || strings.HasSuffix(lp, "/web/index.html"):
+			p = strings.TrimRight(p[:len(p)-len("/web/index.html")], "/")
+		case lp == "/web" || strings.HasSuffix(lp, "/web"):
+			p = strings.TrimRight(p[:len(p)-len("/web")], "/")
+		default:
+			return p
+		}
+	}
+}
+
+// NormServer 归一化服务器地址:认协议、补协议、小写 scheme/host、去默认端口、
+// 丢弃 query/fragment、折叠连续斜杠、剥离 /web/index.html 与 /web、去尾斜杠。
 //
 // ★ 尾斜杠不去掉的话后面每一处 `server + "/Users/..."` 都会拼出 `//Users`。
 // 大多数反代能忍,**有的会 404**,而且只在那台上出问题 —— 最难查的那类。
@@ -74,20 +103,199 @@ func NormServer(server string) (string, error) {
 		}
 		scheme, s = strings.ToLower(m[1]), s[len(m[0]):]
 	}
-	s = strings.TrimRight(s, "/")
-	if s == "" {
+	s = strings.TrimSpace(s)
+	if s == "" || strings.TrimRight(s, "/") == "" {
 		return "", errors.New("没填服务器地址")
 	}
 	if scheme == "" {
-		// 补错协议只会连不上,而补 https 到一台只有 http 的服务器上,
-		// 报的是看不懂的 TLS 错 —— 所以默认补 http。
-		scheme = "http"
+		// 显式写了 :443 / :8443 的常见于 HTTPS 反代,其余沿用 http 避免 TLS 报错难以理解。
+		if tu, err := url.Parse("http://" + s); err == nil && tu.Host != "" {
+			if p := tu.Port(); p == "443" || p == "8443" {
+				scheme = "https"
+			}
+		}
+		if scheme == "" {
+			scheme = "http"
+		}
 	}
 	out := scheme + "://" + s
-	if u, err := url.Parse(out); err != nil || u.Host == "" {
+	u, err := url.Parse(out)
+	if err != nil || u.Host == "" {
 		return "", fmt.Errorf("服务器地址看不懂:%s", server)
 	}
-	return out, nil
+	u.Scheme = strings.ToLower(u.Scheme)
+	hostname := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		u.Host = net.JoinHostPort(hostname, port)
+	} else if strings.Contains(hostname, ":") {
+		u.Host = "[" + hostname + "]"
+	} else {
+		u.Host = hostname
+	}
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
+	u.RawFragment = ""
+	u.Path = stripWebSuffix(u.Path)
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
+// BuildServerURL 归一化服务器地址并安全拼接可选的反代子路径,防止 /emby/emby 双拼。
+func BuildServerURL(rawServer, rawPath string) string {
+	base, err := NormServer(rawServer)
+	if err != nil {
+		return strings.TrimSpace(rawServer)
+	}
+	p := strings.TrimSpace(rawPath)
+	if p == "" {
+		return base
+	}
+	if i := strings.IndexAny(p, "?#"); i >= 0 {
+		p = p[:i]
+	}
+	p = strings.TrimRight(collapseSlashes(strings.TrimSpace(p)), "/")
+	if p == "" {
+		return base
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	p = stripWebSuffix(p)
+	if p == "" {
+		return base
+	}
+	u, err := url.Parse(base)
+	if err != nil {
+		return base + p
+	}
+	basePath := strings.TrimRight(collapseSlashes(u.Path), "/")
+	lb := strings.ToLower(basePath)
+	lp := strings.ToLower(p)
+	if lb == lp || strings.HasSuffix(lb, lp) {
+		return base
+	}
+	u.Path = basePath + p
+	return strings.TrimRight(u.String(), "/")
+}
+
+const maxLoginRedirects = 3
+
+func effectivePort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	default:
+		return ""
+	}
+}
+
+// sameHostForRedirect 仅允许同 host 重定向(含 http→https 升级),防止把密码 POST 到第三方域名。
+func sameHostForRedirect(from, to *url.URL) bool {
+	if from == nil || to == nil {
+		return false
+	}
+	if !strings.EqualFold(from.Hostname(), to.Hostname()) {
+		return false
+	}
+	fs, ts := strings.ToLower(from.Scheme), strings.ToLower(to.Scheme)
+	fp, tp := effectivePort(from), effectivePort(to)
+	if fs == ts {
+		return fp == tp
+	}
+	if fs == "http" && ts == "https" {
+		return (fp == "80" && tp == "443") || fp == tp
+	}
+	return false
+}
+
+func (c *Client) doNoRedirect(req *http.Request, server string) (*http.Response, error) {
+	if server == "" && req.URL != nil {
+		server = req.URL.String()
+	}
+	release, err := acquireGate(req.Context(), server)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	hc := *c.HTTP
+	hc.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		retryAfter := resp.Header.Get("Retry-After")
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		return nil, rateLimitErr(server, retryAfter)
+	}
+	httpx.ResetCooldownStreak(server)
+	return resp, nil
+}
+
+// postLoginWithRedirects 发送登录 POST 并手动跟随 301/302/307/308(最多 3 次),
+// 避免 Go 标准 http.Client 在 301/302 时把 POST 降级为 GET 并丢弃请求体。
+func (c *Client) postLoginWithRedirects(ctx context.Context, server string, body []byte, deviceID string) (*http.Response, string, error) {
+	effectiveServer := server
+	targetURL := server + "/Users/AuthenticateByName"
+	authVal := c.authHeader(deviceID)
+
+	for hop := 0; hop <= maxLoginRedirects; hop++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
+		if err != nil {
+			return nil, effectiveServer, fmt.Errorf("请求构造失败: %w", err)
+		}
+		req.Header.Set("X-Emby-Authorization", authVal)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("User-Agent", c.UA)
+
+		resp, err := c.doNoRedirect(req, effectiveServer)
+		if err != nil {
+			return nil, effectiveServer, err
+		}
+		switch resp.StatusCode {
+		case http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+			loc := strings.TrimSpace(resp.Header.Get("Location"))
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			if loc == "" {
+				return nil, effectiveServer, &StatusError{Status: resp.StatusCode, What: "登录"}
+			}
+			if hop == maxLoginRedirects {
+				return nil, effectiveServer, fmt.Errorf("登录重定向次数过多")
+			}
+			nextURL, err := req.URL.Parse(loc)
+			if err != nil {
+				return nil, effectiveServer, fmt.Errorf("登录重定向地址无效: %w", err)
+			}
+			if !sameHostForRedirect(req.URL, nextURL) {
+				return nil, effectiveServer, fmt.Errorf("登录重定向被拒绝: 目标主机与原服务器不一致")
+			}
+			if idx := strings.Index(strings.ToLower(nextURL.Path), "/users/authenticatebyname"); idx >= 0 {
+				candidate := nextURL.Scheme + "://" + nextURL.Host + nextURL.Path[:idx]
+				if norm, err := NormServer(candidate); err == nil {
+					effectiveServer = norm
+				}
+			}
+			targetURL = nextURL.String()
+			continue
+		default:
+			return resp, effectiveServer, nil
+		}
+	}
+	return nil, effectiveServer, fmt.Errorf("登录重定向次数过多")
 }
 
 // Login 用户名密码登录。
@@ -97,20 +305,35 @@ func (c *Client) Login(ctx context.Context, server, username, password, deviceID
 		return nil, nil, err
 	}
 	body, _ := json.Marshal(map[string]string{"Username": username, "Pw": password})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		server+"/Users/AuthenticateByName", bytes.NewReader(body))
-	if err != nil {
-		return nil, nil, fmt.Errorf("请求构造失败: %w", err)
-	}
-	req.Header.Set("X-Emby-Authorization", c.authHeader(deviceID))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", c.UA)
-	resp, err := c.do(req, server)
+	resp, finalServer, err := c.postLoginWithRedirects(ctx, server, body, deviceID)
 	if err != nil {
 		if StatusOf(err) != 0 {
 			return nil, nil, err
 		}
 		return nil, nil, fmt.Errorf("网络错误: %w", err)
+	}
+
+	// 兜底:原始 server 不含子路径且第一次 POST 返回 404 时,自动尝试一次 server + "/emby"。
+	if resp.StatusCode == http.StatusNotFound {
+		if u, perr := url.Parse(server); perr == nil && strings.TrimRight(u.Path, "/") == "" {
+			altServer := server + "/emby"
+			if resp2, finalAlt, err2 := c.postLoginWithRedirects(ctx, altServer, body, deviceID); err2 == nil {
+				if resp2.StatusCode >= 200 && resp2.StatusCode < 300 {
+					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+					_ = resp.Body.Close()
+					resp = resp2
+					finalServer = finalAlt
+				} else if resp2.StatusCode == http.StatusUnauthorized || resp2.StatusCode == http.StatusForbidden {
+					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+					_ = resp.Body.Close()
+					resp = resp2
+					finalServer = finalAlt
+				} else {
+					_, _ = io.Copy(io.Discard, io.LimitReader(resp2.Body, 4096))
+					_ = resp2.Body.Close()
+				}
+			}
+		}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -128,9 +351,9 @@ func (c *Client) Login(ctx context.Context, server, username, password, deviceID
 	if err := json.NewDecoder(resp.Body).Decode(&auth); err != nil {
 		return nil, nil, fmt.Errorf("解析失败: %w", err)
 	}
-	s := &Session{Server: server, Token: auth.AccessToken, UserID: auth.User.ID, DeviceID: deviceID}
+	s := &Session{Server: finalServer, Token: auth.AccessToken, UserID: auth.User.ID, DeviceID: deviceID}
 	return s, &LoginResult{
-		Server:          server,
+		Server:          finalServer,
 		Token:           auth.AccessToken,
 		UserID:          auth.User.ID,
 		UserName:        auth.User.Name,
