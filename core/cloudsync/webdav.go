@@ -126,7 +126,7 @@ func NormalizeEndpoint(raw string) (string, error) {
 
 // WebDAVClient 轻量标准 WebDAV 客户端。
 //
-// ★ 强制复用 httpx.Client()（严禁自建 &http.Client{}），确保开启 HTTP/SOCKS5 或
+// ★ 强制复用 httpx.Client()（严禁自建裸 HTTP 客户端），确保开启 HTTP/SOCKS5 或
 // 内置 Mihomo 代理时所有同步请求自动走全局代理出站（SYNC-DATA-SPEC §4.5.1）。
 type WebDAVClient struct {
 	baseURL  string // 已规范化的 WebDAV 基址（不含 /linplayer-sync/v1）

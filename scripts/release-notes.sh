@@ -37,30 +37,181 @@ fi
 
 RANGE="${PREV:+$PREV..}${TARGET}"
 
-# 一行一条提交标题，跳过无信息的合并提交。
-RAW=$(git log --no-merges --pretty=format:'%s' "$RANGE" 2>/dev/null || true)
-
-# `类型(范围): 说明` -> `【范围】说明`；`类型: 说明` -> `说明`。
-# 截断用 awk 不用 `head`（避免 `set -o pipefail` 下触发 SIGPIPE 141）。
 MAX_LINES=40
 if [ "$MODE" = "release" ]; then
-  MAX_LINES=60
+  MAX_LINES=80
 fi
 
-LINES=$(printf '%s\n' "$RAW" \
-  | sed -E 's/^[a-zA-Z]+\(([^)]+)\): */【\1】/; s/^[a-zA-Z]+: *//' \
-  | grep -v '^[[:space:]]*$' \
-  | awk -v max="$MAX_LINES" '!seen[$0]++ && ++n <= max')
+# 区间内非合并提交数较少（≤ 8 条）时，自动展开结构化正文要点，避免大提交只剩一行标题。
+COMMIT_COUNT=$(git rev-list --no-merges --count "$RANGE" 2>/dev/null || echo 0)
+EXPAND_BODY=0
+if [ "$COMMIT_COUNT" -gt 0 ] && [ "$COMMIT_COUNT" -le 8 ]; then
+  EXPAND_BODY=1
+fi
+MAX_SUB=12
+
+RAW=$(git log --no-merges --pretty=format:'<<<LP_COMMIT>>>%n%s%n<<<LP_BODY>>>%n%b%n<<<LP_END>>>' "$RANGE" 2>/dev/null || true)
+
+GROUPED=$(printf '%s\n' "$RAW" | awk -v max_lines="$MAX_LINES" -v expand_body="$EXPAND_BODY" -v max_sub="$MAX_SUB" '
+function trim(s) {
+  sub(/^[ \t]+/, "", s)
+  sub(/[ \t]+$/, "", s)
+  return s
+}
+
+function is_trailer(line,    low) {
+  low = tolower(line)
+  return (low ~ /^(co-authored-by|signed-off-by|reviewed-by|acked-by|tested-by|reported-by|suggested-by|helped-by|change-id|cherry-picked-from|closes|fixes|resolves|refs|see-also|breaking-change|breaking change|link|bug|issue|pr)[ \t]*:/)
+}
+
+function classify(t) {
+  if (t == "feat") return 1
+  if (t == "fix") return 2
+  if (t == "perf") return 3
+  if (t == "refactor" || t == "style" || t == "ui") return 4
+  return 5
+}
+
+function flush_commit(    s, type, scope, desc, rest, open_p, close_p, grp, entry, k, subline) {
+  s = trim(subj)
+  if (s == "") return
+
+  type = ""
+  scope = ""
+  desc = s
+
+  if (match(s, /^[A-Za-z][A-Za-z0-9_-]*(\([^)]+\))?!?:[ \t]*/)) {
+    prefix = substr(s, 1, RLENGTH)
+    desc = trim(substr(s, RLENGTH + 1))
+
+    open_p = index(prefix, "(")
+    if (open_p > 0) {
+      type = tolower(substr(prefix, 1, open_p - 1))
+      rest = substr(prefix, open_p + 1)
+      close_p = index(rest, ")")
+      if (close_p > 0) {
+        scope = trim(substr(rest, 1, close_p - 1))
+      }
+    } else {
+      type = prefix
+      sub(/!?:[ \t]*$/, "", type)
+      type = tolower(trim(type))
+    }
+  }
+
+  if (desc == "") desc = s
+
+  if (scope != "") {
+    entry = "- **" scope "**：" desc
+  } else {
+    entry = "- " desc
+  }
+
+  if (seen_entry[entry]++) return
+
+  grp = classify(type)
+  g_count[grp]++
+  g_items[grp, g_count[grp]] = entry
+
+  if (expand_body == 1 && sub_n > 0) {
+    for (k = 1; k <= sub_n; k++) {
+      subline = sub_arr[k]
+      g_count[grp]++
+      g_items[grp, g_count[grp]] = subline
+    }
+  }
+}
+
+BEGIN {
+  titles[1] = "### ✨ 新功能"
+  titles[2] = "### 🐛 问题修复"
+  titles[3] = "### ⚡ 性能优化"
+  titles[4] = "### ♻️ 优化改进"
+  titles[5] = "### 🔧 其他变更"
+  state = 0
+}
+
+{
+  sub(/\r$/, "")
+  if ($0 == "<<<LP_COMMIT>>>") {
+    state = 1
+    subj = ""
+    sub_n = 0
+    delete seen_sub
+    delete sub_arr
+    next
+  }
+  if ($0 == "<<<LP_BODY>>>") {
+    state = 2
+    next
+  }
+  if ($0 == "<<<LP_END>>>") {
+    if (state != 0) flush_commit()
+    state = 0
+    next
+  }
+
+  if (state == 1) {
+    if (subj == "" && trim($0) != "") {
+      subj = $0
+    }
+  } else if (state == 2 && expand_body == 1 && sub_n < max_sub) {
+    t = trim($0)
+    if (t == "" || t ~ /^#/ || t ~ /^---+$/ || is_trailer(t)) next
+
+    item = ""
+    if (t ~ /^[0-9]+[.)][ \t]+/) {
+      sub(/^[0-9]+[.)][ \t]+/, "", t)
+      t = trim(t)
+      if (t != "") {
+        if (index(t, "**") == 0) item = "  - **" t "**"
+        else item = "  - " t
+      }
+    } else if (t ~ /^[0-9]+、[ \t]*/) {
+      sub(/^[0-9]+、[ \t]*/, "", t)
+      t = trim(t)
+      if (t != "") {
+        if (index(t, "**") == 0) item = "  - **" t "**"
+        else item = "  - " t
+      }
+    } else if (t ~ /^([-*•])[ \t]+/) {
+      sub(/^([-*•])[ \t]+/, "", t)
+      t = trim(t)
+      if (t != "") item = "  - " t
+    }
+
+    if (item != "" && !seen_sub[item]++) {
+      sub_n++
+      sub_arr[sub_n] = item
+    }
+  }
+}
+
+END {
+  total = 0
+  printed_any = 0
+  for (g = 1; g <= 5; g++) {
+    if (g_count[g] == 0 || total >= max_lines) continue
+    if (printed_any) print ""
+    print titles[g]
+    printed_any = 1
+    for (i = 1; i <= g_count[g] && total < max_lines; i++) {
+      print g_items[g, i]
+      total++
+    }
+  }
+}
+')
 
 {
   echo "## 更新内容"
   echo
-  if [ -z "$LINES" ]; then
+  if [ -z "$GROUPED" ]; then
     echo "- 这一版没有新的代码改动（仅重新打包）。"
   else
-    printf '%s\n' "$LINES" | sed 's/^/- /'
+    printf '%s\n' "$GROUPED"
   fi
 } > "$OUT"
 
-echo "已生成 $OUT ($MODE, range=$RANGE):"
+echo "已生成 $OUT ($MODE, range=$RANGE, commits=$COMMIT_COUNT, expand=$EXPAND_BODY):"
 cat "$OUT"

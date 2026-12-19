@@ -130,8 +130,8 @@ for abi in "${ABIS[@]}"; do
   else
     if cert_out="$("$APKSIGNER" verify --print-certs "$OUT/$base" 2>&1)"; then
       ok "apksigner 校验通过"
-      dn_line="$(grep -m1 -E 'Signer #1 certificate DN:' <<< "$cert_out" || true)"
-      sha_line="$(grep -m1 -E 'Signer #1 certificate SHA-256 digest:' <<< "$cert_out" || true)"
+      dn_line="$(grep -m1 -E 'Signer #1([[:space:]]+\([^)]*\))?[[:space:]]+certificate DN:' <<< "$cert_out" || grep -m1 -i 'certificate DN:' <<< "$cert_out" || true)"
+      sha_line="$(grep -m1 -E 'Signer #1([[:space:]]+\([^)]*\))?[[:space:]]+certificate SHA-256 digest:' <<< "$cert_out" || grep -m1 -i 'certificate SHA-256 digest:' <<< "$cert_out" || true)"
       [ -n "$dn_line" ] && echo "  $dn_line"
       [ -n "$sha_line" ] && echo "  $sha_line"
       if [ "${LP_ALLOW_DEBUG_SIGNING:-0}" != "1" ] && grep -qi 'Android Debug' <<< "$cert_out"; then
@@ -142,6 +142,7 @@ for abi in "${ABIS[@]}"; do
         expect_sha="$(echo "$ANDROID_CERT_SHA256" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
         if [ -z "$actual_sha" ]; then
           bad "未能从 apksigner 输出提取 Signer #1 SHA-256 指纹"
+          echo "$cert_out" | sed 's/^/    /'
         elif [ "$actual_sha" != "$expect_sha" ]; then
           bad "签名证书 SHA-256 不匹配！期望=$expect_sha 实际=$actual_sha"
         else

@@ -138,16 +138,17 @@ jobs:
           for apk in "${APKS[@]}"; do
             echo "复检签名: $(basename "$apk")"
             CERT_OUT="$("$APKSIGNER" verify --print-certs "$apk" 2>&1)"
-            echo "$CERT_OUT" | grep -E 'Signer #1 certificate (DN|SHA-256 digest):' || true
+            echo "$CERT_OUT" | grep -E 'Signer #1([[:space:]]+\([^)]*\))?[[:space:]]+certificate (DN|SHA-256 digest):' || true
             if echo "$CERT_OUT" | grep -qi 'Android Debug'; then
               echo "::error::$(basename "$apk") 使用了 Android Debug 签名证书，阻断发布！"
               exit 1
             fi
             if [ -n "${ANDROID_CERT_SHA256:-}" ]; then
-              SHA_LINE="$(echo "$CERT_OUT" | grep -m1 -E 'Signer #1 certificate SHA-256 digest:' || true)"
+              SHA_LINE="$(echo "$CERT_OUT" | grep -m1 -E 'Signer #1([[:space:]]+\([^)]*\))?[[:space:]]+certificate SHA-256 digest:' || echo "$CERT_OUT" | grep -m1 -i 'certificate SHA-256 digest:' || true)"
               ACTUAL_SHA="$(echo "$SHA_LINE" | sed -E 's/^[^:]*:[[:space:]]*//' | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
               EXPECT_SHA="$(echo "$ANDROID_CERT_SHA256" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
               if [ -z "$ACTUAL_SHA" ] || [ "$ACTUAL_SHA" != "$EXPECT_SHA" ]; then
+                echo "$CERT_OUT" | sed 's/^/  /'
                 echo "::error::$(basename "$apk") 签名证书 SHA-256 不匹配！期望=$EXPECT_SHA 实际=$ACTUAL_SHA"
                 exit 1
               fi
