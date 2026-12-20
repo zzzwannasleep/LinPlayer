@@ -101,6 +101,7 @@ class TvNav {
 
     /** 轨上的页互为平级:栈重置为 [首页, 目标页];首页那一格原样保留。 */
     fun rail(r: TvRoute) {
+        if (r != TvRoute.Home && stack.size == 2 && top.route == r) return
         while (stack.size > 1) onRemoved(stack.removeAt(stack.lastIndex).id)
         if (r != TvRoute.Home) push(r)
     }
@@ -128,11 +129,21 @@ val LocalSetTopBarElevated = staticCompositionLocalOf<(Boolean) -> Unit> { {} }
  */
 class FocusMemory {
     var key: String? = null
+    /** 用户已在顶栏等记忆外区域主动移动焦点时，阻止后续异步挂载的 initial=true 元素抢回焦点。 */
+    var suppressInitial: Boolean = false
     internal val requesters = HashMap<String, FocusRequester>()
 
-    fun restore(): Boolean {
-        val fr = key?.let { requesters[it] } ?: return false
-        return runCatching { fr.requestFocus() }.getOrDefault(false)
+    fun restore(fallbackKey: String? = null): Boolean {
+        val candidates = buildList {
+            key?.let { requesters[it] }?.let(::add)
+            fallbackKey?.let { requesters[it] }?.let(::add)
+            requesters["home.hero"]?.let(::add)
+            requesters.values.firstOrNull()?.let(::add)
+        }
+        for (fr in candidates) {
+            if (runCatching { fr.requestFocus() }.getOrDefault(false)) return true
+        }
+        return false
     }
 }
 
@@ -154,13 +165,18 @@ fun Modifier.memo(key: String, initial: Boolean = false): Modifier {
         onDispose { if (mem.requesters[key] === fr) mem.requesters.remove(key) }
     }
     LaunchedEffect(key) {
-        if (mem.key != key && !(initial && mem.key == null)) return@LaunchedEffect
+        if (mem.key != key && !(initial && mem.key == null && !mem.suppressInitial)) return@LaunchedEffect
         repeat(10) {
             withFrameNanos { }
             if (runCatching { fr.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
         }
     }
-    return this.testTag(key).focusRequester(fr).onFocusChanged { if (it.isFocused) mem.key = key }
+    return this.testTag(key).focusRequester(fr).onFocusChanged {
+        if (it.isFocused) {
+            mem.key = key
+            mem.suppressInitial = false
+        }
+    }
 }
 
 /**

@@ -292,7 +292,14 @@ fun OverviewBlock(text: String, lines: Int, overlay: Overlay, key: String) {
     FBlock(Modifier.widthIn(max = 490.dp).memo(key), onClick = {
         overlay.open {
             TvSidePanel("简介", { overlay.close() }) {
-                FBlock(Modifier.padding(horizontal = TvSp.x16)) { TvText(text, tvType.body, TvC.fg2, maxLines = 40) }
+                val paragraphs = text.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+                    .ifEmpty { listOf(text.trim()) }
+                val chunks = paragraphs.flatMap { p ->
+                    if (p.length <= 120) listOf(p) else p.chunked(120)
+                }
+                chunks.forEachIndexed { idx, chunk ->
+                    PanelItem(chunk, focused = idx == 0, onClick = {})
+                }
             }
         }
     }) {
@@ -905,10 +912,10 @@ private fun SeriesBody(id: String, d: JsonObject, overlay: Overlay, scope: Corou
     DetailHeroStage(id = id, d = d, meta = meta, overlay = overlay, lines = 3) {
         Row(horizontalArrangement = Arrangement.spacedBy(TvSp.x12)) {
             TvButton(when {
-                tg == null -> uhdNextLabel ?: "播放"
+                tg == null -> uhdNextLabel ?: "加载中…"
                 tg.resumeSecs > 0 -> "继续 $epTag"
                 else -> "播放 $epTag"
-            }, LpIcons.play, primary = true, enabled = tg != null, modifier = Modifier.memo("detail.play", initial = true), onClick = {
+            }, LpIcons.play, primary = true, modifier = Modifier.memo("detail.play", initial = true), onClick = {
                 tg?.let { nav.push(TvRoute.Player(it.id, cardTitleOf(it))) }
             })
             if (tg != null && tg.resumeSecs > 0) TvButton("从头播放", LpIcons.refresh, modifier = Modifier.memo("detail.restart"),

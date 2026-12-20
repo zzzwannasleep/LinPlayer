@@ -14,8 +14,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,11 +45,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -188,17 +192,19 @@ fun TvFrame(app: AppState, config: ViewConfiguration = LocalViewConfiguration.cu
     /* 插件 UI 在 TV 上必须整个 shell 都走可聚焦的那一套。只在插件整页上给的话,
        锚点块(详情页 / 设置页)画出来的是手机控件 —— 它们**没有 FocusTarget**,
        遥控器的方向键把它们当不存在直接跳过,而截图上按钮画得好好的。 */
+    var hideBackdrop by remember { mutableStateOf(false) }
     CompositionLocalProvider(
         LocalApp provides app, LocalTvType provides TypeB, LocalViewConfiguration provides config,
+        LocalHideTvBackdrop provides { hideBackdrop = it },
         xyz.linplayer.app.ui.plugin.LocalPluginTv provides true,
         xyz.linplayer.app.ui.plugin.LocalTvPluginAdapter provides TvPluginAdapterImpl,
     ) {
         xyz.linplayer.app.ui.plugin.LoadTakeovers()
         MaterialTheme(colorScheme = darkColorScheme(background = TvC.bg, surface = TvC.surface2, onSurface = TvC.fg)) {
             Box(Modifier.fillMaxSize().background(
-                xyz.linplayer.app.ui.plugin.pageBg(TvC.bg))) {
-                // 壁纸垫在最底下(SPEC 11.5):它在内容之前组合,所以永远画在内容下面
-                xyz.linplayer.app.ui.plugin.WallpaperLayer()
+                if (hideBackdrop) Color.Transparent else xyz.linplayer.app.ui.plugin.pageBg(TvC.bg))) {
+                // 壁纸垫在最底下(SPEC 11.5):播放页必须透明不遮挡底层 SurfaceView
+                if (!hideBackdrop) xyz.linplayer.app.ui.plugin.WallpaperLayer()
                 content()
                 // 对话框排在 content 后面:它的 BackHandler 组合得更晚,返回键先给它(§3.4)
                 TvPluginDialog()
@@ -208,6 +214,8 @@ fun TvFrame(app: AppState, config: ViewConfiguration = LocalViewConfiguration.cu
         }
     }
 }
+
+private val LocalHideTvBackdrop = staticCompositionLocalOf<(Boolean) -> Unit> { {} }
 
 /**
  * 外壳:导航轨 + 当前页 + 返回键第 3 / 4 级(§3.4)。
@@ -231,17 +239,30 @@ fun TvShell(nav: TvNav, booting: Boolean = false) {
     }
 
     val session by app.session.collectAsStateWithLifecycle()
+    val activeSource by app.activeSource.collectAsStateWithLifecycle()
     var isLocal by remember { mutableStateOf(false) }
     LaunchedEffect(session) {
         isLocal = runCatching { app.call("source.currentSource") }.getOrNull().obj().str("source_kind") == "local"
     }
+    // 切换服务器或插件数据源后清空首页焦点记忆，避免旧 key 失效导致首页失焦
+    LaunchedEffect(session?.server, isLocal, activeSource?.id) {
+        nav.stack.firstOrNull()?.memory?.let {
+            it.key = null
+            it.suppressInitial = false
+        }
+    }
 
     val top = nav.top
+    val isPlayer = top.route is TvRoute.Player
+    val setHideBackdrop = LocalHideTvBackdrop.current
+    LaunchedEffect(isPlayer) { setHideBackdrop(isPlayer) }
+    DisposableEffect(Unit) { onDispose { setHideBackdrop(false) } }
+
     val rail = top.route.rail
     val navReq = remember { FocusRequester() }
     val contentReq = remember { FocusRequester() }
     var topBarElevated by remember(top.id) { mutableStateOf(false) }
-    Box(Modifier.fillMaxSize().background(xyz.linplayer.app.ui.plugin.pageBg(TvC.bg))) {
+    Box(Modifier.fillMaxSize().background(if (isPlayer) Color.Transparent else xyz.linplayer.app.ui.plugin.pageBg(TvC.bg))) {
         Box(
             Modifier.fillMaxSize()
                 .focusRequester(contentReq)
@@ -267,12 +288,15 @@ fun TvShell(nav: TvNav, booting: Boolean = false) {
                 elevated = topBarElevated,
                 showUhd = session?.isUhd == true,
                 contentFocus = contentReq,
-                modifier = Modifier.align(Alignment.TopCenter).focusRequester(navReq),
+                modifier = Modifier.align(Alignment.TopCenter).focusRequester(navReq)
+                    .onFocusChanged { if (it.hasFocus) top.memory.suppressInitial = true },
                 onSelect = { i -> nav.rail(railRoute(i)) },
             )
         }
     }
-    if (!booting) UpdateCheck(isPlaying = top.route is TvRoute.Player)
+    if (!booting) UpdateCheck(isPlaying = isPlayer, onClosed = {
+        top.memory.restore()
+    })
 }
 
 /**
@@ -433,12 +457,23 @@ private suspend fun openFromPhone(app: AppState, nav: TvNav, d: JsonObject?) {
 
 /** 「启动时自动检查更新」。关着就一次都不查;启用 Mihomo 时等代理就绪;播放中暂存,退出播放后再弹出。 */
 @Composable
-private fun UpdateCheck(isPlaying: Boolean) {
+private fun UpdateCheck(isPlaying: Boolean, onClosed: () -> Unit = {}) {
     val app = LocalApp.current
     val ctx = LocalContext.current
     var pendingOffer by remember { mutableStateOf<JsonObject?>(null) }
+    var wasShown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         pendingOffer = tvAutoCheckUpdate(app, ctx)
+    }
+    val shown = pendingOffer != null && !isPlaying
+    LaunchedEffect(shown) {
+        if (!shown && wasShown) {
+            repeat(6) {
+                withFrameNanos { }
+                onClosed()
+            }
+        }
+        wasShown = shown
     }
     val offer = pendingOffer
     if (offer != null && !isPlaying) {
@@ -655,10 +690,16 @@ fun UpdateDialog(u: JsonObject, onClose: () -> Unit, onIgnored: (String) -> Unit
     }
 
     LaunchedEffect(busy) {
-        if (busy) runCatching { cancelBtnFocus.requestFocus() }
+        if (busy) repeat(10) {
+            withFrameNanos { }
+            if (runCatching { cancelBtnFocus.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+        }
     }
     LaunchedEffect(installIssue) {
-        if (installIssue != null) runCatching { retryBtnFocus.requestFocus() }
+        if (installIssue != null) repeat(10) {
+            withFrameNanos { }
+            if (runCatching { retryBtnFocus.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+        }
     }
 
     fun cancelDownload() {
@@ -683,7 +724,8 @@ fun UpdateDialog(u: JsonObject, onClose: () -> Unit, onIgnored: (String) -> Unit
     }
 
     Box(
-        Modifier.fillMaxSize().background(TvC.bg.copy(alpha = 0.65f)),
+        Modifier.fillMaxSize().background(TvC.bg.copy(alpha = 0.65f))
+            .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {},
         contentAlignment = Alignment.Center,
     ) {
         Column(

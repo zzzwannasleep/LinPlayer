@@ -39,12 +39,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -142,9 +144,15 @@ fun SettingsPage() {
     val leftMenuReq = remember { FocusRequester() }
     val rightPaneReq = remember { FocusRequester() }
     val safeCat = cat.coerceIn(0, Cats.lastIndex)
+    var rightFocused by remember { mutableStateOf(false) }
+
+    // 在右侧子选项按返回键先回到左侧当前分组，再按返回才退出设置页
+    BackHandler(enabled = rightFocused && !overlay.isOpen) {
+        runCatching { catReqs[safeCat].requestFocus() }
+    }
 
     Box(Modifier.fillMaxSize()) {
-        Row(Modifier.contentArea()) {
+        Row(Modifier.contentArea().focusProperties { if (overlay.isOpen) canFocus = false }) {
             Column(Modifier.width(180.dp).fillMaxHeight()) {
                 TvText("设置", t.headline, TvC.fg, weight = TvW.semi)
                 Spacer(Modifier.height(TvSp.x8))
@@ -168,6 +176,7 @@ fun SettingsPage() {
                                 .focusRequester(catReqs[i])
                                 .focusProperties {
                                     if (i == 0 && rail != null) up = rail
+                                    left = FocusRequester.Cancel
                                     right = rightPaneReq
                                 },
                             onClick = { cat = i },
@@ -184,6 +193,7 @@ fun SettingsPage() {
                     .weight(1f)
                     .fillMaxHeight()
                     .focusRequester(rightPaneReq)
+                    .onFocusChanged { rightFocused = it.hasFocus }
                     .focusGroup()
                     // 右栏按 ←（或遥控器触控板左滑）稳定回到左侧当前一级菜单，避免被长列表或步进项卡住
                     .onKeyEvent { ev ->
@@ -193,28 +203,35 @@ fun SettingsPage() {
                     },
             ) {
                 CompositionLocalProvider(LocalStepRequireActivate provides true) {
-                    key(safeCat) {
-                        LazyColumn(contentPadding = PaddingValues(bottom = TvSp.x24)) {
-                            when (safeCat) {
-                                0 -> item { GeneralGroup(overlay) }
-                                1 -> item { PlaybackGroup(overlay) }
-                                2 -> item { SkipGroup() }
-                                3 -> item { SubAudioGroup(overlay) }
-                                4 -> item { DanmakuGroup(overlay) }
-                                5 -> item { NetworkGroup(overlay, onOpenMihomo = { cat = CAT_MIHOMO }) }
-                                6 -> item { MihomoGroup(overlay) }
-                                7 -> item { SyncGroup(overlay) }
-                                8 -> item { WebDavCloudSyncGroup(overlay) }
-                                9 -> item { StorageGroup(overlay) }
-                                else -> item { AboutGroup(overlay) }
+                    xyz.linplayer.app.tv.kit.ProvideColumnSpec(above = 36.dp, below = 16.dp) {
+                        key(safeCat) {
+                            LazyColumn(contentPadding = PaddingValues(bottom = TvSp.x24)) {
+                                when (safeCat) {
+                                    0 -> item { GeneralGroup(overlay) }
+                                    1 -> item { PlaybackGroup(overlay) }
+                                    2 -> item { SkipGroup() }
+                                    3 -> item { SubAudioGroup(overlay) }
+                                    4 -> item { DanmakuGroup(overlay) }
+                                    5 -> item {
+                                        NetworkGroup(overlay, onOpenMihomo = {
+                                            cat = CAT_MIHOMO
+                                            runCatching { catReqs[CAT_MIHOMO].requestFocus() }
+                                        })
+                                    }
+                                    6 -> item { MihomoGroup(overlay) }
+                                    7 -> item { SyncGroup(overlay) }
+                                    8 -> item { WebDavCloudSyncGroup(overlay) }
+                                    9 -> item { StorageGroup(overlay) }
+                                    else -> item { AboutGroup(overlay) }
+                                }
+                                /* 插件分节(SPEC 6.2 D286)。「网络 / Mihomo / WebDAV 云同步」对应凭据页(D407)—— 故意不给锚点。 */
+                                val anchor = when (safeCat) {
+                                    0 -> "settings"; 1 -> "settings.playback"; 3 -> "settings.subtitle"
+                                    4 -> "settings.danmaku"; 9 -> "settings.storage"; 10 -> "settings.about"
+                                    else -> null
+                                }
+                                if (anchor != null) item { PluginSections(anchor, overlay) }
                             }
-                            /* 插件分节(SPEC 6.2 D286)。「网络 / Mihomo / WebDAV 云同步」对应凭据页(D407)—— 故意不给锚点。 */
-                            val anchor = when (safeCat) {
-                                0 -> "settings"; 1 -> "settings.playback"; 3 -> "settings.subtitle"
-                                4 -> "settings.danmaku"; 9 -> "settings.storage"; 10 -> "settings.about"
-                                else -> null
-                            }
-                            if (anchor != null) item { PluginSections(anchor, overlay) }
                         }
                     }
                 }
@@ -245,8 +262,13 @@ private fun toggle(scope: CoroutineScope, app: AppState, get: () -> Boolean, set
 internal fun <T> Overlay.pick(title: String, options: List<Pair<String, T>>, current: T, onPick: (T) -> Unit) {
     open {
         TvSidePanel(title, { close() }) {
-            options.forEach { (label, v) ->
-                PanelItem(label, selected = v == current, focused = v == current, onClick = { onPick(v); close() })
+            if (options.isEmpty()) {
+                PanelItem("暂无可选项（点击关闭）", focused = true, onClick = { close() })
+            } else {
+                val initIdx = options.indexOfFirst { it.second == current }.coerceAtLeast(0)
+                options.forEachIndexed { idx, (label, v) ->
+                    PanelItem(label, selected = v == current, focused = idx == initIdx, onClick = { onPick(v); close() })
+                }
             }
         }
     }
@@ -387,7 +409,7 @@ private fun GeneralGroup(overlay: Overlay) {
             val pluginId = eid.substringBeforeLast(':', eid)
             val page = e.str("page").orEmpty()
             val title = e.str("title")?.takeIf { t -> t.isNotEmpty() } ?: page
-            PanelItem(title, sub = "插件页面", chevron = true, modifier = Modifier.memo("set.pe.$page"),
+            PanelItem(title, sub = "插件页面", chevron = true, modifier = Modifier.memo("set.pe.$pluginId.$page"),
                 onClick = { nav.push(TvRoute.PluginPage(pluginId, page, title)) })
         }
     }
@@ -415,7 +437,7 @@ private fun AppearanceRows(overlay: Overlay) {
         wall = runCatching { app.call("plugin.activeWallpaper") }.getOrNull().obj().str("id").orEmpty()
     }
     val themeName = themes.firstOrNull { it.str("plugin_id") == theme }.str("name") ?: "官方主题"
-    PanelItem("界面主题", value = themeName, sub = "插件主题;换了重启应用后生效",
+    PanelItem("界面主题", value = themeName, sub = "插件主题;换了重启应用后生效", chevron = true,
         modifier = Modifier.memo("set.theme"), onClick = {
             overlay.pick("界面主题", listOf("官方主题" to "") +
                 themes.map { (it.str("name") ?: it.str("plugin_id").orEmpty()) to it.str("plugin_id").orEmpty() }, theme) { v ->
@@ -426,7 +448,7 @@ private fun AppearanceRows(overlay: Overlay) {
             }
         })
     val wallName = walls.firstOrNull { it.str("plugin_id") == wall }.let { it.str("title") ?: it.str("name") } ?: "无"
-    PanelItem("壁纸", value = wallName, sub = "切换立刻生效",
+    PanelItem("壁纸", value = wallName, sub = "切换立刻生效", chevron = true,
         modifier = Modifier.memo("set.wall"), onClick = {
             overlay.pick("壁纸", listOf("无" to "") +
                 walls.map { (it.str("title") ?: it.str("name") ?: "") to it.str("plugin_id").orEmpty() }, wall) { v ->
@@ -697,13 +719,13 @@ private fun BoxScope.DanmakuSourcesPanel(
         list.forEachIndexed { idx, s ->
             val n = s.str("name")?.takeIf { it.isNotBlank() } ?: "弹幕源 ${idx + 1}"
             val u = s.str("api_url") ?: ""
-            PanelItem(n, sub = "$u · 长按删除", onLongClick = { save(list.filterIndexed { i, _ -> i != idx }) })
+            PanelItem(n, sub = "$u · 长按删除", focused = idx == 0, onLongClick = { save(list.filterIndexed { i, _ -> i != idx }) })
         }
         PanelGroup("添加")
-        Box(Modifier.padding(horizontal = TvSp.x6)) { TvTextField(name, { name = it }, "名称(可选)", 218.dp, Modifier.memo("dms.name")) }
+        Box(Modifier.padding(horizontal = TvSp.x6)) { TvTextField(name, { name = it }, "名称(可选)", 218.dp) }
         Spacer(Modifier.height(TvSp.x6))
-        Box(Modifier.padding(horizontal = TvSp.x6)) { TvTextField(url, { url = it }, "https://弹幕API地址", 218.dp, Modifier.memo("dms.url")) }
-        PanelItem("添加", focused = true, onClick = {
+        Box(Modifier.padding(horizontal = TvSp.x6)) { TvTextField(url, { url = it }, "https://弹幕API地址", 218.dp) }
+        PanelItem("添加", focused = list.isEmpty(), onClick = {
             val u = url.trim()
             if (!u.startsWith("http")) { app.toast("地址需以 http:// 或 https:// 开头", ToastKind.Error); return@PanelItem }
             val entry = JsonObject(mapOf(
@@ -713,7 +735,6 @@ private fun BoxScope.DanmakuSourcesPanel(
             ))
             save(list + entry)
             name = ""; url = "https://"
-            app.toast("已添加弹幕源", ToastKind.Ok)
         })
     }
 }
@@ -736,13 +757,13 @@ private fun BoxScope.BlockwordsPanel(init: Pair<List<String>, List<String>>, onC
     }
     TvSidePanel("屏蔽词", onClose) {
         Box(Modifier.padding(horizontal = TvSp.x6)) {
-            TvTextField(draft, { draft = it }, "新增一个屏蔽词", 218.dp, Modifier.memo("bw.input"), onSubmit = { v ->
+            TvTextField(draft, { draft = it }, "新增一个屏蔽词", 218.dp, onSubmit = { v ->
                 if (v.isNotBlank() && v.trim() !in list) { save(list + v.trim()); draft = "" }
             })
         }
-        PanelItem("添加", focused = true, onClick = { if (draft.isNotBlank()) { save((list + draft.trim()).distinct()); draft = "" } })
+        PanelItem("添加", focused = list.isEmpty(), onClick = { if (draft.isNotBlank()) { save((list + draft.trim()).distinct()); draft = "" } })
         if (list.isEmpty()) PanelItem("还没有屏蔽词", enabled = false)
-        list.forEach { word -> PanelItem(word, sub = "长按删除", onLongClick = { save(list - word) }) }
+        list.forEachIndexed { idx, word -> PanelItem(word, sub = "长按删除", focused = idx == 0, onLongClick = { save(list - word) }) }
     }
 }
 
@@ -895,7 +916,7 @@ private fun ProxyField(label: String, value: String, key: String, number: Boolea
     Row(Modifier.fillMaxWidth().height(tvType.rowH).padding(horizontal = TvSp.x16), verticalAlignment = Alignment.CenterVertically) {
         TvText(label, tvType.body, TvC.fg2, Modifier.weight(1f))
         TvTextField(text, { text = it }, "", 200.dp, Modifier.memo(key), number = number, password = password,
-            onSubmit = { if (it != value) onSubmit(it) })
+            submitOnBlur = true, onSubmit = { if (it != value) onSubmit(it) })
     }
 }
 
@@ -903,12 +924,14 @@ private fun ProxyField(label: String, value: String, key: String, number: Boolea
 @Composable
 private fun CfOptimizeSection(overlay: Overlay) {
     val app = LocalApp.current
+    val mem = LocalFocusMemory.current
     val scope = rememberCoroutineScope()
 
     var lines by remember { mutableStateOf<List<CfLineItem>?>(null) }
     var selectedLineUrl by remember { mutableStateOf("") }
     var ipMode by remember { mutableStateOf("auto") }
     var testing by remember { mutableStateOf(false) }
+    var enabling by remember { mutableStateOf(false) }
     var testJob by remember { mutableStateOf<Job?>(null) }
     var statusText by remember { mutableStateOf("选择目标线路后开始三阶段直连测速，再按确认启用优选 IP") }
     var results by remember { mutableStateOf<List<CfSpeedResult>>(emptyList()) }
@@ -990,20 +1013,25 @@ private fun CfOptimizeSection(overlay: Overlay) {
 
     fun enableIp(lineUrl: String, ip: String) {
         val target = lineUrl.trim()
-        if (target.isEmpty()) return
+        if (target.isEmpty() || enabling) return
+        enabling = true
         scope.launch {
-            runCatching {
-                app.call("prefs.cfProxyEnable", args("line_url" to target, "ip" to ip))
-            }.onSuccess { res ->
-                val localUrl = res.obj().str("local").orEmpty()
-                app.toast(
-                    if (localUrl.isEmpty()) "已为所选线路启用优选 IP $ip"
-                    else "已启用优选 IP $ip（本地出口 $localUrl）",
-                    ToastKind.Ok,
-                )
-                app.refreshSession()
-                refreshLines(updateIdleStatus = false)
-            }.onFailure { app.report(it) }
+            try {
+                runCatching {
+                    app.call("prefs.cfProxyEnable", args("line_url" to target, "ip" to ip))
+                }.onSuccess { res ->
+                    val localUrl = res.obj().str("local").orEmpty()
+                    app.toast(
+                        if (localUrl.isEmpty()) "已为所选线路启用优选 IP $ip"
+                        else "已启用优选 IP $ip（本地出口 $localUrl）",
+                        ToastKind.Ok,
+                    )
+                    app.refreshSession()
+                    refreshLines(updateIdleStatus = false)
+                }.onFailure { app.report(it) }
+            } finally {
+                enabling = false
+            }
         }
     }
 
@@ -1017,6 +1045,8 @@ private fun CfOptimizeSection(overlay: Overlay) {
                 app.toast("已停用该线路的 CF 优选反代", ToastKind.Ok)
                 app.refreshSession()
                 refreshLines(updateIdleStatus = true)
+                // 当前停用项即将从树上移除，主动把焦点交回测速按钮
+                mem.restore("set.cf.test")
             }.onFailure { app.report(it) }
         }
     }
@@ -1035,10 +1065,14 @@ private fun CfOptimizeSection(overlay: Overlay) {
             PanelItem(
                 "目标线路",
                 value = cur.displayName,
-                sub = lineSub,
+                sub = if (testing) "测速中，请先取消测速再切换线路" else lineSub,
                 chevron = true,
                 modifier = Modifier.memo("set.cf.line"),
                 onClick = {
+                    if (testing) {
+                        app.toast("测速进行中，请先取消测速再切换线路", ToastKind.Info)
+                        return@PanelItem
+                    }
                     val opts = allLines.map { item ->
                         val suffix = buildString {
                             if (item.active) append(" · 当前")
@@ -1047,17 +1081,23 @@ private fun CfOptimizeSection(overlay: Overlay) {
                         "${item.displayName}$suffix" to item.lineUrl
                     }
                     overlay.pick("选择目标线路", opts, cur.lineUrl) { chosen ->
-                        selectedLineUrl = chosen
+                        if (normalizeCfLineKey(chosen) != normalizeCfLineKey(selectedLineUrl)) {
+                            selectedLineUrl = chosen
+                            results = emptyList()
+                        }
                     }
                 },
             )
             PanelItem(
                 "IP 协议",
                 value = CF_IP_MODES.firstOrNull { it.second == ipMode }?.first ?: ipMode,
+                sub = if (testing) "测速中不可切换" else null,
                 chevron = true,
                 modifier = Modifier.memo("set.cf.ipmode"),
                 onClick = {
-                    if (!testing) {
+                    if (testing) {
+                        app.toast("测速进行中，暂不可切换 IP 协议", ToastKind.Info)
+                    } else {
                         overlay.pick("IP 协议", CF_IP_MODES, ipMode) { ipMode = it }
                     }
                 },
@@ -1095,12 +1135,13 @@ private fun CfOptimizeSection(overlay: Overlay) {
             val otherEnabled = allLines.filter {
                 it.enabled && normalizeCfLineKey(it.lineUrl) != normalizeCfLineKey(cur.lineUrl)
             }
-            otherEnabled.forEachIndexed { idx, item ->
+            otherEnabled.forEach { item ->
+                val stableKey = normalizeCfLineKey(item.lineUrl).ifEmpty { item.displayName }
                 PanelItem(
                     "停用 ${item.displayName}",
                     sub = "已优选 IP ${item.pinnedIp}",
                     danger = true,
-                    modifier = Modifier.memo("set.cf.disable.other.$idx"),
+                    modifier = Modifier.memo("set.cf.disable.other.$stableKey"),
                     onClick = { disableLine(item.lineUrl) },
                 )
             }
@@ -1113,6 +1154,7 @@ private fun CfOptimizeSection(overlay: Overlay) {
 @Composable
 private fun SyncGroup(overlay: Overlay) {
     val app = LocalApp.current
+    val mem = LocalFocusMemory.current
     val scope = rememberCoroutineScope()
     val t = tvType
     // null = 还没问到;不许画成「未连接」(否则每次进页闪一下)
@@ -1220,6 +1262,7 @@ private fun SyncGroup(overlay: Overlay) {
                         TvButton("取消授权", modifier = Modifier.memo("set.trakt.cancel"), onClick = {
                             device = null
                             app.toast("已取消 Trakt 授权轮询", ToastKind.Info)
+                            mem.restore("set.trakt.in")
                         })
                     }
                 }
@@ -1243,17 +1286,27 @@ private fun SyncGroup(overlay: Overlay) {
             }
             else -> {
                 // 主推 Access Token:授权码 30+ 字符区分大小写,遥控器敲一次好几分钟;令牌也可以用手机遥控页填过来
+                fun submitBgmToken(tok: String) {
+                    if (tok.isBlank()) {
+                        app.toast("请先填写 Bangumi Access Token", ToastKind.Error)
+                        return
+                    }
+                    scope.launch {
+                        runCatching { app.call("sync.bangumiLoginToken", args("token" to tok.trim())) }
+                            .onSuccess {
+                                bgmToken = ""
+                                reload++
+                                app.toast("Bangumi 已连接", ToastKind.Ok)
+                            }
+                            .onFailure { app.report(it) }
+                    }
+                }
                 Row(Modifier.fillMaxWidth().height(t.rowH).padding(horizontal = TvSp.x16), verticalAlignment = Alignment.CenterVertically) {
                     TvText("粘贴令牌", t.body, TvC.fg2, Modifier.weight(1f))
-                    TvTextField(bgmToken, { bgmToken = it }, "Access Token", 200.dp, Modifier.memo("set.bgm.token"), onSubmit = { tok ->
-                        if (tok.isBlank()) return@TvTextField
-                        scope.launch {
-                            runCatching { app.call("sync.bangumiLoginToken", args("token" to tok.trim())) }
-                                .onSuccess { bgmToken = ""; reload++; app.toast("Bangumi 已连接", ToastKind.Ok) }
-                                .onFailure { app.report(it) }
-                        }
-                    })
+                    TvTextField(bgmToken, { bgmToken = it }, "Access Token", 200.dp, Modifier.memo("set.bgm.token"),
+                        onSubmit = { submitBgmToken(it) })
                 }
+                PanelItem("连接 Bangumi", modifier = Modifier.memo("set.bgm.connect"), onClick = { submitBgmToken(bgmToken) })
                 // 授权链接**常驻显示在行下**,不用 Toast:几十上百字符,3 秒没了抄不完
                 bgmUrl?.takeIf { it.isNotBlank() }?.let {
                     TvText("在手机上打开 $it 生成令牌", t.meta, TvC.fg3, Modifier.padding(start = TvSp.x16), maxLines = 3)
@@ -1322,14 +1375,13 @@ private fun BoxScope.WritebackStatusPanel(onClose: () -> Unit) {
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(TvSp.x8)) {
-                    TvButton(if (busy) "刷新中…" else "刷新状态", focused = failCnt == 0L, enabled = !busy, onClick = { refresh() })
+                    TvButton(if (busy) "刷新中…" else "刷新状态", focused = true, onClick = { refresh() })
                     if (failCnt > 0L) {
                         TvButton(
                             "重试全部失败",
                             primary = true,
-                            focused = true,
-                            enabled = !busy,
                             onClick = {
+                                if (busy) return@TvButton
                                 scope.launch {
                                     runCatching { app.call("emby.writebackRetry") }
                                         .onSuccess { r ->
@@ -1343,8 +1395,8 @@ private fun BoxScope.WritebackStatusPanel(onClose: () -> Unit) {
                     }
                     TvButton(
                         "清理已结束",
-                        enabled = !busy,
                         onClick = {
+                            if (busy) return@TvButton
                             scope.launch {
                                 runCatching { app.call("emby.writebackClearFinished") }
                                     .onSuccess { r ->
@@ -1987,6 +2039,16 @@ private fun BoxScope.TvModalCard(
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
     BackHandler(onBack = onClose)
+    val fr = remember(title) { FocusRequester() }
+    var inside by remember { mutableStateOf(false) }
+    LaunchedEffect(title) {
+        repeat(2) { withFrameNanos { } }
+        repeat(8) {
+            if (inside) return@LaunchedEffect
+            runCatching { fr.requestFocus() }
+            withFrameNanos { }
+        }
+    }
     Box(Modifier.fillMaxSize().background(TvC.scrim)) {
         Column(
             Modifier
@@ -1997,6 +2059,8 @@ private fun BoxScope.TvModalCard(
                 .background(TvC.surface2)
                 .border(1.dp, TvC.lineStrong, TvR.lg)
                 .padding(TvSp.x20)
+                .focusRequester(fr)
+                .onFocusChanged { inside = it.hasFocus }
                 .focusProperties { onExit = { cancelFocusChange() } }
                 .focusGroup(),
         ) {
@@ -2794,13 +2858,13 @@ private fun BoxScope.UpdateProxyPanel(
             enabled = false,
         )
         PanelGroup("内置预设")
+        val isCustomCurrent = current.isNotEmpty() && current !in presets
         PanelItem(
             "直连（不使用镜像）",
             selected = current.isEmpty(),
             check = true,
-            focused = current.isEmpty(),
-            enabled = !saving,
-            onClick = { saveProxy("") },
+            focused = current.isEmpty() || isCustomCurrent,
+            onClick = { if (!saving) saveProxy("") },
         )
         presets.forEach { preset ->
             PanelItem(
@@ -2808,8 +2872,7 @@ private fun BoxScope.UpdateProxyPanel(
                 selected = current == preset,
                 check = true,
                 focused = current == preset,
-                enabled = !saving,
-                onClick = { saveProxy(preset) },
+                onClick = { if (!saving) saveProxy(preset) },
             )
         }
         PanelGroup("自定义地址（仅支持 https://）")
@@ -2819,8 +2882,7 @@ private fun BoxScope.UpdateProxyPanel(
                 onValueChange = { custom = it; errMsg = null },
                 placeholder = "https://gh-proxy.com",
                 width = 218.dp,
-                modifier = Modifier.memo("updproxy.input"),
-                onSubmit = { saveProxy(it) },
+                onSubmit = { if (!saving) saveProxy(it) },
             )
         }
         Spacer(Modifier.height(TvSp.x8))
@@ -2828,8 +2890,7 @@ private fun BoxScope.UpdateProxyPanel(
             TvButton(
                 if (saving) "正在校验保存…" else "应用自定义地址",
                 primary = true,
-                enabled = !saving,
-                onClick = { saveProxy(custom) },
+                onClick = { if (!saving) saveProxy(custom) },
             )
         }
         errMsg?.let { msg ->
@@ -2935,9 +2996,12 @@ private fun PluginSettingRow(
                     if (desc != null) TvText(desc, tvType.meta, TvC.fg3, maxLines = 2)
                 }
                 Spacer(Modifier.width(TvSp.x12))
-                TvTextField(text, { text = it }, desc ?: "", width = 360.dp, modifier = Modifier.memo(fk),
-                    password = s.str("type") == "password", number = s.str("type") == "number",
-                    onSubmit = { t -> send(if (s.str("type") == "number") t.toDoubleOrNull() ?: 0.0 else t, v) })
+                TvTextField(text, { text = it }, desc ?: "", width = 200.dp, modifier = Modifier.weight(1f).memo(fk),
+                    password = s.str("type") == "password", number = s.str("type") == "number", submitOnBlur = true,
+                    onSubmit = { t ->
+                        val prev = (v as? JsonPrimitive)?.content ?: ""
+                        if (t != prev) send(if (s.str("type") == "number") t.toDoubleOrNull() ?: 0.0 else t, v)
+                    })
             }
         }
         // multiselect 这类复杂项不画:画出来点了不生效比没有更糟(和手机端同一条)

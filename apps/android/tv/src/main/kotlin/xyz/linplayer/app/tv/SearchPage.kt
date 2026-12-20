@@ -28,6 +28,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Icon
 import kotlinx.coroutines.FlowPreview
@@ -141,11 +142,16 @@ fun SearchPage() {
         }
     }
 
+    val rail = LocalRailFocus.current
+    val mem = LocalFocusMemory.current
     Box(Modifier.fillMaxSize()) {
         Row(Modifier.contentArea()) {
             Column(Modifier.width(300.dp)) {
-                TvTextField(q, { q = it }, "搜索片名", 300.dp, Modifier.memo("search.input", initial = true),
-                    icon = LpIcons.search, onSubmit = { remember(it); aggQ = it.trim() })
+                TvTextField(
+                    q, { q = it }, "搜索片名", 300.dp,
+                    Modifier.memo("search.input", initial = true).focusProperties { if (rail != null) up = rail },
+                    icon = LpIcons.search, onSubmit = { remember(it); aggQ = it.trim() },
+                )
                 Spacer(Modifier.height(TvSp.x16))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TvText("搜索历史", t.meta, TvC.fg3)
@@ -154,14 +160,20 @@ fun SearchPage() {
                     if (history.isNotEmpty()) TvButton("清空", LpIcons.trash, modifier = Modifier.memo("search.clear"), onClick = {
                         scope.launch {
                             runCatching { app.call("prefs.setPrefs", args("search_history" to JsonArray(emptyList()))) }
-                                .onSuccess { history = emptyList() }.onFailure { app.report(it) }
+                                .onSuccess {
+                                    history = emptyList()
+                                    mem.restore("search.input")
+                                }.onFailure { app.report(it) }
                         }
                     })
                 }
                 Spacer(Modifier.height(TvSp.x6))
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(TvSp.x2)) {
                     items(history, key = { it }) { term ->
-                        TvListRow(Modifier.memo("search.h.$term"), height = t.rowH, onClick = { q = term }) {
+                        TvListRow(Modifier.memo("search.h.$term"), height = t.rowH, onClick = {
+                            q = term
+                            if (aggregate) aggQ = term.trim()
+                        }) {
                             Icon(LpIcons.search, null, Modifier.size(t.iconS))
                             Spacer(Modifier.width(TvSp.x8))
                             RowText(term, t.body)

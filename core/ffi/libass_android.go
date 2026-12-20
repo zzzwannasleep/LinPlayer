@@ -191,8 +191,12 @@ JNIEXPORT jint JNICALL Java_xyz_linplayer_app_core_Native_assOpen(
         else if (header) {
             jsize n = (*e)->GetArrayLength(e, header);
             jbyte *p = (*e)->GetByteArrayElements(e, header, 0);
-            ass_process_codec_private(g_track, (const char *)p, (int)n);
-            (*e)->ReleaseByteArrayElements(e, header, p, JNI_ABORT);
+            if (p) {
+                ass_process_codec_private(g_track, (const char *)p, (int)n);
+                (*e)->ReleaseByteArrayElements(e, header, p, JNI_ABORT);
+            } else {
+                rc = -1;
+            }
         }
     }
     pthread_mutex_unlock(&g_mu);
@@ -212,11 +216,15 @@ JNIEXPORT jint JNICALL Java_xyz_linplayer_app_core_Native_assOpenFile(
     if (rc == 0) {
         jsize n = (*e)->GetArrayLength(e, file);
         jbyte *p = (*e)->GetByteArrayElements(e, file, 0);
-        // ass_read_memory 的第 4 个参数是编码名。给 NULL = 让 libass 自己按 BOM 判,
-        // 写死 "UTF-8" 会把带 BOM 的 GBK 字幕解成乱码。
-        g_track = ass_read_memory(g_lib, (char *)p, (size_t)n, NULL);
-        (*e)->ReleaseByteArrayElements(e, file, p, JNI_ABORT);
-        if (!g_track) rc = -1;
+        if (p) {
+            // ass_read_memory 的第 4 个参数是编码名。给 NULL = 让 libass 自己按 BOM 判,
+            // 写死 "UTF-8" 会把带 BOM 的 GBK 字幕解成乱码。
+            g_track = ass_read_memory(g_lib, (char *)p, (size_t)n, NULL);
+            (*e)->ReleaseByteArrayElements(e, file, p, JNI_ABORT);
+            if (!g_track) rc = -1;
+        } else {
+            rc = -1;
+        }
     }
     pthread_mutex_unlock(&g_mu);
     if (fd) (*e)->ReleaseStringUTFChars(e, fontsDir, fd);
@@ -233,6 +241,7 @@ JNIEXPORT void JNICALL Java_xyz_linplayer_app_core_Native_assChunk(
     if (!body) return;
     jsize n = (*e)->GetArrayLength(e, body);
     jbyte *p = (*e)->GetByteArrayElements(e, body, 0);
+    if (!p) return;
     pthread_mutex_lock(&g_mu);
     if (g_track) ass_process_chunk(g_track, (const char *)p, (int)n,
                                    (long long)startMs, (long long)durMs);
@@ -403,8 +412,13 @@ JNIEXPORT jint JNICALL Java_xyz_linplayer_app_core_Native_assAddFont(
     (void)c;
     if (!name || !data) return -1;
     const char *nm = (*e)->GetStringUTFChars(e, name, 0);
+    if (!nm) return -1;
     jsize n = (*e)->GetArrayLength(e, data);
     jbyte *p = (*e)->GetByteArrayElements(e, data, 0);
+    if (!p) {
+        (*e)->ReleaseStringUTFChars(e, name, nm);
+        return -1;
+    }
     pthread_mutex_lock(&g_mu);
     int rc = 0;
     if (!g_lib) {

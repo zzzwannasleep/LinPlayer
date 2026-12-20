@@ -118,7 +118,13 @@ fun SourceHomeTv(serverId: String, name: String) {
             RowTitle("分类")
             Spacer(Modifier.height(TvSp.x8))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(TvSp.x8)) {
-                items(cats) { c -> TvButton(c.str("name") ?: "", modifier = Modifier.memo("src.cat.${c.str("id")}")) { nav.push(TvRoute.SourceCategory(serverId, c.toString())) } }
+                items(cats.size) { idx ->
+                    val c = cats[idx]
+                    TvButton(
+                        c.str("name") ?: "",
+                        modifier = Modifier.memo("src.cat.${c.str("id")}", initial = cont.isEmpty() && idx == 0),
+                    ) { nav.push(TvRoute.SourceCategory(serverId, c.toString())) }
+                }
             }
         }
         val rec = x?.get("recommended").arr().mapNotNull { it.obj() }

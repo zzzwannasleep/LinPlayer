@@ -124,6 +124,7 @@ private fun shelfPose(distance: Float, stridePx: Float): ShelfPose {
 @Composable
 fun Hero3DStage(
     items: List<Item>,
+    paused: Boolean = false,
     onDetail: (Item) -> Unit,
     onMenu: (Item) -> Unit,
     onFocusTop: () -> Unit = {},
@@ -143,9 +144,9 @@ fun Hero3DStage(
     val isFocused by interactionSource.collectIsFocusedAsState()
     val whole = remember { BringIntoViewRequester() }
 
-    // 失焦后 8 秒自动优雅翻页，聚焦时暂停以免抢遥控器手感
-    LaunchedEffect(isFocused, n) {
-        if (isFocused || n < 2) return@LaunchedEffect
+    // 失焦后 8 秒自动优雅翻页，聚焦或弹层打开时暂停以免抢遥控器手感
+    LaunchedEffect(isFocused, paused, n) {
+        if (isFocused || paused || n < 2) return@LaunchedEffect
         while (true) {
             delay(HeroAutoIntervalMs)
             targetStep = if (n >= 3) targetStep + 1 else (targetStep + 1) % n
@@ -154,7 +155,7 @@ fun Hero3DStage(
 
     fun step(delta: Int) {
         if (n < 2) return
-        targetStep = if (n >= 3) targetStep + delta else (targetStep + delta).coerceIn(0, n - 1)
+        targetStep = if (n >= 3) targetStep + delta else (targetStep + delta + n) % n
     }
 
     val animatedPos by animateFloatAsState(

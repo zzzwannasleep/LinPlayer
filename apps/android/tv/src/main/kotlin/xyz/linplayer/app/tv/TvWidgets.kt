@@ -5,7 +5,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -22,6 +24,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,6 +36,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -41,7 +45,13 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
@@ -75,31 +85,77 @@ fun TvImage(url: String?, modifier: Modifier = Modifier, scale: ContentScale = C
 }
 
 /**
- * 输入框(族 E,§4.5)。**焦点框就是输入框**:焦点到达即拉起输入法,上下键照常换字段。
+ * 输入框(族 E,§4.5)。
  *
- * ★ 用 `BasicTextField(value: String)` 这个旧重载:它自带「遥控器方向键直接移出输入框」;
- *   `TextFieldState` 那个新重载没有这层拦截,↑↓ 会被当成光标移到行首行尾吃掉。
- * ★ 提交时机 = 输入法「完成」或失焦,不是每个字;离页时正在输入的内容也要提交。
+ * ★ TV 遥控器浏览/编辑双态：
+ *   - 路过聚焦时不自动弹软键盘，避免在多输入框表单中反复遮挡屏幕；
+ *   - 按 OK / Enter 进入编辑态并拉起输入法，按 Back 先退出编辑态收键盘；
+ *   - 显式拦截单行 ↑/↓（以及浏览态或空文本时的 ←/→）交由 FocusManager 移出焦点，永不卡死；
+ *   - 默认仅在 IME「完成」时触发 onSubmit；仅当 [submitOnBlur] = true 时在失焦/销毁时提交。
  */
 @Composable
 fun TvTextField(
     value: String, onValueChange: (String) -> Unit, placeholder: String, width: Dp,
     modifier: Modifier = Modifier, icon: ImageVector? = null, password: Boolean = false,
-    number: Boolean = false, onSubmit: (String) -> Unit = {},
+    number: Boolean = false, submitOnBlur: Boolean = false, onSubmit: (String) -> Unit = {},
 ) {
     val t = tvType
     val kb = LocalSoftwareKeyboardController.current
+    val fm = LocalFocusManager.current
     var focused by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
     val latest by rememberUpdatedState(value)
     val submit by rememberUpdatedState(onSubmit)
-    DisposableEffect(Unit) { onDispose { if (focused) submit(latest) } }
+    val blurSubmit by rememberUpdatedState(submitOnBlur)
+    DisposableEffect(Unit) { onDispose { if (focused && blurSubmit) submit(latest) } }
+    BackHandler(enabled = focused && editing) {
+        editing = false
+        kb?.hide()
+    }
     BasicTextField(
         value = value, onValueChange = onValueChange, singleLine = true,
-        modifier = modifier.width(width).height(t.controlH).onFocusChanged { f ->
-            if (f.isFocused && !focused) kb?.show()
-            if (!f.isFocused && focused) submit(latest)
-            focused = f.isFocused
-        },
+        modifier = modifier.width(width).height(t.controlH)
+            .onFocusChanged { f ->
+                if (!f.isFocused && focused) {
+                    editing = false
+                    kb?.hide()
+                    if (blurSubmit) submit(latest)
+                }
+                focused = f.isFocused
+            }
+            .onPreviewKeyEvent { ev ->
+                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (ev.key) {
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                        editing = true
+                        kb?.show()
+                        true
+                    }
+                    Key.DirectionUp -> {
+                        editing = false
+                        kb?.hide()
+                        fm.moveFocus(FocusDirection.Up)
+                        true
+                    }
+                    Key.DirectionDown -> {
+                        editing = false
+                        kb?.hide()
+                        fm.moveFocus(FocusDirection.Down)
+                        true
+                    }
+                    Key.DirectionLeft -> if (!editing || latest.isEmpty()) {
+                        editing = false
+                        kb?.hide()
+                        fm.moveFocus(FocusDirection.Left)
+                    } else false
+                    Key.DirectionRight -> if (!editing || latest.isEmpty()) {
+                        editing = false
+                        kb?.hide()
+                        fm.moveFocus(FocusDirection.Right)
+                    } else false
+                    else -> false
+                }
+            },
         textStyle = TextStyle(color = TvC.fg, fontSize = t.body),
         cursorBrush = SolidColor(TvC.focus),
         visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
@@ -107,11 +163,20 @@ fun TvTextField(
             keyboardType = if (number) KeyboardType.Number else if (password) KeyboardType.Password else KeyboardType.Text,
             imeAction = ImeAction.Done,
         ),
-        keyboardActions = KeyboardActions(onDone = { submit(latest); kb?.hide() }),
+        keyboardActions = KeyboardActions(onDone = {
+            editing = false
+            kb?.hide()
+            submit(latest)
+        }),
         decorationBox = { inner ->
+            val borderColor = when {
+                focused && editing -> TvC.acc
+                focused -> TvC.focus
+                else -> TvC.line
+            }
             Row(
                 Modifier.fillMaxSize().clip(TvR.md).background(if (focused) TvC.surface2 else TvC.surface1)
-                    .border(if (focused) 2.dp else 1.dp, if (focused) TvC.focus else TvC.line, TvR.md)
+                    .border(if (focused) 2.dp else 1.dp, borderColor, TvR.md)
                     .padding(horizontal = TvSp.x12),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -155,7 +220,19 @@ fun rememberOverlay(): Overlay {
 
 @Composable
 fun BoxScope.OverlayHost(o: Overlay) {
-    o.content?.invoke(this)
+    val content = o.content ?: return
+    // 为弹层隔离独立的 FocusMemory，避免弹层内 .memo(...) 覆盖父页面的焦点记忆
+    val overlayMem = remember(content) { FocusMemory() }
+    CompositionLocalProvider(LocalFocusMemory provides overlayMem) {
+        Box(
+            Modifier.fillMaxSize().clickable(
+                indication = null,
+                interactionSource = remember { MutableInteractionSource() },
+            ) {},
+        ) {
+            content()
+        }
+    }
 }
 
 /**
@@ -171,10 +248,12 @@ fun BoxScope.TvSidePanel(
     val fr = remember(title) { FocusRequester() }
     var inside by remember { mutableStateOf(false) }
     LaunchedEffect(title) {
+        // 先让子项自身的 initialFocus(true) 在首帧抢占，若仍未持焦再由面板兜底接管，避免首帧闪跳
+        repeat(2) { withFrameNanos { } }
         repeat(8) {
-            withFrameNanos { }
             if (inside) return@LaunchedEffect
             runCatching { fr.requestFocus() }
+            withFrameNanos { }
         }
     }
     PanelSlot {
@@ -192,17 +271,30 @@ fun BoxScope.TvSidePanel(
 fun BoxScope.TvConfirm(title: String, text: String, confirm: String, onCancel: () -> Unit, onConfirm: () -> Unit) {
     BackHandler(onBack = onCancel)
     val t = tvType
-    Column(
-        Modifier.align(Alignment.Center).width(360.dp).clip(TvR.lg).background(TvC.surface2).padding(TvSp.x20)
-            .focusProperties { onExit = { cancelFocusChange() } }.focusGroup(),
-    ) {
-        TvText(title, t.title, TvC.fg, weight = TvW.semi, maxLines = 2)
-        Spacer(Modifier.height(TvSp.x6))
-        TvText(text, t.body, TvC.fg2, maxLines = 4)
-        Spacer(Modifier.height(TvSp.x16))
-        Row(horizontalArrangement = Arrangement.spacedBy(TvSp.x12)) {
-            TvButton("取消", focused = true, onClick = onCancel)
-            DangerButton(confirm, onClick = onConfirm)
+    val fr = remember(title) { FocusRequester() }
+    var inside by remember { mutableStateOf(false) }
+    LaunchedEffect(title) {
+        repeat(2) { withFrameNanos { } }
+        repeat(8) {
+            if (inside) return@LaunchedEffect
+            runCatching { fr.requestFocus() }
+            withFrameNanos { }
+        }
+    }
+    Box(Modifier.fillMaxSize().background(TvC.scrim)) {
+        Column(
+            Modifier.align(Alignment.Center).width(360.dp).clip(TvR.lg).background(TvC.surface2).padding(TvSp.x20)
+                .focusRequester(fr).onFocusChanged { inside = it.hasFocus }
+                .focusProperties { onExit = { cancelFocusChange() } }.focusGroup(),
+        ) {
+            TvText(title, t.title, TvC.fg, weight = TvW.semi, maxLines = 2)
+            Spacer(Modifier.height(TvSp.x6))
+            TvText(text, t.body, TvC.fg2, maxLines = 4)
+            Spacer(Modifier.height(TvSp.x16))
+            Row(horizontalArrangement = Arrangement.spacedBy(TvSp.x12)) {
+                TvButton("取消", focused = true, onClick = onCancel)
+                DangerButton(confirm, onClick = onConfirm)
+            }
         }
     }
 }

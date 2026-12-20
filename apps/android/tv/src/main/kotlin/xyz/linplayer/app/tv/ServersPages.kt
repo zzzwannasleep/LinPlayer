@@ -180,6 +180,7 @@ fun ServersPage() {
                 runCatching { app.call("account.reorderAccounts", args("from" to from, "to" to to)) }
                     .onSuccess { reload++ }.onFailure { app.report(it) }
             }
+            scope.launch { kotlinx.coroutines.delay(50); mem.restore() }
             return@onPreviewKeyEvent true
         }
         false
@@ -212,7 +213,7 @@ fun ServersPage() {
                 }
                 // 「添加服务器」卡在排序模式下不画:它不参与排序,留着「位置 n / N」数不对
                 if (!reorder) item(key = "add") {
-                    AddTile("添加服务器", 256.dp, 150.dp, 14.dp, Modifier.memo("srv.add")) { nav.push(TvRoute.AddServer) }
+                    AddTile("添加服务器", 256.dp, 150.dp, 14.dp, Modifier.memo("srv.add", initial = list.isEmpty())) { nav.push(TvRoute.AddServer) }
                 }
                 if (!reorder) raw.filter { it["plugin"] != null }.groupBy { it["plugin"].obj().str("group") ?: "" }.forEach { (group, rows) ->
                     val p0 = rows.first()["plugin"].obj()

@@ -492,18 +492,19 @@ private fun androidx.compose.foundation.layout.BoxScope.AddSubscriptionPanel(
             }
         } else {
             PanelGroup("订阅信息")
-            TvText("订阅名称（留空则自动识别）", tvType.meta, TvC.fg3, Modifier.padding(bottom = TvSp.x4))
-            TvTextField(name, { name = it }, "例如：主力节点", 320.dp)
+            TvText("订阅名称（留空则自动识别）", tvType.meta, TvC.fg3, Modifier.padding(horizontal = TvSp.x6, vertical = TvSp.x4))
+            Box(Modifier.padding(horizontal = TvSp.x6)) { TvTextField(name, { name = it }, "例如：主力节点", 218.dp) }
             Spacer(Modifier.height(TvSp.x12))
-            TvText("订阅地址（Clash / Mihomo / 节点订阅）", tvType.meta, TvC.fg3, Modifier.padding(bottom = TvSp.x4))
-            TvTextField(url, { url = it }, "https://...", 320.dp, onSubmit = { submit(name, it) })
+            TvText("订阅地址（Clash / Mihomo / 节点订阅）", tvType.meta, TvC.fg3, Modifier.padding(horizontal = TvSp.x6, vertical = TvSp.x4))
+            Box(Modifier.padding(horizontal = TvSp.x6)) { TvTextField(url, { url = it }, "https://...", 218.dp, onSubmit = { if (!busy) submit(name, it) }) }
             Spacer(Modifier.height(TvSp.x12))
-            TvButton(
-                if (busy) "拉取中…" else "拉取并添加订阅",
-                primary = true,
-                enabled = !busy,
-                onClick = { submit(name, url) },
-            )
+            Box(Modifier.padding(horizontal = TvSp.x6)) {
+                TvButton(
+                    if (busy) "拉取中…" else "拉取并添加订阅",
+                    primary = true,
+                    onClick = { if (!busy) submit(name, url) },
+                )
+            }
         }
 
         statusMsg?.let { msg ->
@@ -527,14 +528,20 @@ private fun androidx.compose.foundation.layout.BoxScope.SubscriptionActionPanel(
     TvSidePanel(sub.name, onClose, back = if (confirmDelete) ({ confirmDelete = false }) else null) {
         if (confirmDelete) {
             PanelItem("确认删除「${sub.name}」？", sub = "将同时移除本地缓存的订阅 YAML 配置文件。", enabled = false)
-            PanelItem("确认删除", danger = true, focused = true, onClick = {
+            PanelItem("取消", focused = true, onClick = { confirmDelete = false })
+            PanelItem("确认删除", danger = true, onClick = {
+                if (busy) return@PanelItem
+                busy = true
                 scope.launch {
                     MihomoManager.deleteSubscription(sub.id, app)
                         .onSuccess {
                             app.toast("已删除订阅「${sub.name}」", ToastKind.Ok)
                             onClose()
                         }
-                        .onFailure { app.toast(it.message ?: "删除失败", ToastKind.Error) }
+                        .onFailure {
+                            busy = false
+                            app.toast(it.message ?: "删除失败", ToastKind.Error)
+                        }
                 }
             })
             return@TvSidePanel
@@ -544,7 +551,8 @@ private fun androidx.compose.foundation.layout.BoxScope.SubscriptionActionPanel(
         PanelItem("订阅地址", sub = sub.url, enabled = false)
         PanelGroup("操作")
         if (!isActive) {
-            PanelItem("设为当前订阅", focused = true, enabled = !busy, onClick = {
+            PanelItem("设为当前订阅", focused = true, onClick = {
+                if (busy) return@PanelItem
                 busy = true
                 scope.launch {
                     MihomoManager.activateSubscription(sub.id, app)
@@ -563,8 +571,8 @@ private fun androidx.compose.foundation.layout.BoxScope.SubscriptionActionPanel(
             if (busy) "正在更新订阅…" else "立即更新订阅",
             sub = "重新从远程拉取最新节点与规则配置",
             focused = isActive,
-            enabled = !busy,
             onClick = {
+                if (busy) return@PanelItem
                 busy = true
                 scope.launch {
                     MihomoManager.updateSubscription(sub.id, app)
@@ -580,7 +588,7 @@ private fun androidx.compose.foundation.layout.BoxScope.SubscriptionActionPanel(
             },
         )
         PanelGroup("危险")
-        PanelItem("删除此订阅", danger = true, chevron = true, enabled = !busy, onClick = { confirmDelete = true })
+        PanelItem("删除此订阅", danger = true, chevron = true, onClick = { if (!busy) confirmDelete = true })
     }
 }
 
@@ -598,7 +606,7 @@ private fun androidx.compose.foundation.layout.BoxScope.NodePickerPanel(
 
     TvSidePanel(groupName, onClose) {
         if (group == null) {
-            PanelItem("策略组已失效", sub = "请返回重新刷新策略组", enabled = false)
+            PanelItem("策略组已失效（点击关闭）", sub = "请返回重新刷新策略组", focused = true, onClick = onClose)
             return@TvSidePanel
         }
         PanelItem(
@@ -606,8 +614,8 @@ private fun androidx.compose.foundation.layout.BoxScope.NodePickerPanel(
             sub = if (group.selectable) "OK 切换节点 · 长按单个节点单独测速"
             else "自动策略组（当前: ${group.now}），点击或长按可测试延迟",
             focused = true,
-            enabled = !testing,
             onClick = {
+                if (testing) return@PanelItem
                 scope.launch {
                     val res = MihomoManager.testGroupDelay(group.name)
                     if (res.isEmpty()) app.toast("测速完成，未检测到可用响应", ToastKind.Error)
@@ -671,27 +679,37 @@ private fun androidx.compose.foundation.layout.BoxScope.MihomoPortPanel(
     onClose: () -> Unit,
     onApply: (Int) -> Unit,
 ) {
+    val app = LocalApp.current
     var custom by remember(currentPort) { mutableStateOf(currentPort.toString()) }
+    fun applyCustom(raw: String) {
+        val n = raw.trim().toIntOrNull()
+        if (n == null || n !in 1024..65000) {
+            app.toast("端口需为 1024–65000 之间的数字", ToastKind.Error)
+            return
+        }
+        onApply(n)
+    }
     TvSidePanel("本地混合端口", onClose) {
         PanelGroup("常用端口")
+        val presetIdx = MihomoPortPresets.indexOfFirst { it.second.toInt() == currentPort }.coerceAtLeast(0)
         MihomoPortPresets.forEachIndexed { idx, (label, portStr) ->
             val p = portStr.toInt()
             PanelItem(
                 label,
                 selected = currentPort == p,
                 check = true,
-                focused = idx == 0,
+                focused = idx == presetIdx,
                 onClick = { onApply(p) },
             )
         }
         PanelGroup("自定义端口（1024-65000）")
-        TvTextField(custom, { custom = it }, "17890", 240.dp, number = true, onSubmit = {
-            it.trim().toIntOrNull()?.takeIf { n -> n in 1024..65000 }?.let(onApply)
-        })
+        Box(Modifier.padding(horizontal = TvSp.x6)) {
+            TvTextField(custom, { custom = it }, "17890", 218.dp, number = true, onSubmit = { applyCustom(it) })
+        }
         Spacer(Modifier.height(TvSp.x8))
-        TvButton("应用自定义端口", primary = true, onClick = {
-            custom.trim().toIntOrNull()?.takeIf { it in 1024..65000 }?.let(onApply)
-        })
+        Box(Modifier.padding(horizontal = TvSp.x6)) {
+            TvButton("应用自定义端口", primary = true, onClick = { applyCustom(custom) })
+        }
     }
 }
 
@@ -702,10 +720,10 @@ private fun androidx.compose.foundation.layout.BoxScope.MihomoLogsPanel(onClose:
     LaunchedEffect(Unit) { MihomoManager.refreshLogs(app) }
     TvSidePanel("Mihomo 运行日志", onClose) {
         if (state.logs.isEmpty()) {
-            PanelItem("暂无日志", sub = "启动 Mihomo 内核后这里会显示实时输出", enabled = false, focused = true)
+            PanelItem("暂无日志（点击关闭）", sub = "启动 Mihomo 内核后这里会显示实时输出", focused = true, onClick = onClose)
         } else {
             state.logs.asReversed().forEachIndexed { idx, line ->
-                PanelItem(line, enabled = idx == 0, focused = idx == 0)
+                PanelItem(line, focused = idx == 0, onClick = {})
             }
         }
     }

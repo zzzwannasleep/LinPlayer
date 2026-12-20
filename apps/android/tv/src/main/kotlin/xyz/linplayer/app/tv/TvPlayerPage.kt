@@ -234,12 +234,28 @@ fun TvPlayerPage(r: TvRoute.Player) {
     }
     val root = remember { FocusRequester() }
     var leaving by remember { mutableStateOf(false) }
+    var switching by remember { mutableStateOf(false) }
     val leave: () -> Unit = { if (!leaving) { leaving = true; nav.pop() } }
 
+    var seekCommitJob by remember { mutableStateOf<Job?>(null) }
+    fun cancelPreview() {
+        seekCommitJob?.cancel()
+        seekCommitJob = null
+        ui.preview = null
+    }
+
     suspend fun switchTo(next: TvRoute.Player) {
-        runCatching { app.call("player.stopPlayback", args("pos" to ui.position)) }
-        overlay.close()
-        target = next
+        if (switching) return
+        switching = true
+        try {
+            cancelPreview()
+            ui.tracks = emptyList()
+            runCatching { app.call("player.stopPlayback", args("pos" to ui.position)) }
+            overlay.close()
+            target = next
+        } finally {
+            switching = false
+        }
     }
 
     fun doSeek(t: Double) {
@@ -284,10 +300,14 @@ fun TvPlayerPage(r: TvRoute.Player) {
                     val res = app.call("player.play", args(*a.toList().toTypedArray())).obj()
                     ui.mediaSourceId = res.str("media_source_id")
                     val url = res.str("play_url")
-                    if (exo != null && url != null) {
-                        exo.load(url, res.dbl("resume_secs") ?: 0.0, if (subOffPref) null else res?.get("external_subs"))
-                        if (!subOffPref) loadExternalAss(app, res?.get("external_subs"))
-                        loadEmbeddedFonts(url)
+                    if (exo != null) {
+                        if (url.isNullOrBlank()) {
+                            ui.failed = "未获取到播放地址"
+                        } else {
+                            exo.load(url, res.dbl("resume_secs") ?: 0.0, if (subOffPref) null else res?.get("external_subs"))
+                            if (!subOffPref) loadExternalAss(app, res?.get("external_subs"))
+                            loadEmbeddedFonts(url)
+                        }
                     }
                 }
             }
@@ -401,7 +421,7 @@ fun TvPlayerPage(r: TvRoute.Player) {
             }
         }
     }
-    LaunchedEffect(exo, target) {
+    LaunchedEffect(exo, target, attempt) {
         val e = exo ?: return@LaunchedEffect
         while (true) {
             val p = e.currentPosition / 1000.0
@@ -504,11 +524,11 @@ fun TvPlayerPage(r: TvRoute.Player) {
 
     // ---------------------------------------------------------------- OSD 显隐、层栈焦点与预览防抖
     var poke by remember { mutableIntStateOf(0) }
-    var seekCommitJob by remember { mutableStateOf<Job?>(null) }
-    fun cancelPreview() {
-        seekCommitJob?.cancel()
-        seekCommitJob = null
-        ui.preview = null
+    LaunchedEffect(ui.skipWhat) {
+        if (ui.skipWhat == null && ui.skipFocused) {
+            ui.skipFocused = false
+            if (ui.osd) mem.requesters["osd.bar"]?.let { runCatching { it.requestFocus() } }
+        }
     }
     fun commitPreviewNow() {
         seekCommitJob?.cancel()
@@ -551,7 +571,19 @@ fun TvPlayerPage(r: TvRoute.Player) {
     LaunchedEffect(overlay.isOpen) { if (overlay.isOpen) fromPanel = true }
     LaunchedEffect(ui.safeDeckIndex) { if (!overlay.isOpen) fromPanel = false }
     val activeDeck = ui.activeDeck
-    LaunchedEffect(ui.safeDeckIndex, activeDeck, overlay.isOpen, ui.nextCard, ui.failed, ui.browseSeasonId, hasRootFocus) {
+    LaunchedEffect(
+        ui.safeDeckIndex,
+        activeDeck,
+        overlay.isOpen,
+        ui.nextCard,
+        ui.failed,
+        ui.browseSeasonId,
+        ui.versions.size,
+        ui.browseEpisodes.size,
+        ui.browseEpisodes.firstOrNull()?.id,
+        ui.seasons.size,
+        hasRootFocus,
+    ) {
         if (overlay.isOpen || ui.failed != null) return@LaunchedEffect
         fun want(k: String) = mem.requesters[k]?.let { fr -> runCatching { fr.requestFocus() }.getOrDefault(false) } ?: false
         repeat(12) {
@@ -559,7 +591,17 @@ fun TvPlayerPage(r: TvRoute.Player) {
             val ok = when {
                 ui.nextCard -> want("next.card")
                 !ui.osd -> runCatching { root.requestFocus() }.getOrDefault(false)
-                fromPanel && hasRootFocus -> { fromPanel = false; true }
+                fromPanel -> {
+                    fromPanel = false
+                    mem.restore() || when (activeDeck) {
+                        PlayerDeck.PROGRESS -> want("osd.bar")
+                        PlayerDeck.VERSIONS -> want("deck.ver.cur") || want("deck.ver.0")
+                        PlayerDeck.EPISODES -> want("deck.ep.cur") || want("deck.ep.0")
+                        PlayerDeck.SEASONS -> want("deck.season.cur") || want("deck.season.0")
+                        PlayerDeck.MISC -> want("deck.misc.0")
+                        else -> want("osd.bar")
+                    }
+                }
                 activeDeck == PlayerDeck.PROGRESS -> want("osd.bar")
                 activeDeck == PlayerDeck.VERSIONS -> want("deck.ver.cur") || want("deck.ver.0")
                 activeDeck == PlayerDeck.EPISODES -> want("deck.ep.cur") || want("deck.ep.0")
@@ -599,6 +641,7 @@ fun TvPlayerPage(r: TvRoute.Player) {
     }
     DisposableEffect(Unit) {
         onDispose {
+            cancelPreview()
             Libass.reset()
             // ★ 收尾走 app.bg:页面的协程作用域正被取消,挂在它上面的上报一件都不跑。**落库失败也要离页**
             val pos = if (ui.duration > 0 && ui.position >= ui.duration - 2) ui.duration else ui.position
@@ -612,16 +655,24 @@ fun TvPlayerPage(r: TvRoute.Player) {
     // ---------------------------------------------------------------- 返回键(§4.4 播放页那一列)
     // 初值不能是 0:开机两秒内 uptime 本身就小于 2000,第一下返回会被当成「再按一次」
     var backArmedAt by remember { mutableStateOf(Long.MIN_VALUE / 2) }
-    BackHandler(enabled = ui.nextCard || ui.failed != null) { leave() }
-    BackHandler(enabled = !ui.nextCard && ui.failed == null) {
+    fun handleBack() {
         val now = android.os.SystemClock.uptimeMillis()
         when {
             ui.preview != null -> cancelPreview()
+            ui.osd -> {
+                ui.lastDeckDir = -1
+                ui.deckIndex = -1
+                backArmedAt = Long.MIN_VALUE / 2
+            }
             now - backArmedAt < 2000 -> leave()
-            ui.osd -> { ui.lastDeckDir = -1; ui.deckIndex = -1 }
-            else -> { backArmedAt = now; app.toast("再按一次返回退出播放") }
+            else -> {
+                backArmedAt = now
+                app.toast("再按一次返回退出播放")
+            }
         }
     }
+    BackHandler(enabled = ui.nextCard || ui.failed != null) { leave() }
+    BackHandler(enabled = !ui.nextCard && ui.failed == null) { handleBack() }
 
     /* 插件的 `player.openPanel` / `setOsdVisible`(D67 D162)。和手机端同一个 host 口子,
        翻的是 TV 自己那套面板名 —— 两端面板不是一套,合成一套只会两边都错。 */
@@ -695,15 +746,7 @@ fun TvPlayerPage(r: TvRoute.Player) {
                 return true
             }
             Key.Escape -> {
-                if (!down) {
-                    val now = android.os.SystemClock.uptimeMillis()
-                    when {
-                        ui.preview != null -> cancelPreview()
-                        now - backArmedAt < 2000 -> leave()
-                        ui.osd -> { ui.lastDeckDir = -1; ui.deckIndex = -1 }
-                        else -> { backArmedAt = now; app.toast("再按一次返回退出播放") }
-                    }
-                }
+                if (!down) handleBack()
                 return true
             }
         }
@@ -907,7 +950,18 @@ fun TvPlayerPage(r: TvRoute.Player) {
                     if (v.id == ui.mediaSourceId) {
                         ui.osd = false
                     } else {
-                        scope.launch { switchTo(target.copy(versionId = v.id, resumeAt = ui.position, fromStart = false)) }
+                        scope.launch {
+                            switchTo(
+                                target.copy(
+                                    versionId = v.id,
+                                    resumeAt = ui.position,
+                                    fromStart = false,
+                                    audioIndex = null,
+                                    subIndex = null,
+                                    subOff = false,
+                                ),
+                            )
+                        }
                     }
                 },
                 onPickEpisode = { ep ->
@@ -918,7 +972,10 @@ fun TvPlayerPage(r: TvRoute.Player) {
                     }
                 },
                 onPickSeason = { s ->
-                    ui.browseSeasonId = s.id
+                    if (ui.browseSeasonId != s.id) {
+                        ui.browseEpisodes = emptyList()
+                        ui.browseSeasonId = s.id
+                    }
                     val epIdx = ui.decks().indexOf(PlayerDeck.EPISODES)
                     if (epIdx >= 0) {
                         ui.lastDeckDir = -1

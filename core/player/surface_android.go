@@ -24,6 +24,7 @@ import "C"
 
 import (
 	"fmt"
+	"os"
 	"runtime"
 	"strconv"
 	"sync"
@@ -176,6 +177,10 @@ func platformOptions() [][2]string {
 		{"vd-lavc-skiploopfilter", "nonref"},
 		{"vd-lavc-fast", "yes"},
 		{"hdr-compute-peak", "no"},
+	}
+	// 安卓/TV 起播默认使用更稳妥的 auto-safe，避免低端 32 位盒子在激进 hwdec=auto 下崩溃
+	if os.Getenv("LP_HWDEC") == "" {
+		opts = append(opts, [2]string{"hwdec", "auto-safe"})
 	}
 	// 默认字体得是个真存在的族名,见 subfont.go。挑不出来就不设 —— 设成空串比 mpv 默认还糟
 	if f := systemSubFont("/system/fonts"); f != "" {

@@ -446,6 +446,11 @@ const (
 // ★ `paused` / `buffering` 是 UI 直接读的字段。不发的表现是暂停按钮状态永远反着,
 // 以及起播兜底那句 `if (!buffering)` 永远不成立。
 func pumpStatus() {
+	defer func() {
+		if r := recover(); r != nil {
+			bus.Logf("error", "mpv 状态线程 panic: %v", r)
+		}
+	}()
 	t := time.NewTicker(250 * time.Millisecond)
 	defer t.Stop()
 	for !drainStop.Load() {

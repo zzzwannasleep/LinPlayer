@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -188,7 +190,7 @@ fun OnboardingPage(embedded: Boolean) {
     }
 
     val body = @Composable {
-        Column(Modifier.width(472.dp)) {
+        Column(Modifier.width(472.dp).verticalScroll(rememberScrollState())) {
             Box(Modifier.size(40.dp).clip(TvR.lg).background(TvC.primaryBg), contentAlignment = Alignment.Center) {
                 Icon(LpIcons.play, null, Modifier.size(20.dp), tint = TvC.primaryText)
             }

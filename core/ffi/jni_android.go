@@ -13,6 +13,7 @@ package main
 
 /*
 #include <jni.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <android/native_window_jni.h>
@@ -113,9 +114,10 @@ JNIEXPORT void JNICALL Java_xyz_linplayer_app_core_Native_shutdown(JNIEnv* e, jc
 //     「只改尺寸」那条路,不重建 vo(重建会黑一帧);
 //   · 换了 Surface 或解绑 → 先 lp_set_surface(0) 阻塞到 mpv 不再画,**再**
 //     DeleteGlobalRef。顺序反过来就是 use-after-free。
+static pthread_mutex_t g_surface_mu = PTHREAD_MUTEX_INITIALIZER;
 static jobject g_surface = NULL;
 
-static void lp_drop_surface(JNIEnv* e) {
+static void lp_drop_surface_locked(JNIEnv* e) {
     if (!g_surface) return;
     lp_set_surface(0, 0, 0, 0);            // 阻塞:返回后 mpv 已经不画了
     (*e)->DeleteGlobalRef(e, g_surface);
@@ -125,16 +127,29 @@ static void lp_drop_surface(JNIEnv* e) {
 JNIEXPORT jint JNICALL Java_xyz_linplayer_app_core_Native_setSurface(
         JNIEnv* e, jclass c, jobject surface, jint w, jint h) {
     (void)c;
-    if (surface == NULL) { lp_drop_surface(e); return 0; }
+    pthread_mutex_lock(&g_surface_mu);
+    if (surface == NULL) {
+        lp_drop_surface_locked(e);
+        pthread_mutex_unlock(&g_surface_mu);
+        return 0;
+    }
 
     if (g_surface && (*e)->IsSameObject(e, g_surface, surface)) {
-        // 同一个 Surface,只是尺寸变了
-        return (jint)lp_set_surface(1, (int64_t)(intptr_t)g_surface, (int32_t)w, (int32_t)h);
+        // 同一个 Surface,只是尺寸变了；32 位 ARM 下必须经 uintptr_t 无符号中转，
+        // 避免 jobject >= 0x80000000 符号扩展为负数传给 mpv --wid。
+        jint rc = (jint)lp_set_surface(1, (int64_t)(uintptr_t)g_surface, (int32_t)w, (int32_t)h);
+        pthread_mutex_unlock(&g_surface_mu);
+        return rc;
     }
-    lp_drop_surface(e);
+    lp_drop_surface_locked(e);
     g_surface = (*e)->NewGlobalRef(e, surface);
-    if (!g_surface) return -1;
-    return (jint)lp_set_surface(1, (int64_t)(intptr_t)g_surface, (int32_t)w, (int32_t)h);
+    if (!g_surface) {
+        pthread_mutex_unlock(&g_surface_mu);
+        return -1;
+    }
+    jint rc = (jint)lp_set_surface(1, (int64_t)(uintptr_t)g_surface, (int32_t)w, (int32_t)h);
+    pthread_mutex_unlock(&g_surface_mu);
+    return rc;
 }
 */
 import "C"

@@ -540,11 +540,15 @@ fun PanelItem(
     val effectiveClick: () -> Unit = if (requireActivate) {
         { stepping = !stepping }
     } else onClick
+    var rowFocused by remember { mutableStateOf(false) }
     Surface(
         onClick = effectiveClick,
         onLongClick = onLongClick,
         modifier = modifier.padding(horizontal = TvSp.x6).fillMaxWidth().heightIn(min = t.rowH).initialFocus(focused)
-            .onFocusChanged { if (!it.isFocused && stepping) stepping = false }
+            .onFocusChanged {
+                rowFocused = it.isFocused
+                if (!it.isFocused && stepping) stepping = false
+            }
             .then(stepKeys).menuKey(onLongClick),
         shape = ClickableSurfaceDefaults.shape(TvR.md),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1f, pressedScale = 0.98f),
@@ -580,7 +584,7 @@ fun PanelItem(
                 } else if (value != null) {
                     Text(value, fontSize = t.meta, maxLines = 1)
                 }
-                if (switch != null) Toggle(switch)
+                if (switch != null) Toggle(switch, focused = rowFocused || fake)
                 // 导航性质的列表(设置分类、发现分类)只要竖条不要勾:勾读作「已勾选」,而那里是「在看这一类」
                 if (selected && check) Icon(LpIcons.check, null, Modifier.padding(start = TvSp.x6).size(16.dp))
                 if (chevron) Icon(LpIcons.chevR, null, Modifier.padding(start = TvSp.x4).size(14.dp))
@@ -590,10 +594,22 @@ fun PanelItem(
 }
 
 @Composable
-fun Toggle(on: Boolean) {
-    Box(Modifier.padding(start = TvSp.x8).size(32.dp, 18.dp).clip(TvR.pill).background(if (on) TvC.primaryBg else TvC.surface3)) {
+fun Toggle(on: Boolean, focused: Boolean = false) {
+    val trackBg = when {
+        focused && on -> TvC.onFocus
+        focused -> TvC.surface3
+        on -> TvC.primaryBg
+        else -> TvC.surface3
+    }
+    val thumbBg = when {
+        focused && on -> TvC.focus
+        focused -> TvC.fg
+        on -> TvC.primaryText
+        else -> TvC.fg3
+    }
+    Box(Modifier.padding(start = TvSp.x8).size(32.dp, 18.dp).clip(TvR.pill).background(trackBg)) {
         Box(Modifier.align(if (on) Alignment.CenterEnd else Alignment.CenterStart).padding(2.dp).size(14.dp).clip(TvR.pill)
-            .background(if (on) TvC.primaryText else TvC.fg3))
+            .background(thumbBg))
     }
 }
 

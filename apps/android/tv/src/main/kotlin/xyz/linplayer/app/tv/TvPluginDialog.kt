@@ -55,40 +55,43 @@ fun TvPluginDialog() {
     val cancel = { r.reply(PluginDialogs.cancelValue(r.op)) }
 
     Dialog(onDismissRequest = cancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize().background(TvC.scrim), contentAlignment = Alignment.Center) {
-            Column(
-                Modifier.width(560.dp).heightIn(max = 520.dp).clip(TvR.lg)
-                    .background(TvC.surface2).padding(TvSp.x24).focusGroup(),
-            ) {
-                r.args.str("title")?.takeIf { it.isNotEmpty() }?.let {
-                    TvText(it, t.title, TvC.fg, weight = TvW.semi)
-                    Spacer(Modifier.height(TvSp.x8))
-                }
-                r.args.str("message")?.takeIf { it.isNotEmpty() }?.let {
-                    TvText(it, t.body, TvC.fg2, maxLines = 6)
-                    Spacer(Modifier.height(TvSp.x16))
-                }
-                when (r.op) {
-                    "ui.prompt" -> {
-                        var text by remember(r) { mutableStateOf(r.args.str("value") ?: "") }
-                        // 初始焦点给输入框而不是确认键:进来就能打字,系统输入法跟着焦点起
-                        TvTextField(text, { text = it }, r.args.str("placeholder") ?: "", 512.dp,
-                            Modifier.initialFocus(true), password = r.args.bool("secret"))
+        androidx.compose.runtime.key(r) {
+            Box(Modifier.fillMaxSize().background(TvC.scrim), contentAlignment = Alignment.Center) {
+                Column(
+                    Modifier.width(560.dp).heightIn(max = 520.dp).clip(TvR.lg)
+                        .background(TvC.surface2).padding(TvSp.x24).focusGroup(),
+                ) {
+                    r.args.str("title")?.takeIf { it.isNotEmpty() }?.let {
+                        TvText(it, t.title, TvC.fg, weight = TvW.semi)
+                        Spacer(Modifier.height(TvSp.x8))
+                    }
+                    r.args.str("message")?.takeIf { it.isNotEmpty() }?.let {
+                        TvText(it, t.body, TvC.fg2, maxLines = 6)
                         Spacer(Modifier.height(TvSp.x16))
-                        Buttons("确定", "取消", false, { r.reply(JsonPrimitive(text)) }, cancel, focusFirst = false)
                     }
-                    "ui.select" -> {
-                        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                            PluginDialogs.options(r.args).forEachIndexed { i, (value, label) ->
-                                PanelItem(label, focused = i == 0) { r.reply(JsonPrimitive(value)) }
-                            }
+                    when (r.op) {
+                        "ui.prompt" -> {
+                            var text by remember(r) { mutableStateOf(r.args.str("value") ?: "") }
+                            TvTextField(text, { text = it }, r.args.str("placeholder") ?: "", 512.dp,
+                                Modifier.initialFocus(true), password = r.args.bool("secret"),
+                                onSubmit = { r.reply(JsonPrimitive(it)) })
+                            Spacer(Modifier.height(TvSp.x16))
+                            Buttons("确定", "取消", false, { r.reply(JsonPrimitive(text)) }, cancel, focusFirst = false)
                         }
-                        Spacer(Modifier.height(TvSp.x12))
-                        TvButton("取消", onClick = cancel)
+                        "ui.select" -> {
+                            val opts = PluginDialogs.options(r.args)
+                            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                                opts.forEachIndexed { i, (value, label) ->
+                                    PanelItem(label, focused = i == 0) { r.reply(JsonPrimitive(value)) }
+                                }
+                            }
+                            Spacer(Modifier.height(TvSp.x12))
+                            TvButton("取消", focused = opts.isEmpty(), onClick = cancel)
+                        }
+                        else -> Buttons(
+                            r.args.str("ok") ?: "确定", r.args.str("cancel") ?: "取消", r.args.bool("danger"),
+                            { r.reply(JsonPrimitive(true)) }, { r.reply(JsonPrimitive(false)) })
                     }
-                    else -> Buttons(
-                        r.args.str("ok") ?: "确定", r.args.str("cancel") ?: "取消", r.args.bool("danger"),
-                        { r.reply(JsonPrimitive(true)) }, { r.reply(JsonPrimitive(false)) })
                 }
             }
         }

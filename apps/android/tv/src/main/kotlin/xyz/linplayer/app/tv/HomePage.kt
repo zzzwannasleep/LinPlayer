@@ -1,5 +1,6 @@
 package xyz.linplayer.app.tv
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -120,6 +122,9 @@ fun HomePage() {
         }
     }
 
+    val mem = LocalFocusMemory.current
+    val rail = LocalRailFocus.current
+    val mergedResume = remember(resume, nextUp) { mergeResumeAndNextUp(resume, nextUp) }
     val menu: (Item) -> Unit = { item -> overlay.openCardMenu(app, nav, scope, item) { if (it == "blocked") reload++ } }
     val resumeMenu: (Item) -> Unit = { item ->
         overlay.openCardMenu(app, nav, scope, item, inResume = true) { tag ->
@@ -127,6 +132,13 @@ fun HomePage() {
                 "blocked" -> reload++
                 "hidden" -> {
                     val dropSeries = item.seriesId?.takeIf { it.isNotBlank() }
+                    val curList = mergedResume.valueOrNull.orEmpty()
+                    val idx = curList.indexOfFirst { it.id == item.id }
+                    val remaining = curList.filterNot { it.id == item.id || (dropSeries != null && it.seriesId == dropSeries) }
+                    mem.key = when {
+                        remaining.isNotEmpty() -> "home.resume.${remaining[idx.coerceAtMost(remaining.lastIndex)].id}"
+                        else -> "home.hero"
+                    }
                     fun Block<List<Item>>.prune(): Block<List<Item>> = if (this is Block.Ok) {
                         Block.Ok(value.filterNot { it.id == item.id || (dropSeries != null && it.seriesId == dropSeries) })
                     } else this
@@ -137,7 +149,6 @@ fun HomePage() {
             }
         }
     }
-    val mergedResume = remember(resume, nextUp) { mergeResumeAndNextUp(resume, nextUp) }
     val allEmpty = listOf(hero, mergedResume, collections).all { it is Block.Ok && it.value.isEmpty() } &&
         views.let { it is Block.Ok && it.value.isEmpty() } &&
         // 官方内容全空但插件有栏目时**不能**换成空状态页:那一屏正是插件栏目最该出现的时候
@@ -156,6 +167,23 @@ fun HomePage() {
                 derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 28 }
             }
             LaunchedEffect(scrolledPastHero) { setTopBarElevated(scrolledPastHero) }
+            // 首页深处按 BACK 先滚回顶部/Hero，已在顶部才透传给 TvShell 触发双击退出
+            BackHandler(enabled = !overlay.isOpen && scrolledPastHero) {
+                scope.launch {
+                    list.animateScrollToItem(0)
+                    mem.key = "home.hero"
+                    if (!mem.restore("home.hero")) {
+                        runCatching { rail?.requestFocus() }
+                    }
+                }
+            }
+            // Hero 为空/失败时，确保页面至少有一个元素拿到初始焦点
+            val heroMissing = (hero is Block.Ok && (hero as Block.Ok).value.isEmpty()) || hero is Block.Fail
+            LaunchedEffect(heroMissing, mergedResume, views, collections) {
+                if (heroMissing && mem.key == null && !mem.suppressInitial) {
+                    mem.restore()
+                }
+            }
 
             // 焦点卡钉在顶栏下方 42dp（行标题 29 + 间距 13）：任何片单行滚动时标题完整露出、不被顶栏遮挡
             ProvideColumnKeyline(above = TvDim.topBarH + 42.dp) {
@@ -167,6 +195,7 @@ fun HomePage() {
                     item("hero") {
                         Hero(
                             block = hero,
+                            paused = overlay.isOpen,
                             onDetail = { openItem(nav, it) },
                             onMenu = menu,
                             onFocusTop = { scope.launch { list.animateScrollToItem(0) } },
@@ -255,20 +284,28 @@ private fun PluginBlock(pid: String, block: String) {
 private fun PluginItems(pid: String, sid: String, shape: String) {
     val app = LocalApp.current
     val nav = LocalNav.current
-    var got by remember(pid, sid) { mutableStateOf<List<JsonObject>?>(null) }
+    var got by keepState<List<JsonObject>?>("tv.home.ps.$pid.$sid") { null }
     LaunchedEffect(pid, sid) {
-        got = runCatching { app.call("plugin.homeItems", args("plugin_id" to pid, "id" to sid)) }
+        val fetched = runCatching { app.call("plugin.homeItems", args("plugin_id" to pid, "id" to sid)) }
             .getOrNull().arr().mapNotNull { it.obj() }
+        if (fetched.isNotEmpty() || got == null) got = fetched
     }
-    val list = got ?: return
+    val list = got
+    if (list == null) {
+        Row(Modifier.padding(start = TvDim.safeH), horizontalArrangement = Arrangement.spacedBy(TvSp.x12)) {
+            repeat(5) { Skel(Modifier.size(TvDim.posterW, TvDim.posterH)) }
+        }
+        return
+    }
     if (list.isEmpty()) return
     ProvideRowKeyline(TvDim.safeH) {
         LazyRow(
-            contentPadding = PaddingValues(start = TvDim.safeH, end = TvDim.safeH, top = TvSp.x6, bottom = TvSp.x2),
+            contentPadding = PaddingValues(start = TvDim.safeH, end = TvDim.safeH, top = 10.dp, bottom = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(TvSp.x12),
         ) {
-            items(list, key = { it.str("id") ?: "" }) { x ->
-                SourcePoster(x, "home.ps.$pid.$sid.${x.str("id")}") {
+            itemsIndexed(list, key = { idx, it -> "${it.str("id").orEmpty()}_$idx" }) { idx, x ->
+                val itemKey = x.str("id")?.takeIf { it.isNotBlank() } ?: "idx_$idx"
+                SourcePoster(x, "home.ps.$pid.$sid.$itemKey") {
                     // 条目带来源(D282),按它回到对应数据源的详情页
                     nav.push(TvRoute.SourceDetail(x.str("source") ?: "", x.str("id") ?: ""))
                 }
@@ -290,7 +327,12 @@ private fun LazyListScope.itemRow(
     item(key) {
         Column(Modifier.padding(top = TvSp.x20)) {
             Box(Modifier.padding(start = TvDim.safeH - TvSp.x8)) {
-                RowTitle(title, link = link != null, modifier = Modifier.memo("home.title.$key"), onClick = { link?.invoke() })
+                RowTitle(
+                    title,
+                    link = link != null,
+                    modifier = if (link != null) Modifier.memo("home.title.$key") else Modifier,
+                    onClick = { link?.invoke() },
+                )
             }
             Spacer(Modifier.height(TvSp.x8))
             when (block) {
@@ -300,7 +342,7 @@ private fun LazyListScope.itemRow(
                 is Block.Fail -> InlineError(block.message, Modifier.padding(start = TvDim.safeH))
                 is Block.Ok -> ProvideRowKeyline(TvDim.safeH) {
                     LazyRow(
-                        contentPadding = PaddingValues(start = TvDim.safeH, end = TvDim.safeH, top = TvSp.x6, bottom = TvSp.x2),
+                        contentPadding = PaddingValues(start = TvDim.safeH, end = TvDim.safeH, top = 10.dp, bottom = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(TvSp.x12),
                     ) { cards(block.value) }
                 }
@@ -312,6 +354,7 @@ private fun LazyListScope.itemRow(
 @Composable
 private fun Hero(
     block: Block<List<Item>>,
+    paused: Boolean = false,
     onDetail: (Item) -> Unit,
     onMenu: (Item) -> Unit,
     onFocusTop: () -> Unit,
@@ -343,7 +386,7 @@ private fun Hero(
         ) { InlineError(block.message, Modifier.align(Alignment.CenterStart)) }
         else Spacer(Modifier.height(TvDim.topBarH))
         is Block.Ok -> if (block.value.isNotEmpty()) {
-            Hero3DStage(block.value, onDetail = onDetail, onMenu = onMenu, onFocusTop = onFocusTop)
+            Hero3DStage(block.value, paused = paused, onDetail = onDetail, onMenu = onMenu, onFocusTop = onFocusTop)
         } else {
             Spacer(Modifier.height(TvDim.topBarH))
         }
