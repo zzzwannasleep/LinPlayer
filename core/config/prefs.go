@@ -19,6 +19,7 @@ package config
 import (
 	"encoding/json"
 	"reflect"
+	"runtime"
 	"strings"
 )
 
@@ -787,8 +788,14 @@ func (p Prefs) Clamped() Prefs {
 	}
 	// hwdec 直接喂 mpv:空串会让 mpv 用它自己的默认(软解),
 	// 用户看到的是「我没关硬解啊怎么这么卡」。空了就回默认值。
+	// 安卓端将老配置残留的激进值 auto / mediacodec 归一为 auto-safe，降低 32 位盒子硬解崩溃风险。
 	if strings.TrimSpace(p.Hwdec) == "" {
 		p.Hwdec = "auto-safe"
+	} else if runtime.GOOS == "android" {
+		switch strings.ToLower(strings.TrimSpace(p.Hwdec)) {
+		case "auto", "mediacodec":
+			p.Hwdec = "auto-safe"
+		}
 	}
 	if p.UpdateChannel != "stable" && p.UpdateChannel != "prerelease" {
 		p.UpdateChannel = "stable"

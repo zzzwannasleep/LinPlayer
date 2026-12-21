@@ -162,7 +162,7 @@ fun SettingsPage() {
                         .verticalScroll(rememberScrollState())
                         .focusRequester(leftMenuReq)
                         .focusProperties {
-                            onEnter = { catReqs[safeCat].requestFocus() }
+                            onEnter = { runCatching { catReqs[safeCat].requestFocus() } }
                         }
                         .focusGroup(),
                 ) {

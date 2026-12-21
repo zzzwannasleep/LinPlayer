@@ -26,8 +26,8 @@ internal object Native {
     external fun call(seq: Long, cmd: String, argsJson: String): Int
     external fun cancel(seq: Long)
 
-    /** 超时返回 null。**C 侧已经 lp_free 过了**,Kotlin 不管释放。 */
-    external fun nextEvent(timeoutMs: Int): String?
+    /** 超时返回 null。**C 侧已经 lp_free 过了**,返回标准 UTF-8 字节避免 JNI Modified UTF-8 SIGABRT。 */
+    external fun nextEvent(timeoutMs: Int): ByteArray?
 
     external fun shutdown()
 

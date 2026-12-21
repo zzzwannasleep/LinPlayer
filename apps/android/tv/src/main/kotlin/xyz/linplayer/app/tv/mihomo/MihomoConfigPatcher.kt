@@ -7,7 +7,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.net.URI
 import java.net.URLDecoder
-import java.util.Base64
 
 data class SubscriptionUserInfo(
     val upload: Long = 0L,
@@ -209,11 +208,39 @@ object MihomoConfigPatcher {
         val compact = input.replace("\\s".toRegex(), "")
         if (compact.isEmpty() || compact.contains("://")) return null
         val normalized = compact.replace('-', '+').replace('_', '/')
-        val pad = (4 - normalized.length % 4) % 4
         return runCatching {
-            val bytes = Base64.getDecoder().decode(normalized + "=".repeat(pad))
+            val bytes = decodeBase64Pure(normalized) ?: return null
             String(bytes, Charsets.UTF_8)
         }.getOrNull()
+    }
+
+    /** 纯 Kotlin Base64 解码：兼容 Android API 24/25（无 java.util.Base64）与 JVM 单测。 */
+    private fun decodeBase64Pure(src: String): ByteArray? {
+        val len = src.length
+        if (len == 0) return ByteArray(0)
+        val out = ByteArray((len * 3) / 4 + 3)
+        var outIdx = 0
+        var buf = 0
+        var bits = 0
+        for (i in 0 until len) {
+            val ch = src[i]
+            if (ch == '=') break
+            val v = when (ch) {
+                in 'A'..'Z' -> ch.code - 'A'.code
+                in 'a'..'z' -> ch.code - 'a'.code + 26
+                in '0'..'9' -> ch.code - '0'.code + 52
+                '+' -> 62
+                '/' -> 63
+                else -> return null
+            }
+            buf = (buf shl 6) or v
+            bits += 6
+            if (bits >= 8) {
+                bits -= 8
+                out[outIdx++] = ((buf ushr bits) and 0xFF).toByte()
+            }
+        }
+        return out.copyOf(outIdx)
     }
 
     private data class ParsedProxy(val name: String, val yamlEntry: String)

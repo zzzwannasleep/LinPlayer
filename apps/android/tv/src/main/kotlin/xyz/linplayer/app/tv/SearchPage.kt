@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -234,7 +235,7 @@ private fun AggregateRows(
         return
     }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(TvSp.x12), contentPadding = PaddingValues(bottom = TvSp.x12)) {
-        items(rows, key = { it.str("server_id") ?: "" }) { g ->
+        itemsIndexed(rows, key = { idx, it -> "agg:${it.str("server_id").orEmpty()}:$idx" }) { _, g ->
             val sid = g.str("server_id") ?: ""
             val name = g.str("server_name") ?: sid
             val err = g.str("error")
@@ -257,7 +258,7 @@ private fun AggregateRows(
                                     ItemPoster(item, "search.agg.$sid.${item.id}", onMenu = {},
                                         onOpen = { onOpen(Hit(item, sid)) })
                                 }
-                                items(srcItems, key = { "$sid.${it.str("id")}" }) { it ->
+                                itemsIndexed(srcItems, key = { idx, it -> "src:$sid.${it.str("id").orEmpty()}:$idx" }) { _, it ->
                                     SourcePoster(it, "search.agg.$sid.${it.str("id")}") {
                                         nav.push(TvRoute.SourceDetail(it.str("source") ?: sid, it.str("id") ?: ""))
                                     }

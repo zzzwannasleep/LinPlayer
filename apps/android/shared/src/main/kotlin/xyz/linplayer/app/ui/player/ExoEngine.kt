@@ -421,13 +421,24 @@ private fun LibassLayer(player: ExoPlayer, m: Modifier, videoW: Int, videoH: Int
     var size by remember { mutableStateOf(IntSize.Zero) }
     var frame by remember { mutableIntStateOf(0) }
     // 两张:一张给 Compose 画,一张给后台写。索引 0/1 轮换。
+    // 4K TV 画布双缓冲 ARGB_8888 高达 66MB，宽封顶 1920 按比例缩放，且在切尺寸/退出时回收旧位图防 OOM。
     val buffers = remember(size, videoW, videoH) {
         if (size.width <= 0 || size.height <= 0) null
-        else Array(2) { Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888) }
-            .also {
-                Logs.d(TAG_EXO, "libass 画布 ${size.width}×${size.height} 片源 ${videoW}×${videoH} ×2")
-                Libass.setSize(size.width, size.height, videoW, videoH)
-            }
+        else {
+            val scale = if (size.width > 1920) 1920f / size.width else 1f
+            val bw = (size.width * scale).toInt().coerceAtLeast(1)
+            val bh = (size.height * scale).toInt().coerceAtLeast(1)
+            runCatching {
+                Array(2) { Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888) }
+                    .also {
+                        Logs.d(TAG_EXO, "libass 画布 ${bw}×${bh}(屏幕 ${size.width}×${size.height}) 片源 ${videoW}×${videoH} ×2")
+                        Libass.setSize(bw, bh, videoW, videoH)
+                    }
+            }.getOrNull()
+        }
+    }
+    DisposableEffect(buffers) {
+        onDispose { buffers?.forEach { if (!it.isRecycled) it.recycle() } }
     }
     var front by remember(buffers) { mutableIntStateOf(0) }
 
@@ -462,8 +473,17 @@ private fun LibassLayer(player: ExoPlayer, m: Modifier, videoW: Int, videoH: Int
 
     Canvas(m.onSizeChanged { size = it }) {
         val bufs = buffers ?: return@Canvas
+        val bmp = bufs[front]
+        if (bmp.isRecycled) return@Canvas
         @Suppress("UNUSED_EXPRESSION") frame    // 制造重绘依赖
-        drawIntoCanvas { it.nativeCanvas.drawBitmap(bufs[front], 0f, 0f, null) }
+        drawIntoCanvas {
+            it.nativeCanvas.drawBitmap(
+                bmp,
+                null,
+                android.graphics.Rect(0, 0, size.width, size.height),
+                null,
+            )
+        }
     }
 }
 

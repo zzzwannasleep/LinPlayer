@@ -179,8 +179,10 @@ class PlaybackService : Service() {
             .notify(NOTI_ID, buildNotification(title, paused))
 
     private fun buildNotification(title: String, paused: Boolean): Notification {
+        val launch = packageManager.getLaunchIntentForPackage(packageName)
+            ?: Intent(this, MainActivity::class.java)
         val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java),
+            this, 0, launch,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return NotificationCompat.Builder(this, CHANNEL)
@@ -205,7 +207,7 @@ class PlaybackService : Service() {
         private const val CHANNEL = "playback"
         private const val NOTI_ID = 1001
 
-        fun start(ctx: Context) = ctx.startForegroundService(Intent(ctx, PlaybackService::class.java))
+        fun start(ctx: Context) = androidx.core.content.ContextCompat.startForegroundService(ctx, Intent(ctx, PlaybackService::class.java))
         fun stop(ctx: Context) = ctx.stopService(Intent(ctx, PlaybackService::class.java))
     }
 }

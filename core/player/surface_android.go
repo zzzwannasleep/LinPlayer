@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -34,12 +35,24 @@ import (
 	"linplayer/core/bus"
 )
 
-// decodeThreads 封顶 8:再多线程也吃不满,而每条线程都要一份帧缓冲 ——
-// 手机上那是几十 MB 的白花。
+func init() {
+	// 32 位 Android TV/盒子常见仅 1-2GB RAM，且 liblpcore.so 静态映射已占 ~105MB，
+	// 给 Go 堆设软上限以尽早触发 GC，避免起播加载阶段被系统 OOM Killer 强杀。
+	if runtime.GOARCH == "arm" {
+		debug.SetMemoryLimit(160 << 20)
+	}
+}
+
+// decodeThreads 封顶：64 位封顶 8，32 位 Android 封顶 4，避免每条线程的帧缓冲
+// 在 1-2GB 电视盒子上撑爆内存。
 func decodeThreads() int {
 	n := runtime.NumCPU()
-	if n > 8 {
-		n = 8
+	maxT := 8
+	if runtime.GOARCH == "arm" {
+		maxT = 4
+	}
+	if n > maxT {
+		n = maxT
 	}
 	if n < 1 {
 		n = 1
@@ -169,6 +182,8 @@ func platformOptions() [][2]string {
 		{"vo", "gpu"},
 		{"gpu-context", "android"},
 		{"opengl-es", "yes"},
+		// 显式优先使用 AudioTrack / OpenSLES，绕过部分 Android 8/9 TV 盒子上不稳定的 AAudio 驱动崩溃
+		{"ao", "audiotrack,opensles"},
 		{"sub-fonts-dir", "/system/fonts"},
 		// 自编 libmpv 的 libass 带 fontconfig,安卓上没有 fonts.conf;不关的话它按 fontconfig 找字体,
 		// 找不到就不显示。只用 sub-fonts-dir,和原来那颗没 fontconfig 的 0.36 一致
@@ -177,6 +192,13 @@ func platformOptions() [][2]string {
 		{"vd-lavc-skiploopfilter", "nonref"},
 		{"vd-lavc-fast", "yes"},
 		{"hdr-compute-peak", "no"},
+	}
+	// 32 位 Android TV 限制解复用缓存上限（mpv 默认 150MiB+50MiB=200MiB，低内存盒子加载一会儿即 OOM）
+	if runtime.GOARCH == "arm" {
+		opts = append(opts,
+			[2]string{"demuxer-max-bytes", "32MiB"},
+			[2]string{"demuxer-max-back-bytes", "16MiB"},
+		)
 	}
 	// 安卓/TV 起播默认使用更稳妥的 auto-safe，避免低端 32 位盒子在激进 hwdec=auto 下崩溃
 	if os.Getenv("LP_HWDEC") == "" {

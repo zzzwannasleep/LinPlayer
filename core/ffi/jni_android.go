@@ -16,6 +16,7 @@ package main
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <android/native_window_jni.h>
 
 // 本包自己的 cgo 导出(签名照 lpcore.h)。同一个 .so,链接期能找到。
@@ -60,7 +61,9 @@ JNIEXPORT jint JNICALL Java_xyz_linplayer_app_core_Native_abiVersion(JNIEnv* e, 
 
 JNIEXPORT jint JNICALL Java_xyz_linplayer_app_core_Native_init(JNIEnv* e, jclass c, jstring cfg) {
     (void)c;
+    if (!cfg) return -3;
     const char* s = (*e)->GetStringUTFChars(e, cfg, 0);
+    if (!s) return -99;
     int32_t rc = lp_init((char*)s);
     (*e)->ReleaseStringUTFChars(e, cfg, s);
     return (jint)rc;
@@ -69,8 +72,14 @@ JNIEXPORT jint JNICALL Java_xyz_linplayer_app_core_Native_init(JNIEnv* e, jclass
 JNIEXPORT jint JNICALL Java_xyz_linplayer_app_core_Native_call(
         JNIEnv* e, jclass c, jlong seq, jstring cmd, jstring args) {
     (void)c;
+    if (!cmd || !args) return -3;
     const char* a = (*e)->GetStringUTFChars(e, cmd, 0);
+    if (!a) return -99;
     const char* b = (*e)->GetStringUTFChars(e, args, 0);
+    if (!b) {
+        (*e)->ReleaseStringUTFChars(e, cmd, a);
+        return -99;
+    }
     int32_t rc = lp_call((int64_t)seq, (char*)a, (char*)b);
     (*e)->ReleaseStringUTFChars(e, cmd, a);
     (*e)->ReleaseStringUTFChars(e, args, b);
@@ -84,14 +93,26 @@ JNIEXPORT void JNICALL Java_xyz_linplayer_app_core_Native_cancel(JNIEnv* e, jcla
 
 // ★ lp_free 在这里调掉,不暴露给 Kotlin。
 //   把释放交给调用方 = 早晚漏一次,而漏一次就是稳定增长的内存泄漏(SPEC §5.3)。
-JNIEXPORT jstring JNICALL Java_xyz_linplayer_app_core_Native_nextEvent(
+// ☠☠ **不能用 NewStringUTF 直接传标准 UTF-8**：Go 侧 JSON 是标准 UTF-8，
+//   遇到 Emoji 等 4 字节 UTF-8 字符（0xF0..0xF4）时，Android 7-12 ART 的
+//   NewStringUTF 会因不符合 Modified UTF-8 直接 Abort() → SIGABRT。
+//   改为返回原始 UTF-8 字节数组，Kotlin 侧 String(bytes, Charsets.UTF_8) 解码。
+JNIEXPORT jbyteArray JNICALL Java_xyz_linplayer_app_core_Native_nextEvent(
         JNIEnv* e, jclass c, jint timeoutMs) {
     (void)c;
     char* p = lp_next_event((int32_t)timeoutMs);
     if (!p) return NULL;              // 超时
-    jstring s = (*e)->NewStringUTF(e, p);
+    size_t n = strlen(p);
+    if (n > (size_t)INT32_MAX) {
+        lp_free(p);
+        return NULL;
+    }
+    jbyteArray arr = (*e)->NewByteArray(e, (jsize)n);
+    if (arr && n > 0) {
+        (*e)->SetByteArrayRegion(e, arr, 0, (jsize)n, (const jbyte*)p);
+    }
     lp_free(p);
-    return s;
+    return arr;
 }
 
 JNIEXPORT void JNICALL Java_xyz_linplayer_app_core_Native_shutdown(JNIEnv* e, jclass c) {
@@ -130,6 +151,10 @@ JNIEXPORT jint JNICALL Java_xyz_linplayer_app_core_Native_setSurface(
     pthread_mutex_lock(&g_surface_mu);
     if (surface == NULL) {
         lp_drop_surface_locked(e);
+        pthread_mutex_unlock(&g_surface_mu);
+        return 0;
+    }
+    if (w <= 0 || h <= 0) {
         pthread_mutex_unlock(&g_surface_mu);
         return 0;
     }

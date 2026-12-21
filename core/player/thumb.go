@@ -100,6 +100,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"sync"
 	"time"
@@ -130,6 +131,9 @@ var thumbs thumber
 
 // ensure 保证实例活着、且装的是 src。src 变了要重新 loadfile。
 func (t *thumber) ensure(src string) error {
+	if runtime.GOOS == "android" && runtime.GOARCH == "arm" {
+		return fmt.Errorf("32 位安卓设备禁用预览缩略图解码实例以节省内存")
+	}
 	if t.h == nil {
 		h := C.mpv_create()
 		if h == nil {

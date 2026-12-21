@@ -35,6 +35,7 @@ fun VideoSurface(core: CorePort, m: Modifier = Modifier) {
                     }
 
                     override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, ht: Int) {
+                        if (w <= 0 || ht <= 0 || !h.surface.isValid) return
                         core.setSurface(h.surface, w, ht)
                     }
 

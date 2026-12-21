@@ -72,6 +72,7 @@ func applyPlaybackDefaults(p config.Prefs, isDolbyVision bool) {
 		hwdec = "no"
 		bus.Logf("info", "杜比视界:自动切软解(hwdec=no)")
 	}
+	hwdec = hwdecGuardResolve(hwdec)
 	setProp("hwdec", hwdec)
 	setProp("speed", strconv.FormatFloat(p.DefaultSpeed, 'f', -1, 64))
 	/* 字幕样式和弹幕样式同理。以前只在 playFile(探针那条)里压,Emby 起播不经过它 ——

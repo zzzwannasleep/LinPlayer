@@ -1040,7 +1040,9 @@ internal fun EpisodeCards(
             modifier = Modifier.focusProperties {
                 onEnter = {
                     val remembered = mem.key?.takeIf { it.startsWith("$keyPrefix.") }
-                    (remembered ?: targetId?.let { "$keyPrefix.$it" })?.let { k -> mem.requesters[k]?.requestFocus() }
+                    (remembered ?: targetId?.let { "$keyPrefix.$it" })?.let { k ->
+                        runCatching { mem.requesters[k]?.requestFocus() }
+                    }
                 }
             },
             contentPadding = PaddingValues(start = TvDim.safeH, end = TvDim.safeH, top = TvSp.x6, bottom = TvSp.x4),

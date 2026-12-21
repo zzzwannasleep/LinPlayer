@@ -200,7 +200,7 @@ fun ServersPage() {
                 GridCells.Fixed(3), horizontalArrangement = Arrangement.spacedBy(TvSp.x24),
                 verticalArrangement = Arrangement.spacedBy(TvSp.x20), contentPadding = PaddingValues(12.dp), modifier = Modifier.bleed(12.dp),
             ) {
-                itemsIndexed(list, key = { _, o -> o.str("server") ?: "" }) { i, o ->
+                itemsIndexed(list, key = { i, o -> "srv:${o.str("server").orEmpty()}:$i" }) { i, o ->
                     val id = o.str("server") ?: ""
                     ServerCard(o, probe[id], i, list.size, reorder, moving == i,
                         Modifier.memo("srv.$id", initial = i == 0)) {
@@ -229,7 +229,7 @@ fun ServersPage() {
                             }
                         }
                     }
-                    if (open) itemsIndexed(rows, key = { _, o -> o.str("server") ?: "" }) { _, o ->
+                    if (open) itemsIndexed(rows, key = { i, o -> "psrc:$group:${o.str("server").orEmpty()}:$i" }) { _, o ->
                         val id = o.str("server") ?: ""
                         val why = o["plugin"].obj().str("unavailable").orEmpty()
                         ServerCard(o, if (o["plugin"].obj().bool("last_failed")) false else null, 0, 1, false, false, Modifier.memo("srv.$id"),

@@ -162,7 +162,8 @@ class CoreClient private constructor() : LinPlayerCommands, CorePort {
     private fun startPump() {
         thread(name = "lp-events", isDaemon = true) {
             while (!stop) {
-                val json = Native.nextEvent(200) ?: continue
+                val rawBytes = Native.nextEvent(200) ?: continue
+                val json = String(rawBytes, Charsets.UTF_8)
                 try { dispatch(json) } catch (e: Throwable) {
                     // 一条事件处理坏了不能把整个泵打死 —— 泵停了的表现是
                     // 「所有命令永远不返回」,而且没有任何地方会喊

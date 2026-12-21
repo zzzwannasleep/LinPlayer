@@ -36,8 +36,9 @@ object PluginNotify {
         val nm = activity.getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= 26) nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "插件通知", NotificationManager.IMPORTANCE_DEFAULT))
-        val open = PendingIntent.getActivity(activity, seq,
-            Intent(activity, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val launch = activity.packageManager.getLaunchIntentForPackage(activity.packageName)
+            ?: Intent(activity, MainActivity::class.java)
+        val open = PendingIntent.getActivity(activity, seq, launch, PendingIntent.FLAG_IMMUTABLE)
         val n = NotificationCompat.Builder(activity, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
             .setContentTitle(title).setContentText(body)

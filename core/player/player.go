@@ -459,6 +459,9 @@ func pumpStatus() {
 			continue
 		}
 		f := statusFields(prop, propF, renderCalls.Load())
+		if pos, ok := f["position"].(float64); ok && pos > 0.5 && f["buffering"] != true {
+			hwdecGuardMarkHealthy()
+		}
 		// item_id 让插件那边认得出「换集了」(SPEC 9.1 的 player.episodeChange)。
 		// 没在播时是空串 —— 空串和「有条目但 id 取不到」要分得开,所以不发 nil
 		if t := Current(); t != nil {

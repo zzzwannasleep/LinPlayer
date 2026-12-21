@@ -90,7 +90,7 @@ fun Rail(
             .background(TvC.rail)
             .onFocusChanged { hasFocus = it.hasFocus }
             // 调用方指定了焦点项(草稿)就不拐:那一项自己 requestFocus 进组时,会被拐回当前页那一项
-            .focusProperties { if (focused < 0) onEnter = { reqs[current.coerceIn(0, reqs.lastIndex)].requestFocus() } }
+            .focusProperties { if (focused < 0) onEnter = { runCatching { reqs[current.coerceIn(0, reqs.lastIndex)].requestFocus() } } }
             .focusGroup(),
     ) {
         Column(Modifier.fillMaxSize().padding(vertical = TvDim.safeV, horizontal = TvSp.x8)) {
@@ -213,7 +213,7 @@ fun TopNavBar(
             .focusProperties {
                 if (focused < 0) onEnter = {
                     val target = if (current in ordered) current else 1
-                    reqs[target].requestFocus()
+                    runCatching { reqs[target].requestFocus() }
                 }
             }
             .focusGroup(),

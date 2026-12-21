@@ -112,7 +112,11 @@ fun DiscoverPage() {
     var cats by keepState<Block<List<Pair<String, String>>>>("tv.rank.cats") { Block.Loading }
     var cat by keepState<Int>("tv.rank.cat") { 0 }
     var calSrc by keepState("tv.cal.src") { 0 }
-    val today = java.time.LocalDate.now().dayOfWeek.value
+    // 兼容 Android API 24/25（java.time 需要 API 26+）：Calendar.MONDAY=2..SATURDAY=7, SUNDAY=1 → 1..7
+    val today = remember {
+        val dow = java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_WEEK)
+        if (dow == java.util.Calendar.SUNDAY) 7 else dow - 1
+    }
     var day by keepState("tv.cal.day") { today }
     var rankSource by remember { mutableStateOf("") }
 
@@ -217,7 +221,7 @@ fun DiscoverPage() {
                                     .focusRequester(filterBarReq)
                                     .focusProperties {
                                         onEnter = {
-                                            mem.requesters["rank.cat.$safeCat"]?.requestFocus()
+                                            runCatching { mem.requesters["rank.cat.$safeCat"]?.requestFocus() }
                                         }
                                     }
                                     .focusGroup(),
@@ -258,7 +262,7 @@ fun DiscoverPage() {
                         .focusRequester(filterBarReq)
                         .focusProperties {
                             onEnter = {
-                                mem.requesters["cal.day.${day - 1}"]?.requestFocus()
+                                runCatching { mem.requesters["cal.day.${day - 1}"]?.requestFocus() }
                             }
                         }
                         .focusGroup(),
@@ -411,11 +415,37 @@ private fun RankingPane(
     EntryGrid(block, rank = true, keyPrefix = "rank.${c.first}", upTarget = upTarget, onScrolled = onScrolled, open = open)
 }
 
+/** 兼容 API 24+ 解析 ISO-8601 时间串为 Date（本地时区）。 */
+private fun parseIsoDateCompat(iso: String): java.util.Date? {
+    val s = iso.trim()
+    if (s.isEmpty()) return null
+    val patterns = listOf(
+        "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+        "yyyy-MM-dd'T'HH:mm:ss'Z'",
+        "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+        "yyyy-MM-dd'T'HH:mm:ssXXX",
+        "yyyy-MM-dd",
+    )
+    for (p in patterns) {
+        val parsed = runCatching {
+            val fmt = java.text.SimpleDateFormat(p, java.util.Locale.US)
+            if (p.endsWith("'Z'")) fmt.timeZone = java.util.TimeZone.getTimeZone("UTC")
+            fmt.isLenient = false
+            fmt.parse(if (p == "yyyy-MM-dd") s.take(10) else s)
+        }.getOrNull()
+        if (parsed != null) return parsed
+    }
+    return null
+}
+
 /** 周归组:Bangumi 给 weekday(1=周一);Trakt 给 air_date,按本地时区算星期。 */
 internal fun weekdayOf(o: JsonObject): Int? = o.long("weekday")?.toInt()?.takeIf { it in 1..7 }
     ?: (o.str("broadcast_at") ?: o.str("air_date"))?.let { iso ->
-        runCatching { java.time.Instant.parse(iso).atZone(java.time.ZoneId.systemDefault()).dayOfWeek.value }.getOrNull()
-            ?: runCatching { java.time.LocalDate.parse(iso.take(10)).dayOfWeek.value }.getOrNull()
+        parseIsoDateCompat(iso)?.let { d ->
+            val cal = java.util.Calendar.getInstance().apply { time = d }
+            val dow = cal.get(java.util.Calendar.DAY_OF_WEEK)
+            if (dow == java.util.Calendar.SUNDAY) 7 else dow - 1
+        }
     }
 
 @Composable
@@ -466,7 +496,9 @@ private fun CalendarPane(
             list.withIndex().filter { weekdayOf(it.value) == day }.map { (i, o) ->
                 // 取不到时刻就不写时刻,别编播出时间
                 val hhmm = o.str("broadcast_at")?.let { iso ->
-                    runCatching { java.time.Instant.parse(iso).atZone(java.time.ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")) }.getOrNull()
+                    parseIsoDateCompat(iso)?.let { d ->
+                        java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(d)
+                    }
                 }
                 val h = hits[i.toString()]
                 val mark = h?.let { if (it.bool("playable")) "可播" else "已入库" }

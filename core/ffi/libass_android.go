@@ -274,6 +274,7 @@ JNIEXPORT void JNICALL Java_xyz_linplayer_app_core_Native_assSetSize(
 // 写进去的是**预乘**值:Android 的 ARGB_8888 默认 premultiplied,
 // 写非预乘的表现是半透明处偏亮 —— 描边和阴影会糊成一团。
 static void lpa_blend(unsigned char *dst, int dstStride, int dstW, int dstH, ASS_Image *img) {
+    if (!img || !img->bitmap) return;
     unsigned opacity = 255 - (img->color & 0xFF);
     unsigned r = (img->color >> 24) & 0xFF;
     unsigned g = (img->color >> 16) & 0xFF;
@@ -362,21 +363,26 @@ JNIEXPORT jint JNICALL Java_xyz_linplayer_app_core_Native_assRender(
     if (!img && !g_painted && !force) { pthread_mutex_unlock(&g_mu); return 0; }
 
     void *pixels = NULL;
-    if (AndroidBitmap_lockPixels(e, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) {
+    if (AndroidBitmap_lockPixels(e, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS || !pixels) {
         pthread_mutex_unlock(&g_mu);
         return -1;
     }
     // 只清上一帧写过的那一块。字幕通常占画布不到 15%,
 // 整块清 = 每帧白搬 10MB(1080p 竖屏)。force 时整块清:
 // 位图刚建出来 / 尺寸刚变,里面是什么谁也不知道。
-    if (force || g_dirty_x1 <= g_dirty_x0) {
+    if (force || g_dirty_x1 <= g_dirty_x0 || g_dirty_y1 <= g_dirty_y0) {
         memset(pixels, 0, (size_t)info.stride * info.height);
     } else {
-        int y1 = g_dirty_y1 > (int)info.height ? (int)info.height : g_dirty_y1;
+        int x0 = g_dirty_x0 < 0 ? 0 : g_dirty_x0;
+        int y0 = g_dirty_y0 < 0 ? 0 : g_dirty_y0;
         int x1 = g_dirty_x1 > (int)info.width ? (int)info.width : g_dirty_x1;
-        for (int y = g_dirty_y0; y < y1; y++) {
-            memset((unsigned char *)pixels + (ptrdiff_t)y * info.stride + (ptrdiff_t)g_dirty_x0 * 4,
-                   0, (size_t)(x1 - g_dirty_x0) * 4);
+        int y1 = g_dirty_y1 > (int)info.height ? (int)info.height : g_dirty_y1;
+        if (x1 > x0 && y1 > y0) {
+            size_t rowBytes = (size_t)(x1 - x0) * 4;
+            for (int y = y0; y < y1; y++) {
+                memset((unsigned char *)pixels + (ptrdiff_t)y * info.stride + (ptrdiff_t)x0 * 4,
+                       0, rowBytes);
+            }
         }
     }
     lpa_dirty_reset();
@@ -414,6 +420,10 @@ JNIEXPORT jint JNICALL Java_xyz_linplayer_app_core_Native_assAddFont(
     const char *nm = (*e)->GetStringUTFChars(e, name, 0);
     if (!nm) return -1;
     jsize n = (*e)->GetArrayLength(e, data);
+    if (n <= 0) {
+        (*e)->ReleaseStringUTFChars(e, name, nm);
+        return -1;
+    }
     jbyte *p = (*e)->GetByteArrayElements(e, data, 0);
     if (!p) {
         (*e)->ReleaseStringUTFChars(e, name, nm);
@@ -422,8 +432,13 @@ JNIEXPORT jint JNICALL Java_xyz_linplayer_app_core_Native_assAddFont(
     pthread_mutex_lock(&g_mu);
     int rc = 0;
     if (!g_lib) {
-        g_lib = ass_library_init();
-        if (g_lib) ass_set_extract_fonts(g_lib, 1);
+        if (ass_library_version() >= 0x01700000) {
+            g_lib = ass_library_init();
+            if (g_lib) {
+                ass_set_extract_fonts(g_lib, 1);
+                ass_set_fonts_dir(g_lib, "/system/fonts");
+            }
+        }
     }
     if (g_lib) {
         ass_add_font(g_lib, nm, (const char *)p, (int)n);

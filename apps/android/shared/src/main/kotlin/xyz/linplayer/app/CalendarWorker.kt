@@ -34,8 +34,9 @@ class CalendarWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         if (due.isEmpty()) return Result.success()
         val nm = applicationContext.getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= 26) nm.createNotificationChannel(NotificationChannel(CHANNEL, "追剧开播提醒", NotificationManager.IMPORTANCE_DEFAULT))
-        val open = PendingIntent.getActivity(applicationContext, 0,
-            Intent(applicationContext, MainActivity::class.java).putExtra("lp_page", "calendar"), PendingIntent.FLAG_IMMUTABLE)
+        val launch = (applicationContext.packageManager.getLaunchIntentForPackage(applicationContext.packageName)
+            ?: Intent(applicationContext, MainActivity::class.java)).putExtra("lp_page", "calendar")
+        val open = PendingIntent.getActivity(applicationContext, 0, launch, PendingIntent.FLAG_IMMUTABLE)
         due.take(5).forEachIndexed { i, e ->
             val title = e.str("title") ?: return@forEachIndexed
             val n = NotificationCompat.Builder(applicationContext, CHANNEL)
