@@ -97,8 +97,6 @@ type Runtime struct {
 	setMu   sync.Mutex
 	setSubs map[string]map[int64]func()
 	setSeq  int64
-
-	errMu sync.Mutex // 串行化 Host.OnError 回调，避免循环线程与调用方并发触发竞态
 }
 
 // call 一次宿主→插件调用在循环里的记账。
@@ -526,8 +524,7 @@ func (r *Runtime) reportError(e *Error) {
 	}
 	r.logs.add(LogEntry{TS: nowMS(), Level: "error", Msg: msg})
 	if r.opt.Host.OnError != nil {
-		r.errMu.Lock()
+		// 外部回调（如 Host.OnError）可能触发自动禁用并重入 r.Close()，绝不可持锁调用。
 		r.opt.Host.OnError(e)
-		r.errMu.Unlock()
 	}
 }
