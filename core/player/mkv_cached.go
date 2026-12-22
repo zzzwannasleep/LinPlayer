@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"linplayer/core/net/tlspolicy"
+	"linplayer/core/httpx"
 )
 
 var (
@@ -23,41 +23,62 @@ var (
 	mkvCuesMagic    = []byte{0x1C, 0x53, 0xBB, 0x6B}
 )
 
-// extractSubtitleFromCachedMKVSpan 针对 Matroska（.mkv/.webm）本地只读缓存端点，
-// 从 byte 0 提取 EBML/Tracks 头部，再拼接目标缓存区间 [spanStartRatio, spanEndRatio] 内
-// 按 Cluster 边界对齐的字节流直接喂给 ffmpeg pipe:0，彻底绕开「无 Cues 索引时 -ss 遇 416 失败」的问题。
+// cachedMKVPlan 描述一次流式 MKV 抽取计划：只保留极小的 EBML/Tracks 头部切片
+// 与已对齐的 Cluster 起始/结束字节偏移，实际主体数据通过 64KB 缓冲流式喂给 ffmpeg stdin，
+// 避免把 96MB 媒体段一次性读入内存。
+type cachedMKVPlan struct {
+	mkvHeader    []byte
+	alignedStart int64
+	byteEnd      int64
+	truncated    bool
+}
+
+// planCachedMKVSpanStream 针对 Matroska（.mkv/.webm）本地只读缓存端点，
+// 从 byte 0 提取 EBML/Tracks 头部，再在目标缓存区间 [spanStartRatio, spanEndRatio] 内
+// 流式探查第一个 Cluster 边界对齐偏移，彻底绕开「无 Cues 索引时 -ss 遇 416 失败」且将内存峰值压至 <512KB。
 //
 // startHintRatio > spanStartRatio 时会从该比例附近开始对齐 Cluster，避免大文件在续译时重复卡在 span 起点前 64MB。
-func buildCachedMKVSpanStream(
+func planCachedMKVSpanStream(
 	ctx context.Context,
 	cachedURL string,
 	spanStartRatio, spanEndRatio, startHintRatio float64,
-) (mkvHeader []byte, clusterStream []byte, truncated bool, err error) {
+) (*cachedMKVPlan, error) {
 	if spanEndRatio <= spanStartRatio {
-		return nil, nil, false, fmt.Errorf("无效的缓存比例区间")
+		return nil, fmt.Errorf("无效的缓存比例区间")
 	}
 
-	// 1. 拉取前 4MB（若头很大最多拉到 8MB）定位第一个 Cluster 之前的完整 MKV 头部
-	headBuf, totalSize, err := fetchCachedRange(ctx, cachedURL, 0, 4*1024*1024-1)
-	if err != nil || len(headBuf) < 64 || !bytes.HasPrefix(headBuf, ebmlMagic) {
-		return nil, nil, false, fmt.Errorf("非 MKV 头或头部未缓存: %v", err)
-	}
-	firstClusterOff, ok := findMKVFirstClusterOffset(headBuf)
-	if !ok && totalSize > int64(len(headBuf)) {
-		headBuf2, _, err2 := fetchCachedRange(ctx, cachedURL, 0, 8*1024*1024-1)
-		if err2 == nil && len(headBuf2) > len(headBuf) {
-			headBuf = headBuf2
-			firstClusterOff, ok = findMKVFirstClusterOffset(headBuf)
+	// 1. 渐进探查 MKV 头部（256KB → 1MB → 4MB → 8MB），绝大多数片子首包 256KB 即可命中首个 Cluster
+	var (
+		mkvHeader       []byte
+		firstClusterOff int
+		totalSize       int64
+	)
+	for _, probeEnd := range []int64{256*1024 - 1, 1024*1024 - 1, 4*1024*1024 - 1, 8*1024*1024 - 1} {
+		headBuf, tot, err := fetchCachedRange(ctx, cachedURL, 0, probeEnd)
+		if tot > 0 {
+			totalSize = tot
+		}
+		if err != nil || len(headBuf) < 64 || !bytes.HasPrefix(headBuf, ebmlMagic) {
+			return nil, fmt.Errorf("非 MKV 头或头部未缓存: %v", err)
+		}
+		if off, ok := findMKVFirstClusterOffset(headBuf); ok && off > 0 && off <= len(headBuf) {
+			firstClusterOff = off
+			// 拷贝精确头部长度，让较大的探查切片立即被 GC 回收
+			mkvHeader = append([]byte(nil), headBuf[:off]...)
+			break
+		}
+		// 若已读到当前可用缓存尾部（未填满本次探查上限），扩大探查范围也不会有更多数据
+		if int64(len(headBuf)) < probeEnd+1 || (totalSize > 0 && int64(len(headBuf)) >= totalSize) {
+			break
 		}
 	}
-	if !ok || firstClusterOff <= 0 || firstClusterOff > len(headBuf) {
-		return nil, nil, false, fmt.Errorf("未能定位 MKV 第一个 Cluster 边界")
+	if len(mkvHeader) == 0 {
+		return nil, fmt.Errorf("未能定位 MKV 第一个 Cluster 边界")
 	}
-	mkvHeader = headBuf[:firstClusterOff]
 
-	// 2. 拉取目标缓存区间对应的字节（若指定了 startHintRatio，则从推进位置附近起拉，防止单次窗口锁死在旧位置）
+	// 2. 计算目标缓存区间字节范围（若指定了 startHintRatio，则从推进位置附近起拉，防止单次窗口锁死在旧位置）
 	if totalSize <= 0 {
-		return nil, nil, false, fmt.Errorf("未知媒体总大小")
+		return nil, fmt.Errorf("未知媒体总大小")
 	}
 	effStartRatio := spanStartRatio
 	if startHintRatio > effStartRatio && startHintRatio < spanEndRatio-0.002 {
@@ -69,24 +90,144 @@ func buildCachedMKVSpanStream(
 	}
 	byteEnd := int64(spanEndRatio*float64(totalSize)) - 1
 	if byteEnd <= byteStart {
-		return nil, nil, false, fmt.Errorf("目标缓存字节区间为空")
+		return nil, fmt.Errorf("目标缓存字节区间为空")
 	}
-	// 单次抽取最多拉取 96MB 已缓存数据，配合 startHintRatio 滑动推进，兼顾内存与覆盖范围
+	// 单次抽取最多流式处理 96MB 已缓存数据，配合 startHintRatio 滑动推进，兼顾耗时与覆盖范围
 	const maxSpanBytes = 96 * 1024 * 1024
+	truncated := false
 	if byteEnd-byteStart+1 > maxSpanBytes {
 		byteEnd = byteStart + maxSpanBytes - 1
 		truncated = true
 	}
 
-	spanData, _, err := fetchCachedRange(ctx, cachedURL, byteStart, byteEnd)
-	if err != nil || len(spanData) < 32 {
-		return nil, nil, false, fmt.Errorf("读取目标缓存区间失败: %v", err)
-	}
-	clusterOff, ok := findAlignedMKVCluster(spanData)
+	// 3. 以 256KB 滑动窗口定位第一个对齐的 MKV Cluster，绝不把整段 96MB 读入内存
+	alignedStart, ok := findAlignedMKVClusterOffset(ctx, cachedURL, byteStart, byteEnd)
 	if !ok {
-		return nil, nil, false, fmt.Errorf("目标缓存区间内未对齐到有效 MKV Cluster")
+		return nil, fmt.Errorf("目标缓存区间内未对齐到有效 MKV Cluster")
 	}
-	return mkvHeader, spanData[clusterOff:], truncated, nil
+	return &cachedMKVPlan{
+		mkvHeader:    mkvHeader,
+		alignedStart: alignedStart,
+		byteEnd:      byteEnd,
+		truncated:    truncated,
+	}, nil
+}
+
+// findAlignedMKVClusterOffset 用 256KB 滑动窗口在 [byteStart, byteEnd] 内定位首个合法 MKV Cluster 绝对偏移。
+func findAlignedMKVClusterOffset(ctx context.Context, cachedURL string, byteStart, byteEnd int64) (int64, bool) {
+	const (
+		probeChunk   = 256 * 1024
+		probeOverlap = 32
+	)
+	scanPos := byteStart
+	for scanPos+16 <= byteEnd {
+		chunkEnd := scanPos + probeChunk - 1
+		if chunkEnd > byteEnd {
+			chunkEnd = byteEnd
+		}
+		probe, _, err := fetchCachedRange(ctx, cachedURL, scanPos, chunkEnd)
+		if err != nil || len(probe) < 16 {
+			return 0, false
+		}
+		if off, ok := findAlignedMKVClusterInChunk(ctx, cachedURL, probe, scanPos, byteEnd); ok {
+			return scanPos + int64(off), true
+		}
+		// 若实际返回少于请求窗口，说明缓存到此为止（已遇 416），停止扫描
+		if int64(len(probe)) < chunkEnd-scanPos+1 {
+			break
+		}
+		step := int64(len(probe)) - probeOverlap
+		if step <= 0 {
+			break
+		}
+		scanPos += step
+	}
+	return 0, false
+}
+
+func findAlignedMKVClusterInChunk(
+	ctx context.Context,
+	cachedURL string,
+	data []byte,
+	baseOffset, byteEnd int64,
+) (int, bool) {
+	off := 0
+	for off+16 < len(data) {
+		idx := bytes.Index(data[off:], mkvClusterMagic)
+		if idx < 0 {
+			return 0, false
+		}
+		pos := off + idx
+		_, size, hdrLen, ok := readEBMLIDAndSize(data, pos)
+		if ok && size > 16 && size < 64*1024*1024 {
+			nextLocal := pos + hdrLen + int(size)
+			if nextLocal+4 <= len(data) {
+				if bytes.Equal(data[nextLocal:nextLocal+4], mkvClusterMagic) ||
+					bytes.Equal(data[nextLocal:nextLocal+4], mkvCuesMagic) {
+					return pos, true
+				}
+			} else {
+				absNext := baseOffset + int64(pos) + int64(hdrLen) + size
+				if absNext+4 <= byteEnd+1 {
+					// 单个 Cluster 跨越 256KB 窗口：用 4 字节微 Range 校验链式下一块魔数
+					peek, _, err := fetchCachedRange(ctx, cachedURL, absNext, absNext+3)
+					if err == nil && len(peek) == 4 {
+						if bytes.Equal(peek, mkvClusterMagic) || bytes.Equal(peek, mkvCuesMagic) {
+							return pos, true
+						}
+					} else if pos+hdrLen+8 < len(data) && data[pos+hdrLen] == 0xE7 {
+						// 下一块超出实际已缓存边界（416），回退校验 Cluster Timestamp (0xE7) 子节点
+						return pos, true
+					}
+				} else if pos+hdrLen+8 < len(data) && data[pos+hdrLen] == 0xE7 {
+					// span 末尾最后一个未闭合 Cluster，校验紧随其后的子节点是否为 Cluster Timestamp (0xE7)
+					return pos, true
+				}
+			}
+		}
+		off = pos + 4
+	}
+	return 0, false
+}
+
+// streamCachedRangeToWriter 用固定 64KB 缓冲将本地缓存字节区间 [start, end] 直接流式拷贝到 dst（如 ffmpeg stdin）。
+func streamCachedRangeToWriter(ctx context.Context, dst io.Writer, u string, start, end int64) error {
+	client := httpx.PreloadClient()
+	buf := make([]byte, 64*1024)
+	cur := start
+	for cur <= end {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", cur, end))
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+			_ = resp.Body.Close()
+			return nil
+		}
+		if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
+			_ = resp.Body.Close()
+			return fmt.Errorf("HTTP %d", resp.StatusCode)
+		}
+		remaining := end - cur + 1
+		n, copyErr := io.CopyBuffer(dst, io.LimitReader(resp.Body, remaining), buf)
+		_ = resp.Body.Close()
+		if n <= 0 || copyErr != nil {
+			return copyErr
+		}
+		cur += n
+		if resp.StatusCode == http.StatusOK {
+			return nil
+		}
+	}
+	return nil
 }
 
 func extractSubtitleFromCachedMKVSpan(
@@ -97,12 +238,12 @@ func extractSubtitleFromCachedMKVSpan(
 	outFmt string,
 	spanStartRatio, spanEndRatio, startHintRatio float64,
 ) (string, bool, error) {
-	mkvHeader, clusterStream, truncated, err := buildCachedMKVSpanStream(ctx, cachedURL, spanStartRatio, spanEndRatio, startHintRatio)
+	plan, err := planCachedMKVSpanStream(ctx, cachedURL, spanStartRatio, spanEndRatio, startHintRatio)
 	if err != nil {
 		return "", false, err
 	}
 
-	// 3. 通过 pipe:0 将 [MKV Header] + [Aligned Clusters] 喂给 FFmpeg，零 seek、保留原时间戳
+	// 3. 通过 pipe:0 流式将 [MKV Header] + [Aligned Clusters] 喂给 FFmpeg，零 seek、保留原时间戳
 	runCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 
@@ -129,28 +270,35 @@ func extractSubtitleFromCachedMKVSpan(
 	cmd := exec.CommandContext(runCtx, ffmpegBin, args...)
 	hideCmdWindow(cmd)
 
-	pr, pw := io.Pipe()
-	cmd.Stdin = pr
+	stdinPipe, err := cmd.StdinPipe()
+	if err != nil {
+		return "", false, err
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
 	if err := cmd.Start(); err != nil {
-		_ = pr.Close()
-		_ = pw.Close()
+		_ = stdinPipe.Close()
 		return "", false, err
 	}
 
+	feedDone := make(chan struct{})
 	go func() {
-		_, _ = pw.Write(mkvHeader)
-		_, _ = pw.Write(clusterStream)
-		_ = pw.Close()
+		defer close(feedDone)
+		defer stdinPipe.Close()
+		if _, wErr := stdinPipe.Write(plan.mkvHeader); wErr != nil {
+			return
+		}
+		_ = streamCachedRangeToWriter(runCtx, stdinPipe, cachedURL, plan.alignedStart, plan.byteEnd)
 	}()
 
 	waitErr := cmd.Wait()
+	cancel()
+	<-feedDone
 	out := strings.TrimSpace(stdout.String())
 	if out != "" {
-		return out, truncated, nil
+		return out, plan.truncated, nil
 	}
 	if waitErr != nil {
 		msg := strings.TrimSpace(stderr.String())
@@ -173,7 +321,7 @@ func extractAudioFromCachedMKVSpan(
 	startSec, durSec float64,
 	outWav string,
 ) error {
-	mkvHeader, clusterStream, _, err := buildCachedMKVSpanStream(ctx, cachedURL, spanStartRatio, spanEndRatio, startHintRatio)
+	plan, err := planCachedMKVSpanStream(ctx, cachedURL, spanStartRatio, spanEndRatio, startHintRatio)
 	if err != nil {
 		return err
 	}
@@ -190,22 +338,30 @@ func extractAudioFromCachedMKVSpan(
 	}
 	cmd := exec.CommandContext(runCtx, ffmpegBin, args...)
 	hideCmdWindow(cmd)
-	pr, pw := io.Pipe()
-	cmd.Stdin = pr
+	stdinPipe, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
-		_ = pr.Close()
-		_ = pw.Close()
+		_ = stdinPipe.Close()
 		return err
 	}
+	feedDone := make(chan struct{})
 	go func() {
-		_, _ = pw.Write(mkvHeader)
-		_, _ = pw.Write(clusterStream)
-		_ = pw.Close()
+		defer close(feedDone)
+		defer stdinPipe.Close()
+		if _, wErr := stdinPipe.Write(plan.mkvHeader); wErr != nil {
+			return
+		}
+		_ = streamCachedRangeToWriter(runCtx, stdinPipe, cachedURL, plan.alignedStart, plan.byteEnd)
 	}()
-	if err := cmd.Wait(); err != nil {
-		return fmt.Errorf("ffmpeg 缓存音频切片失败: %v (%s)", err, strings.TrimSpace(stderr.String()))
+	waitErr := cmd.Wait()
+	cancel()
+	<-feedDone
+	if waitErr != nil {
+		return fmt.Errorf("ffmpeg 缓存音频切片失败: %v (%s)", waitErr, strings.TrimSpace(stderr.String()))
 	}
 	if st, err := os.Stat(outWav); err != nil || st.Size() < 1024 {
 		return fmt.Errorf("缓存音频切片为空")
@@ -213,14 +369,15 @@ func extractAudioFromCachedMKVSpan(
 	return nil
 }
 
-// fetchCachedRange 从只读缓存端点按字节区间拉取数据，并在首包返回 totalSize。
-// 若单次请求被缓存分片截断（返回小于请求尾部的 206），会继续按已读偏移续拉直到 byteEnd 或遇 416 为止。
+// fetchCachedRange 从只读缓存端点按小字节区间拉取探查数据，并在首包返回 totalSize。
+// 若单次请求被缓存分片截断（返回小于请求尾部的 206），会继续按已读偏移续拉直到 end 或遇 416 为止。
 func fetchCachedRange(ctx context.Context, u string, start, end int64) ([]byte, int64, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	client := &http.Client{Timeout: 15 * time.Second, Transport: tlspolicy.Transport()}
+	client := httpx.PreloadClient()
 	var buf bytes.Buffer
+	copyBuf := make([]byte, 64*1024)
 	cur := start
 	var totalSize int64
 
@@ -260,7 +417,8 @@ func fetchCachedRange(ctx context.Context, u string, start, end int64) ([]byte, 
 				totalSize = resp.ContentLength
 			}
 		}
-		n, readErr := io.Copy(&buf, resp.Body)
+		remaining := end - cur + 1
+		n, readErr := io.CopyBuffer(&buf, io.LimitReader(resp.Body, remaining), copyBuf)
 		_ = resp.Body.Close()
 		if n <= 0 || readErr != nil {
 			break

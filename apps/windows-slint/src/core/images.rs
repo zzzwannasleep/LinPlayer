@@ -25,6 +25,9 @@ use super::CoreClient;
 
 const RUNGS: &[u32] = &[120, 180, 240, 330, 450, 600, 800, 1080, 1440, 1920];
 const CACHE_MAX: usize = 720;
+const CACHE_MAX_BYTES: usize = 256 * 1024 * 1024;
+const MAX_HTTP_BODY_BYTES: usize = 32 * 1024 * 1024;
+const MAX_HTTP_HEADERS: usize = 128;
 const NEG_CACHE_TTL: Duration = Duration::from_secs(300);
 
 /// 固定并发工作线程数：既保证前面先加载完再加载后面、快速铺满首屏封面，又为 UI 渲染/OpenGL 驱动预留充足 CPU 余量。
@@ -105,6 +108,12 @@ pub struct DecodedImage {
 impl DecodedImage {
     pub fn from_rgba_buffer(buf: SharedPixelBuffer<Rgba8Pixel>) -> Self {
         Self { buf }
+    }
+
+    pub fn byte_len(&self) -> usize {
+        (self.buf.width() as usize)
+            .saturating_mul(self.buf.height() as usize)
+            .saturating_mul(4)
     }
 
     pub fn to_slint(&self) -> Image {
@@ -917,19 +926,26 @@ fn hsl_to_rgb_u8(h: f32, s: f32, l: f32) -> [u8; 3] {
     ]
 }
 
+static HERO_FOLDED_CACHE: OnceLock<Mutex<HashMap<(String, HeroCardFold, u32, u32), DecodedImage>>> =
+    OnceLock::new();
+static HERO_CENTER_CACHE: OnceLock<Mutex<HashMap<(String, u32, u32), DecodedImage>>> =
+    OnceLock::new();
+static HERO_FROSTED_CACHE: OnceLock<Mutex<HashMap<(String, u32, u32), (DecodedImage, bool)>>> =
+    OnceLock::new();
+
 /// 首页 3D 货架侧卡透视纹理小缓存（至多缓存 32 张左右折翼，切换轮播 0ms 零延迟复现）。
 pub fn hero_folded_cached(key: &str, fold: HeroCardFold, src: &DecodedImage) -> DecodedImage {
-    static CACHE: OnceLock<Mutex<HashMap<(String, HeroCardFold, u32, u32), DecodedImage>>> =
-        OnceLock::new();
-    let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let map = HERO_FOLDED_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let ck = (key.to_string(), fold, src.buf.width(), src.buf.height());
-    if let Ok(g) = map.lock() {
+    {
+        let g = map.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(hit) = g.get(&ck) {
             return hit.clone();
         }
     }
     let rendered = src.to_hero_folded_card(fold);
-    if let Ok(mut g) = map.lock() {
+    {
+        let mut g = map.lock().unwrap_or_else(|e| e.into_inner());
         if g.len() >= 32 {
             g.clear();
         }
@@ -940,16 +956,17 @@ pub fn hero_folded_cached(key: &str, fold: HeroCardFold, src: &DecodedImage) -> 
 
 /// 首页居中 Hero 16:9 抗锯齿圆角纹理缓存（零 `clip: true` FBO）。
 pub fn hero_center_cached(key: &str, src: &DecodedImage) -> DecodedImage {
-    static CACHE: OnceLock<Mutex<HashMap<(String, u32, u32), DecodedImage>>> = OnceLock::new();
-    let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let map = HERO_CENTER_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let ck = (key.to_string(), src.buf.width(), src.buf.height());
-    if let Ok(g) = map.lock() {
+    {
+        let g = map.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(hit) = g.get(&ck) {
             return hit.clone();
         }
     }
     let rendered = src.to_hero_center_card();
-    if let Ok(mut g) = map.lock() {
+    {
+        let mut g = map.lock().unwrap_or_else(|e| e.into_inner());
         if g.len() >= 24 {
             g.clear();
         }
@@ -960,17 +977,17 @@ pub fn hero_center_cached(key: &str, src: &DecodedImage) -> DecodedImage {
 
 /// 首页毛玻璃高斯模糊背景缓存（320x180 纹理 + 感知暗度布尔值，切卡 0ms 复现）。
 pub fn hero_frosted_cached(key: &str, src: &DecodedImage) -> (DecodedImage, bool) {
-    static CACHE: OnceLock<Mutex<HashMap<(String, u32, u32), (DecodedImage, bool)>>> =
-        OnceLock::new();
-    let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let map = HERO_FROSTED_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let ck = (key.to_string(), src.buf.width(), src.buf.height());
-    if let Ok(g) = map.lock() {
+    {
+        let g = map.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(hit) = g.get(&ck) {
             return hit.clone();
         }
     }
     let rendered = src.to_hero_frosted_bg();
-    if let Ok(mut g) = map.lock() {
+    {
+        let mut g = map.lock().unwrap_or_else(|e| e.into_inner());
         if g.len() >= 24 {
             g.clear();
         }
@@ -1048,7 +1065,10 @@ impl Ord for QueueItem {
 }
 
 struct SchedulerState {
-    entries: HashMap<String, (DecodedImage, u64)>,
+    /// `(img, lru_tick, rgba_bytes)`
+    entries: HashMap<String, (DecodedImage, u64, usize)>,
+    entry_bytes: usize,
+    max_cache_bytes: usize,
     neg_cache: HashMap<String, Instant>,
     /// 多线路归一名映射：线路 origin → 账号主 origin（切线后内存已解码封面 100% 复用）
     origin_aliases: HashMap<String, String>,
@@ -1116,6 +1136,8 @@ impl ImageScheduler {
         let sched = Arc::new(Self {
             state: Mutex::new(SchedulerState {
                 entries: HashMap::new(),
+                entry_bytes: 0,
+                max_cache_bytes: CACHE_MAX_BYTES,
                 neg_cache: HashMap::new(),
                 origin_aliases: HashMap::new(),
                 inflight: HashMap::new(),
@@ -1168,26 +1190,46 @@ impl ImageScheduler {
     }
 
     fn clear_memory_cache(&self) {
-        if let Ok(mut st) = self.state.lock() {
-            st.entries.clear();
-            st.neg_cache.clear();
-        }
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.entries.clear();
+        st.entry_bytes = 0;
+        st.neg_cache.clear();
+    }
+
+    #[cfg(test)]
+    fn set_max_cache_bytes(&self, limit: usize) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.max_cache_bytes = limit;
     }
 
     fn insert_entry_locked(st: &mut SchedulerState, key: String, img: DecodedImage) {
-        if st.entries.len() >= CACHE_MAX && !st.entries.contains_key(&key) {
+        let bytes = img.byte_len();
+        if let Some((_, _, old_bytes)) = st.entries.remove(&key) {
+            st.entry_bytes = st.entry_bytes.saturating_sub(old_bytes);
+        }
+        while !st.entries.is_empty()
+            && (st.entries.len() >= CACHE_MAX
+                || st.entry_bytes.saturating_add(bytes) > st.max_cache_bytes)
+        {
             if let Some(oldest_key) = st
                 .entries
                 .iter()
-                .min_by_key(|(_, (_, t))| *t)
+                .min_by_key(|(_, (_, t, _))| *t)
                 .map(|(k, _)| k.clone())
             {
-                st.entries.remove(&oldest_key);
+                if let Some((_, _, evicted_bytes)) = st.entries.remove(&oldest_key) {
+                    st.entry_bytes = st.entry_bytes.saturating_sub(evicted_bytes);
+                }
+            } else {
+                break;
             }
         }
-        st.tick += 1;
-        let tick = st.tick;
-        st.entries.insert(key, (img, tick));
+        if bytes <= st.max_cache_bytes {
+            st.tick += 1;
+            let tick = st.tick;
+            st.entries.insert(key, (img, tick, bytes));
+            st.entry_bytes = st.entry_bytes.saturating_add(bytes);
+        }
     }
 
     fn lookup_best_locked(
@@ -1753,9 +1795,18 @@ pub fn set_origin_alias(active_server: &str, canonical_server: &str) {
     scheduler().set_origin_alias(active_server, canonical_server);
 }
 
-/// 清空前端进程内解码图片与负缓存（在设置页点击「清除缓存」时与核心层磁盘缓存同步清空）。
+/// 清空前端进程内解码图片、Hero 衍生纹理与负缓存（在设置页点击「清除缓存」时与核心层磁盘缓存同步清空）。
 pub fn clear_memory_cache() {
     scheduler().clear_memory_cache();
+    if let Some(m) = HERO_FOLDED_CACHE.get() {
+        m.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+    if let Some(m) = HERO_CENTER_CACHE.get() {
+        m.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+    if let Some(m) = HERO_FROSTED_CACHE.get() {
+        m.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
 }
 
 /// 查内存缓存（支持精确/高档位复用，以及低档位零闪烁预览）。
@@ -1968,6 +2019,7 @@ fn read_http_response_keepalive(
     let mut retry_after_secs: Option<u64> = None;
 
     let mut line = String::new();
+    let mut header_count = 0usize;
     loop {
         line.clear();
         let read = reader.read_line(&mut line).ok()?;
@@ -1977,6 +2029,10 @@ fn read_http_response_keepalive(
         let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
         if trimmed.is_empty() {
             break;
+        }
+        header_count += 1;
+        if header_count > MAX_HTTP_HEADERS {
+            return None;
         }
         let lower = trimmed.to_ascii_lowercase();
         if lower.starts_with("transfer-encoding:") && lower.contains("chunked") {
@@ -2016,6 +2072,7 @@ fn read_http_response_keepalive(
             let size = usize::from_str_radix(size_str, 16).ok()?;
             if size == 0 {
                 // 读取尾部 CRLF（以及可能存在的 trailer 行）
+                let mut trailers = 0usize;
                 loop {
                     size_line.clear();
                     if reader.read_line(&mut size_line).ok()? == 0 {
@@ -2024,17 +2081,28 @@ fn read_http_response_keepalive(
                     if size_line == "\r\n" || size_line == "\n" {
                         break;
                     }
+                    trailers += 1;
+                    if trailers > MAX_HTTP_HEADERS {
+                        return None;
+                    }
                 }
                 break;
             }
+            let new_len = out.len().checked_add(size)?;
+            if new_len > MAX_HTTP_BODY_BYTES {
+                return None;
+            }
             let start = out.len();
-            out.resize(start + size, 0);
+            out.resize(new_len, 0);
             reader.read_exact(&mut out[start..]).ok()?;
             let mut crlf = [0u8; 2];
             reader.read_exact(&mut crlf).ok()?;
         }
         out
     } else if let Some(len) = content_length {
+        if len > MAX_HTTP_BODY_BYTES {
+            return None;
+        }
         let mut out = vec![0u8; len];
         if len > 0 {
             reader.read_exact(&mut out).ok()?;
@@ -2043,7 +2111,13 @@ fn read_http_response_keepalive(
     } else {
         keep_alive = false;
         let mut out = Vec::new();
-        reader.read_to_end(&mut out).ok()?;
+        reader
+            .take((MAX_HTTP_BODY_BYTES + 1) as u64)
+            .read_to_end(&mut out)
+            .ok()?;
+        if out.len() > MAX_HTTP_BODY_BYTES {
+            return None;
+        }
         out
     };
 
@@ -2881,5 +2955,68 @@ mod tests {
         let (dark_c, light_c) = DecodedImage { buf: cool }.extract_ambient_colors();
         assert!(dark_c[2] > dark_c[0] + 10, "cool dark ambient should stay cool: {dark_c:?}");
         assert!(light_c[2] > light_c[0] + 15, "cool light ambient should stay cool: {light_c:?}");
+    }
+
+    #[test]
+    fn byte_budget_lru_evicts_oldest_and_respects_limit() {
+        let sched = ImageScheduler::new(SchedulerConfig {
+            worker_count: 1,
+            cache_probe_workers: 0,
+            min_miss_interval: Duration::ZERO,
+            batch_size: 4,
+            batch_pause: Duration::ZERO,
+        });
+        // 每张 100x100 RGBA = 40_000 字节；预算 90_000 字节最多容纳 2 张
+        sched.set_max_cache_bytes(90_000);
+        let mk = || DecodedImage {
+            buf: SharedPixelBuffer::<Rgba8Pixel>::new(100, 100),
+        };
+        {
+            let mut st = sched.state.lock().unwrap();
+            ImageScheduler::insert_entry_locked(&mut st, "http://t/a#h=330".into(), mk());
+            ImageScheduler::insert_entry_locked(&mut st, "http://t/b#h=330".into(), mk());
+            // 触摸 a 刷新其 LRU 时间戳，使 b 成为最旧项
+            assert!(ImageScheduler::lookup_best_locked(&mut st, "http://t/a", 330).is_some());
+            ImageScheduler::insert_entry_locked(&mut st, "http://t/c#h=330".into(), mk());
+            assert_eq!(st.entries.len(), 2);
+            assert!(st.entry_bytes <= 90_000);
+            assert!(st.entries.contains_key("http://t/a#h=330"));
+            assert!(st.entries.contains_key("http://t/c#h=330"));
+            assert!(!st.entries.contains_key("http://t/b#h=330"));
+        }
+        sched.shutdown();
+    }
+
+    #[test]
+    fn clear_memory_cache_also_clears_hero_caches() {
+        let src = DecodedImage {
+            buf: SharedPixelBuffer::<Rgba8Pixel>::new(32, 18),
+        };
+        let _ = hero_folded_cached("clear-test", HeroCardFold::LeftSide, &src);
+        let _ = hero_center_cached("clear-test", &src);
+        let _ = hero_frosted_cached("clear-test", &src);
+        clear_memory_cache();
+        assert!(HERO_FOLDED_CACHE.get().unwrap().lock().unwrap().is_empty());
+        assert!(HERO_CENTER_CACHE.get().unwrap().lock().unwrap().is_empty());
+        assert!(HERO_FROSTED_CACHE.get().unwrap().lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn http_keepalive_rejects_oversized_content_length_without_oom() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    MAX_HTTP_BODY_BYTES + 1
+                );
+                let _ = s.write_all(resp.as_bytes());
+                let _ = s.flush();
+            }
+        });
+        let stream = TcpStream::connect(addr).unwrap();
+        let mut reader = BufReader::new(stream);
+        assert!(read_http_response_keepalive(&mut reader).is_none());
     }
 }

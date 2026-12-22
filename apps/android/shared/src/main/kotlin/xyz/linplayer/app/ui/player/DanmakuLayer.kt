@@ -1,9 +1,13 @@
 package xyz.linplayer.app.ui.player
 
+import android.app.ActivityManager
+import android.content.Context
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.remember
@@ -15,8 +19,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.platform.LocalContext
 import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.serialization.json.JsonObject
 import xyz.linplayer.app.data.arr
@@ -64,7 +70,20 @@ class DmLayout(
     val bold: Boolean,
     /** 按时刻升序 —— 每帧靠二分找起点,不遍历全表。 */
     val items: List<DmItem>,
-)
+) {
+    /** 仅替换不透明度并共享同一份 [items] 引用，零 JSON 重传、零轨道重排。 */
+    fun withOpacity(newOpacity: Double): DmLayout = DmLayout(
+        resX = resX,
+        resY = resY,
+        laneHeight = laneHeight,
+        rollSeconds = rollSeconds,
+        fixSeconds = fixSeconds,
+        fontSize = fontSize,
+        opacity = newOpacity,
+        bold = bold,
+        items = items,
+    )
+}
 
 fun parseDmLayout(r: JsonObject?): DmLayout? {
     r ?: return null
@@ -357,6 +376,9 @@ fun DanmakuLayer(
     clockProvider: (() -> Double)? = null,
     maxOnScreen: Int = 100,
     subtitleProtectBottomRatio: Float = 0.14f,
+    area: Double = DanmakuStyle.area.doubleValue,
+    topLines: Int = DanmakuStyle.topLines.intValue,
+    bottomLines: Int = DanmakuStyle.bottomLines.intValue,
 ) {
     if (layout == null || layout.items.isEmpty()) return
 
@@ -410,92 +432,174 @@ fun DanmakuLayer(
         }
     }
 
-    // 两支笔跨帧复用:每帧新建 Paint 会把 GC 拖进渲染帧里
-    val fill = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
-    val shadow = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+    // 低内存设备按 1024×1024 (4MB) 分配图集，常规设备按 2048×1024 (8MB) 硬上限分配
+    val context = LocalContext.current
+    val lowMem = remember(context) {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        am?.isLowRamDevice == true || (am?.memoryClass ?: 256) <= 128
+    }
+    val atlas = remember(lowMem) {
+        if (lowMem) {
+            DanmakuAtlas(DanmakuAtlas.LOW_MEM_WIDTH, DanmakuAtlas.LOW_MEM_HEIGHT)
+        } else {
+            DanmakuAtlas(DanmakuAtlas.DEFAULT_WIDTH, DanmakuAtlas.DEFAULT_HEIGHT)
+        }
+    }
+    DisposableEffect(atlas) {
+        onDispose { atlas.release() }
+    }
+
+    // 运行时精确分轨器与跨帧复用绘制对象：每帧热路径 0 对象分配 / 0 GC
+    val retainer = remember { DanmakuRetainer() }
+    val blitPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG) }
+    val fallbackFill = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+    val fallbackStroke = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
+        }
+    }
+    val fallbackFm = remember { Paint.FontMetrics() }
+    val dstRect = remember { RectF() }
 
     Canvas(modifier) {
         drawDanmaku(
             l = layout,
             now = clock.doubleValue,
-            fill = fill,
-            shadow = shadow,
+            atlas = atlas,
+            retainer = retainer,
+            blitPaint = blitPaint,
+            fallbackFill = fallbackFill,
+            fallbackStroke = fallbackStroke,
+            fallbackFm = fallbackFm,
+            dstRect = dstRect,
             maxOnScreen = maxOnScreen,
             subtitleProtectBottomRatio = subtitleProtectBottomRatio,
+            area = area,
+            topLines = topLines,
+            bottomLines = bottomLines,
         )
     }
 }
 
 /**
- * ☠☠ **描边不用 `Paint.Style.STROKE`。**
- *
- * 描边文字在 Android 上走的是**轮廓路径**那条路:每个字形要取 Path 再填,
- * 绕开了字形缓存,而缓存正是普通 `drawText` 快的全部原因。屏幕上四十条弹幕
- * 每帧各描一遍,一帧就烧掉十几毫秒 —— 用户报的「弹幕移动起来很掉帧」是这个。
- * 换成「先画一层深色偏一点,再压上正文」:两次都吃字形缓存,代价接近零,
- * 而看上去是同一回事(PC 那层一直就是这么画的)。
+ * 基于 [DanmakuAtlas] 纹理图集 + [DanmakuRetainer] 运行时精确分轨的高性能渲染路径：
+ * - 常规弹幕仅在首次入场时离屏光栅化一次（全向纯黑 85% 真描边 + 正文），
+ *   后续数百帧单遍 `drawBitmap` 采样（复用 [dstRect] / [blitPaint]，每帧 0 对象分配）；
+ * - 单条超宽超过图集宽度或极端回退场景，优雅回退为直接双遍 `drawText`（描边 + 正文）。
  */
 private fun DrawScope.drawDanmaku(
     l: DmLayout,
     now: Double,
-    fill: Paint,
-    shadow: Paint,
+    atlas: DanmakuAtlas,
+    retainer: DanmakuRetainer,
+    blitPaint: Paint,
+    fallbackFill: Paint,
+    fallbackStroke: Paint,
+    fallbackFm: Paint.FontMetrics,
+    dstRect: RectF,
     maxOnScreen: Int,
     subtitleProtectBottomRatio: Float,
+    area: Double,
+    topLines: Int,
+    bottomLines: Int,
 ) {
     if (size.height <= 0f || size.width <= 0f || maxOnScreen <= 0) return
-    /* 按**高度**换算比例:弹幕的行数和字号是相对画面高度定的。
-       宽高各自缩会把字压扁,而横向扫过多远本来就该用整块宽度。 */
     val sy = size.height / l.resY.toFloat()
-    val fontPx = (l.fontSize * sy).toFloat()
-    val laneH = (l.laneHeight * sy).toFloat()
-    val alpha = (l.opacity.coerceIn(0.0, 1.0) * 255).toInt()
-    val tf = if (l.bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-    if (fill.typeface !== tf) fill.typeface = tf
-    if (shadow.typeface !== tf) shadow.typeface = tf
-    fill.textSize = fontPx
-    shadow.textSize = fontPx
-    shadow.color = 0x000000 or (alpha * 3 / 4 shl 24)
-    val off = (fontPx * 0.05f).coerceAtLeast(1f)
+    val fontPx = (l.fontSize * sy).toFloat().roundToInt().coerceAtLeast(1).toFloat()
+    val laneH = (l.laneHeight * sy).toFloat().coerceAtLeast(1f)
+    val topMargin = 4f * sy
     val bottomSafe = size.height * subtitleProtectBottomRatio.coerceIn(0f, 0.5f)
+    val alpha = (l.opacity.coerceIn(0.0, 1.0) * 255.0).roundToInt().coerceIn(0, 255)
+    if (alpha <= 0) return
 
+    // 1. 帧首推进图集维护与运行时精确分轨（均在录制本帧 drawBitmap 之前完成）
+    atlas.beginFrame(System.nanoTime(), fontPx, l.bold)
+    retainer.prepareFrame(
+        layout = l,
+        now = now,
+        viewW = size.width,
+        viewH = size.height,
+        area = area,
+        topLines = topLines,
+        bottomLines = bottomLines,
+        subtitleProtectBottomRatio = subtitleProtectBottomRatio,
+        maxOnScreen = maxOnScreen,
+    )
+
+    blitPaint.alpha = alpha
+    val atlasBmp = atlas.bitmap
     val life = maxOf(l.rollSeconds, l.fixSeconds)
-    var i = dmFirstAtOrAfter(l.items, now - life)
+    val items = l.items
+    var i = dmFirstAtOrAfter(items, now - life)
     var drawn = 0
+    var fallbackConfigured = false
+    var fallbackAscent = 0f
+
     drawIntoCanvas { c ->
         val nc = c.nativeCanvas
-        while (i < l.items.size) {
+        while (i < items.size) {
             if (drawn >= maxOnScreen) break
-            val d = l.items[i]
+            val idx = i
+            val d = items[idx]
             i++
             if (d.t > now) break
             val age = now - d.t
             val span = if (d.mode == 1) l.rollSeconds else l.fixSeconds
             if (age > span) continue
-            val wPx = (d.w * sy).toFloat()
+
+            val lane = retainer.laneOf(idx)
+            if (lane < 0) continue
+            val wPx = retainer.widthOf(idx)
+
             val x: Float
             val topPx: Float
             when (d.mode) {
                 1 -> {
-                    // 直接按**实际像素**插:横向铺满整块画面,不经过 1920 画布那一道
                     x = dmRollX(size.width.toDouble(), wPx.toDouble(), age, l.rollSeconds).toFloat()
-                    topPx = 4 * sy + d.lane * laneH
+                    topPx = topMargin + lane * laneH
                 }
                 5 -> {
-                    x = (size.width - wPx) / 2
-                    topPx = 4 * sy + d.lane * laneH
+                    x = (size.width - wPx) * 0.5f
+                    topPx = topMargin + lane * laneH
                 }
                 else -> {
-                    x = (size.width - wPx) / 2
-                    topPx = size.height - bottomSafe - 4 * sy - (d.lane + 1) * laneH
+                    x = (size.width - wPx) * 0.5f
+                    topPx = size.height - bottomSafe - topMargin - (lane + 1) * laneH
                 }
             }
-            if (x > size.width || x + wPx < 0 || topPx + fontPx < 0f || topPx > size.height) continue
-            // 基线在字框顶下方约 0.8 个字高 —— Paint 的 textSize 是字框高不是基线高
-            val baseline = topPx + fontPx * 0.8f
-            fill.color = (alpha shl 24) or (d.color and 0xFFFFFF)
-            nc.drawText(d.text, x + off, baseline + off, shadow)
-            nc.drawText(d.text, x, baseline, fill)
+            if (x > size.width || x + wPx < 0f || topPx + laneH < 0f || topPx > size.height) continue
+
+            val slot = if (atlasBmp != null) {
+                atlas.getOrRasterize(d.text, d.color, fontPx, l.bold)
+            } else {
+                null
+            }
+            if (slot != null && atlasBmp != null) {
+                val drawLeft = x - slot.padX
+                val drawTop = topPx - slot.padY
+                dstRect.set(drawLeft, drawTop, drawLeft + slot.width, drawTop + slot.height)
+                nc.drawBitmap(atlasBmp, slot.rect, dstRect, blitPaint)
+            } else {
+                // 单条弹幕超宽超过图集宽度或图集临时满载：优雅回退直接双遍 drawText（描边 + 正文）
+                if (!fallbackConfigured) {
+                    val tf = if (l.bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                    if (fallbackFill.typeface !== tf) fallbackFill.typeface = tf
+                    if (fallbackStroke.typeface !== tf) fallbackStroke.typeface = tf
+                    fallbackFill.textSize = fontPx
+                    fallbackStroke.textSize = fontPx
+                    fallbackStroke.strokeWidth = maxOf(2f, fontPx * 0.08f)
+                    fallbackStroke.color = ((alpha * 217 / 255) shl 24)
+                    fallbackFill.getFontMetrics(fallbackFm)
+                    fallbackAscent = (-fallbackFm.ascent).coerceAtLeast(fontPx * 0.8f)
+                    fallbackConfigured = true
+                }
+                val baseline = topPx + fallbackAscent
+                fallbackFill.color = (alpha shl 24) or (d.color and 0xFFFFFF)
+                nc.drawText(d.text, x, baseline, fallbackStroke)
+                nc.drawText(d.text, x, baseline, fallbackFill)
+            }
             drawn++
         }
     }

@@ -92,7 +92,13 @@ impl DanmakuLayout {
         Some(layout)
     }
 
-    /// 取出当前时刻 `now` 可见的弹幕及归一化位置(x_px, y_px, item)。
+    /// 字号相对排版画布高度的比例（`font_size / res_y`），用于 Slint 随窗口高度/DPI 无损等比缩放。
+    pub fn font_ratio(&self) -> f32 {
+        (self.font_size / self.res_y.max(1.0)).clamp(0.01, 0.25) as f32
+    }
+
+    /// 取出当前时刻 `now` 可见的弹幕及视口坐标(x_px, y_px, item)。
+    /// 宽度与高度统一按 `sy = viewport_h / res_y` 等比缩放（对齐 Android，消除超宽屏/非 16:9 下的水平拉伸与错位）。
     pub fn active_at(&self, now: f64, viewport_w: f64, viewport_h: f64) -> Vec<(f64, f64, &DanmakuItem)> {
         if self.items.is_empty() || viewport_w <= 0.0 || viewport_h <= 0.0 {
             return Vec::new();
@@ -101,20 +107,19 @@ impl DanmakuLayout {
         let start_t = now - max_dur;
         let idx = self.items.partition_point(|d| d.time < start_t);
 
-        let sx = viewport_w / self.res_x.max(1.0);
         let sy = viewport_h / self.res_y.max(1.0);
+        let lane_px = self.lane_height * sy;
         let mut out = Vec::new();
         for item in &self.items[idx..] {
             if item.time > now {
                 break;
             }
             let age = now - item.time;
-            let lane_px = self.lane_height * sy;
+            let w_px = item.width * sy;
             match item.mode {
                 1 => {
                     if age <= self.roll_seconds {
                         let progress = age / self.roll_seconds.max(0.1);
-                        let w_px = item.width * sx;
                         let x = viewport_w - progress * (viewport_w + w_px);
                         let y = (item.lane as f64) * lane_px;
                         out.push((x, y, item));
@@ -122,7 +127,6 @@ impl DanmakuLayout {
                 }
                 5 => {
                     if age <= self.fix_seconds {
-                        let w_px = item.width * sx;
                         let x = (viewport_w - w_px) * 0.5;
                         let y = (item.lane as f64) * lane_px;
                         out.push((x, y, item));
@@ -130,7 +134,6 @@ impl DanmakuLayout {
                 }
                 4 => {
                     if age <= self.fix_seconds {
-                        let w_px = item.width * sx;
                         let x = (viewport_w - w_px) * 0.5;
                         let y = (viewport_h - ((item.lane + 1) as f64) * lane_px).max(0.0);
                         out.push((x, y, item));
@@ -170,5 +173,25 @@ mod tests {
         let active = layout.active_at(11.0, 1920.0, 1080.0);
         assert_eq!(active.len(), 2);
         assert!(active[1].1 > 900.0, "bottom danmaku should render near bottom");
+    }
+
+    #[test]
+    fn scales_danmaku_width_by_sy_to_match_android() {
+        let payload = json!({
+            "res_x": 1920.0,
+            "res_y": 1080.0,
+            "lane_height": 54.0,
+            "roll_seconds": 8.0,
+            "fix_seconds": 5.0,
+            "font_size": 40.0,
+            "items": [
+                { "t": 10.0, "m": 5, "l": 0, "w": 200.0, "c": 16777215, "u": "居中标题" }
+            ]
+        });
+        let layout = DanmakuLayout::from_json(&payload).unwrap();
+        // 2560x1080 超宽屏: sy = 1.0, sx = 1.333...; 宽度按 sy 缩放仍为 200px, x = (2560 - 200) / 2 = 1180
+        let active = layout.active_at(11.0, 2560.0, 1080.0);
+        assert_eq!(active.len(), 1);
+        assert!((active[0].0 - 1180.0).abs() < 1e-6, "got x={}", active[0].0);
     }
 }

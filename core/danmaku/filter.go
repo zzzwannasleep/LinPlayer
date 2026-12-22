@@ -7,6 +7,7 @@ package danmaku
 import (
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -88,32 +89,48 @@ func ApplyFilterAndDedup(in []Comment, opts FilterOptions) []Comment {
 	return items
 }
 
+// dedupKey 生成 (Mode, Text) 的 O(1) 哈希键，常见模式走无整数格式化快路径。
+func dedupKey(mode int, text string) string {
+	switch mode {
+	case 1:
+		return "1\x00" + text
+	case 4:
+		return "4\x00" + text
+	case 5:
+		return "5\x00" + text
+	default:
+		return strconv.Itoa(mode) + "\x00" + text
+	}
+}
+
 // dedup 时间窗口内同文本同类型合并,Count 记次数。
+//
+// 基于 map[string] 的 O(N) 滑动窗去重：按时刻稳定排序后，为每个 (Mode, Text)
+// 维护当前活跃窗口的代表下标；同键弹幕落在 [out[idx].Time, out[idx].Time + windowSeconds]
+// 内直接累加计数，彻底消除高能密集片段下 O(N²) 退化。
 func dedup(items []Comment, windowSeconds float64) []Comment {
+	if len(items) == 0 {
+		return []Comment{}
+	}
 	sorted := append([]Comment(nil), items...)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Time < sorted[j].Time })
-	used := make([]bool, len(sorted))
+	lastIdx := make(map[string]int, len(sorted))
 	out := make([]Comment, 0, len(sorted))
-	for i := range sorted {
-		if used[i] {
+	for _, c := range sorted {
+		cnt := c.Count
+		if cnt <= 0 {
+			cnt = 1
+		}
+		key := dedupKey(c.Mode, c.Text)
+		if idx, ok := lastIdx[key]; ok && c.Time-out[idx].Time <= windowSeconds {
+			out[idx].Count += cnt
+			if c.Weight > out[idx].Weight {
+				out[idx].Weight = c.Weight
+			}
 			continue
 		}
-		count := 1
-		for j := i + 1; j < len(sorted); j++ {
-			if used[j] {
-				continue
-			}
-			// ★ 已按时间排序,超出窗口就可以停 —— 后面只会更远
-			if sorted[j].Time-sorted[i].Time > windowSeconds {
-				break
-			}
-			if sorted[j].Text == sorted[i].Text && sorted[j].Mode == sorted[i].Mode {
-				count++
-				used[j] = true
-			}
-		}
-		c := sorted[i]
-		c.Count = count
+		c.Count = cnt
+		lastIdx[key] = len(out)
 		out = append(out, c)
 	}
 	return out

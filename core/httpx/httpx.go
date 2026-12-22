@@ -27,6 +27,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"linplayer/core/net/tlspolicy"
@@ -38,14 +39,44 @@ const AppName = "LinPlayer"
 // RepoURL 放进第三方 API 的 UA 里,方便对方风控找到人(bgm.tv 开发指引要求)。
 const RepoURL = "https://github.com/zzzwannasleep/LinPlayer"
 
+type proxyEntry struct {
+	url *url.URL
+	err error
+}
+
+// managedTransport 包装 tlspolicy.TransportWith 返回的分派器，并保留底层 strict/lax
+// 两个 *http.Transport 引用，以便切换代理或失效时统一调用 CloseIdleConnections()。
+type managedTransport struct {
+	rt  http.RoundTripper
+	trs []*http.Transport
+}
+
+func (m *managedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return m.rt.RoundTrip(r)
+}
+
+func (m *managedTransport) CloseIdleConnections() {
+	for _, tr := range m.trs {
+		tr.CloseIdleConnections()
+	}
+}
+
 var (
 	mu      sync.RWMutex
 	version = "0.0.0"
 	proxy   string // 空 = 直连
 
+	// proxyState 原子缓存已解析的代理 URL，避免每次请求加锁并重解析字符串。
+	proxyState atomic.Pointer[proxyEntry]
+
 	// 三个客户端各自缓存。改代理时**三个都要作废** ——
 	// 漏一个,那条路就还在用旧代理设置,而用户在设置页看到的是「已保存」。
 	cached [3]*http.Client
+
+	// 共享动态代理连接池：供 emby / localserve / preload 等统一接入，
+	// 切换代理时自动通过 ProxyFunc 切换路由并关闭旧空闲连接。
+	sharedProxyTr *managedTransport
+	sharedMediaTr *managedTransport
 )
 
 // 三条道的下标。
@@ -58,11 +89,13 @@ const (
 // SetVersion 由 lp_init 调用。
 func SetVersion(v string) {
 	mu.Lock()
-	defer mu.Unlock()
 	if v = strings.TrimSpace(v); v != "" {
 		version = v
 	}
+	old := cached
 	cached = [3]*http.Client{}
+	mu.Unlock()
+	closeClientIdle(old[:])
 }
 
 // UA 访问 Emby 用的 User-Agent。
@@ -84,10 +117,36 @@ func APIUA() string {
 
 // SetProxy 设置全局代理(如 socks5://host:port);空串 = 直连。
 func SetProxy(u string) {
+	u = strings.TrimSpace(u)
+	var pe *proxyEntry
+	if u != "" {
+		pu, err := url.Parse(u)
+		pe = &proxyEntry{url: pu, err: err}
+	}
+	proxyState.Store(pe)
+
 	mu.Lock()
-	defer mu.Unlock()
-	proxy = strings.TrimSpace(u)
+	proxy = u
+	old := cached
 	cached = [3]*http.Client{} // 弃用旧客户端,否则改完代理要重启才生效
+	pt, mt := sharedProxyTr, sharedMediaTr
+	mu.Unlock()
+
+	closeClientIdle(old[:])
+	if pt != nil {
+		pt.CloseIdleConnections()
+	}
+	if mt != nil {
+		mt.CloseIdleConnections()
+	}
+}
+
+func closeClientIdle(cs []*http.Client) {
+	for _, c := range cs {
+		if c != nil {
+			c.CloseIdleConnections()
+		}
+	}
 }
 
 // ProxyURL 当前代理地址,空 = 直连。
@@ -240,21 +299,92 @@ func (t *uaAndIdle) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-// proxyFor 决定这一条请求走不走代理。回环一律直连(见 IsLoopbackURL)。
-func proxyFor(r *http.Request) (*url.URL, error) {
-	p := ProxyURL()
-	if p == "" || IsLoopbackURL(r.URL.String()) {
+func (t *uaAndIdle) CloseIdleConnections() {
+	if ci, ok := t.next.(interface{ CloseIdleConnections() }); ok {
+		ci.CloseIdleConnections()
+	}
+}
+
+// ProxyFunc 共享的动态代理选择函数：从原子缓存读取当前软件代理 *url.URL，
+// 并自动对本机回环地址（127.0.0.1 / localhost / ::1）直连(见 IsLoopbackURL)。
+func ProxyFunc(r *http.Request) (*url.URL, error) {
+	pe := proxyState.Load()
+	if pe == nil || r == nil || r.URL == nil {
 		return nil, nil
 	}
-	return url.Parse(p)
+	if IsLoopbackURL(r.URL.String()) {
+		return nil, nil
+	}
+	if pe.err != nil {
+		return nil, pe.err
+	}
+	if pe.url == nil {
+		return nil, nil
+	}
+	return pe.url, nil
+}
+
+// proxyFor 决定这一条请求走不走代理。回环一律直连(见 IsLoopbackURL)。
+func proxyFor(r *http.Request) (*url.URL, error) {
+	return ProxyFunc(r)
+}
+
+func newManagedTransport(tune func(*http.Transport)) *managedTransport {
+	m := &managedTransport{}
+	m.rt = tlspolicy.TransportWith(func(t *http.Transport) {
+		t.Proxy = ProxyFunc
+		t.MaxIdleConns = 64
+		t.MaxIdleConnsPerHost = 16
+		t.IdleConnTimeout = 90 * time.Second
+		t.ForceAttemptHTTP2 = true
+		t.ResponseHeaderTimeout = headerIdle
+		t.DialContext = (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext
+		if tune != nil {
+			tune(t)
+		}
+		m.trs = append(m.trs, t)
+	})
+	return m
+}
+
+// ProxyTransport 返回共享的动态代理 API/通用传输层（基于 tlspolicy、MaxIdleConnsPerHost=16、
+// ForceAttemptHTTP2=true）。切换软件代理时自动生效并关闭旧空闲连接。
+func ProxyTransport() http.RoundTripper {
+	mu.RLock()
+	tr := sharedProxyTr
+	mu.RUnlock()
+	if tr != nil {
+		return tr
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if sharedProxyTr == nil {
+		sharedProxyTr = newManagedTransport(nil)
+	}
+	return sharedProxyTr
+}
+
+// MediaTransport 返回共享的动态代理媒体/预热传输层（基于 tlspolicy、MaxIdleConnsPerHost=16、
+// ForceAttemptHTTP2=true、关闭自动压缩以避免干扰字节 Range）。切换软件代理时自动生效并关闭旧空闲连接。
+func MediaTransport() http.RoundTripper {
+	mu.RLock()
+	tr := sharedMediaTr
+	mu.RUnlock()
+	if tr != nil {
+		return tr
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if sharedMediaTr == nil {
+		sharedMediaTr = newManagedTransport(func(t *http.Transport) {
+			t.DisableCompression = true
+		})
+	}
+	return sharedMediaTr
 }
 
 func build(ua string) *http.Client {
-	tr := tlspolicy.TransportWith(func(t *http.Transport) {
-		t.Proxy = proxyFor
-		t.ResponseHeaderTimeout = headerIdle
-		t.DialContext = (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext
-	})
+	tr := newManagedTransport(nil)
 	// ★ Timeout 故意留 0 —— 见上面那段。整体超时会把合法的慢下载一刀切死。
 	return &http.Client{Transport: &uaAndIdle{next: tr, ua: ua}}
 }
@@ -291,8 +421,17 @@ func PreloadClient() *http.Client { return clientFor(lanePreload, PreloadUA) }
 // Invalidate 让三个缓存的客户端全部作废(自签名白名单变了时调)。
 func Invalidate() {
 	mu.Lock()
-	defer mu.Unlock()
+	old := cached
 	cached = [3]*http.Client{}
+	pt, mt := sharedProxyTr, sharedMediaTr
+	mu.Unlock()
+	closeClientIdle(old[:])
+	if pt != nil {
+		pt.CloseIdleConnections()
+	}
+	if mt != nil {
+		mt.CloseIdleConnections()
+	}
 }
 
 // GetJSON 一次性 GET,读全响应体。ctx 负责整体取消,空闲超时由 client 负责。

@@ -27,7 +27,6 @@ package preload
 
 import (
 	"linplayer/core/httpx"
-	"linplayer/core/net/tlspolicy"
 
 	"context"
 	"io"
@@ -70,8 +69,8 @@ type Preloader struct {
 func New() *Preloader {
 	return &Preloader{
 		cur:    job{cancel: &atomic.Bool{}, got: &atomic.Int64{}},
-		// ★ 走 tlspolicy:不走的话自签名服务器上预热永远失败(而且是静默的)
-		Client: &http.Client{Transport: tlspolicy.Transport()},
+		// ★ 走 httpx.MediaTransport()：兼具 tlspolicy 自签名放行、动态软件代理与共享连接池
+		Client: &http.Client{Transport: httpx.MediaTransport()},
 	}
 }
 

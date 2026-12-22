@@ -8,7 +8,7 @@
 #   · bash scripts/fetch-libmpv-android.sh(libmpv.so —— cgo 要拿它来链)
 #   · Android NDK(ANDROID_NDK_HOME 或 %LOCALAPPDATA%/Android/Sdk/ndk/<版本>)
 #
-# 产物:apps/android/app/src/main/jniLibs/<abi>/liblpcore.so
+# 产物:apps/android/shared/src/main/jniLibs/<abi>/liblpcore.so
 #
 # ★ 安卓侧**不用 zig**(env.sh 里那个是给 Windows/Linux 的),走 NDK 自带的 clang ——
 #   NDK 的 clang 包装脚本已经把 sysroot、目标三元组、API level 都钉好了,
@@ -21,6 +21,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=/dev/null
 source "$ROOT/scripts/env.sh"
+# shellcheck source=/dev/null
+source "$ROOT/scripts/toolchain.env"
 
 MIN_API="${LP_ANDROID_MIN_API:-24}"
 ABIS=("$@")
@@ -30,18 +32,32 @@ ABIS=("$@")
 
 # ---- 找 NDK ----------------------------------------------------------------
 find_ndk() {
-  # GitHub 的 ubuntu runner 设的是 ANDROID_NDK_ROOT / ANDROID_NDK,不是 ANDROID_NDK_HOME
-  for v in "${ANDROID_NDK_HOME:-}" "${ANDROID_NDK_ROOT:-}" "${ANDROID_NDK:-}"; do
-    if [ -n "$v" ] && [ -d "$v" ]; then echo "$v"; return; fi
-  done
   local sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-${LOCALAPPDATA:-}/Android/Sdk}}"
-  # 默认钉 r28:装了多个 NDK 时「用哪个」不能靠运气 —— 靠运气的表现是换台机器
-  # 编出来的 .so 链的是另一个 libc++,而两边都编得过。目录里没有它才退回最高版本。
-  local pref="${LP_ANDROID_NDK:-28.2.13676358}"
-  if [ -d "$sdk/ndk/$pref" ]; then echo "$sdk/ndk/$pref"; return; fi
+  # 优先钉死 scripts/toolchain.env 声明的统一 NDK 版本（LP_ANDROID_NDK 可手动覆盖）：
+  # 装了多个 NDK 时「用哪个」不能靠运气 —— 靠运气的表现是换台机器编出来的 .so
+  # 链的是另一个 libc++,而两边都编得过。未安装目标版本时才回退环境变量/最高版本。
+  local pref="${LP_ANDROID_NDK:-${LP_ANDROID_NDK_VERSION:-28.2.13676358}}"
+  local tag="${LP_ANDROID_NDK_TAG:-}"
+  if [ -n "$sdk" ] && [ -d "$sdk/ndk/$pref" ]; then
+    echo "$sdk/ndk/$pref"
+    return
+  fi
+  # GitHub 的 ubuntu runner 设的是 ANDROID_NDK_ROOT / ANDROID_NDK,不是 ANDROID_NDK_HOME
   local v
-  v="$(ls -1 "$sdk/ndk" 2>/dev/null | sort -V | tail -1)"
-  [ -n "$v" ] && echo "$sdk/ndk/$v"
+  for v in "${ANDROID_NDK_HOME:-}" "${ANDROID_NDK_ROOT:-}" "${ANDROID_NDK:-}"; do
+    if [ -n "$v" ] && [ -d "$v" ]; then
+      if [ "$(basename "$v")" != "$pref" ]; then
+        echo "⚠ 未找到统一 NDK $pref${tag:+ ($tag)}（检查路径: $sdk/ndk/$pref），回退使用环境变量 NDK: $v" >&2
+      fi
+      echo "$v"
+      return
+    fi
+  done
+  v="$(ls -1 "$sdk/ndk" 2>/dev/null | sort -V | tail -1 || true)"
+  if [ -n "$v" ] && [ -d "$sdk/ndk/$v" ]; then
+    echo "⚠ 未找到统一 NDK $pref${tag:+ ($tag)}（检查路径: $sdk/ndk/$pref），回退使用最高版本 NDK: $sdk/ndk/$v" >&2
+    echo "$sdk/ndk/$v"
+  fi
 }
 NDK="$(find_ndk)"
 [ -n "$NDK" ] && [ -d "$NDK" ] || { echo "!! 找不到 Android NDK。设 ANDROID_NDK_HOME"; exit 1; }
@@ -142,9 +158,45 @@ for abi in "${ABIS[@]}"; do
   # 全部 .so 统一 strip（libmpv-android 预编译包里的 ffmpeg / libc++_shared 带着 ~80MB DWARF 调试段）
   "$TOOLBIN/llvm-strip" --strip-unneeded "$OUT"/*.so
 
-  # 判据:ELF 机器类型对得上 + 五个导出符号都在。
-  # 少了任何一个,APK 照样打得出来,装上去才 UnsatisfiedLinkError。
+  # 判据:ELF 机器类型对得上 + 16KB 页对齐(arm64-v8a) + 必要导出符号都在。
+  # 少了任何一个,APK 照样打得出来,装上去才 UnsatisfiedLinkError 或 16KB 设备启动崩溃。
   "$TOOLBIN/llvm-readelf" -h "$OUT/liblpcore.so" | grep -E '^\s+Machine:'
+
+  # 16KB ELF 页对齐门禁（Android 15+ 16KB 设备要求 arm64-v8a 所有 PT_LOAD 段 Align >= 0x4000）
+  if [ "$abi" = "arm64-v8a" ]; then
+    load_aligns="$("$TOOLBIN/llvm-readelf" -l "$OUT/liblpcore.so" | tr -d '\r' | awk '$1 == "LOAD" { print $NF }')"
+    if [ -z "$load_aligns" ]; then
+      echo "  !! 16KB 页对齐门禁失败: $OUT/liblpcore.so 未解析到任何 PT_LOAD 段"
+      exit 1
+    fi
+    align_ok=1
+    for align in $load_aligns; do
+      if ! [[ "$align" =~ ^(0x[0-9a-fA-F]+|[0-9]+)$ ]] || (( align < 0x4000 )); then
+        echo "  !! 16KB 页对齐门禁失败: $OUT/liblpcore.so 存在 PT_LOAD Align=$align (< 0x4000)"
+        align_ok=0
+      fi
+    done
+    if [ "$align_ok" != 1 ]; then
+      "$TOOLBIN/llvm-readelf" -l "$OUT/liblpcore.so" | tr -d '\r' | grep -E 'Type|LOAD' || true
+      exit 1
+    fi
+    echo "  16KB 页对齐检查通过: liblpcore.so PT_LOAD Align = $(echo "$load_aligns" | paste -sd' ' -)"
+  fi
+
+  # 打印关键 .so 的 .comment 工具链版本，方便 CI 日志一眼核对 NDK / clang 一致性
+  echo "  -- 工具链版本 (.comment) --"
+  for so_name in liblpcore.so libmpv.so libc++_shared.so; do
+    if [ -f "$OUT/$so_name" ]; then
+      comment_info="$("$TOOLBIN/llvm-readelf" -p .comment "$OUT/$so_name" 2>/dev/null | tr -d '\r' | grep -E 'clang version|Linker:' | sed -E 's/^\[[^]]*\][[:space:]]*//' | sort -u || true)"
+      if [ -n "$comment_info" ]; then
+        while IFS= read -r line; do
+          echo "    $so_name: $line"
+        done <<< "$comment_info"
+      else
+        echo "    $so_name: (无 .comment clang/Linker 记录)"
+      fi
+    fi
+  done
   # ★ JNI 桥也要查。只查 lp_* 的话,漏编 JNI 的那个 ABI 装上去才炸:
   #   UnsatisfiedLinkError: No implementation found for ... Native.abiVersion()
   #   —— 而 .so 是加载成功的,所以「库没打进去」那条思路会把人带偏。真栽过一次。

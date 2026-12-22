@@ -229,3 +229,56 @@ func TestGetJSON带上自定义头(t *testing.T) {
 		t.Fatalf("自定义头没发出去: %q", got)
 	}
 }
+
+func TestProxyFuncAndSharedTransports(t *testing.T) {
+	SetProxy("")
+	defer SetProxy("")
+
+	reqRemote, _ := http.NewRequest(http.MethodGet, "https://emby.example.com/Users", nil)
+	reqLoop, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:8096/Users", nil)
+	reqLocalhost, _ := http.NewRequest(http.MethodGet, "http://localhost:8096/Users", nil)
+	reqIPv6Loop, _ := http.NewRequest(http.MethodGet, "http://[::1]:8096/Users", nil)
+
+	if u, err := ProxyFunc(reqRemote); err != nil || u != nil {
+		t.Fatalf("直连模式下 ProxyFunc 应返回 nil, 实得 u=%v err=%v", u, err)
+	}
+
+	SetProxy("http://127.0.0.1:7890")
+	u, err := ProxyFunc(reqRemote)
+	if err != nil || u == nil || u.String() != "http://127.0.0.1:7890" {
+		t.Fatalf("开启代理后远端请求应命中动态代理, 实得 u=%v err=%v", u, err)
+	}
+	for _, r := range []*http.Request{reqLoop, reqLocalhost, reqIPv6Loop} {
+		if pu, err := ProxyFunc(r); err != nil || pu != nil {
+			t.Fatalf("回环地址 %s 不应走代理, 实得 u=%v err=%v", r.URL, pu, err)
+		}
+	}
+
+	pt := ProxyTransport()
+	mt := MediaTransport()
+	if pt == nil || mt == nil {
+		t.Fatal("ProxyTransport / MediaTransport 不应为 nil")
+	}
+	if ProxyTransport() != pt || MediaTransport() != mt {
+		t.Fatal("ProxyTransport / MediaTransport 应返回共享实例")
+	}
+	if _, ok := pt.(interface{ CloseIdleConnections() }); !ok {
+		t.Fatal("ProxyTransport 必须实现 CloseIdleConnections()")
+	}
+	if _, ok := mt.(interface{ CloseIdleConnections() }); !ok {
+		t.Fatal("MediaTransport 必须实现 CloseIdleConnections()")
+	}
+
+	// 验证 ProxyTransport / MediaTransport 走本机回环时自动直连不受坏代理影响
+	SetProxy("http://127.0.0.1:1")
+	srv, _ := echoUA(t)
+	for name, tr := range map[string]http.RoundTripper{"ProxyTransport": pt, "MediaTransport": mt} {
+		c := &http.Client{Transport: tr}
+		resp, err := c.Get(srv.URL)
+		if err != nil {
+			t.Fatalf("%s 请求回环失败: %v", name, err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
+}

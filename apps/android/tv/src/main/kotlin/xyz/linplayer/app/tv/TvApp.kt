@@ -457,7 +457,7 @@ private suspend fun openFromPhone(app: AppState, nav: TvNav, d: JsonObject?) {
 
 /** 「启动时自动检查更新」。关着就一次都不查;启用 Mihomo 时等代理就绪;播放中暂存,退出播放后再弹出。 */
 @Composable
-private fun UpdateCheck(isPlaying: Boolean, onClosed: () -> Unit = {}) {
+private fun UpdateCheck(isPlaying: Boolean, onClosed: () -> Boolean = { true }) {
     val app = LocalApp.current
     val ctx = LocalContext.current
     var pendingOffer by remember { mutableStateOf<JsonObject?>(null) }
@@ -468,10 +468,12 @@ private fun UpdateCheck(isPlaying: Boolean, onClosed: () -> Unit = {}) {
     val shown = pendingOffer != null && !isPlaying
     LaunchedEffect(shown) {
         if (!shown && wasShown) {
+            wasShown = shown
             repeat(6) {
                 withFrameNanos { }
-                onClosed()
+                if (onClosed()) return@LaunchedEffect
             }
+            return@LaunchedEffect
         }
         wasShown = shown
     }

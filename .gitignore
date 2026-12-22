@@ -64,6 +64,7 @@ build/
 
 # --- 密钥 / 凭据 -------------------------------------------------------------
 *.env
+!scripts/toolchain.env
 *.env.local
 *.env.*.local
 .envrc

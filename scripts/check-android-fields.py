@@ -50,7 +50,10 @@ if hasattr(sys.stdout, 'reconfigure'):
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CORE = os.path.join(ROOT, 'core')
-UI = os.path.join(ROOT, 'apps', 'android', 'app', 'src', 'main', 'kotlin')
+UI_DIRS = [
+    os.path.join(ROOT, 'apps', 'android', mod, 'src', 'main', 'kotlin')
+    for mod in ('shared', 'mobile', 'tv')
+]
 DOC = os.path.join(ROOT, 'docs', 'go-migration', 'COMMANDS.md')
 
 # 返回类型不是 struct、或结构由核心层动态拼的,查不了,放行。
@@ -318,53 +321,56 @@ def main():
     bad = checked = waved = 0
     merged = set()
 
-    for base, _, files in os.walk(UI):
-        for f in sorted(files):
-            if not f.endswith('.kt'):
-                continue
-            path = os.path.join(base, f)
-            src = strip_comments(io.open(path, encoding='utf-8').read())
-            spans = windows(src)
-            binds = bindings(src, spans)
-            for a, b, cmd in spans:
-                ty = rets.get(cmd, '')
-                if ty in OPAQUE or ty not in structs:
-                    waved += 1
-                    continue          # 类型查不到就不判,别造假红
-                if len(structs[ty][2]) > 1:
-                    merged.add(ty)
-                checked += 1
-                spans_cmd, spans_ty = cmd, ty
-                for r in READ.finditer(src[a:b]):
-                    k = r.group(1)
-                    if k in LOCAL_KEYS:
-                        continue
-                    pos = a + r.start()
-                    # 认得出接收者就**按它归属**,认不出才回落到函数作用域。
-                    # 只回落的话「读串了对象」这一整类就放走了。
-                    rv = RECV.search(src[max(0, pos - 120):pos])
-                    bkey = (fn_of(src, pos), rv.group(1)) if rv else None
-                    if bkey in binds and binds[bkey] is None:
-                        continue            # 事件数据,不是命令响应
-                    if rv and bkey not in binds and is_param(src, pos, rv.group(1)):
-                        continue            # 形参:别的函数拿到的响应,这里对不了账
-                    own = binds.get(bkey) if bkey else None
-                    if own is not None:
-                        t = rets.get(own, '')
-                        ok = t not in OPAQUE and t in structs and k in flatten(structs, t)
-                        if ok or k in LOCAL_KEYS:
+    for ui_dir in UI_DIRS:
+        if not os.path.isdir(ui_dir):
+            continue
+        for base, _, files in os.walk(ui_dir):
+            for f in sorted(files):
+                if not f.endswith('.kt'):
+                    continue
+                path = os.path.join(base, f)
+                src = strip_comments(io.open(path, encoding='utf-8').read())
+                spans = windows(src)
+                binds = bindings(src, spans)
+                for a, b, cmd in spans:
+                    ty = rets.get(cmd, '')
+                    if ty in OPAQUE or ty not in structs:
+                        waved += 1
+                        continue          # 类型查不到就不判,别造假红
+                    if len(structs[ty][2]) > 1:
+                        merged.add(ty)
+                    checked += 1
+                    spans_cmd, spans_ty = cmd, ty
+                    for r in READ.finditer(src[a:b]):
+                        k = r.group(1)
+                        if k in LOCAL_KEYS:
                             continue
-                        if t in OPAQUE or t not in structs:
-                            continue        # 那条命令查不到类型,不判
-                        cmd, ty = own, t
-                    elif k in scope_fields(src, spans, structs, rets, pos):
-                        continue
-                    print('  ✗ %s:%d  %s 读 `%s`,但 %s 只发:%s'
-                          % (os.path.relpath(path, ROOT),
-                             src.count(chr(10), 0, pos) + 1, cmd, k, ty,
-                             ', '.join(sorted(flatten(structs, ty)))))
-                    bad += 1
-                    cmd, ty = spans_cmd, spans_ty
+                        pos = a + r.start()
+                        # 认得出接收者就**按它归属**,认不出才回落到函数作用域。
+                        # 只回落的话「读串了对象」这一整类就放走了。
+                        rv = RECV.search(src[max(0, pos - 120):pos])
+                        bkey = (fn_of(src, pos), rv.group(1)) if rv else None
+                        if bkey in binds and binds[bkey] is None:
+                            continue            # 事件数据,不是命令响应
+                        if rv and bkey not in binds and is_param(src, pos, rv.group(1)):
+                            continue            # 形参:别的函数拿到的响应,这里对不了账
+                        own = binds.get(bkey) if bkey else None
+                        if own is not None:
+                            t = rets.get(own, '')
+                            ok = t not in OPAQUE and t in structs and k in flatten(structs, t)
+                            if ok or k in LOCAL_KEYS:
+                                continue
+                            if t in OPAQUE or t not in structs:
+                                continue        # 那条命令查不到类型,不判
+                            cmd, ty = own, t
+                        elif k in scope_fields(src, spans, structs, rets, pos):
+                            continue
+                        print('  ✗ %s:%d  %s 读 `%s`,但 %s 只发:%s'
+                              % (os.path.relpath(path, ROOT),
+                                 src.count(chr(10), 0, pos) + 1, cmd, k, ty,
+                                 ', '.join(sorted(flatten(structs, ty)))))
+                        bad += 1
+                        cmd, ty = spans_cmd, spans_ty
 
     if not checked:
         print('一条都没查到 —— 正则或 COMMANDS.md 的「返回」列变了。判失败。')

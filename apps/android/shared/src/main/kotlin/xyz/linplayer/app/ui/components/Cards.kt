@@ -2,6 +2,7 @@ package xyz.linplayer.app.ui.components
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -209,22 +210,30 @@ fun WideCard(
     onLongPress = onLongPress,
 )
 
+private val BadgeBg = Color(0xB8101014)
+private val BadgeBorder = Color(0x29FFFFFF)
+private val BadgeGold = Color(0xFFD9AE5F)
+private val BadgeShape = RoundedCornerShape(LpRadius.tag)
+private val BadgeTextStyle = androidx.compose.ui.text.TextStyle(
+    fontSize = 10.sp,
+    fontWeight = FontWeight.SemiBold,
+).tnum()
+
 @Composable
 private fun Badge(item: Item, m: Modifier) {
     val c = Lp.colors
-    val tagShape = RoundedCornerShape(LpRadius.tag)
     val showRating = UiPrefs.showRatingBadge.value
     when {
         item.isSeries && item.unplayed > 0 -> Box(
-            m.lpMediaGlass(shape = tagShape, border = true)
+            m.clip(BadgeShape)
+                .background(BadgeBg)
+                .border(1.dp, BadgeBorder, BadgeShape)
                 .padding(horizontal = 6.dp, vertical = 2.dp),
         ) {
             Text(
                 item.unplayed.toString(),
-                color = c.fg,
-                style = androidx.compose.ui.text.TextStyle(
-                    fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
-                ).tnum(),
+                color = Color.White,
+                style = BadgeTextStyle,
             )
         }
 
@@ -234,15 +243,15 @@ private fun Badge(item: Item, m: Modifier) {
         ) { Icon(LpIcons.check, "已看完", Modifier.size(11.dp), tint = Color.White) }
 
         showRating && !item.isSeries && item.rating != null -> Box(
-            m.lpMediaGlass(shape = tagShape, border = true)
+            m.clip(BadgeShape)
+                .background(BadgeBg)
+                .border(1.dp, BadgeBorder, BadgeShape)
                 .padding(horizontal = 6.dp, vertical = 2.dp),
         ) {
             Text(
                 String.format("%.1f", item.rating),
-                color = c.gold,
-                style = androidx.compose.ui.text.TextStyle(
-                    fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
-                ).tnum(),
+                color = BadgeGold,
+                style = BadgeTextStyle,
             )
         }
     }

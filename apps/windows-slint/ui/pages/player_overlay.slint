@@ -965,6 +965,7 @@ export component PlayerOverlayWindow inherits Window {
     in-out property <bool> danmaku-merge: true;
     in-out property <bool> danmaku-bold: false;
     in-out property <bool> danmaku-heatmap: true;
+    in-out property <float> danmaku-font-ratio: 0.037037;
     in-out property <string> danmaku-count-text: "";
     in-out property <string> time-text: "00:00 / 00:00";
     in-out property <string> net-speed-text: "";
@@ -1233,19 +1234,37 @@ export component PlayerOverlayWindow inherits Window {
             }
         }
 
-        // ── 自适应高刷硬件弹幕叠加层 ──────────────────────────────────
-        if root.danmaku-enabled: Rectangle {
+        // ── 自适应高刷硬件弹幕叠加层（全屏高 + 精确 Y 比例 + 动态字号/粗细 + 1px 深色偏移阴影）──
+        if root.danmaku-enabled: dm-layer := Rectangle {
+            property <length> dm-font-px: clamp(self.height * root.danmaku-font-ratio, 12px, 72px);
+            x: 0px;
+            y: 0px;
             width: 100%;
-            height: 75%;
+            height: 100%;
             background: transparent;
             opacity: root.danmaku-opacity;
-            for dm in root.danmaku-lines: Text {
+            for dm in root.danmaku-lines: Rectangle {
                 x: dm.x-frac * parent.width;
-                y: 22px + dm.row * 32px;
-                text: dm.text;
-                color: dm.color;
-                font-size: 21px;
-                font-weight: 700;
+                y: (dm.row / 10000.0) * parent.height;
+                width: dm-fg.preferred-width + 2px;
+                height: dm-fg.preferred-height + 2px;
+                background: transparent;
+                Text {
+                    x: 1px;
+                    y: 1px;
+                    text: dm.text;
+                    color: #000000D0;
+                    font-size: dm-layer.dm-font-px;
+                    font-weight: root.danmaku-bold ? 700 : 500;
+                }
+                dm-fg := Text {
+                    x: 0px;
+                    y: 0px;
+                    text: dm.text;
+                    color: dm.color;
+                    font-size: dm-layer.dm-font-px;
+                    font-weight: root.danmaku-bold ? 700 : 500;
+                }
             }
         }
 

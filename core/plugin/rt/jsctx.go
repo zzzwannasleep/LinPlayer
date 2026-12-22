@@ -25,13 +25,17 @@ import (
 )
 
 type subRuntime struct {
-	parent *Runtime
-	vm     *goja.Runtime
-	ops    chan func()
-	quit   chan struct{}
-	host   atomic.Int64 // 花在同步宿主函数里的纳秒(不计入预算)
-	jar    string
-	id     int64
+	parent    *Runtime
+	vm        *goja.Runtime
+	ops       chan func()
+	quit      chan struct{}
+	done      chan struct{}
+	closeOnce sync.Once
+	ctx       context.Context
+	cancel    context.CancelFunc
+	host      atomic.Int64 // 花在同步宿主函数里的纳秒(不计入预算)
+	jar       string
+	id        int64
 }
 
 var subSeq atomic.Int64
@@ -80,7 +84,7 @@ func (r *Runtime) installJS(o *goja.Object) {
 		}
 		return r.async(func() (any, error) {
 			return Bundle(entry, globalName, func(p, importer string) (string, bool, error) {
-				v, err := r.awaitCall(resolveFn, p, importer)
+				v, err := r.awaitCall(r.ctx, resolveFn, p, importer)
 				if err != nil {
 					return "", false, err
 				}
@@ -166,7 +170,7 @@ func joinModule(importer, p string) string {
 }
 
 // awaitCall 在循环外调一个 JS 函数并等结果(Promise 会等它落定)。返回 Export 后的 Go 值。
-func (r *Runtime) awaitCall(fn goja.Callable, args ...any) (any, error) {
+func (r *Runtime) awaitCall(ctx context.Context, fn goja.Callable, args ...any) (any, error) {
 	type res struct {
 		v   any
 		err error
@@ -195,6 +199,8 @@ func (r *Runtime) awaitCall(fn goja.Callable, args ...any) (any, error) {
 	select {
 	case x := <-ch:
 		return x.v, x.err
+	case <-ctx.Done():
+		return nil, &Error{Kind: KindUnsupported, Message: "子运行时已销毁"}
 	case <-r.done:
 		return nil, &Error{Kind: KindUnsupported, Message: "插件已停止运行"}
 	}
@@ -218,7 +224,15 @@ func exportJSON(r *Runtime, v goja.Value) any {
 }
 
 func (r *Runtime) newSub(globals map[string]goja.Value, withSync bool, jar string) (*subRuntime, error) {
-	s := &subRuntime{parent: r, vm: goja.New(), ops: make(chan func(), 16), quit: make(chan struct{}), jar: jar, id: subSeq.Add(1)}
+	s := &subRuntime{
+		parent: r,
+		vm:     goja.New(),
+		ops:    make(chan func(), 16),
+		quit:   make(chan struct{}),
+		done:   make(chan struct{}),
+		jar:    jar,
+		id:     subSeq.Add(1),
+	}
 	vm := s.vm
 	vm.SetMaxCallStackSize(4000)
 	con := vm.NewObject()
@@ -254,12 +268,14 @@ func (r *Runtime) newSub(globals map[string]goja.Value, withSync bool, jar strin
 	if withSync {
 		s.installSyncHost()
 	}
+	s.ctx, s.cancel = context.WithCancel(r.ctx)
 	r.subs.Store(s.id, s)
 	go s.loop()
 	return s, nil
 }
 
 func (s *subRuntime) loop() {
+	defer close(s.done)
 	for {
 		select {
 		case f := <-s.ops:
@@ -271,12 +287,12 @@ func (s *subRuntime) loop() {
 }
 
 func (s *subRuntime) close() {
-	select {
-	case <-s.quit:
-	default:
+	s.closeOnce.Do(func() {
+		s.cancel()
 		close(s.quit)
 		s.vm.Interrupt("closed")
-	}
+	})
+	<-s.done
 	s.parent.subs.Delete(s.id)
 }
 
@@ -290,19 +306,41 @@ func (s *subRuntime) exec(f func() (goja.Value, error)) (json.RawMessage, error)
 	job := func() {
 		start := time.Now()
 		host0 := s.host.Load()
-		var t *time.Timer
-		var check func()
+		var (
+			timerMu sync.Mutex
+			stopped bool
+			t       *time.Timer
+			check   func()
+		)
 		check = func() {
+			timerMu.Lock()
+			defer timerMu.Unlock()
+			if stopped {
+				return
+			}
 			used := time.Since(start) - time.Duration(s.host.Load()-host0)
 			if used >= BudgetData {
 				s.vm.Interrupt(errBudget)
 				return
 			}
-			t = time.AfterFunc(BudgetData-used, check)
+			rem := BudgetData - used
+			if rem < time.Millisecond {
+				rem = time.Millisecond
+			}
+			t = time.AfterFunc(rem, check)
 		}
+		timerMu.Lock()
 		t = time.AfterFunc(BudgetData, check)
+		timerMu.Unlock()
+
 		v, err := f()
-		t.Stop()
+
+		timerMu.Lock()
+		stopped = true
+		if t != nil {
+			t.Stop()
+		}
+		timerMu.Unlock()
 		s.vm.ClearInterrupt()
 		if err != nil {
 			var ie *goja.InterruptedError
@@ -427,7 +465,7 @@ func (s *subRuntime) proxyFunc(fn goja.Callable) func(goja.FunctionCall) goja.Va
 			args[i] = a.Export()
 		}
 		t0 := time.Now()
-		v, err := s.parent.awaitCall(fn, args...)
+		v, err := s.parent.awaitCall(s.ctx, fn, args...)
 		s.host.Add(int64(time.Since(t0)))
 		if err != nil {
 			panic(s.vm.NewGoError(err))
@@ -533,9 +571,9 @@ func (s *subRuntime) syncReq(u string, opt goja.Value) map[string]any {
 			buffer = int(b.ToInteger())
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(s.ctx, timeout)
 	defer cancel()
-	res, err := r.doFetch(ctx, q)
+	res, reqCancel, err := r.doFetch(ctx, q)
 	if err != nil {
 		msg := "req 失败: " + u + ": " + err.Error()
 		if pe, ok := err.(*Error); ok && pe.Detail != "" {
@@ -544,8 +582,11 @@ func (s *subRuntime) syncReq(u string, opt goja.Value) map[string]any {
 		r.logs.add(LogEntry{TS: nowMS(), Level: "warn", Msg: msg})
 		return map[string]any{"content": "", "headers": map[string]any{}, "code": 0}
 	}
+	if reqCancel != nil {
+		defer reqCancel()
+	}
 	defer res.Body.Close()
-	body, _ := io.ReadAll(res.Body)
+	body, _ := io.ReadAll(io.LimitReader(res.Body, maxFetchBodyBytes))
 	hdr := map[string]any{}
 	for k := range res.Header {
 		hdr[strings.ToLower(k)] = res.Header.Get(k)

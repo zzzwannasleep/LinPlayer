@@ -457,6 +457,10 @@ class ExoEventBridge(
                 )
             )
         }
+        // 恢复 1Hz 进度心跳（防止 onPlayerError 停止心跳后重试成功却永久停摆）
+        if (attached && !detached.get()) {
+            startHeartbeat()
+        }
     }
 
     private fun handleBuffering() {

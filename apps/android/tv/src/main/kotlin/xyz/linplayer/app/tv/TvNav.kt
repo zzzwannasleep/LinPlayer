@@ -131,7 +131,7 @@ class FocusMemory {
     var key: String? = null
     /** 用户已在顶栏等记忆外区域主动移动焦点时，阻止后续异步挂载的 initial=true 元素抢回焦点。 */
     var suppressInitial: Boolean = false
-    internal val requesters = HashMap<String, FocusRequester>()
+    internal val requesters = LinkedHashMap<String, FocusRequester>()
 
     fun restore(fallbackKey: String? = null): Boolean {
         val candidates = buildList {
@@ -171,12 +171,15 @@ fun Modifier.memo(key: String, initial: Boolean = false): Modifier {
             if (runCatching { fr.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
         }
     }
-    return this.testTag(key).focusRequester(fr).onFocusChanged {
-        if (it.isFocused) {
-            mem.key = key
-            mem.suppressInitial = false
+    return this
+        .then(if (BuildConfig.DEBUG) Modifier.testTag(key) else Modifier)
+        .focusRequester(fr)
+        .onFocusChanged {
+            if (it.isFocused) {
+                mem.key = key
+                mem.suppressInitial = false
+            }
         }
-    }
 }
 
 /**

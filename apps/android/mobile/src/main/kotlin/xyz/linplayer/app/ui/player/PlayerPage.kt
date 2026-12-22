@@ -58,6 +58,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -66,6 +67,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -97,6 +99,7 @@ import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
 import androidx.navigation.toRoute
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import xyz.linplayer.app.core.toJsonObject
@@ -246,15 +249,15 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     var activeItemId by remember(route.itemId) { mutableStateOf(route.itemId) }
     var activeTitle by remember(route.itemId) { mutableStateOf(route.title) }
 
-    var position by remember { mutableStateOf(0.0) }
-    var bufferedPosition by remember { mutableStateOf(0.0) }
-    var duration by remember { mutableStateOf(0.0) }
+    var position by remember { mutableDoubleStateOf(0.0) }
+    var bufferedPosition by remember { mutableDoubleStateOf(0.0) }
+    var duration by remember { mutableDoubleStateOf(0.0) }
     var paused by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(true) }
     var seekEpoch by remember { mutableLongStateOf(0L) }
     /** ☠ 「时间真的往前走了」才撤黑幕,不是 `position > 0`。 */
     var everMoved by remember { mutableStateOf(false) }
-    var speed by remember { mutableStateOf(1.0) }
+    var speed by remember { mutableDoubleStateOf(1.0) }
     var osd by remember { mutableStateOf(true) }
     var locked by remember { mutableStateOf(false) }
     var lockButtonVisible by remember { mutableStateOf(true) }
@@ -330,7 +333,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
 
     /** 跟手 seek 的预览值（手势或进度条拖动）。**松手才发命令**。 */
     var seekPreview by remember { mutableStateOf<Double?>(null) }
-    var seekStartPos by remember { mutableStateOf(0.0) }
+    var seekStartPos by remember { mutableDoubleStateOf(0.0) }
     var volume by remember { mutableFloatStateOf(1f) }
     var brightness by remember { mutableFloatStateOf(-1f) }
     /** 定时消失的手势 HUD（亮度 / 音量 / 双击快进快退）。 */
@@ -338,7 +341,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     var hudSeq by remember { mutableIntStateOf(0) }
     /** 长按 2.0x 快进状态。 */
     var boost2x by remember { mutableStateOf(false) }
-    var speedBeforeBoost by remember { mutableStateOf(1.0) }
+    var speedBeforeBoost by remember { mutableDoubleStateOf(1.0) }
 
     /** 起播失败(一次都没出画就 eof)。**不许静默退回去**。 */
     var openFailed by remember { mutableStateOf(false) }
@@ -354,8 +357,14 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         nav.popBackStack()
     }
 
-    // 内核:进播放页时读一次就钉住
-    val engine = remember { if (route.src != null) "mpv" else route.engine ?: xyz.linplayer.app.data.UiPrefs.engine.value }
+    // 内核:默认进播放页时读一次，失败页允许页内切换 mpv / exo 并重试
+    var engine by remember(route.itemId) {
+        mutableStateOf(
+            if (route.src != null) "mpv" else route.engine ?: xyz.linplayer.app.data.UiPrefs.engine.value
+        )
+    }
+    var playAttempt by remember(route.itemId) { mutableIntStateOf(0) }
+    var exoLoadTick by remember(route.itemId) { mutableIntStateOf(0) }
     LaunchedEffect(Unit) { if (!SubStyle.loaded.value) SubStyle.load(app) }
     var subLangPref by remember { mutableStateOf<String?>(null) }
     var subOff by remember { mutableStateOf(false) }
@@ -443,7 +452,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         serverId: String? = null,
         resumeSecs: Double? = null,
     ) {
-        everMoved = false; buffering = true; position = 0.0; bufferedPosition = 0.0; duration = 0.0; openFailed = false
+        everMoved = false; buffering = true; position = 0.0; bufferedPosition = 0.0; duration = 0.0; openFailed = false; failReason = null
         Libass.reset()
         runCatching {
             val a = buildMap<String, Any> {
@@ -455,20 +464,33 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             }
             val r = app.call("player.play", args(*a.toList().toTypedArray())).obj()
             val url = r.str("play_url")
-            if (exo != null && url != null) {
-                exo.load(url, r.dbl("resume_secs") ?: (resumeSecs ?: 0.0))
+            if (exo != null) {
+                if (url.isNullOrBlank()) {
+                    failReason = "未获取到播放地址"
+                    openFailed = true
+                } else {
+                    exo.load(url, r.dbl("resume_secs") ?: (resumeSecs ?: 0.0), if (subOff) null else r?.get("external_subs"))
+                    exoLoadTick++
+                    if (!subOff) loadExternalAss(app, r?.get("external_subs"))
+                    loadEmbeddedFonts(url)
+                }
             }
-            if (exo != null && !subOff) loadExternalAss(app, r?.get("external_subs"))
-            if (exo != null && url != null) loadEmbeddedFonts(url)
-        }.onFailure { app.report(it) }
+        }.onFailure {
+            app.report(it)
+            failReason = it.message ?: "起播失败"
+            openFailed = true
+        }
     }
 
-    // 首次起播
-    LaunchedEffect(route.itemId) {
-        everMoved = false; buffering = true; position = 0.0; bufferedPosition = 0.0; duration = 0.0; openFailed = false
+    // 首次起播 / 重试 / 页内切换内核
+    LaunchedEffect(route.itemId, engine, playAttempt) {
+        everMoved = false; buffering = true; position = 0.0; bufferedPosition = 0.0; duration = 0.0; openFailed = false; failReason = null
         Libass.reset()
         (activity as? xyz.linplayer.app.MainActivity)?.askNotificationPermission()
         app.wantsPip = true
+        if (playAttempt > 0) {
+            runCatching { app.call("player.stopPlayback", args("pos" to 0.0)) }
+        }
         runCatching {
             val src = route.src?.let { kotlinx.serialization.json.Json.parseToJsonElement(it).obj() }
             if (src != null) {
@@ -479,25 +501,41 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                 return@runCatching
             }
             val a = buildMap<String, Any> {
-                put("item_id", route.itemId)
+                put("item_id", activeItemId)
                 put("engine", engine)
-                route.versionId?.let { put("media_source_id", it) }
+                if (activeItemId == route.itemId) route.versionId?.let { put("media_source_id", it) }
             }
             val r = app.call("player.play", args(*a.toList().toTypedArray())).obj()
             val url = r.str("play_url")
-            if (exo != null && url != null) exo.load(url, r.dbl("resume_secs") ?: 0.0)
-            if (exo != null && !subOff) loadExternalAss(app, r?.get("external_subs"))
-            if (exo != null && url != null) loadEmbeddedFonts(url)
-        }.onFailure { app.report(it); if (route.src != null) srcSwitch = true }
+            if (exo != null) {
+                if (url.isNullOrBlank()) {
+                    failReason = "未获取到播放地址"
+                    openFailed = true
+                } else {
+                    exo.load(url, r.dbl("resume_secs") ?: 0.0, if (subOff) null else r?.get("external_subs"))
+                    exoLoadTick++
+                    if (!subOff) loadExternalAss(app, r?.get("external_subs"))
+                    loadEmbeddedFonts(url)
+                }
+            }
+        }.onFailure {
+            app.report(it)
+            if (route.src != null) srcSwitch = true
+            else {
+                failReason = it.message ?: "起播失败"
+                openFailed = true
+            }
+        }
     }
 
     if (srcSwitch) route.src?.let { raw ->
         xyz.linplayer.app.ui.pages.SourcePlayFailed(nav, raw, position) { srcSwitch = false }
     }
 
-    // ExoPlayer 4 Hz 状态轮询
-    LaunchedEffect(exo, activeItemId) {
+    // ExoPlayer 4 Hz 状态轮询（在 exo.load 完成并递增 exoLoadTick 后启动，避免重试时读到旧 playerError）
+    LaunchedEffect(exo, activeItemId, exoLoadTick) {
         val e = exo ?: return@LaunchedEffect
+        if (exoLoadTick == 0) return@LaunchedEffect
         while (true) {
             val p = e.currentPosition / 1000.0
             if (advancedNaturally(position, p)) everMoved = true
@@ -818,29 +856,51 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         hudSeq++
     }
 
-    // 片头 / 片尾自动跳过（同看非房主成员禁用自动跳过，防止与房主进度脱节）
-    LaunchedEffect(position, introRange, outroRange, skipAuto, paused, wpConnected, wpIsHost) {
-        if (!skipAuto || paused || (wpConnected && !wpIsHost)) return@LaunchedEffect
-        val intro = introRange
-        if (intro != null && !skippedIntro && position in intro.start..(intro.end - 1.5)) {
-            skippedIntro = true
-            doSeek(intro.end)
-            app.toast("已跳过片头")
-        }
-        val outro = outroRange
-        if (outro != null && !skippedOutro && position in outro.start..(outro.end - 1.5)) {
-            skippedOutro = true
-            val next = nextEpisode
-            if (next != null) {
-                activeItemId = next.id
-                activeTitle = next.name
-                scope.launch { startPlayback(next.id) }
-                app.toast("已跳过片尾 · 播放下一集")
-            } else {
-                doSeek(outro.end)
-                app.toast("已跳过片尾")
+    // 注册 PlaybackService 活跃控制回调（ExoPlayer 与 mpv 均可响应媒体控制键与音频焦点变化）
+    DisposableEffect(exo) {
+        val controller = object : ActivePlaybackController {
+            override fun onPlay() = doPause(false)
+            override fun onPause() = doPause(true)
+            override fun onSeekTo(posSecs: Double) = doSeek(posSecs)
+            override fun onStop() = leave()
+            override fun onSetVolume(volume01: Float) {
+                volume = volume01
+                doVolume(volume01)
             }
         }
+        PlaybackService.registerController(controller)
+        onDispose { PlaybackService.unregisterController(controller) }
+    }
+
+    // 片头 / 片尾自动跳过（同看非房主成员禁用自动跳过，防止与房主进度脱节）
+    LaunchedEffect(activeItemId, introRange, outroRange, skipAuto, paused, wpConnected, wpIsHost) {
+        if (!skipAuto || paused || (wpConnected && !wpIsHost)) return@LaunchedEffect
+        val intro = introRange
+        val outro = outroRange
+        if (intro == null && outro == null) return@LaunchedEffect
+        snapshotFlow { position.toLong() }
+            .distinctUntilChanged()
+            .collect {
+                val pos = position
+                if (intro != null && !skippedIntro && pos in intro.start..(intro.end - 1.5)) {
+                    skippedIntro = true
+                    doSeek(intro.end)
+                    app.toast("已跳过片头")
+                }
+                if (outro != null && !skippedOutro && pos in outro.start..(outro.end - 1.5)) {
+                    skippedOutro = true
+                    val next = nextEpisode
+                    if (next != null) {
+                        activeItemId = next.id
+                        activeTitle = next.name
+                        scope.launch { startPlayback(next.id) }
+                        app.toast("已跳过片尾 · 播放下一集")
+                    } else {
+                        doSeek(outro.end)
+                        app.toast("已跳过片尾")
+                    }
+                }
+            }
     }
 
     // 插件宿主登记
@@ -962,9 +1022,37 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                 Spacer(Modifier.height(Sp.x8))
                 Dim3(failReason ?: "原因还没拿到。设置 → 存储与数据目录 → 导出日志。", maxLines = 6)
                 Spacer(Modifier.height(Sp.x16))
-                xyz.linplayer.app.ui.components.LpButton(
-                    "返回", leave, kind = xyz.linplayer.app.ui.components.BtnKind.Secondary,
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(Sp.x10),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    xyz.linplayer.app.ui.components.LpButton(
+                        "重试",
+                        onClick = {
+                            failReason = null
+                            openFailed = false
+                            playAttempt++
+                        },
+                        kind = xyz.linplayer.app.ui.components.BtnKind.Primary,
+                    )
+                    if (route.src == null) {
+                        val nextEngine = if (engine == "exo") "mpv" else "exo"
+                        val nextLabel = if (nextEngine == "exo") "切换 ExoPlayer" else "切换 mpv"
+                        xyz.linplayer.app.ui.components.LpButton(
+                            nextLabel,
+                            onClick = {
+                                failReason = null
+                                openFailed = false
+                                engine = nextEngine
+                                playAttempt++
+                            },
+                            kind = xyz.linplayer.app.ui.components.BtnKind.Secondary,
+                        )
+                    }
+                    xyz.linplayer.app.ui.components.LpButton(
+                        "返回", leave, kind = xyz.linplayer.app.ui.components.BtnKind.Secondary,
+                    )
+                }
             } else Dim3(if (buffering) "正在缓冲…" else "正在打开…")
         }
 
@@ -2198,7 +2286,7 @@ private fun DynamicProgressBar(
     val gold = Lp.colors.gold
 
     var scrubbing by remember { mutableStateOf(false) }
-    var scrubPos by remember { mutableStateOf(position) }
+    var scrubPos by remember { mutableDoubleStateOf(position) }
     var trackWidthPx by remember { mutableFloatStateOf(1f) }
 
     val displayPos = if (scrubbing) scrubPos else position

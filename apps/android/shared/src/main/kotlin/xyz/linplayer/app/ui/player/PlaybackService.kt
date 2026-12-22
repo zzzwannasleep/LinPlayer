@@ -29,14 +29,24 @@ import xyz.linplayer.app.data.dbl
 import xyz.linplayer.app.data.str
 
 /**
+ * 活跃播放内核控制回调口：允许 ExoPlayer 与 mpv 统一响应 MediaSession 媒体控制键与音频焦点变化。
+ * 未注册时自动回落到核心层 `player.*` 命令（mpv 默认路径）。
+ */
+interface ActivePlaybackController {
+    fun onPlay()
+    fun onPause()
+    fun onSeekTo(posSecs: Double)
+    fun onStop()
+    fun onSetVolume(volume01: Float)
+}
+
+/**
  * 前台服务 + MediaSession + 音频焦点(U1.21 / U1.22 / U1.23)。
  *
- * ★ **播放器不在 Java 侧** —— 解码渲染全在核心层的 libmpv 里。所以:
- *   · 不用 `media3-exoplayer`,也不实现 `androidx.media3.common.Player`;
- *   · 用平台的 `MediaSessionCompat` + `MediaStyle` 通知,控制指令一律转成
- *     `player.*` 命令发给核心层。
- *   接一个 `SimpleBasePlayer` 适配器只是为了让 media3 的通知帮我们画一遍,
- *   代价是要把 mpv 的状态映射成 Player 的 20 多个方法 —— 那是一层纯翻译的债。
+ * ★ **支持双内核（mpv / ExoPlayer）**：
+ *   · 用平台的 `MediaSessionCompat` + `MediaStyle` 通知；
+ *   · 优先将控制指令与音频焦点事件分发给已注册的 [ActivePlaybackController]，
+ *     未注册时自动回落成 `player.*` 命令发给核心层。
  *
  * ★ Android 14 起 `foregroundServiceType` 必填(清单里写了 `mediaPlayback`),
  *   且 `startForeground` 必须在 5 秒内调,否则 ANR。所以它在 `onStartCommand` 的第一行。
@@ -45,7 +55,10 @@ class PlaybackService : Service() {
 
     private lateinit var session: MediaSessionCompat
     private var focusRequest: AudioFocusRequest? = null
+    private var focusListener: AudioManager.OnAudioFocusChangeListener? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var lastNotiTitle: String? = null
+    private var lastNotiPaused: Boolean? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val core get() = CoreClient.get()
 
@@ -57,10 +70,10 @@ class PlaybackService : Service() {
 
         session = MediaSessionCompat(this, "LinPlayer").apply {
             setCallback(object : MediaSessionCompat.Callback() {
-                override fun onPlay() = send("player.setPause", "paused" to false)
-                override fun onPause() = send("player.setPause", "paused" to true)
-                override fun onSeekTo(pos: Long) = send("player.seek", "position_secs" to pos / 1000.0)
-                override fun onStop() = send("player.stopPlayback")
+                override fun onPlay() = dispatchPlay()
+                override fun onPause() = dispatchPause()
+                override fun onSeekTo(pos: Long) = dispatchSeekTo(pos)
+                override fun onStop() = dispatchStop()
             })
             isActive = true
         }
@@ -90,15 +103,22 @@ class PlaybackService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // ★ 5 秒内必须调,否则 ANR。放在第一行,别排在任何 IO 后面
-        startForeground(NOTI_ID, buildNotification("LinPlayer", false))
+        val title = lastNotiTitle ?: "LinPlayer"
+        val paused = lastNotiPaused ?: false
+        startForeground(NOTI_ID, buildNotification(title, paused))
+        lastNotiTitle = title
+        lastNotiPaused = paused
         requestFocus()
         acquireWake()
-        return START_STICKY
+        // Android 12+ 禁止系统后台重启前台服务，必须返回 START_NOT_STICKY 防止 ForegroundServiceStartNotAllowedException
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
         releaseWake()
         abandonFocus()
+        lastNotiTitle = null
+        lastNotiPaused = null
         session.isActive = false
         session.release()
         scope.cancel()
@@ -108,19 +128,21 @@ class PlaybackService : Service() {
     /**
      * 音频焦点(U1.23)。
      *
-     * ★ **duck 走降 mpv 音量而不是暂停** —— 导航提示音只有两三秒,
+     * ★ **duck 走降音量而不是暂停** —— 导航提示音只有两三秒,
      *   为它暂停再恢复会打断观看节奏;而永久丢失(别的 App 开始播)才暂停。
      */
     private fun requestFocus() {
+        if (focusListener != null) return
         val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val listener = AudioManager.OnAudioFocusChangeListener { change ->
             when (change) {
-                AudioManager.AUDIOFOCUS_LOSS -> send("player.setPause", "paused" to true)
-                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> send("player.setPause", "paused" to true)
-                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> send("player.setVolume", "volume" to 30)
-                AudioManager.AUDIOFOCUS_GAIN -> send("player.setVolume", "volume" to 100)
+                AudioManager.AUDIOFOCUS_LOSS -> dispatchPause()
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> dispatchPause()
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> dispatchVolume(30)
+                AudioManager.AUDIOFOCUS_GAIN -> dispatchVolume(100)
             }
         }
+        focusListener = listener
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(
@@ -143,11 +165,21 @@ class PlaybackService : Service() {
         val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             focusRequest?.let { am.abandonAudioFocusRequest(it) }
+            focusRequest = null
+        } else {
+            @Suppress("DEPRECATION")
+            focusListener?.let { am.abandonAudioFocus(it) }
         }
+        focusListener = null
     }
 
     /** 后台播放期间保住 CPU。**屏幕常亮是 Activity 的事**(FLAG_KEEP_SCREEN_ON),不在这。 */
     private fun acquireWake() {
+        val existing = wakeLock
+        if (existing != null) {
+            if (!existing.isHeld) existing.acquire(4 * 60 * 60 * 1000L)
+            return
+        }
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LinPlayer::playback").apply {
             setReferenceCounted(false)
@@ -158,6 +190,37 @@ class PlaybackService : Service() {
     private fun releaseWake() {
         wakeLock?.takeIf { it.isHeld }?.release()
         wakeLock = null
+    }
+
+    private fun dispatchPlay() {
+        val ctl = activeController
+        if (ctl != null) scope.launch { runCatching { ctl.onPlay() } }
+        else send("player.setPause", "paused" to false)
+    }
+
+    private fun dispatchPause() {
+        val ctl = activeController
+        if (ctl != null) scope.launch { runCatching { ctl.onPause() } }
+        else send("player.setPause", "paused" to true)
+    }
+
+    private fun dispatchSeekTo(posMs: Long) {
+        val posSecs = posMs / 1000.0
+        val ctl = activeController
+        if (ctl != null) scope.launch { runCatching { ctl.onSeekTo(posSecs) } }
+        else send("player.seek", "pos" to posSecs)
+    }
+
+    private fun dispatchStop() {
+        val ctl = activeController
+        if (ctl != null) scope.launch { runCatching { ctl.onStop() } }
+        else send("player.stopPlayback")
+    }
+
+    private fun dispatchVolume(percent: Int) {
+        val ctl = activeController
+        if (ctl != null) scope.launch { runCatching { ctl.onSetVolume((percent / 100f).coerceIn(0f, 1f)) } }
+        else send("player.setVolume", "volume" to percent)
     }
 
     private fun send(cmd: String, vararg pairs: Pair<String, Any>) {
@@ -174,9 +237,14 @@ class PlaybackService : Service() {
         }
     }
 
-    private fun notify(title: String, paused: Boolean) =
+    private fun notify(title: String, paused: Boolean) {
+        // 仅在标题或暂停状态发生变化时刷新通知，消除 4Hz 高频 Binder IPC
+        if (title == lastNotiTitle && paused == lastNotiPaused) return
+        lastNotiTitle = title
+        lastNotiPaused = paused
         (getSystemService(NOTIFICATION_SERVICE) as NotificationManager)
             .notify(NOTI_ID, buildNotification(title, paused))
+    }
 
     private fun buildNotification(title: String, paused: Boolean): Notification {
         val launch = packageManager.getLaunchIntentForPackage(packageName)
@@ -206,6 +274,19 @@ class PlaybackService : Service() {
     companion object {
         private const val CHANNEL = "playback"
         private const val NOTI_ID = 1001
+
+        @Volatile
+        private var activeController: ActivePlaybackController? = null
+
+        fun registerController(controller: ActivePlaybackController) {
+            activeController = controller
+        }
+
+        fun unregisterController(controller: ActivePlaybackController) {
+            if (activeController === controller) {
+                activeController = null
+            }
+        }
 
         fun start(ctx: Context) = androidx.core.content.ContextCompat.startForegroundService(ctx, Intent(ctx, PlaybackService::class.java))
         fun stop(ctx: Context) = ctx.stopService(Intent(ctx, PlaybackService::class.java))

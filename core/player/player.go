@@ -55,6 +55,25 @@ extern char*    mpv_get_property_string(void*, const char*);
 extern void     mpv_free(void*);
 extern void*    mpv_wait_event(void*, double);
 extern void     mpv_terminate_destroy(void*);
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <dlfcn.h>
+static void lp_mpv_wakeup(void *h) {
+    static const char *names[] = {"libmpv.so.2", "libmpv.so.1", "libmpv.so"};
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        void *lib = dlopen(names[i], RTLD_LAZY | RTLD_NOLOAD);
+        if (lib) {
+            void (*f)(void*) = (void (*)(void*))dlsym(lib, "mpv_wakeup");
+            dlclose(lib);
+            if (f) { f(h); return; }
+        }
+    }
+}
+#else
+extern void     mpv_wakeup(void*);
+static void lp_mpv_wakeup(void *h) {
+    mpv_wakeup(h);
+}
+#endif
 extern int      mpv_render_context_create(void**, void*, lp_render_param*);
 extern int      mpv_render_context_render(void*, lp_render_param*);
 extern int      mpv_render_context_get_info(void*, lp_render_param);
@@ -178,15 +197,18 @@ import (
 
 // 一个进程只能有一条 GL 通道(SPEC §7.2 约束 4),所以是全局单例而不是句柄。
 var (
-	mpvMu   sync.Mutex
-	mpvH    unsafe.Pointer // mpv_handle*
-	rctx    unsafe.Pointer // mpv_render_context*
-	rctxSet atomic.Bool    // 起播要等它(SPEC §7.2 约束 6)
+	mpvMu       sync.Mutex
+	mpvCallMu   sync.RWMutex // 保护 mpvH 的在途 CGO 调用（读锁使用，写锁置空并销毁）
+	mpvWG       sync.WaitGroup
+	mpvH        unsafe.Pointer // mpv_handle*
+	rctx        unsafe.Pointer // mpv_render_context*
+	rctxSet     atomic.Bool    // 起播要等它(SPEC §7.2 约束 6)
 
 	renderCalls  atomic.Int64
 	swapCalls    atomic.Int64
 	advanceCalls atomic.Int64
 	drainStop    atomic.Bool
+	drainStopCh  atomic.Pointer[chan struct{}]
 )
 
 // baseOptions 是 mpv 起手的选项表。
@@ -364,7 +386,15 @@ func ensureMpv() int32 {
 	C.mpv_request_log_messages(h, ck)
 	C.free(unsafe.Pointer(ck))
 
+	drainStop.Store(false)
+	stopCh := make(chan struct{})
+	drainStopCh.Store(&stopCh)
+
+	mpvCallMu.Lock()
 	mpvH = h
+	mpvCallMu.Unlock()
+
+	mpvWG.Add(2)
 	go drainEvents(h)
 	go pumpStatus()
 	return 0
@@ -375,6 +405,7 @@ func ensureMpv() int32 {
 // ★ 这条线程和 GL 线程必须是两条(SPEC §7.2 约束 1)。
 // 它自己也要有 panic 边界:这条线程死了 = 播放状态永远不再更新而画面还在动,最难查。
 func drainEvents(h unsafe.Pointer) {
+	defer mpvWG.Done()
 	defer func() {
 		if r := recover(); r != nil {
 			bus.Logf("error", "mpv 事件线程 panic: %v", r)
@@ -382,6 +413,9 @@ func drainEvents(h unsafe.Pointer) {
 	}()
 	for !drainStop.Load() {
 		ev := C.mpv_wait_event(h, 0.1)
+		if drainStop.Load() {
+			break
+		}
 		if ev == nil {
 			continue
 		}
@@ -446,6 +480,7 @@ const (
 // ★ `paused` / `buffering` 是 UI 直接读的字段。不发的表现是暂停按钮状态永远反着,
 // 以及起播兜底那句 `if (!buffering)` 永远不成立。
 func pumpStatus() {
+	defer mpvWG.Done()
 	defer func() {
 		if r := recover(); r != nil {
 			bus.Logf("error", "mpv 状态线程 panic: %v", r)
@@ -453,8 +488,23 @@ func pumpStatus() {
 	}()
 	t := time.NewTicker(250 * time.Millisecond)
 	defer t.Stop()
+	var stopCh <-chan struct{}
+	if p := drainStopCh.Load(); p != nil {
+		stopCh = *p
+	}
 	for !drainStop.Load() {
-		<-t.C
+		if stopCh != nil {
+			select {
+			case <-t.C:
+			case <-stopCh:
+				return
+			}
+		} else {
+			<-t.C
+		}
+		if drainStop.Load() {
+			return
+		}
 		if !videoOutReady() {
 			continue
 		}
@@ -506,9 +556,9 @@ func statusFields(get func(string) string, getF func(string) float64, fps int64)
 }
 
 func prop(name string) string {
-	mpvMu.Lock()
+	mpvCallMu.RLock()
+	defer mpvCallMu.RUnlock()
 	h := mpvH
-	mpvMu.Unlock()
 	if h == nil {
 		return ""
 	}
@@ -562,7 +612,14 @@ func GLInit(getProcAddress unsafe.Pointer, ctx unsafe.Pointer) int32 {
 		return 0 // 幂等
 	}
 	var out unsafe.Pointer
-	if C.lp_rc_create(&out, mpvH, getProcAddress, ctx) < 0 {
+	mpvCallMu.RLock()
+	h := mpvH
+	var rcCreate C.int = -1
+	if h != nil {
+		rcCreate = C.lp_rc_create(&out, h, getProcAddress, ctx)
+	}
+	mpvCallMu.RUnlock()
+	if rcCreate < 0 {
 		bus.Logf("error", "mpv_render_context_create 失败")
 		return -99
 	}
@@ -628,16 +685,22 @@ var (
 	leadBad atomic.Int64
 )
 
-func noteLead(rc unsafe.Pointer, h unsafe.Pointer) {
+func noteLead(rc unsafe.Pointer) {
+	mpvCallMu.RLock()
+	h := mpvH
 	if h == nil {
+		mpvCallMu.RUnlock()
 		return
 	}
 	var fi C.lp_frame_info
 	if C.lp_rc_next_frame(rc, &fi) < 0 || fi.target_time == 0 ||
 		uint64(fi.flags)&C.FRAME_REDRAW != 0 {
+		mpvCallMu.RUnlock()
 		return // 重画帧没有呈现时刻,不是节奏的一部分
 	}
-	ms := float64(int64(fi.target_time)-int64(C.mpv_get_time_ns(h))) / 1e6
+	nowNs := int64(C.mpv_get_time_ns(h))
+	mpvCallMu.RUnlock()
+	ms := float64(int64(fi.target_time)-nowNs) / 1e6
 	if ms > 2000 || ms < -2000 {
 		if leadBad.Add(1)%600 == 1 {
 			bus.Logf("warn", "[提前量] target_time 和本地时钟差 %.0fms —— libmpv 多半换了单位", ms)
@@ -664,8 +727,7 @@ func Lead() (mean float64, n int64) {
 // GLRender 渲一帧到宿主给的 FBO。
 func GLRender(fbo uint32, w, h, flipY int32) int32 {
 	mpvMu.Lock()
-	// mh 不叫 h —— h 是这个函数的高度参数
-	rc, mh := rctx, mpvH
+	rc := rctx
 	mpvMu.Unlock()
 	if rc == nil {
 		return -1
@@ -685,7 +747,7 @@ func GLRender(fbo uint32, w, h, flipY int32) int32 {
 	   只是分统计口径:重画也算进出帧节奏的话,量出来的是合成帧率不是出帧节奏。 */
 	advance := C.mpv_render_context_update(rc)&1 != 0
 	if advance {
-		noteLead(rc, mh) // 必须在 render 之前问 —— render 一跑,这一帧就不是「下一帧」了
+		noteLead(rc) // 必须在 render 之前问 —— render 一跑,这一帧就不是「下一帧」了
 	}
 	t0 := time.Now()
 	r := C.lp_rc_render(rc, C.uint(fbo), C.int(w), C.int(h), C.int(flipY), block)
@@ -744,9 +806,9 @@ func waitRenderCtx(d time.Duration) bool {
 
 // command 发一条 mpv 命令。可变参数,自己管 C 字符串的生命周期。
 func command(args ...string) error {
-	mpvMu.Lock()
+	mpvCallMu.RLock()
+	defer mpvCallMu.RUnlock()
 	h := mpvH
-	mpvMu.Unlock()
 	if h == nil {
 		return errors.New("mpv 未就绪")
 	}
@@ -768,9 +830,9 @@ func command(args ...string) error {
 // ★ 失败只记日志不返回错误:这些属性有的在没在播时设不上(mpv 会拒),
 // 那是正常的,不该让调用方以为整件事失败了。
 func setProp(name, value string) {
-	mpvMu.Lock()
+	mpvCallMu.RLock()
+	defer mpvCallMu.RUnlock()
 	h := mpvH
-	mpvMu.Unlock()
 	if h == nil {
 		return
 	}
@@ -799,9 +861,12 @@ func playFile(path string) error {
 	applySubStyle()
 	// 弹幕显示设置同理:它决定的是每一帧怎么排,而每次起播都是新的一轮布局
 	loadDanmakuStyle()
-	mpvMu.Lock()
+	mpvCallMu.RLock()
+	defer mpvCallMu.RUnlock()
 	h := mpvH
-	mpvMu.Unlock()
+	if h == nil {
+		return errors.New("mpv 未就绪")
+	}
 	c1, c2 := C.CString("loadfile"), C.CString(path)
 	defer C.free(unsafe.Pointer(c1))
 	defer C.free(unsafe.Pointer(c2))
@@ -815,14 +880,31 @@ func playFile(path string) error {
 // Close 关停 mpv。必须排在 GLUninit 之后。
 func Close() {
 	hwdecGuardDisarm()
+
+	// 1. 先停后台线程信号，并立即唤醒阻塞中的 mpv_wait_event 与状态轮询 ticker
 	drainStop.Store(true)
+	if p := drainStopCh.Swap(nil); p != nil {
+		close(*p)
+	}
+	mpvCallMu.RLock()
+	if mpvH != nil {
+		C.lp_mpv_wakeup(mpvH)
+	}
+	mpvCallMu.RUnlock()
+
+	// 2. 等 drainEvents 与 pumpStatus 彻底退出后再销毁 mpvH，避免后台线程 UAF
+	mpvWG.Wait()
+
+	// 3. 持写锁置空 mpvH 并销毁，确保所有在途 CGO 调用全部返回
 	mpvMu.Lock()
+	mpvCallMu.Lock()
 	h := mpvH
 	mpvH = nil
-	mpvMu.Unlock()
 	if h != nil {
 		C.mpv_terminate_destroy(h)
 	}
+	mpvCallMu.Unlock()
+	mpvMu.Unlock()
 }
 
 // SetSurface 是视频通道 A(SPEC §7.2)。实现按平台分:

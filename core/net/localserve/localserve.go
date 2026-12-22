@@ -43,7 +43,6 @@ import (
 
 	"linplayer/core/httpx"
 	"linplayer/core/imgcache"
-	"linplayer/core/net/tlspolicy"
 )
 
 // Server 一个跑着的本地服务。
@@ -144,17 +143,11 @@ func Start() (*Server, error) {
 		allowPrefix:      map[string]http.Header{},
 		raw:              map[string]bool{},
 		alias:            map[string]string{},
-		// ★ 走 tlspolicy:自签名服务器上不走的话**一张封面都没有,而命令全都正常** ——
-		//   和「白名单没同步」长得一模一样,极难分辨。
-		//   同时把单 host 连接池从 Go 默认的 2 调大到 16，避免并发拉封面时频繁拆建 TLS 连接。
+		// ★ 统一走 httpx.ProxyTransport()：兼具 tlspolicy 自签名放行、动态软件代理
+		//   （httpx.SetProxy 即时生效且回环直连）及 MaxIdleConnsPerHost=16 + HTTP/2 连接池。
 		Client: &http.Client{
-			Timeout: fetchTimeout,
-			Transport: tlspolicy.TransportWith(func(t *http.Transport) {
-				t.MaxIdleConns = 64
-				t.MaxIdleConnsPerHost = 16
-				t.MaxConnsPerHost = 16
-				t.ForceAttemptHTTP2 = true
-			}),
+			Timeout:   fetchTimeout,
+			Transport: httpx.ProxyTransport(),
 		},
 		MinFetchInterval: defaultMinFetchInterval,
 		gate:             make(chan struct{}, fetchSlots),

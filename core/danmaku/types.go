@@ -45,6 +45,8 @@ type Comment struct {
 	UserID *string `json:"user_id"`
 	// Count 去重后同一弹幕出现的次数,未去重恒为 1。
 	Count int `json:"count"`
+	// Weight 弹幕权重(0-10,用于高能弹幕分级与智能过滤)。
+	Weight int `json:"weight,omitempty"`
 }
 
 // Episode 一集。

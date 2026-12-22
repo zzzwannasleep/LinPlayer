@@ -173,23 +173,25 @@ func measureLatency(ctx context.Context, ip string, o Options) (TestResult, bool
 //
 // ★ 这就是 CF 优选能成立的全部机制:边缘按 SNI 调度回源,钉 IP 只是换了个入口。
 // 钉错了 SNI 就回不了源 —— 表现是 403 或者一个陌生站点的页面。
-func pinnedClient(host, ip string) *http.Client {
+func pinnedClient(host, ip string) (*http.Client, *http.Transport) {
 	addr := addrOf(ip)
+	tr := &http.Transport{
+		// 显式关闭代理与长连接：测速必须直连候选边缘 IP 且用完即关，避免单轮测速泄漏 Transport 与空闲连接
+		Proxy:             nil,
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, network, addr)
+		},
+		// ★ 测速阶段**不校验证书**:候选 IP 里混着不为该域名服务的边缘,
+		//   证书对不上是常态而不是攻击信号。真正取数据的连接走的是别的客户端。
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true, ServerName: host},
+	}
 	return &http.Client{
 		Timeout: 10 * time.Second,
 		// ★ 不跟随重定向:测速文件直返 200,跟随只会把测速跑到别的域名上去。
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		Transport: &http.Transport{
-			// 显式关闭代理：测速必须直连候选边缘 IP，不吃 HTTP_PROXY / 系统代理
-			Proxy: nil,
-			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-				return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, network, addr)
-			},
-			// ★ 测速阶段**不校验证书**:候选 IP 里混着不为该域名服务的边缘,
-			//   证书对不上是常态而不是攻击信号。真正取数据的连接走的是别的客户端。
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true, ServerName: host},
-		},
-	}
+		Transport:     tr,
+	}, tr
 }
 
 // httpValidateWithRTT 用 https://<host>/cdn-cgi/trace 校验这个 IP 能否为该域名服务，
@@ -204,7 +206,9 @@ func httpValidateWithRTT(ctx context.Context, ip, host string) (ok bool, rttMs i
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 LinPlayer-SpeedTest")
 	t0 := time.Now()
-	resp, err := pinnedClient(host, ip).Do(req)
+	client, tr := pinnedClient(host, ip)
+	defer tr.CloseIdleConnections()
+	resp, err := client.Do(req)
 	if err != nil {
 		return false, 0, ""
 	}
@@ -247,7 +251,9 @@ func measureDownload(ctx context.Context, ip string, o Options) *float64 {
 		return nil
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 LinPlayer-SpeedTest")
-	resp, err := pinnedClient(u.Hostname(), ip).Do(req)
+	client, tr := pinnedClient(u.Hostname(), ip)
+	defer tr.CloseIdleConnections()
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil
 	}

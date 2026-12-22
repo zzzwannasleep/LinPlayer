@@ -296,24 +296,20 @@ impl AppCtx {
 
     pub fn toast(&self, msg: impl Into<String>, is_error: bool) {
         let msg = msg.into();
+        let wait_ms = if is_error { 4600 } else { 2800 };
         let ui_weak = self.ui.clone();
-        let msg_clear = msg.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui_weak.upgrade() {
-                ui.set_toast_message(msg.into());
-            }
-        });
-        let wait_ms = if is_error { 4600 } else { 2800 };
-        let ui_weak2 = self.ui.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(wait_ms));
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = ui_weak2.upgrade() {
-                    if ui.get_toast_message().as_str() == msg_clear {
-                        ui.set_toast_message("".into());
+                ui.set_toast_message(msg.clone().into());
+                let ui_weak2 = ui_weak.clone();
+                slint::Timer::single_shot(Duration::from_millis(wait_ms), move || {
+                    if let Some(ui2) = ui_weak2.upgrade() {
+                        if ui2.get_toast_message().as_str() == msg {
+                            ui2.set_toast_message("".into());
+                        }
                     }
-                }
-            });
+                });
+            }
         });
     }
 
@@ -321,7 +317,6 @@ impl AppCtx {
         images::set_active_route(route);
         let route = route.to_string();
         let ui_weak = self.ui.clone();
-        let ui_weak2 = self.ui.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui_weak.upgrade() {
                 if ui.get_current_route().as_str() != route {
@@ -330,13 +325,11 @@ impl AppCtx {
                     ui.invoke_focus_root();
                     // 轻微淡入（0.55 -> 1.0），不闪白/黑，配合顶栏药丸滑块丝滑过渡
                     ui.set_page_opacity(0.55);
-                    std::thread::spawn(move || {
-                        std::thread::sleep(Duration::from_millis(18));
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(ui2) = ui_weak2.upgrade() {
-                                ui2.set_page_opacity(1.0);
-                            }
-                        });
+                    let ui_weak2 = ui_weak.clone();
+                    slint::Timer::single_shot(Duration::from_millis(18), move || {
+                        if let Some(ui2) = ui_weak2.upgrade() {
+                            ui2.set_page_opacity(1.0);
+                        }
                     });
                 }
             }

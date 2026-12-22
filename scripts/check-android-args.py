@@ -40,7 +40,10 @@ if hasattr(sys.stdout, 'reconfigure'):
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CORE = os.path.join(ROOT, 'core')
-UI = os.path.join(ROOT, 'apps', 'android', 'app', 'src', 'main', 'kotlin')
+UI_DIRS = [
+    os.path.join(ROOT, 'apps', 'android', mod, 'src', 'main', 'kotlin')
+    for mod in ('shared', 'mobile', 'tv')
+]
 
 # 会话四件套由 AppState.call 统一注入,核心层在 sessionFrom 这个助手里读,
 # 抓不到 —— 白名单放行。
@@ -158,23 +161,26 @@ def build_map_keys(src, var, before):
 def ui_calls():
     """[(文件, 行号, command, [参数名…])]"""
     found = []
-    for base, _, files in os.walk(UI):
-        for f in files:
-            if not f.endswith('.kt'):
-                continue
-            path = os.path.join(base, f)
-            src = io.open(path, encoding='utf-8').read()
-            rel = os.path.relpath(path, ROOT)
-            for m in CALL.finditer(src):
-                line = src.count('\n', 0, m.start()) + 1
-                found.append((rel, line, m.group(1), PAIR.findall(m.group(2))))
-            for m in SPREAD.finditer(src):
-                keys = build_map_keys(src, m.group(2), m.start())
-                # 认不出来就别算 —— 假红会训练人无视这道闸门
-                if keys is None:
+    for ui_dir in UI_DIRS:
+        if not os.path.isdir(ui_dir):
+            continue
+        for base, _, files in os.walk(ui_dir):
+            for f in sorted(files):
+                if not f.endswith('.kt'):
                     continue
-                line = src.count('\n', 0, m.start()) + 1
-                found.append((rel, line, m.group(1), keys))
+                path = os.path.join(base, f)
+                src = io.open(path, encoding='utf-8').read()
+                rel = os.path.relpath(path, ROOT)
+                for m in CALL.finditer(src):
+                    line = src.count('\n', 0, m.start()) + 1
+                    found.append((rel, line, m.group(1), PAIR.findall(m.group(2))))
+                for m in SPREAD.finditer(src):
+                    keys = build_map_keys(src, m.group(2), m.start())
+                    # 认不出来就别算 —— 假红会训练人无视这道闸门
+                    if keys is None:
+                        continue
+                    line = src.count('\n', 0, m.start()) + 1
+                    found.append((rel, line, m.group(1), keys))
     return found
 
 

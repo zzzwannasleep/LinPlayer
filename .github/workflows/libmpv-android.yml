@@ -72,10 +72,28 @@ jobs:
       - name: Collect + verify symbols
         run: |
           set -euo pipefail
+          # shellcheck source=/dev/null
+          source scripts/toolchain.env
           B="$PWD/mpva/buildscripts"
           NDK=$(echo "$B"/sdk/android-ndk-*)
           TC=$(echo "$NDK"/toolchains/llvm/prebuilt/*)
           NM="$TC/bin/llvm-nm"; RE="$TC/bin/llvm-readelf"
+          # 显式记录本次构建实际使用的 NDK 元数据，随 tar.gz 与 Release 资产一起发布
+          NDK_DIR_NAME="$(basename "$NDK")"
+          NDK_PKG_REV="$(sed -n 's/^Pkg\.Revision[[:space:]]*=[[:space:]]*//p' "$NDK/source.properties" 2>/dev/null | head -n 1 || true)"
+          CLANG_VER="$("$TC/bin/clang" --version 2>/dev/null | head -n 1 || true)"
+          cat > NDK_VERSION <<EOF
+          NDK_DIR=$NDK_DIR_NAME
+          NDK_REVISION=${NDK_PKG_REV:-unknown}
+          CLANG_VERSION=${CLANG_VER:-unknown}
+          EXPECTED_NDK_VERSION=$LP_ANDROID_NDK_VERSION
+          EXPECTED_NDK_TAG=$LP_ANDROID_NDK_TAG
+          EOF
+          echo "== NDK_VERSION =="
+          cat NDK_VERSION
+          if [ -n "$NDK_PKG_REV" ] && [ "$NDK_PKG_REV" != "$LP_ANDROID_NDK_VERSION" ]; then
+            echo "⚠ libmpv 构建 NDK ($NDK_PKG_REV / $NDK_DIR_NAME) 与 scripts/toolchain.env ($LP_ANDROID_NDK_VERSION / $LP_ANDROID_NDK_TAG) 不一致"
+          fi
           mkdir -p out
           for pair in arm64:arm64-v8a:aarch64-linux-android armv7l:armeabi-v7a:arm-linux-androideabi; do
             IFS=: read arch abi triple <<<"$pair"
@@ -88,6 +106,24 @@ jobs:
             fi
             # 剥离所有 .so 的 DWARF 调试段（可省 ~70-82MB）
             "$TC/bin/llvm-strip" --strip-unneeded "$d"/*.so
+            # arm64-v8a 16KB ELF 页对齐门禁（Android 15+ 16KB 设备要求 PT_LOAD p_align >= 0x4000）
+            if [ "$abi" = "arm64-v8a" ]; then
+              load_aligns="$("$RE" -l "$d/libmpv.so" | tr -d '\r' | awk '$1 == "LOAD" { print $NF }')"
+              if [ -z "$load_aligns" ]; then
+                echo "!! $abi libmpv.so 未解析到任何 PT_LOAD 段"
+                exit 1
+              fi
+              for align in $load_aligns; do
+                if ! [[ "$align" =~ ^(0x[0-9a-fA-F]+|[0-9]+)$ ]] || (( align < 0x4000 )); then
+                  echo "!! $abi libmpv.so 16KB 页对齐检查失败: PT_LOAD p_align=$align (< 0x4000)"
+                  "$RE" -l "$d/libmpv.so" | grep -E 'Type|LOAD' || true
+                  exit 1
+                fi
+              done
+              echo "== $abi libmpv.so 16KB 页对齐通过: PT_LOAD p_align = $(echo "$load_aligns" | paste -sd' ' -)"
+            fi
+            echo "== $abi .comment"
+            "$RE" -p .comment "$d/libmpv.so" 2>/dev/null | grep -E 'clang version|Linker:' || true
             # Go 核心直接调这些符号(core/ffi/libass_android.go、jni_android.go、core/player)。
             # 少一个就是装机后 UnsatisfiedLinkError,所以在这里就让 job 红
             # 先落文件再 grep:`nm | grep -q` 在 pipefail 下,grep 找到就退出、nm 吃 SIGPIPE,
@@ -101,6 +137,7 @@ jobs:
             # 补帧滤镜真的编进去了(名字在滤镜表里)
             grep -aq "lpinterp" "$d/libmpv.so" || { echo "!! $abi libmpv.so 里没有 lpinterp 滤镜"; exit 1; }
             cp -r "$B"/prefix/$arch/include/mpv "$d/include-mpv"
+            cp NDK_VERSION "$d/NDK_VERSION"
             tar -czf "libmpv-android-$abi.tar.gz" -C "$d" .
           done
           sha256sum libmpv-android-*.tar.gz | tee SHA256SUMS
@@ -112,13 +149,15 @@ jobs:
           path: |
             libmpv-android-*.tar.gz
             SHA256SUMS
+            NDK_VERSION
 
       - name: Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           tag="libmpv-android-${{ github.run_number }}"
-          gh release create "$tag" libmpv-android-*.tar.gz SHA256SUMS \
+          ndk_rev="$(sed -n 's/^NDK_REVISION=//p' NDK_VERSION | head -n 1 || true)"
+          gh release create "$tag" libmpv-android-*.tar.gz SHA256SUMS NDK_VERSION \
             --target "$GITHUB_SHA" --latest=false \
             --title "安卓 libmpv ${{ github.run_number }}" \
-            --notes "mpv $MPV_REF · mpv-android buildscripts $MPV_ANDROID_REF · 由 .github/workflows/libmpv-android.yml 构建。scripts/fetch-libmpv-android.sh 按 tag 拉取。"
+            --notes "mpv $MPV_REF · mpv-android buildscripts $MPV_ANDROID_REF · NDK ${ndk_rev:-unknown} · 由 .github/workflows/libmpv-android.yml 构建。scripts/fetch-libmpv-android.sh 按 tag 拉取。"

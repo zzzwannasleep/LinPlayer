@@ -139,18 +139,18 @@ fun BoxScope.DetailBackdrop(
     id: String,
     hasBackdrop: Boolean,
     detail: JsonObject? = null,
-    scrollPx: Int = 0,
+    scrollProvider: () -> Int = { 0 },
 ) {
     val app = LocalApp.current
     val url = app.detailImageUrl(detail, id, if (hasBackdrop) "Backdrop" else "Primary", 1080)
         ?: app.imageUrl(id, if (hasBackdrop) "Backdrop" else "Primary", 1080)
-    val dimAlpha = (1f - scrollPx / 480f).coerceIn(0.22f, 1f)
     Box(
         Modifier
             .fillMaxWidth()
             .height(430.dp)
             .graphicsLayer {
-                alpha = dimAlpha
+                val scrollPx = scrollProvider()
+                alpha = (1f - scrollPx / 480f).coerceIn(0.22f, 1f)
                 translationY = -(scrollPx * 0.18f).coerceAtMost(96f)
             },
     ) {
@@ -179,6 +179,20 @@ fun BoxScope.DetailBackdrop(
         )
     }
 }
+
+/** 兼容旧调用方的 `scrollPx` 重载，内部委托给延迟读值的 [scrollProvider] 版本。 */
+@Composable
+fun BoxScope.DetailBackdrop(
+    id: String,
+    hasBackdrop: Boolean,
+    detail: JsonObject? = null,
+    scrollPx: Int,
+) = DetailBackdrop(
+    id = id,
+    hasBackdrop = hasBackdrop,
+    detail = detail,
+    scrollProvider = { scrollPx },
+)
 
 /** 详情页统一节标题：严格贴齐 48dp 左基线（不带 RowTitle 的 8dp 内缩进），保持整页垂直对齐。 */
 @Composable
@@ -625,7 +639,7 @@ fun DetailPage(r: TvRoute.Detail) {
     val type = d.str("type_") ?: r.type
 
     Box(Modifier.fillMaxSize().background(TvC.bg)) {
-        DetailBackdrop(r.itemId, d?.bool("has_backdrop") ?: true, detail = d, scrollPx = scroll.value)
+        DetailBackdrop(r.itemId, d?.bool("has_backdrop") ?: true, detail = d, scrollProvider = { scroll.value })
         when (val b = detail) {
             is Block.Fail -> FullState(LpIcons.info, "没加载出来", detail = b.message, buttons = listOf("重试", "返回"),
                 tone = TvC.bad, onButton = { if (it == 0) reload++ else nav.pop() })

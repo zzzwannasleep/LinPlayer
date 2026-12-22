@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -27,19 +28,28 @@ use crate::{
 
 use super::{AppCtx, str_field};
 
+const CLOCK_DEADBAND_SECS: f64 = 0.030;
+const CLOCK_HARD_SNAP_SECS: f64 = 1.0;
+const CLOCK_MAX_EXTRAPOLATE_SECS: f64 = 0.6;
+const CLOCK_PLL_TAU_SECS: f64 = 0.25;
+
 struct PlaybackClock {
     base_pos: f64,
     duration: f64,
     paused: bool,
+    buffering: bool,
     muted: bool,
     speed: f64,
     pre_boost_speed: Option<f64>,
+    drift_error: f64,
     audio_delay: f64,
     sub_delay: f64,
     updated_at: Instant,
+    last_status_at: Instant,
     viewport_w: f64,
     viewport_h: f64,
     scale_factor: f64,
+    danmaku_area: f64,
     parent_hwnd: isize,
     in_top_zone: bool,
     in_bottom_zone: bool,
@@ -60,6 +70,126 @@ struct PlaybackClock {
     skip_editing_open: bool,
     resume_prompt_until: Option<Instant>,
     eof_handled: bool,
+}
+
+impl PlaybackClock {
+    fn effective_now(&self, now: Instant) -> Instant {
+        let cap = self.last_status_at + Duration::from_secs_f64(CLOCK_MAX_EXTRAPOLATE_SECS);
+        if now > cap { cap } else { now }
+    }
+
+    /// 将 `(eff - updated_at) * speed` 与本帧应吸收的软锁相环漂移误差折算回 `base_pos`。
+    /// 暂停或缓冲中立即冻结；若长时间未收到 `player.status` 则受 `CLOCK_MAX_EXTRAPOLATE_SECS` 外推上限保护。
+    fn commit_at(&mut self, now: Instant) -> f64 {
+        let eff = self.effective_now(now);
+        if !self.paused && !self.buffering {
+            let dt = eff.saturating_duration_since(self.updated_at).as_secs_f64();
+            let mut pos = self.base_pos + dt * self.speed;
+            if self.drift_error.abs() > 1e-4 && dt > 0.0 {
+                let alpha = (1.0 - (-dt / CLOCK_PLL_TAU_SECS).exp()).clamp(0.0, 1.0);
+                let step = self.drift_error * alpha;
+                // 小幅负漂移仅减速平滑收敛，不让弹幕肉眼倒退抽搐
+                let clamped_step = if step < 0.0 && self.drift_error > -0.5 {
+                    step.max(-(dt * self.speed * 0.8))
+                } else {
+                    step
+                };
+                pos += clamped_step;
+                self.drift_error -= clamped_step;
+            } else if self.drift_error.abs() <= 1e-4 {
+                self.drift_error = 0.0;
+            }
+            self.base_pos = if self.duration > 0.0 {
+                pos.clamp(0.0, self.duration)
+            } else {
+                pos.max(0.0)
+            };
+        }
+        self.updated_at = eff;
+        self.base_pos
+    }
+
+    /// 4Hz `player.status` 软锁相环同步：
+    /// - 暂停/缓冲：立即冻结；
+    /// - `|drift| > 1.0s`：硬对齐（Seek / 跳变）；
+    /// - `|drift| <= 30ms`：死区保持连续不硬覆写；
+    /// - 其余：记入 `drift_error` 由每帧指数平滑吸收，彻底消除 250ms 周期微跳。
+    fn sync_from_status(&mut self, status_pos: f64, paused: bool, buffering: bool, now: Instant) {
+        let predicted = self.commit_at(now);
+        self.paused = paused;
+        self.buffering = buffering;
+        self.updated_at = now;
+        self.last_status_at = now;
+
+        let drift = status_pos - predicted;
+        if paused || buffering {
+            if drift.abs() > CLOCK_DEADBAND_SECS {
+                self.base_pos = status_pos.max(0.0);
+            }
+            self.drift_error = 0.0;
+            return;
+        }
+
+        if drift.abs() > CLOCK_HARD_SNAP_SECS {
+            self.base_pos = status_pos.max(0.0);
+            self.drift_error = 0.0;
+        } else if drift.abs() <= CLOCK_DEADBAND_SECS {
+            self.drift_error = 0.0;
+        } else {
+            self.drift_error = drift;
+        }
+    }
+
+    fn toggle_pause(&mut self, now: Instant) -> (bool, f64, f64) {
+        self.commit_at(now);
+        self.paused = !self.paused;
+        self.drift_error = 0.0;
+        self.updated_at = now;
+        self.last_status_at = now;
+        (self.paused, self.base_pos, self.speed)
+    }
+
+    fn set_speed(&mut self, next_speed: f64, now: Instant) -> (f64, bool) {
+        self.commit_at(now);
+        self.speed = next_speed;
+        self.updated_at = now;
+        self.last_status_at = now;
+        (self.base_pos, self.paused)
+    }
+
+    fn set_temp_boost(&mut self, active: bool, now: Instant) -> Option<f64> {
+        self.commit_at(now);
+        let next = if active {
+            if self.pre_boost_speed.is_none() {
+                self.pre_boost_speed = Some(self.speed);
+            }
+            let base = self.pre_boost_speed.unwrap_or(self.speed);
+            let boosted = compute_temp_boost_speed(base);
+            self.speed = boosted;
+            boosted
+        } else if let Some(orig) = self.pre_boost_speed.take() {
+            self.speed = orig;
+            orig
+        } else {
+            return None;
+        };
+        self.updated_at = now;
+        self.last_status_at = now;
+        Some(next)
+    }
+
+    fn seek_to(&mut self, target: f64, now: Instant) -> f64 {
+        let clamped = if self.duration > 0.0 {
+            target.clamp(0.0, self.duration)
+        } else {
+            target.max(0.0)
+        };
+        self.base_pos = clamped;
+        self.drift_error = 0.0;
+        self.updated_at = now;
+        self.last_status_at = now;
+        clamped
+    }
 }
 
 #[derive(Clone, Default)]
@@ -192,6 +322,7 @@ pub struct PlayerController {
     host_ui: Option<slint::Weak<PlayerHostWindow>>,
     overlay: slint::Weak<PlayerOverlayWindow>,
     danmaku: Arc<RwLock<DanmakuLayout>>,
+    danmaku_rev: Arc<AtomicU64>,
     playing: Arc<Mutex<bool>>,
     danmaku_on: Arc<Mutex<bool>>,
     clock: Arc<Mutex<PlaybackClock>>,
@@ -237,26 +368,32 @@ impl PlayerController {
         host_ui: Option<slint::Weak<PlayerHostWindow>>,
         overlay: &PlayerOverlayWindow,
     ) -> Arc<Self> {
+        let init_now = Instant::now();
         let ctrl = Arc::new(Self {
             host: Mutex::new(VideoSurfaceHost::new()),
             host_ui,
             overlay: overlay.as_weak(),
             danmaku: Arc::new(RwLock::new(DanmakuLayout::default())),
+            danmaku_rev: Arc::new(AtomicU64::new(0)),
             playing: Arc::new(Mutex::new(false)),
             danmaku_on: Arc::new(Mutex::new(true)),
             clock: Arc::new(Mutex::new(PlaybackClock {
                 base_pos: 0.0,
                 duration: 0.0,
                 paused: false,
+                buffering: false,
                 muted: false,
                 speed: 1.0,
                 pre_boost_speed: None,
+                drift_error: 0.0,
                 audio_delay: 0.0,
                 sub_delay: 0.0,
-                updated_at: Instant::now(),
+                updated_at: init_now,
+                last_status_at: init_now,
                 viewport_w: 1280.0,
                 viewport_h: 720.0,
                 scale_factor: 1.0,
+                danmaku_area: 0.5,
                 parent_hwnd: 0,
                 in_top_zone: false,
                 in_bottom_zone: false,
@@ -291,10 +428,8 @@ impl PlayerController {
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_toggle_pause(move || {
                 let (next_paused, cur_pos, cur_speed) = {
-                    let mut c = ctrl_c.clock.lock().unwrap();
-                    c.paused = !c.paused;
-                    c.updated_at = Instant::now();
-                    (c.paused, c.base_pos, c.speed)
+                    let mut c = ctrl_c.clock.lock().unwrap_or_else(|e| e.into_inner());
+                    c.toggle_pause(Instant::now())
                 };
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     ov.set_paused(next_paused);
@@ -335,13 +470,12 @@ impl PlayerController {
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_seek(move |sec| {
                 let (clamped_pos, cur_paused, cur_speed) = {
-                    let mut ck = ctrl_c.clock.lock().unwrap();
+                    let mut ck = ctrl_c.clock.lock().unwrap_or_else(|e| e.into_inner());
                     if ck.duration <= 0.0 {
                         return;
                     }
-                    ck.base_pos = (sec as f64).clamp(0.0, ck.duration);
-                    ck.updated_at = Instant::now();
-                    (ck.base_pos, ck.paused, ck.speed)
+                    let pos = ck.seek_to(sec as f64, Instant::now());
+                    (pos, ck.paused, ck.speed)
                 };
                 super::uhd::on_host_control(&ctx, clamped_pos, cur_paused, cur_speed);
                 let c = ctx.clone();
@@ -356,19 +490,14 @@ impl PlayerController {
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_seek_relative(move |delta| {
                 let (target, cur_paused, cur_speed) = {
-                    let mut ck = ctrl_c.clock.lock().unwrap();
+                    let mut ck = ctrl_c.clock.lock().unwrap_or_else(|e| e.into_inner());
                     if ck.duration <= 0.0 {
                         return;
                     }
-                    let now_pos = if ck.paused {
-                        ck.base_pos
-                    } else {
-                        ck.base_pos + ck.updated_at.elapsed().as_secs_f64() * ck.speed
-                    };
-                    let next = (now_pos + delta as f64).clamp(0.0, ck.duration);
-                    ck.base_pos = next;
-                    ck.updated_at = Instant::now();
-                    ck.bottom_peek_until = Some(Instant::now() + Duration::from_millis(1200));
+                    let now = Instant::now();
+                    let now_pos = ck.commit_at(now);
+                    let next = ck.seek_to(now_pos + delta as f64, now);
+                    ck.bottom_peek_until = Some(now + Duration::from_millis(1200));
                     (next, ck.paused, ck.speed)
                 };
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
@@ -384,7 +513,7 @@ impl PlayerController {
         }
 
         // 音量 & 静音
-        let vol_osd_seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let vol_osd_seq = Arc::new(AtomicU64::new(0));
         let trigger_vol_osd = {
             let ctrl_c = Arc::clone(&ctrl);
             let seq_c = Arc::clone(&vol_osd_seq);
@@ -392,17 +521,14 @@ impl PlayerController {
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     ov.set_volume_osd_visible(true);
                 }
-                let seq = seq_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                let seq = seq_c.fetch_add(1, Ordering::SeqCst) + 1;
                 let ov_weak = ctrl_c.overlay.clone();
                 let seq_bg = Arc::clone(&seq_c);
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(1100));
-                    if seq_bg.load(std::sync::atomic::Ordering::SeqCst) == seq {
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(ov) = ov_weak.upgrade() {
-                                ov.set_volume_osd_visible(false);
-                            }
-                        });
+                slint::Timer::single_shot(Duration::from_millis(1100), move || {
+                    if seq_bg.load(Ordering::SeqCst) == seq {
+                        if let Some(ov) = ov_weak.upgrade() {
+                            ov.set_volume_osd_visible(false);
+                        }
                     }
                 });
             }
@@ -466,9 +592,8 @@ impl PlayerController {
             overlay.on_set_speed(move |spd| {
                 let clamped = (spd as f64).clamp(0.25, 4.0);
                 let (cur_pos, cur_paused) = {
-                    let mut ck = ctrl_c.clock.lock().unwrap();
-                    ck.speed = clamped;
-                    (ck.base_pos, ck.paused)
+                    let mut ck = ctrl_c.clock.lock().unwrap_or_else(|e| e.into_inner());
+                    ck.set_speed(clamped, Instant::now())
                 };
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     ov.set_speed(clamped as f32);
@@ -485,21 +610,11 @@ impl PlayerController {
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_set_temp_boost(move |active| {
                 let next_speed = {
-                    let mut ck = ctrl_c.clock.lock().unwrap();
-                    if active {
-                        if ck.pre_boost_speed.is_none() {
-                            ck.pre_boost_speed = Some(ck.speed);
-                        }
-                        let base = ck.pre_boost_speed.unwrap_or(ck.speed);
-                        let boosted = compute_temp_boost_speed(base);
-                        ck.speed = boosted;
-                        boosted
-                    } else if let Some(orig) = ck.pre_boost_speed.take() {
-                        ck.speed = orig;
-                        orig
-                    } else {
+                    let mut ck = ctrl_c.clock.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(spd) = ck.set_temp_boost(active, Instant::now()) else {
                         return;
-                    }
+                    };
+                    spd
                 };
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     ov.set_boost_active(active);
@@ -583,9 +698,8 @@ impl PlayerController {
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_restart_from_beginning(move || {
                 {
-                    let mut ck = ctrl_c.clock.lock().unwrap();
-                    ck.base_pos = 0.0;
-                    ck.updated_at = Instant::now();
+                    let mut ck = ctrl_c.clock.lock().unwrap_or_else(|e| e.into_inner());
+                    ck.seek_to(0.0, Instant::now());
                     ck.resume_prompt_until = None;
                 }
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
@@ -1230,10 +1344,11 @@ impl PlayerController {
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_toggle_danmaku(move || {
                 let next = {
-                    let mut g = ctrl_c.danmaku_on.lock().unwrap();
+                    let mut g = ctrl_c.danmaku_on.lock().unwrap_or_else(|e| e.into_inner());
                     *g = !*g;
                     *g
                 };
+                ctrl_c.danmaku_rev.fetch_add(1, Ordering::AcqRel);
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     ov.set_danmaku_enabled(next);
                 }
@@ -1256,11 +1371,21 @@ impl PlayerController {
                     "scale" | "speed" => val.clamp(0.2, 4.0),
                     _ => val,
                 };
+                if k == "area" {
+                    ctrl_c.clock.lock().unwrap_or_else(|e| e.into_inner()).danmaku_area =
+                        clamped as f64;
+                    ctrl_c.danmaku_rev.fetch_add(1, Ordering::AcqRel);
+                }
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     match k.as_str() {
                         "opacity" => ov.set_danmaku_opacity(clamped),
                         "area" => ov.set_danmaku_area(clamped),
-                        "scale" => ov.set_danmaku_scale(clamped),
+                        "scale" => {
+                            ov.set_danmaku_scale(clamped);
+                            ov.set_danmaku_font_ratio(
+                                ((40.0 * clamped as f64) / 1080.0).clamp(0.01, 0.25) as f32,
+                            );
+                        }
                         "speed" => ov.set_danmaku_speed(clamped),
                         _ => {}
                     }
@@ -1735,7 +1860,7 @@ impl PlayerController {
                 let cur_item_id = ctrl_c.active_item.read().unwrap().item_id.clone();
 
                 let (dur, skip_label, auto_action, need_reload_chapters, dur_unlocked, should_finish, cur_speed) = {
-                    let mut ck = ctrl_c.clock.lock().unwrap();
+                    let mut ck = ctrl_c.clock.lock().unwrap_or_else(|e| e.into_inner());
                     let prev_dur = ck.duration;
                     // UI_PC.md §8.4: 不许用 0 盖掉已知时长
                     if dur_raw > 0.0 {
@@ -1743,9 +1868,7 @@ impl PlayerController {
                     }
                     let eff_dur = ck.duration;
                     let unlocked = prev_dur <= 1.0 && eff_dur > 1.0;
-                    ck.base_pos = pos;
-                    ck.paused = paused;
-                    ck.updated_at = Instant::now();
+                    ck.sync_from_status(pos, paused, buffering, Instant::now());
 
                     // 若起播时 Emby/UHD 未返回片长，mpv 探出真实片长后补拉一次章节以准确换算相对片尾
                     let reload_ch = eff_dur > 10.0 && ck.chapters_loaded_dur <= 1.0 && !cur_item_id.is_empty();
@@ -2552,12 +2675,15 @@ impl PlayerController {
             host.attach(parent_hwnd, &ctx.core, w, h);
         }
         {
-            let mut ck = self.clock.lock().unwrap();
+            let now = Instant::now();
+            let mut ck = self.clock.lock().unwrap_or_else(|e| e.into_inner());
             ck.base_pos = 0.0;
             ck.duration = 0.0;
             ck.paused = false;
+            ck.buffering = false;
             ck.speed = init_speed;
             ck.pre_boost_speed = None;
+            ck.drift_error = 0.0;
             ck.audio_delay = 0.0;
             ck.sub_delay = 0.0;
             ck.intro_range = None;
@@ -2572,7 +2698,8 @@ impl PlayerController {
             ck.skip_editing_open = false;
             ck.resume_prompt_until = None;
             ck.eof_handled = false;
-            ck.updated_at = Instant::now();
+            ck.updated_at = now;
+            ck.last_status_at = now;
             ck.parent_hwnd = parent_hwnd;
             ck.in_top_zone = false;
             ck.in_bottom_zone = false;
@@ -2583,7 +2710,9 @@ impl PlayerController {
             ck.drawer_open = false;
             ck.viewport_w = w as f64;
             ck.viewport_h = h as f64;
+            ck.danmaku_area = init_dm_area as f64;
         }
+        self.danmaku_rev.fetch_add(1, Ordering::AcqRel);
         let already_looping = {
             let mut pl = self.playing.lock().unwrap();
             let prev = *pl;
@@ -2640,7 +2769,9 @@ impl PlayerController {
             ov.set_danmaku_merge(init_dm_merge);
             ov.set_danmaku_bold(init_dm_bold);
             ov.set_danmaku_heatmap(init_dm_heat);
+            ov.set_danmaku_font_ratio(((40.0 * init_dm_scale as f64) / 1080.0).clamp(0.01, 0.25) as f32);
             ov.set_danmaku_count_text("".into());
+            ov.set_danmaku_lines(ModelRc::from(Rc::new(VecModel::<DanmakuLineData>::default())));
             ov.set_active_aspect(init_aspect.clone().into());
             ov.set_chapters(ModelRc::from(Rc::new(VecModel::<ChapterMarkData>::default())));
             let _ = ov.show();
@@ -2671,38 +2802,47 @@ impl PlayerController {
 
         if !already_looping {
             // 按窗口所在显示器的真实刷新率(60/120/144/165/240Hz)自适应帧循环:
-            // 几何同步 + 弹幕渲染(含倍速插值) + 顶栏/底栏悬停热区实时显隐
+            // - 独立 `in_flight` 背压，上一帧 UI 提交未消化前绝不重复洪水塞队列；
+            // - 弹幕关闭 / 无活跃弹幕 / 暂停且画面未变时自动降频至 20Hz(50ms) 仅做几何与热区校验；
+            // - 复用已有 `VecModel` 原地更新，消除每帧整表销毁重建。
             let ctrl_tick = Arc::clone(self);
             std::thread::spawn(move || {
+                let in_flight = Arc::new(AtomicBool::new(false));
                 let mut frame_idx: u32 = 0;
                 let mut display_hz = win_chrome::monitor_refresh_hz(parent_hwnd);
-                while *ctrl_tick.playing.lock().unwrap() {
+                let mut last_geo_sync = Instant::now() - Duration::from_millis(100);
+                let mut last_dm_was_empty = true;
+                let mut last_rendered_pos = f64::NAN;
+                let mut last_rendered_rev = u64::MAX;
+                let mut last_rendered_vw = 0.0_f64;
+                let mut last_rendered_vh = 0.0_f64;
+                let mut last_top = false;
+                let mut last_bottom = false;
+
+                while *ctrl_tick.playing.lock().unwrap_or_else(|e| e.into_inner()) {
                     let tick_start = Instant::now();
                     frame_idx = frame_idx.wrapping_add(1);
                     if frame_idx % 120 == 0 {
                         display_hz = win_chrome::monitor_refresh_hz(parent_hwnd);
                     }
-                    let sync_every = (display_hz / 20.0).round().max(2.0) as u32;
-                    let sync_geo = frame_idx % sync_every == 0;
+                    let sync_geo = tick_start.saturating_duration_since(last_geo_sync)
+                        >= Duration::from_millis(50);
 
                     // 20Hz 校验光标是否在顶部/底部热区（即使光标移出窗口也能即时收起顶栏/进度条）
                     let (want_top, want_bottom) = if sync_geo {
+                        last_geo_sync = tick_start;
                         ctrl_tick.refresh_cursor_hover_zones()
                     } else {
-                        let ck = ctrl_tick.clock.lock().unwrap();
-                        compute_osd_visibility(&ck, Instant::now())
+                        let ck = ctrl_tick.clock.lock().unwrap_or_else(|e| e.into_inner());
+                        compute_osd_visibility(&ck, tick_start)
                     };
 
-                    let (now_pos, vw, vh, expire_resume_pill) = {
-                        let mut ck = ctrl_tick.clock.lock().unwrap();
-                        let pos = if ck.paused {
-                            ck.base_pos
-                        } else {
-                            ck.base_pos + ck.updated_at.elapsed().as_secs_f64() * ck.speed
-                        };
+                    let (now_pos, vw, vh, dm_area, frozen, expire_resume_pill) = {
+                        let mut ck = ctrl_tick.clock.lock().unwrap_or_else(|e| e.into_inner());
+                        let pos = ck.commit_at(tick_start);
                         let expired = ck
                             .resume_prompt_until
-                            .map(|t| Instant::now() >= t)
+                            .map(|t| tick_start >= t)
                             .unwrap_or(false);
                         if expired {
                             ck.resume_prompt_until = None;
@@ -2711,53 +2851,161 @@ impl PlayerController {
                             pos,
                             ck.viewport_w.max(1.0),
                             ck.viewport_h.max(1.0),
+                            ck.danmaku_area.clamp(0.1, 1.0),
+                            ck.paused || ck.buffering,
                             expired,
                         )
                     };
 
-                    let dm_lines: Vec<DanmakuLineData> = if *ctrl_tick.danmaku_on.lock().unwrap() {
-                        let layout = ctrl_tick.danmaku.read().unwrap();
-                        layout
-                            .active_at(now_pos, vw, vh)
-                            .into_iter()
-                            .take(90)
-                            .map(|(x, y, it)| DanmakuLineData {
-                                text: SharedString::from(it.text.as_str()),
-                                x_frac: (x / vw) as f32,
-                                row: ((y / 32.0).max(0.0) as i32).min(14),
-                                color: Color::from_rgb_u8(
-                                    ((it.color >> 16) & 0xFF) as u8,
-                                    ((it.color >> 8) & 0xFF) as u8,
-                                    (it.color & 0xFF) as u8,
-                                ),
-                            })
-                            .collect()
+                    let dm_enabled = *ctrl_tick.danmaku_on.lock().unwrap_or_else(|e| e.into_inner());
+                    let cur_rev = ctrl_tick.danmaku_rev.load(Ordering::Acquire);
+                    let state_unchanged = frozen
+                        && (now_pos - last_rendered_pos).abs() < 1e-4
+                        && cur_rev == last_rendered_rev
+                        && (vw - last_rendered_vw).abs() < 0.5
+                        && (vh - last_rendered_vh).abs() < 0.5;
+
+                    let (dm_update, dm_active_motion, next_dm_empty): (
+                        Option<Vec<DanmakuLineData>>,
+                        bool,
+                        bool,
+                    ) = if !dm_enabled {
+                        if last_dm_was_empty {
+                            (None, false, true)
+                        } else {
+                            (Some(Vec::new()), false, true)
+                        }
+                    } else if state_unchanged {
+                        (None, false, last_dm_was_empty)
                     } else {
-                        Vec::new()
+                        let layout = ctrl_tick.danmaku.read().unwrap_or_else(|e| e.into_inner());
+                        if layout.items.is_empty() {
+                            if last_dm_was_empty {
+                                (None, false, true)
+                            } else {
+                                (Some(Vec::new()), false, true)
+                            }
+                        } else {
+                            let sy = vh / layout.res_y.max(1.0);
+                            let lane_px = layout.lane_height * sy;
+                            let roll_y_limit = vh * dm_area + 1.0;
+                            let lines: Vec<DanmakuLineData> = layout
+                                .active_at(now_pos, vw, vh)
+                                .into_iter()
+                                .filter(|(_, y, it)| it.mode != 1 || *y + lane_px <= roll_y_limit)
+                                .take(90)
+                                .map(|(x, y, it)| DanmakuLineData {
+                                    text: SharedString::from(it.text.as_str()),
+                                    x_frac: (x / vw) as f32,
+                                    row: ((y / vh).clamp(0.0, 1.0) * 10000.0).round() as i32,
+                                    color: Color::from_rgb_u8(
+                                        ((it.color >> 16) & 0xFF) as u8,
+                                        ((it.color >> 8) & 0xFF) as u8,
+                                        (it.color & 0xFF) as u8,
+                                    ),
+                                })
+                                .collect();
+                            if lines.is_empty() {
+                                if last_dm_was_empty {
+                                    (None, false, true)
+                                } else {
+                                    (Some(Vec::new()), false, true)
+                                }
+                            } else {
+                                (Some(lines), !frozen, false)
+                            }
+                        }
                     };
 
-                    let ov_weak = ctrl_tick.overlay.clone();
-                    let ctrl_inner = Arc::clone(&ctrl_tick);
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ov) = ov_weak.upgrade() {
-                            if sync_geo {
-                                ctrl_inner.sync_overlay_geometry(parent_hwnd, &ov);
+                    let osd_changed = want_top != last_top || want_bottom != last_bottom;
+                    let need_ui_dispatch =
+                        sync_geo || osd_changed || expire_resume_pill || dm_update.is_some();
+
+                    if need_ui_dispatch
+                        && in_flight
+                            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                            .is_ok()
+                    {
+                        let dispatched_dm = dm_update.is_some();
+                        let ov_weak = ctrl_tick.overlay.clone();
+                        let ctrl_inner = Arc::clone(&ctrl_tick);
+                        let in_flight_done = Arc::clone(&in_flight);
+                        let queued = slint::invoke_from_event_loop(move || {
+                            struct FlagGuard(Arc<AtomicBool>);
+                            impl Drop for FlagGuard {
+                                fn drop(&mut self) {
+                                    self.0.store(false, Ordering::Release);
+                                }
                             }
-                            if ov.get_top_bar_visible() != want_top {
-                                ov.set_top_bar_visible(want_top);
+                            let _guard = FlagGuard(in_flight_done);
+
+                            if let Some(ov) = ov_weak.upgrade() {
+                                if sync_geo {
+                                    ctrl_inner.sync_overlay_geometry(parent_hwnd, &ov);
+                                }
+                                if ov.get_top_bar_visible() != want_top {
+                                    ov.set_top_bar_visible(want_top);
+                                }
+                                if ov.get_bottom_bar_visible() != want_bottom {
+                                    ov.set_bottom_bar_visible(want_bottom);
+                                }
+                                if expire_resume_pill {
+                                    ov.set_resume_prompt_text("".into());
+                                }
+                                if let Some(lines) = dm_update {
+                                    let model = ov.get_danmaku_lines();
+                                    if let Some(vm) =
+                                        model.as_any().downcast_ref::<VecModel<DanmakuLineData>>()
+                                    {
+                                        let old_len = vm.row_count();
+                                        let new_len = lines.len();
+                                        let common = old_len.min(new_len);
+                                        for (i, item) in lines.into_iter().enumerate() {
+                                            if i < common {
+                                                vm.set_row_data(i, item);
+                                            } else {
+                                                vm.push(item);
+                                            }
+                                        }
+                                        while vm.row_count() > new_len {
+                                            vm.remove(vm.row_count() - 1);
+                                        }
+                                    } else {
+                                        ov.set_danmaku_lines(ModelRc::from(Rc::new(
+                                            VecModel::from(lines),
+                                        )));
+                                    }
+                                }
                             }
-                            if ov.get_bottom_bar_visible() != want_bottom {
-                                ov.set_bottom_bar_visible(want_bottom);
+                        });
+                        if queued.is_err() {
+                            in_flight.store(false, Ordering::Release);
+                        } else {
+                            last_top = want_top;
+                            last_bottom = want_bottom;
+                            if dispatched_dm || next_dm_empty {
+                                last_dm_was_empty = next_dm_empty;
+                                last_rendered_pos = now_pos;
+                                last_rendered_rev = cur_rev;
+                                last_rendered_vw = vw;
+                                last_rendered_vh = vh;
                             }
-                            if expire_resume_pill {
-                                ov.set_resume_prompt_text("".into());
-                            }
-                            ov.set_danmaku_lines(ModelRc::from(Rc::new(VecModel::from(dm_lines))));
                         }
-                    });
-                    let target_interval = Duration::from_micros(
-                        (1_000_000.0 / display_hz.clamp(30.0, 240.0)).round() as u64,
-                    );
+                    } else if !need_ui_dispatch && next_dm_empty {
+                        last_dm_was_empty = true;
+                        last_rendered_pos = now_pos;
+                        last_rendered_rev = cur_rev;
+                        last_rendered_vw = vw;
+                        last_rendered_vh = vh;
+                    }
+
+                    let target_interval = if dm_active_motion {
+                        Duration::from_micros(
+                            (1_000_000.0 / display_hz.clamp(30.0, 240.0)).round() as u64,
+                        )
+                    } else {
+                        Duration::from_millis(50)
+                    };
                     let elapsed = tick_start.elapsed();
                     if target_interval > elapsed {
                         std::thread::sleep(target_interval - elapsed);
@@ -2772,7 +3020,19 @@ impl PlayerController {
     fn relayout_danmaku(&self, ctx: &AppCtx) {
         if let Ok(layout_json) = ctx.core.player_danmaku_layout(json!({})) {
             if let Some(parsed) = DanmakuLayout::from_json(&layout_json) {
-                *self.danmaku.write().unwrap() = parsed;
+                let font_ratio = parsed.font_ratio();
+                let bold = parsed.bold;
+                let opacity = parsed.opacity.clamp(0.1, 1.0) as f32;
+                *self.danmaku.write().unwrap_or_else(|e| e.into_inner()) = parsed;
+                self.danmaku_rev.fetch_add(1, Ordering::AcqRel);
+                let ov_weak = self.overlay.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ov) = ov_weak.upgrade() {
+                        ov.set_danmaku_font_ratio(font_ratio);
+                        ov.set_danmaku_bold(bold);
+                        ov.set_danmaku_opacity(opacity);
+                    }
+                });
             }
         }
     }
@@ -4487,6 +4747,120 @@ mod tests {
         let (buf, done) = compute_effective_buffer(10.0, 1200.0, 0.0, "file", &[]);
         assert_eq!(buf, 1200.0);
         assert!(done);
+    }
+
+    fn test_clock(now: Instant) -> PlaybackClock {
+        PlaybackClock {
+            base_pos: 10.0,
+            duration: 1000.0,
+            paused: false,
+            buffering: false,
+            muted: false,
+            speed: 1.0,
+            pre_boost_speed: None,
+            drift_error: 0.0,
+            audio_delay: 0.0,
+            sub_delay: 0.0,
+            updated_at: now,
+            last_status_at: now,
+            viewport_w: 1920.0,
+            viewport_h: 1080.0,
+            scale_factor: 1.0,
+            danmaku_area: 0.5,
+            parent_hwnd: 0,
+            in_top_zone: false,
+            in_bottom_zone: false,
+            last_top_hover: None,
+            last_bottom_hover: None,
+            bottom_peek_until: None,
+            seek_dragging: false,
+            drawer_open: false,
+            intro_range: None,
+            outro_range: None,
+            skip_auto: false,
+            skip_source: String::new(),
+            skip_has_manual: false,
+            intro_auto_skipped: false,
+            outro_auto_skipped: false,
+            chapters_loaded_dur: 0.0,
+            chapters: Vec::new(),
+            skip_editing_open: false,
+            resume_prompt_until: None,
+            eof_handled: false,
+        }
+    }
+
+    #[test]
+    fn playback_clock_soft_pll_deadband_smooth_converge_and_hard_snap() {
+        let t0 = Instant::now();
+        let mut ck = test_clock(t0);
+
+        // 1. ±30ms 死区内不跳变、不产生漂移修正
+        let t1 = t0 + Duration::from_millis(250);
+        ck.sync_from_status(10.265, false, false, t1); // drift = +15ms
+        assert!((ck.base_pos - 10.250).abs() < 1e-6);
+        assert_eq!(ck.drift_error, 0.0);
+
+        // 2. 中等漂移(200ms)：同步瞬间不硬跳，由后续帧平滑吸收
+        let t2 = t1 + Duration::from_millis(250);
+        ck.sync_from_status(10.700, false, false, t2); // predicted = 10.500, drift = +0.200
+        assert!((ck.base_pos - 10.500).abs() < 1e-6);
+        assert!((ck.drift_error - 0.200).abs() < 1e-6);
+        let t3 = t2 + Duration::from_millis(250);
+        let p3 = ck.commit_at(t3);
+        assert!(p3 > 10.80 && p3 < 10.95, "should smoothly absorb drift, got {p3}");
+        assert!(ck.drift_error.abs() < 0.10);
+
+        // 3. > 1.0s 跳变（Seek）：立即硬对齐
+        let t4 = t3 + Duration::from_millis(100);
+        ck.sync_from_status(50.0, false, false, t4);
+        assert!((ck.base_pos - 50.0).abs() < 1e-6);
+        assert_eq!(ck.drift_error, 0.0);
+    }
+
+    #[test]
+    fn playback_clock_freezes_on_buffering_and_caps_extrapolation() {
+        let t0 = Instant::now();
+        let mut ck = test_clock(t0);
+
+        // 状态丢失 5 秒，最多外推 CLOCK_MAX_EXTRAPOLATE_SECS (0.6s)
+        let p_cap = ck.commit_at(t0 + Duration::from_secs(5));
+        assert!((p_cap - (10.0 + CLOCK_MAX_EXTRAPOLATE_SECS)).abs() < 1e-6);
+
+        // buffering=true 立即冻结
+        let t1 = t0 + Duration::from_secs(5);
+        ck.sync_from_status(10.6, false, true, t1);
+        let p_buf = ck.commit_at(t1 + Duration::from_millis(300));
+        assert!((p_buf - 10.6).abs() < 1e-6);
+    }
+
+    #[test]
+    fn playback_clock_no_teleport_on_pause_speed_and_temp_boost() {
+        let t0 = Instant::now();
+        let mut ck = test_clock(t0);
+
+        // 播了 200ms 后改倍速 1.0x -> 2.0x：必须先折算 0.2s 到 base_pos
+        let t1 = t0 + Duration::from_millis(200);
+        let (pos1, _) = ck.set_speed(2.0, t1);
+        assert!((pos1 - 10.2).abs() < 1e-6);
+
+        // 再播 200ms (2.0x = +0.4s -> 10.6s) 后触发长按临时加速 -> 3.0x
+        let t2 = t1 + Duration::from_millis(200);
+        let boosted = ck.set_temp_boost(true, t2).unwrap();
+        assert_eq!(boosted, 3.0);
+        assert!((ck.base_pos - 10.6).abs() < 1e-6);
+
+        // 再播 100ms (3.0x = +0.3s -> 10.9s) 后松开临时加速 -> 恢复 2.0x
+        let t3 = t2 + Duration::from_millis(100);
+        let restored = ck.set_temp_boost(false, t3).unwrap();
+        assert_eq!(restored, 2.0);
+        assert!((ck.base_pos - 10.9).abs() < 1e-6);
+
+        // 再播 150ms (2.0x = +0.3s -> 11.2s) 后暂停：不能回退到 10.9s
+        let t4 = t3 + Duration::from_millis(150);
+        let (paused, pos4, _) = ck.toggle_pause(t4);
+        assert!(paused);
+        assert!((pos4 - 11.2).abs() < 1e-6);
     }
 }
 

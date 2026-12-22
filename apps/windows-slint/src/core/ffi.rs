@@ -13,7 +13,6 @@ pub struct LpCoreLib {
     fn_abi_version: unsafe extern "C" fn() -> i32,
     fn_init: unsafe extern "C" fn(*const c_char) -> i32,
     fn_call: unsafe extern "C" fn(i64, *const c_char, *const c_char) -> i32,
-    #[allow(dead_code)]
     fn_cancel: unsafe extern "C" fn(i64),
     fn_next_event: unsafe extern "C" fn(i32) -> *mut c_char,
     fn_free: unsafe extern "C" fn(*mut c_char),
@@ -89,7 +88,6 @@ impl LpCoreLib {
         Ok(unsafe { (self.fn_call)(seq, c_cmd.as_ptr(), c_args.as_ptr()) })
     }
 
-    #[allow(dead_code)]
     pub fn cancel(&self, seq: i64) {
         unsafe { (self.fn_cancel)(seq) }
     }

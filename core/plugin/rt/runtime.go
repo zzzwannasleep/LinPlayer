@@ -97,6 +97,8 @@ type Runtime struct {
 	setMu   sync.Mutex
 	setSubs map[string]map[int64]func()
 	setSeq  int64
+
+	errMu sync.Mutex // 串行化 Host.OnError 回调，避免循环线程与调用方并发触发竞态
 }
 
 // call 一次宿主→插件调用在循环里的记账。
@@ -459,6 +461,21 @@ func (r *Runtime) Close() {
 		v.(*subRuntime).close()
 		return true
 	})
+	// 完整关闭所有残留响应体句柄，停止空闲计时器并释放底层连接与 cancel
+	r.bodies.Range(func(k, _ any) bool {
+		if h, ok := k.(int64); ok {
+			r.closeBody(h)
+		}
+		return true
+	})
+	// 回收插件专属连接池的空闲连接，避免卸载后残留 TCP 连接与后台 goroutine
+	r.transports.Range(func(k, v any) bool {
+		if ci, ok := v.(interface{ CloseIdleConnections() }); ok {
+			ci.CloseIdleConnections()
+		}
+		r.transports.Delete(k)
+		return true
+	})
 	for _, f := range r.disposes {
 		f()
 	}
@@ -509,6 +526,8 @@ func (r *Runtime) reportError(e *Error) {
 	}
 	r.logs.add(LogEntry{TS: nowMS(), Level: "error", Msg: msg})
 	if r.opt.Host.OnError != nil {
+		r.errMu.Lock()
 		r.opt.Host.OnError(e)
+		r.errMu.Unlock()
 	}
 }

@@ -100,10 +100,27 @@ object DanmakuStyle {
         merge.value = r.bool("merge")
         bold.value = r.bool("bold")
         heatmap.value = r.bool("heatmap")
-        reloadLayout(app)
+        if (needsLayoutReload(key)) {
+            reloadLayout(app)
+        } else {
+            // 纯渲染属性（如 opacity）或热力图开关仅就地同步，跳过 Go 侧上万条弹幕全量重传
+            val cur = layout.value
+            if (cur != null && cur.opacity != opacity.doubleValue) {
+                layout.value = cur.withOpacity(opacity.doubleValue)
+            }
+        }
     }
 
-    /* ---- 纯函数。拆出来是为了可测 —— 这两条规则的全部内容就是这几行。 ---- */
+    /* ---- 纯函数。拆出来是为了可测 —— 这几条规则的全部内容就是这几行。 ---- */
+
+    /**
+     * 判断该样式项变更是否需要重新从核心层拉取完整弹幕布局。
+     *
+     * `opacity`（不透明度）与 `heatmap`（进度条热力图）为纯渲染/外围显示属性，
+     * 不改变语料集合与轨道拓扑，无需触发上万条弹幕的 JSON 序列化与跨语言重传。
+     */
+    fun needsLayoutReload(key: String): Boolean =
+        key != "opacity" && key != "heatmap"
 
     /** 范围是**三档枚举**不是连续值:点一下换下一档,四分之一 → 半 → 全 → 四分之一。 */
     fun nextArea(cur: Double): Double = when {

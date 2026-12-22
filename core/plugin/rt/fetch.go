@@ -29,8 +29,9 @@ import (
 const BrowserUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
 
 const (
-	defConnect = 10 * time.Second
-	defIdle    = 30 * time.Second
+	defConnect        = 10 * time.Second
+	defIdle           = 30 * time.Second
+	maxFetchBodyBytes = 32 << 20 // 32MB 响应体读取上限，防止异常大响应导致 OOM
 )
 
 type fetchReq struct {
@@ -66,19 +67,33 @@ func (r *Runtime) installFetch(n *goja.Object) {
 		}
 		seq++
 		id := seq
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(r.ctx)
 		inflight.Store(id, cancel)
 		p := r.async(func() (any, error) {
-			res, err := r.doFetch(ctx, req)
+			res, reqCancel, err := r.doFetch(ctx, req)
 			if err != nil {
 				inflight.Delete(id)
 				cancel()
 				return nil, err
 			}
 			h := r.bodySeq.Add(1)
-			bh := &bodyHandle{rc: res.Body, idle: req.idle(), stop: func() { inflight.Delete(id); cancel() }}
+			bh := &bodyHandle{
+				rc:   res.Body,
+				idle: req.idle(),
+				stop: func() {
+					inflight.Delete(id)
+					if reqCancel != nil {
+						reqCancel()
+					}
+					cancel()
+				},
+			}
 			bh.t = time.AfterFunc(bh.idle, func() { _ = res.Body.Close() })
 			r.bodies.Store(h, bh)
+			if r.dead.Load() {
+				r.closeBody(h)
+				return nil, &Error{Kind: KindUnsupported, Message: "插件已停止运行"}
+			}
 			hdr := map[string]string{}
 			for k := range res.Header {
 				hdr[strings.ToLower(k)] = strings.Join(res.Header.Values(k), ", ")
@@ -124,12 +139,15 @@ func (r *Runtime) installFetch(n *goja.Object) {
 				return []byte{}, nil
 			}
 			defer r.closeBody(h)
+			lr := io.LimitReader(bh.rc, maxFetchBodyBytes)
 			var out bytes.Buffer
 			buf := make([]byte, 64<<10)
 			for {
-				k, err := bh.rc.Read(buf)
-				out.Write(buf[:k])
-				bh.t.Reset(bh.idle)
+				k, err := lr.Read(buf)
+				if k > 0 {
+					out.Write(buf[:k])
+					bh.t.Reset(bh.idle)
+				}
 				if errors.Is(err, io.EOF) {
 					return out.Bytes(), nil
 				}
@@ -196,11 +214,11 @@ func (q *fetchReq) idle() time.Duration {
 	return defIdle
 }
 
-// doFetch 发请求(已在 goroutine 里)。
-func (r *Runtime) doFetch(ctx context.Context, q *fetchReq) (*http.Response, error) {
+// doFetch 发请求(已在 goroutine 里)。返回的 cancel（若非 nil）须在响应体关闭时调用以释放总超时计时器。
+func (r *Runtime) doFetch(ctx context.Context, q *fetchReq) (*http.Response, context.CancelFunc, error) {
 	start := time.Now()
 	entry := RequestEntry{TS: start.UnixMilli(), Method: q.Method, URL: q.URL}
-	res, err := r.roundTrip(ctx, q)
+	res, cancel, err := r.roundTrip(ctx, q)
 	entry.MS = time.Since(start).Milliseconds()
 	if err != nil {
 		entry.Err = err.Error()
@@ -208,18 +226,23 @@ func (r *Runtime) doFetch(ctx context.Context, q *fetchReq) (*http.Response, err
 		entry.Status = res.StatusCode
 	}
 	r.reqs.add(entry)
-	return res, err
+	return res, cancel, err
 }
 
-func (r *Runtime) roundTrip(ctx context.Context, q *fetchReq) (*http.Response, error) {
+func (r *Runtime) roundTrip(ctx context.Context, q *fetchReq) (*http.Response, context.CancelFunc, error) {
+	var totalCancel context.CancelFunc
 	if q.LP.Timeout.Total > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, time.Duration(q.LP.Timeout.Total)*time.Millisecond)
-		_ = cancel // body 读完前不能取消;超时自然触发
+		ctx, totalCancel = context.WithTimeout(ctx, time.Duration(q.LP.Timeout.Total)*time.Millisecond)
+	}
+	fail := func(err error) (*http.Response, context.CancelFunc, error) {
+		if totalCancel != nil {
+			totalCancel()
+		}
+		return nil, nil, err
 	}
 	u, _ := url.Parse(q.URL)
 	if err := r.checkLAN(ctx, u); err != nil {
-		return nil, err
+		return fail(err)
 	}
 	method := q.Method
 	if method == "" {
@@ -231,7 +254,7 @@ func (r *Runtime) roundTrip(ctx context.Context, q *fetchReq) (*http.Response, e
 	}
 	req, err := http.NewRequestWithContext(ctx, method, q.URL, body)
 	if err != nil {
-		return nil, &Error{Kind: KindInvalid, Message: "请求参数不对", Detail: err.Error()}
+		return fail(&Error{Kind: KindInvalid, Message: "请求参数不对", Detail: err.Error()})
 	}
 	for k, v := range q.Headers {
 		if strings.EqualFold(k, "host") {
@@ -268,15 +291,15 @@ func (r *Runtime) roundTrip(ctx context.Context, q *fetchReq) (*http.Response, e
 	if err != nil {
 		var pe *Error
 		if errors.As(err, &pe) {
-			return nil, pe
+			return fail(pe)
 		}
 		if ctx.Err() != nil {
-			return nil, &Error{Kind: KindTimeout, Message: "请求已取消或超时", Detail: err.Error()}
+			return fail(&Error{Kind: KindTimeout, Message: "请求已取消或超时", Detail: err.Error()})
 		}
-		return nil, &Error{Kind: KindNetwork, Message: "网络请求失败", Detail: err.Error()}
+		return fail(&Error{Kind: KindNetwork, Message: "网络请求失败", Detail: err.Error()})
 	}
 	r.jars.persist(jarName)
-	return res, nil
+	return res, totalCancel, nil
 }
 
 type transportKey struct {

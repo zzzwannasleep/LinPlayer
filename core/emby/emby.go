@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"linplayer/core/net/tlspolicy"
+	"linplayer/core/httpx"
 )
 
 // Session 一次会话所需的全部身份信息。
@@ -343,10 +343,9 @@ type Client struct {
 // 空闲超时要在 net 层实现(TODO C33)。
 func NewClient(version string) *Client {
 	return &Client{
-		// ★ Transport 按 host 决定要不要放行自签名证书(见 net/tlspolicy)。
-		//   用默认 Transport 的话,用户勾了「允许自签名」也连不上自建服务器 ——
-		//   而报出来的是一句看不懂的 x509 英文。
-		HTTP:    &http.Client{Timeout: 60 * time.Second, Transport: tlspolicy.Transport()},
+		// ★ 使用 httpx.ProxyTransport()：同时具备 tlspolicy 按 host 放行自签名证书、
+		//   动态软件代理（httpx.SetProxy 立即生效且本机回环自动直连）以及共享 HTTP/2 连接池。
+		HTTP:    &http.Client{Timeout: 60 * time.Second, Transport: httpx.ProxyTransport()},
 		UA:      "LinPlayer/" + version,
 		Version: version,
 	}
