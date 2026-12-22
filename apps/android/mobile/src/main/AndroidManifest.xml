@@ -4,6 +4,9 @@
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
 
     <application>
+        <meta-data
+            android:name="lp_variant"
+            android:value="mobile" />
         <activity
             android:name="xyz.linplayer.app.MobileActivity"
             android:exported="true"

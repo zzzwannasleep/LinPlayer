@@ -124,37 +124,42 @@ const (
 //
 // ★ 宁可报少不可报多:报多了 = 用户划过去看见「有」却出不来图,那是坏了;
 // 报少了只是保守。所以这里只认**整段就绪**,在飞的段一律不算。
+// readBufPool 复用 fetchOnce 收体使用的 64KB 缓冲。
+var readBufPool = sync.Pool{
+	New: func() any { return make([]byte, 64*1024) },
+}
+
 func (h *Handle) CachedSpans() [][2]float64 {
 	o := h.origin
 	if o.totalSize <= 0 {
 		return nil
 	}
+	cached := o.disk.cachedChunks()
+	if len(cached) == 0 {
+		return nil
+	}
 	total := float64(o.totalSize)
-	chunks := (o.totalSize + ChunkSize - 1) / ChunkSize
 	var out [][2]float64
-	run := int64(-1)
-	flush := func(endChunk int64) {
-		if run < 0 {
-			return
-		}
-		a := float64(run*ChunkSize) / total
+	runStart := cached[0]
+	runPrev := cached[0]
+	flush := func(startChunk, endChunk int64) {
+		a := float64(startChunk*ChunkSize) / total
 		b := float64(endChunk*ChunkSize) / total
 		if b > 1 {
 			b = 1
 		}
 		out = append(out, [2]float64{a, b})
-		run = -1
 	}
-	for c := int64(0); c < chunks; c++ {
-		if o.disk.has(c) {
-			if run < 0 {
-				run = c
-			}
+	for _, c := range cached[1:] {
+		if c == runPrev+1 {
+			runPrev = c
 			continue
 		}
-		flush(c)
+		flush(runStart, runPrev+1)
+		runStart = c
+		runPrev = c
 	}
-	flush(chunks)
+	flush(runStart, runPrev+1)
 	return out
 }
 
@@ -168,12 +173,24 @@ func (h *Handle) Upstream() string {
 // CachePathForTest 缓存文件路径。**只给测试用**(验换片时旧文件真的删了)。
 func (h *Handle) CachePathForTest() string { return h.origin.disk.path }
 
-// Close 停服并删掉缓存文件。
+// Close 停服、释放 HTTP 空闲连接并删掉缓存文件。
 func (h *Handle) Close() {
 	h.origin.closed.Store(true)
 	h.origin.stop.notifyAll()
 	_ = h.ln.Close()
+	h.origin.closeIdleConns()
 	h.origin.disk.close()
+}
+
+func (o *origin) closeIdleConns() {
+	if o.client != nil {
+		o.client.CloseIdleConnections()
+	}
+	for _, tr := range o.transports {
+		if tr != nil {
+			tr.CloseIdleConnections()
+		}
+	}
 }
 
 type origin struct {
@@ -203,6 +220,7 @@ type origin struct {
 	closed          atomic.Bool
 	stop            notifier
 	client          *http.Client
+	transports      []*http.Transport // 持有 tlspolicy 内部 strict/lax Transport，Close 时统一释放空闲连接
 	onInvalid       ResignFn
 	disk            *diskCache
 
@@ -242,6 +260,10 @@ func StartPassthrough(ctx context.Context, upstreamURL string, cacheLimit int64,
 
 func start(ctx context.Context, upstreamURL string, threads int, cacheLimit int64,
 	readAheadChunks int64, ua string, onInvalid ResignFn) (*Handle, error) {
+	var transports []*http.Transport
+	rt := tlspolicy.TransportWith(func(tr *http.Transport) {
+		transports = append(transports, tr)
+	})
 	o := &origin{
 		url: upstreamURL, threads: threads, ua: ua,
 		readAheadChunks: readAheadChunks,
@@ -250,21 +272,25 @@ func start(ctx context.Context, upstreamURL string, threads int, cacheLimit int6
 		// ★ 走 tlspolicy:不走的话自签名服务器上「多线程加载」一开就取不到流
 		// ★ CheckRedirect 不是为了拦跳转,是为了**顺路把 302 的 Cache-Control 收下来**
 		//   —— 直链落点能缓存多久,只有那一跳自己知道。见 resolve.go。
-		client:    &http.Client{Transport: tlspolicy.Transport(), CheckRedirect: captureRedirectTTL},
-		onInvalid: onInvalid,
-		liveMap:   map[int64]*live{},
+		client:     &http.Client{Transport: rt, CheckRedirect: captureRedirectTTL},
+		transports: transports,
+		onInvalid:  onInvalid,
+		liveMap:    map[int64]*live{},
 	}
 	if err := o.probe(ctx, upstreamURL); err != nil {
+		o.closeIdleConns()
 		return nil, err
 	}
 	disk, err := newDiskCache(o.totalSize, cacheLimit, threads)
 	if err != nil {
+		o.closeIdleConns()
 		return nil, fmt.Errorf("建缓存文件失败: %w", err)
 	}
 	o.disk = disk
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
+		o.closeIdleConns()
 		disk.close()
 		return nil, fmt.Errorf("起本地代理失败: %w", err)
 	}
@@ -393,7 +419,10 @@ func (o *origin) fetchChunk(ctx context.Context, c int64, l *live) []byte {
 
 		badAddr, retry := o.fetchOnce(ctx, u, start, end, l)
 		if !badAddr && !retry && l.len() == want {
-			return l.snapshot()
+			return l.directBytes()
+		}
+		if ctx.Err() != nil {
+			return nil
 		}
 		if !badAddr && !retry {
 			// 长度不符:同 URL 重试(短了不能收,见函数头)
@@ -434,22 +463,24 @@ func (o *origin) fetchOnce(ctx context.Context, u string, start, end int64, l *l
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
 	req.Header.Set("User-Agent", o.ua)
 
-	// 建连 + 等响应头:这一段可以用整体超时,它本来就该在几秒内完成
-	type res struct {
-		r   *http.Response
-		err error
-	}
-	ch := make(chan res, 1)
-	go func() { r, e := o.client.Do(req); ch <- res{r, e} }()
-	var resp *http.Response
-	select {
-	case v := <-ch:
-		if v.err != nil {
-			return false, true // 纯网络抖动,重试同一 URL
+	// 单 Timer 看门狗：覆盖建连/响应头与整个收体过程，每收到字节即 Reset，
+	// 0 额外 goroutine、1 个 Timer/chunk，彻底消除每 64KB 派生 goroutine 与 time.After 风暴。
+	var timedOut atomic.Bool
+	t := time.AfterFunc(chunkTimeout(), func() {
+		timedOut.Store(true)
+		cancel()
+	})
+	defer t.Stop()
+
+	resp, err := o.client.Do(req)
+	if err != nil {
+		if timedOut.Load() {
+			return true, false // 连响应头都等不到 = 这个地址不灵
 		}
-		resp = v.r
-	case <-time.After(chunkTimeout()):
-		return true, false // 连响应头都等不到 = 这个地址不灵
+		if ctx.Err() != nil {
+			return false, false // 外部取消（连接关闭/停服）
+		}
+		return false, true // 纯网络抖动,重试同一 URL
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusTooManyRequests {
@@ -465,30 +496,27 @@ func (o *origin) fetchOnce(ctx context.Context, u string, start, end int64, l *l
 	/* 收体:**每来一块就重置计时**,只有真的停止吐字节才判死。
 	   ★ 收到就 feed —— 这就是「边收边吐」:供给端不再等整段落盘。
 	     skip 让重试从上一轮的断点续上。 */
+	t.Reset(chunkTimeout())
 	skip := l.len()
-	buf := make([]byte, 64*1024)
+	buf := readBufPool.Get().([]byte)
+	defer readBufPool.Put(buf)
 	for {
-		type rd struct {
-			n   int
-			err error
+		n, err := resp.Body.Read(buf)
+		if n > 0 {
+			t.Reset(chunkTimeout())
+			l.feed(&skip, buf[:n])
 		}
-		rc := make(chan rd, 1)
-		go func() { n, e := resp.Body.Read(buf); rc <- rd{n, e} }()
-		select {
-		case v := <-rc:
-			if v.n > 0 {
-				l.feed(&skip, buf[:v.n])
+		if err == io.EOF {
+			return false, false // 正常读完
+		}
+		if err != nil {
+			if timedOut.Load() {
+				return true, false // 停吐了
 			}
-			if v.err == io.EOF {
-				return false, false // 正常读完
+			if ctx.Err() != nil {
+				return false, false // 外部取消
 			}
-			if v.err != nil {
-				return false, true // 读体出错,重试
-			}
-		case <-time.After(chunkTimeout()):
-			return true, false // 停吐了
-		case <-ctx.Done():
-			return false, false
+			return false, true // 读体出错,重试
 		}
 	}
 }

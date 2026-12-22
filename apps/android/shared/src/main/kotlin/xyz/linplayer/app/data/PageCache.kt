@@ -26,17 +26,33 @@ import androidx.compose.runtime.remember
  * ★ 键要**带参数**:媒体库 A 和媒体库 B 是两页,共用一个键会串数据。
  */
 object PageCache {
-    private val slots = HashMap<String, Any?>()
+    private const val MAX_SLOTS = 40
+    private val lock = Any()
+    private val slots = object : LinkedHashMap<String, Any?>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Any?>?): Boolean =
+            size > MAX_SLOTS
+    }
 
     @Suppress("UNCHECKED_CAST")
-    fun <T> get(key: String): T? = slots[key] as T?
+    fun <T> get(key: String): T? = synchronized(lock) { slots[key] as T? }
 
-    fun put(key: String, value: Any?) {
+    fun put(key: String, value: Any?) = synchronized(lock) {
         slots[key] = value
     }
 
+    /** 内存紧张 / 退后台时清理非首页槽位，保留 `"home"` / `"tv.home"` 前缀。 */
+    fun trim() = synchronized(lock) {
+        val it = slots.entries.iterator()
+        while (it.hasNext()) {
+            val k = it.next().key
+            if (!k.startsWith("home") && !k.startsWith("tv.home")) {
+                it.remove()
+            }
+        }
+    }
+
     /** 退登 / 换账号时整片清掉 —— 留着就是把上一个账号的内容画给下一个人看。 */
-    fun clear() = slots.clear()
+    fun clear() = synchronized(lock) { slots.clear() }
 }
 
 /**

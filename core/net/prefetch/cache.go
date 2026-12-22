@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -20,6 +21,11 @@ import (
 // ★ **禁止靠调小它让测试变绿**(TODO C26 明写)—— 调小之后「等整段」的代价跟着变小,
 // 几条本该红的用例会假绿,而真实链路上的问题一点没修。
 const ChunkSize int64 = 4 * 1024 * 1024
+
+// chunkPool 复用 4MB 分段缓冲，消除每段整块分配与 GC 压力。
+var chunkPool = sync.Pool{
+	New: func() any { return make([]byte, ChunkSize) },
+}
 
 // notifier 是 tokio `Notify::notify_waiters()` 的等价物:**广播,不排队**。
 //
@@ -60,9 +66,10 @@ func (n *notifier) notifyAll() {
 //
 // **分段粒度是给「预取」用的,不该成为「供给」的粒度。**
 type live struct {
-	mu   sync.Mutex
-	data []byte
-	n    notifier
+	mu     sync.Mutex
+	data   []byte
+	pooled []byte // 非 nil 表示来自 chunkPool，落盘并摘牌后由 release() 归还
+	n      notifier
 	// done 喂食结束(成功/失败/被取消)。置位后供给端不再干等,回落到磁盘/重拉路径。
 	done chan struct{}
 	once sync.Once
@@ -71,7 +78,13 @@ type live struct {
 	cap  int
 }
 
-func newLive(cap int) *live { return newLiveBased(0, cap) }
+func newLive(cap int) *live {
+	if cap <= int(ChunkSize) {
+		buf := chunkPool.Get().([]byte)
+		return &live{data: buf[:0], pooled: buf, done: make(chan struct{}), base: 0, cap: cap}
+	}
+	return newLiveBased(0, cap)
+}
 
 func newLiveBased(base, cap int) *live {
 	return &live{data: make([]byte, 0, cap), done: make(chan struct{}), base: base, cap: cap}
@@ -107,6 +120,21 @@ func (l *live) feed(skip *int, b []byte) {
 	l.n.notifyAll()
 }
 
+// readFrom 从**段内**偏移 at 起将当前已到货部分拷入调用方提供的 dst（零堆分配）。
+// 还没到(或压根不在本载体覆盖范围内)返回 0。
+func (l *live) readFrom(at int, dst []byte) int {
+	i := at - l.base
+	if i < 0 || len(dst) == 0 {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.data) <= i {
+		return 0
+	}
+	return copy(dst, l.data[i:])
+}
+
 // sliceFrom 从**段内**偏移 at 起、当前已到货的部分。
 // 还没到(或压根不在本载体覆盖范围内)返回 nil。
 func (l *live) sliceFrom(at int) []byte {
@@ -124,12 +152,33 @@ func (l *live) sliceFrom(at int) []byte {
 	return out
 }
 
+// directBytes 直接返回已收齐的内部切片，不复制 4MB。
+// 仅限写入结束（不再调用 feed）且尚未 release() 之前使用。
+func (l *live) directBytes() []byte {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.data
+}
+
 func (l *live) snapshot() []byte {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	out := make([]byte, len(l.data))
 	copy(out, l.data)
 	return out
+}
+
+// release 将底层 4MB 切片安全归还 chunkPool。
+// 必须在 finish() 并从 liveMap 摘牌之后调用；持 l.mu 清空 l.data 以避免与并发 readFrom/sliceFrom 竞态。
+func (l *live) release() {
+	l.mu.Lock()
+	buf := l.pooled
+	l.pooled = nil
+	l.data = nil
+	l.mu.Unlock()
+	if buf != nil {
+		chunkPool.Put(buf)
+	}
 }
 
 func (l *live) finish() {
@@ -287,6 +336,18 @@ func (d *diskCache) pinned(c int64) bool {
 
 func (d *diskCache) off(c int64) int64 { return d.slotOf(c) * ChunkSize }
 
+func (d *diskCache) chunkLen(c int64) int {
+	start := c * ChunkSize
+	if start >= d.total {
+		return 0
+	}
+	end := start + ChunkSize
+	if end > d.total {
+		end = d.total
+	}
+	return int(end - start)
+}
+
 // has 该段是否就绪(槽位没被别的段覆盖掉)。
 //
 // ★ **必须用两值形式取 map**:Go 的 map 取不到返回零值,而分段号 0 是合法的 ——
@@ -300,7 +361,19 @@ func (d *diskCache) has(c int64) bool {
 	return ok && v == c
 }
 
-// put 写入一段并标记就绪。
+// cachedChunks 单次持锁遍历 d.slots 返回当前在盘上的有序分段号列表（O(ring)）。
+func (d *diskCache) cachedChunks() []int64 {
+	d.mu.Lock()
+	out := make([]int64, 0, len(d.slots))
+	for _, c := range d.slots {
+		out = append(out, c)
+	}
+	d.mu.Unlock()
+	slices.Sort(out)
+	return out
+}
+
+// putDirect 直接把已完成的字节切片（如 live.data）写入磁盘缓存并标记就绪，避免额外 4MB 拷贝。
 //
 // ★★ 全程持锁,且**先把槽标失效再写**。
 // 原来是「写完盘再更新 slots」,于是读者可以:查 slots 命中 → 开始读 →
@@ -310,7 +383,7 @@ func (d *diskCache) has(c int64) bool {
 //
 // 环形缓存是全连接共享的(槽位 = chunk % ring),两条连接的段号模 ring 同余就同槽,
 // 所以这个竞态在多连接下是**必然会撞上**的,不是理论风险。
-func (d *diskCache) put(c int64, data []byte) bool {
+func (d *diskCache) putDirect(c int64, data []byte) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	slot := d.slotOf(c)
@@ -320,6 +393,34 @@ func (d *diskCache) put(c int64, data []byte) bool {
 	}
 	d.slots[slot] = c
 	return true
+}
+
+// put 写入一段并标记就绪。
+func (d *diskCache) put(c int64, data []byte) bool {
+	return d.putDirect(c, data)
+}
+
+// readRange 从分段 c 的段内偏移 offset 处按调用方提供的 dst 缓冲直接 ReadAt（如 128KB 流式读取）。
+// 槽位校验与读盘在同一把锁内完成，避免 TOCTOU 与整段 4MB 分配。
+func (d *diskCache) readRange(c int64, offset int, dst []byte) (int, bool) {
+	clen := d.chunkLen(c)
+	if offset < 0 || offset >= clen || len(dst) == 0 {
+		return 0, false
+	}
+	n := clen - offset
+	if n > len(dst) {
+		n = len(dst)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if v, ok := d.slots[d.slotOf(c)]; !ok || v != c {
+		return 0, false
+	}
+	readN, err := d.f.ReadAt(dst[:n], d.off(c)+int64(offset))
+	if err != nil {
+		return 0, false
+	}
+	return readN, true
 }
 
 // get 读回一段。

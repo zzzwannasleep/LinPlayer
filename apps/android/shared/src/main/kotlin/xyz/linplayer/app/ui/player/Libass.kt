@@ -2,6 +2,7 @@ package xyz.linplayer.app.ui.player
 
 import android.graphics.Bitmap
 import androidx.annotation.OptIn
+import androidx.compose.runtime.mutableStateOf
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.text.Cue
@@ -57,8 +58,10 @@ object Libass {
     private val lock = Any()
     /** 每条轨的 ASS 头。解封装时就到了,比切轨请求早 —— 所以先存下来。 */
     private val heads = LinkedHashMap<String, ByteArray?>()
-    private var active: String? = null
+    private var activeId: String? = null
     private var opened = false
+    /** 当前是否有激活中的 ASS 轨。供 Compose [LibassLayer] 按需分配/释放双缓冲位图。 */
+    val active = mutableStateOf(false)
     /** 想放的那条轨。数据还没到就先记下来,等第一批数据到了自己开 —— 见 [activateTrack]。 */
     private var wanted: String? = null
     private var wantedFonts = ""
@@ -113,7 +116,7 @@ object Libass {
         if (!available) return false
         wanted = id
         wantedFonts = fontsDir
-        if (active == id && opened) return true
+        if (activeId == id && opened) return true
         return openLocked(id, fontsDir)
     }
 
@@ -125,12 +128,13 @@ object Libass {
         Logs.d(TAG, "开轨 $id rc=$rc 头 ${h?.size ?: 0} 字节 样式 $styles 条")
         if (rc != 0) {
             // 开不起来是硬失败(建轨/建渲染器失败),重试只会每来一条字幕就再失败一次
-            opened = false; active = null; wanted = null
+            opened = false; activeId = null; wanted = null; active.value = false
             return false
         }
         fed = 0; drawn = 0
-        active = id
+        activeId = id
         opened = true
+        active.value = true
         applySizeLocked()
         return true
     }
@@ -143,13 +147,14 @@ object Libass {
            而且外挂那条还顺手把 `wanted` 清了 —— 内封再也开不回来。
            规矩:**选中的内封轨说了算,外挂只补空缺**。 */
         if (wanted != null) return false
-        if (active == key && opened) return true
+        if (activeId == key && opened) return true
         if (Native.assOpenFile(bytes, fontsDir) != 0) {
-            opened = false; active = null
+            opened = false; activeId = null; active.value = false
             return false
         }
-        active = key
+        activeId = key
         opened = true
+        active.value = true
         fed = 0; drawn = 0
         applySizeLocked()
         return true
@@ -158,16 +163,18 @@ object Libass {
     fun deactivate() = synchronized(lock) {
         if (opened) Native.assClose()
         opened = false
-        active = null
+        activeId = null
         wanted = null
+        active.value = false
     }
 
     /** 换一部片:连缓存一起清。留着就是把上一集的字幕喂给下一集。 */
     fun reset() = synchronized(lock) {
         if (opened) Native.assClose()
         opened = false
-        active = null
+        activeId = null
         wanted = null
+        active.value = false
         heads.clear()
         // ★ 字体名单跟着清,但**已经灌进 libass 库里的字体不撤** ——
         //   撤要销毁整个 ASS_Library(字体目录重扫几十毫秒),而多留几份

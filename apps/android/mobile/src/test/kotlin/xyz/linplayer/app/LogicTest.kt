@@ -17,6 +17,7 @@ import xyz.linplayer.app.ui.pages.moved
 import xyz.linplayer.app.ui.pages.facetParam
 import xyz.linplayer.app.ui.pages.needRefetch
 import xyz.linplayer.app.ui.player.DanmakuStyle
+import xyz.linplayer.app.ui.player.DmClock
 import xyz.linplayer.app.ui.player.DmItem
 import xyz.linplayer.app.ui.player.dmFirstAtOrAfter
 import xyz.linplayer.app.ui.player.dmRollX
@@ -803,6 +804,219 @@ class LogicTest {
         assertEquals(10.0, dmTick(50.0, 10.0, 0.0, 1.0), 1e-9)
         // 倍速要参与走表,否则 2 倍速下弹幕比画面慢一半
         assertEquals(10.0 + 2 / 60.0, dmTick(10.0, 10.0 + 2 / 60.0, 1 / 60.0, 2.0), 1e-9)
+    }
+
+    @Test fun `弹幕钟在4Hz轮询与120Hz高刷下保持匀速不急冲刹停`() {
+        val frameDur = 1001.0 / 24000.0 // 23.976fps 片源的 time-pos 量化步长
+        for (hz in listOf(60, 120)) {
+            val dt = 1.0 / hz
+            val c = DmClock(10.0)
+            var realT = 10.0
+            var polled = 10.0
+            var lastPoll = 10.0
+            var minSpeed = Double.POSITIVE_INFINITY
+            var maxSpeed = Double.NEGATIVE_INFINITY
+            for (step in 0 until hz * 3) {
+                realT += dt
+                if (realT - lastPoll >= 0.25 - 1e-9) {
+                    polled = kotlin.math.floor(realT / frameDur) * frameDur
+                    lastPoll = realT
+                }
+                val prev = c.value
+                val cur = c.step(polled, dt, 1.0)
+                if (step >= hz) {
+                    val v = (cur - prev) / dt
+                    if (v < minSpeed) minSpeed = v
+                    if (v > maxSpeed) maxSpeed = v
+                }
+            }
+            assertTrue("@${hz}Hz 最低速度不应掉速刹停: $minSpeed", minSpeed > 0.95)
+            assertTrue("@${hz}Hz 最高速度不应急冲: $maxSpeed", maxSpeed < 1.05)
+        }
+    }
+
+    @Test fun `弹幕钟轮询间隙切倍速不回跳`() {
+        val dt = 1.0 / 120.0
+        val c = DmClock(10.0)
+        repeat(20) { c.step(10.0, dt, 1.0) } // 轮询间隙走了 ~167ms
+        val before = c.value
+        val after = c.step(10.0, dt, 2.0)
+        assertEquals(2.0, (after - before) / dt, 1e-6)
+    }
+
+    @Test fun `弹幕钟缓冲停滞有上限且恢复不倒退`() {
+        val dt = 1.0 / 120.0
+        val c = DmClock(10.0)
+        repeat(240) { c.step(10.0, dt, 1.0) } // 2s 轮询纹丝不动(未上报 buffering 的兜底停滞)
+        assertTrue("停滞超过外推上限后应停稳不飞走: ${c.value}", c.value in 10.45..10.55)
+        val stalledVal = c.value
+        val resumed = c.step(10.25, dt, 1.0) // 恢复播放后轮询略落后于外推点
+        assertTrue("小幅超前恢复时弹幕不许倒退向右滑: $resumed < $stalledVal", resumed >= stalledVal)
+        // 大幅 seek 仍然硬对
+        assertEquals(50.0, c.step(50.0, dt, 1.0), 1e-9)
+    }
+
+    @Test fun `弹幕钟在3倍速连续双缓冲及降速再缓冲时不倒退不误跳`() {
+        val dt = 1.0 / 120.0
+        val c = DmClock(10.0)
+        var prev = c.value
+        // 阶段1: 3x 在 10.0s 停滞 2s -> 停稳在 <= 10.0 + 1.50s(严格低于 3x seek 阈值 1.95s)
+        repeat(240) {
+            val cur = c.step(10.0, dt, 3.0)
+            assertTrue("阶段1不得倒退: $cur < $prev", cur >= prev - 1e-12)
+            prev = cur
+        }
+        assertTrue("3x 外推必须严格低于 seek 阈值: ${c.value}", c.value <= 11.50 + 1e-6)
+        // 阶段2: 短暂恢复至 10.25s(叠加 100ms 掉帧)后立刻二次停滞 2s -> 全程不得超调回退
+        val firstResumed = c.step(10.25, 0.1, 3.0)
+        assertTrue("3x 恢复不许倒退跳回: $firstResumed < $prev", firstResumed >= prev - 1e-12)
+        prev = firstResumed
+        repeat(240) {
+            val cur = c.step(10.25, dt, 3.0)
+            assertTrue("二次停滞全程不得倒退: $cur < $prev", cur >= prev - 1e-12)
+            assertTrue("二次停滞不得突破上界: $cur", cur <= 10.25 + 1.50 + 1e-6)
+            prev = cur
+        }
+        // 阶段3: 恢复至 10.30s 并降速到 1x 再次停滞 -> 停滞目标低于当前时钟时原地等待绝不倒退
+        repeat(120) {
+            val cur = c.step(10.30, dt, 1.0)
+            assertTrue("降速再停滞不得倒退: $cur < $prev", cur >= prev - 1e-12)
+            prev = cur
+        }
+    }
+
+    @Test fun `弹幕钟缓冲期间反复切倍速不续命`() {
+        val dt = 1.0 / 120.0
+        val c = DmClock(10.0)
+        repeat(120) { c.step(10.0, dt, 1.0) } // 1s 停滞, 已达 0.5s 墙钟上限 -> 10.5s
+        val stalledAt1x = c.value
+        for (spd in listOf(2.0, 3.0, 1.0, 2.0, 1.0)) {
+            repeat(60) { c.step(10.0, dt, spd) }
+        }
+        assertEquals(stalledAt1x, c.value, 1e-3)
+    }
+
+    @Test fun `弹幕钟暂停恢复不回跳且暂停拖进度条立即对齐`() {
+        val dt = 1.0 / 120.0
+        val c = DmClock(10.0)
+        repeat(24) { c.step(10.0, dt, 3.0) } // 3x 轮询间隙走了 0.2s -> 10.6s
+        val beforePause = c.value
+        assertEquals(10.6, beforePause, 1e-6)
+        assertEquals(beforePause, c.syncPaused(10.0), 1e-9)
+        assertEquals(beforePause, c.resume(10.0), 1e-9)
+        val afterResume = c.step(10.0, dt, 3.0)
+        assertTrue("恢复后应无缝正向推进: $afterResume <= $beforePause", afterResume > beforePause)
+        assertEquals(35.0, c.syncPaused(35.0), 1e-9)
+        assertEquals(35.0, c.resume(35.0), 1e-9)
+    }
+
+    @Test fun `弹幕钟对非有限值与非正倍速免疫`() {
+        val c = DmClock(10.0)
+        assertEquals(10.0, c.step(Double.NaN, 1.0 / 60.0, 1.0), 1e-9)
+        assertEquals(10.0, c.step(10.0, 1.0 / 60.0, Double.NaN), 1e-9)
+        assertEquals(10.0, c.step(10.0, Double.POSITIVE_INFINITY, 1.0), 1e-9)
+        assertEquals(10.0, c.step(10.0, 1.0 / 60.0, -2.0), 1e-9)
+        val next = c.step(10.0, 1.0 / 60.0, 1.0)
+        assertEquals(10.0 + 1.0 / 60.0, next, 1e-9)
+    }
+
+    @Test fun `弹幕钟缓冲态立即冻结零超冲`() {
+        val dt = 1.0 / 120.0
+        val c = DmClock(10.0)
+        repeat(12) { c.step(10.0, dt, 1.0, buffering = false) } // 正常走 0.1s -> 10.1s
+        val frozenAt = c.value
+        assertEquals(10.1, frozenAt, 1e-6)
+        // 进入缓冲态:立即冻结,连续 2 秒零超冲
+        repeat(240) {
+            val cur = c.step(10.0, dt, 1.0, buffering = true)
+            assertEquals("缓冲中必须零超冲立即冻结", frozenAt, cur, 1e-9)
+        }
+        // 缓冲期间执行大幅 seek 仍能立即对齐
+        assertEquals(42.0, c.step(42.0, dt, 1.0, buffering = true, seekEpoch = 1L), 1e-9)
+    }
+
+    @Test fun `弹幕钟短向后seek立即重置不冻结`() {
+        val dt = 1.0 / 120.0
+        // 场景 A: 无 seekEpoch 信号时,轮询值显著回退(>150ms)立即硬重置
+        val c1 = DmClock(10.0)
+        repeat(24) { c1.step(10.0, dt, 1.0) } // 走到 10.2s
+        val backImplicit = c1.step(9.7, dt, 1.0) // 短向后 seek -0.3s(远小于 1s 阈值)
+        assertEquals("短向后 seek 必须立即重置,不能原地冻结等待", 9.7, backImplicit, 1e-9)
+        val nextAfterBack = c1.step(9.7, dt, 1.0)
+        assertTrue("重置后应立刻恢复正向滚动: $nextAfterBack", nextAfterBack > 9.7)
+
+        // 场景 B: 显式 seekEpoch 变化(含 mpv 异步晚一拍回传新位置)立即重置
+        val c2 = DmClock(10.0)
+        repeat(24) { c2.step(10.0, dt, 1.0) }
+        // 同帧 ExoPlayer 已更新到 9.92s(仅回退 80ms,小于 150ms,但 seekEpoch 变化)
+        assertEquals(9.92, c2.step(9.92, dt, 1.0, seekEpoch = 1L), 1e-9)
+        // mpv 异步场景:seekEpoch 变到 2 时旧 polled 仍是 9.92,下一拍新 polled 9.85 到位后立即硬重置
+        assertEquals(9.92, c2.step(9.92, dt, 1.0, seekEpoch = 2L), 1e-9)
+        assertEquals(9.85, c2.step(9.85, dt, 1.0, seekEpoch = 2L), 1e-9)
+    }
+
+    @Test fun `弹幕钟4倍速在4Hz轮询下不周期误触停滞`() {
+        val dt = 1.0 / 120.0
+        val speed = 4.0
+        val c = DmClock(10.0)
+        var realMedia = 10.0
+        var polled = 10.0
+        var wallSincePoll = 0.0
+        var minRatio = Double.POSITIVE_INFINITY
+        var maxRatio = Double.NEGATIVE_INFINITY
+        // 跑 3 秒墙钟(12 秒媒体时长),每 0.25s 轮询更新一次(单拍前进 1.0s 媒体时长)
+        for (step in 0 until 360) {
+            realMedia += dt * speed
+            wallSincePoll += dt
+            if (wallSincePoll >= 0.25 - 1e-9) {
+                polled = realMedia
+                wallSincePoll = 0.0
+            }
+            val prev = c.value
+            val cur = c.step(polled, dt, speed)
+            if (step >= 60) {
+                val ratio = (cur - prev) / (dt * speed)
+                if (ratio < minRatio) minRatio = ratio
+                if (ratio > maxRatio) maxRatio = ratio
+            }
+        }
+        assertTrue("4x 不得周期误触 stalled 掉速: minRatio=$minRatio", minRatio >= 0.95 - 1e-9)
+        assertTrue("4x 不得急冲: maxRatio=$maxRatio", maxRatio <= 1.05 + 1e-9)
+    }
+
+    @Test fun `弹幕钟死区PLL在30ms内零抖动且超区以0_95x至1_05x丝滑收敛`() {
+        val dt = 1.0 / 60.0
+        // 1. ±30ms 死区内:纯按 dt * speed 走表,不做速度修正
+        val exact = dmTick(clock = 10.0, target = 10.0 + dt + 0.025, dt = dt, speed = 1.0)
+        assertEquals(10.0 + dt, exact, 1e-12)
+        val exactLead = dmTick(clock = 10.0, target = 10.0 + dt - 0.025, dt = dt, speed = 1.0)
+        assertEquals(10.0 + dt, exactLead, 1e-12)
+
+        // 2. 落后 200ms:速度限幅在 <= 1.05x,逐步收敛进入死区
+        var clk = 10.0
+        var target = 10.2
+        repeat(300) { // 5 秒内以 1.05x 追平 200ms 误差
+            target += dt
+            val next = dmTick(clk, target, dt, 1.0)
+            val rate = (next - clk) / dt
+            assertTrue("PLL 追赶速率不得超过 1.05x: $rate", rate in 0.95 - 1e-9..1.05 + 1e-9)
+            clk = next
+        }
+        assertTrue("落后 200ms 应收敛进 ±30ms 死区,实得差值 ${kotlin.math.abs(target - clk)}",
+            kotlin.math.abs(target - clk) <= 0.031)
+
+        // 3. 超前 200ms:速度限幅在 >= 0.95x(绝不倒退),逐步收敛进入死区
+        clk = 10.2
+        target = 10.0
+        repeat(300) {
+            target += dt
+            val next = dmTick(clk, target, dt, 1.0)
+            val rate = (next - clk) / dt
+            assertTrue("PLL 减速速率不得低于 0.95x(更不得倒退): $rate", rate in 0.95 - 1e-9..1.05 + 1e-9)
+            clk = next
+        }
+        assertTrue("超前 200ms 应收敛进 ±30ms 死区,实得差值 ${kotlin.math.abs(target - clk)}",
+            kotlin.math.abs(target - clk) <= 0.031)
     }
 
     @Test fun `工作室落地页必须按id筛不能按名字`() {

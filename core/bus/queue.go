@@ -93,6 +93,7 @@ type queue struct {
 	notEmpty *sync.Cond
 	notFull  *sync.Cond
 	l        *list.List
+	mergeIdx map[string]*list.Element // O(1) 定位可合并事件节点
 	closed   bool
 	// 已丢弃但还没被上报出去的 log 条数
 	droppedLogs int
@@ -101,7 +102,11 @@ type queue struct {
 }
 
 func newQueue() *queue {
-	q := &queue{l: list.New(), lastPop: time.Now()}
+	q := &queue{
+		l:        list.New(),
+		mergeIdx: make(map[string]*list.Element),
+		lastPop:  time.Now(),
+	}
 	q.notEmpty = sync.NewCond(&q.mu)
 	q.notFull = sync.NewCond(&q.mu)
 	go q.watchStall()
@@ -118,15 +123,14 @@ func (q *queue) push(e *Event) {
 	}
 	e.Ts = MonoMillis()
 
-	switch classOf(e) {
+	cls := classOf(e)
+	switch cls {
 	case clMerge:
-		// 原地替换,不追加。找不到同键的才入队
+		// 原地替换,不追加。O(1) 索引定位，找不到同键的才入队
 		if e.mergeKey != "" {
-			for el := q.l.Front(); el != nil; el = el.Next() {
-				if old := el.Value.(*Event); old.mergeKey == e.mergeKey {
-					el.Value = e
-					return
-				}
+			if el, ok := q.mergeIdx[e.mergeKey]; ok {
+				el.Value = e
+				return
 			}
 		}
 	case clDroppable:
@@ -149,7 +153,10 @@ func (q *queue) push(e *Event) {
 		}
 	}
 
-	q.l.PushBack(e)
+	el := q.l.PushBack(e)
+	if cls == clMerge && e.mergeKey != "" {
+		q.mergeIdx[e.mergeKey] = el
+	}
 	q.notEmpty.Signal()
 }
 
@@ -162,27 +169,30 @@ func (q *queue) pop(timeoutMs int32) *Event {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	if timeoutMs == 0 {
-		// 非阻塞快速路径：直接取队头，不创建 timer 也不等待
-	} else if timeoutMs > 0 {
-		// Cond 没有带超时的 Wait,用一个定时器唤醒。
-		// ★ 必须用锁保护的 timedOut 标志而不是事后算 time.Now().Before(deadline):
-		//   若 AfterFunc 在 deadline 之前几微秒先触发，Before(deadline) 仍为 true，
-		//   会再次进入 Wait() 且再无定时器唤醒，导致永久死锁。
-		timedOut := false
-		t := time.AfterFunc(time.Duration(timeoutMs)*time.Millisecond, func() {
-			q.mu.Lock()
-			timedOut = true
-			q.notEmpty.Broadcast()
-			q.mu.Unlock()
-		})
-		defer t.Stop()
-		for q.l.Len() == 0 && !q.closed && !timedOut {
-			q.notEmpty.Wait()
-		}
-	} else {
-		for q.l.Len() == 0 && !q.closed {
-			q.notEmpty.Wait()
+	// 队列已有事件（或已关闭）时直接快速出队，绝不创建/销毁 time.AfterFunc。
+	if q.l.Len() == 0 && !q.closed {
+		if timeoutMs == 0 {
+			// 非阻塞快速路径：直接返回
+		} else if timeoutMs > 0 {
+			// Cond 没有带超时的 Wait,用一个定时器唤醒。
+			// ★ 必须用锁保护的 timedOut 标志而不是事后算 time.Now().Before(deadline):
+			//   若 AfterFunc 在 deadline 之前几微秒先触发，Before(deadline) 仍为 true，
+			//   会再次进入 Wait() 且再无定时器唤醒，导致永久死锁。
+			timedOut := false
+			t := time.AfterFunc(time.Duration(timeoutMs)*time.Millisecond, func() {
+				q.mu.Lock()
+				timedOut = true
+				q.notEmpty.Broadcast()
+				q.mu.Unlock()
+			})
+			defer t.Stop()
+			for q.l.Len() == 0 && !q.closed && !timedOut {
+				q.notEmpty.Wait()
+			}
+		} else {
+			for q.l.Len() == 0 && !q.closed {
+				q.notEmpty.Wait()
+			}
 		}
 	}
 
@@ -191,10 +201,16 @@ func (q *queue) pop(timeoutMs int32) *Event {
 		return nil
 	}
 	q.l.Remove(el)
+	ev := el.Value.(*Event)
+	if ev.mergeKey != "" {
+		if cur, ok := q.mergeIdx[ev.mergeKey]; ok && cur == el {
+			delete(q.mergeIdx, ev.mergeKey)
+		}
+	}
 	q.lastPop = time.Now()
 	q.stalled = false
 	q.notFull.Signal()
-	return el.Value.(*Event)
+	return ev
 }
 
 // close 关停:发一条 eof 让消费者退出循环。

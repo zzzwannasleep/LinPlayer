@@ -24,6 +24,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,11 +58,14 @@ import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import xyz.linplayer.app.LinPlayerApp
 import xyz.linplayer.shared.BuildConfig
 import xyz.linplayer.app.core.Logs
 
@@ -92,7 +96,7 @@ private const val TAG_EXO = "lp-exo"
 @OptIn(UnstableApi::class)
 @Composable
 fun rememberExoPlayer(enabled: Boolean, preferredSubLang: String?): ExoPlayer? {
-    val ctx = LocalContext.current
+    val ctx = LocalContext.current.applicationContext
     if (!enabled) return null
     val player = remember {
         /* ★ UA 必须是 `LinPlayer/<版本>`(UA 三分口径)。不设的话 ExoPlayer 发的是
@@ -108,8 +112,24 @@ fun rememberExoPlayer(enabled: Boolean, preferredSubLang: String?): ExoPlayer? {
            「libass 初始化成功,但一条事件都没进去」—— 而那看着就像 libass 没接上。 */
         val sources = DefaultMediaSourceFactory(http)
             .setSubtitleParserFactory(LibassParserFactory(FONTS_DIR))
+        val lowMem = LinPlayerApp.isLowMemoryProfile(ctx)
+        val loadControl = if (lowMem) {
+            DefaultLoadControl.Builder()
+                .setTargetBufferBytes(32 * 1024 * 1024)
+                .setBufferDurationsMs(10_000, 25_000, 2_000, 4_000)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build()
+        } else {
+            DefaultLoadControl.Builder()
+                .setTargetBufferBytes(96 * 1024 * 1024)
+                .setBufferDurationsMs(25_000, 50_000, 2_500, 5_000)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build()
+        }
         ExoPlayer.Builder(ctx)
             .setMediaSourceFactory(sources)
+            .setLoadControl(loadControl)
+            .setHandleAudioBecomingNoisy(true)
             .build()
     }
     /* ☠☠ **不设这两项 = 一条字幕都不会被选中。**
@@ -417,12 +437,14 @@ private fun syncLibassTrack(tracks: Tracks, subOff: Boolean) {
  */
 @Composable
 private fun LibassLayer(player: ExoPlayer, m: Modifier, videoW: Int, videoH: Int) {
-    if (!Libass.available) return
+    if (!Libass.available || !Libass.active.value) return
+    val currentPlayer by rememberUpdatedState(player)
     var size by remember { mutableStateOf(IntSize.Zero) }
     var frame by remember { mutableIntStateOf(0) }
     // 两张:一张给 Compose 画,一张给后台写。索引 0/1 轮换。
-    // 4K TV 画布双缓冲 ARGB_8888 高达 66MB，宽封顶 1920 按比例缩放，且在切尺寸/退出时回收旧位图防 OOM。
-    val buffers = remember(size, videoW, videoH) {
+    // 4K TV 画布双缓冲 ARGB_8888 高达 66MB，宽封顶 1920 按比例缩放；
+    // 仅在 ASS 轨激活时分配，且仅依赖画布 size（videoW/videoH 变化只调 setSize 不重建位图）。
+    val buffers = remember(size) {
         if (size.width <= 0 || size.height <= 0) null
         else {
             val scale = if (size.width > 1920) 1920f / size.width else 1f
@@ -431,47 +453,62 @@ private fun LibassLayer(player: ExoPlayer, m: Modifier, videoW: Int, videoH: Int
             runCatching {
                 Array(2) { Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888) }
                     .also {
-                        Logs.d(TAG_EXO, "libass 画布 ${bw}×${bh}(屏幕 ${size.width}×${size.height}) 片源 ${videoW}×${videoH} ×2")
-                        Libass.setSize(bw, bh, videoW, videoH)
+                        Logs.d(TAG_EXO, "libass 画布 ${bw}×${bh}(屏幕 ${size.width}×${size.height}) ×2")
                     }
             }.getOrNull()
         }
     }
-    DisposableEffect(buffers) {
-        onDispose { buffers?.forEach { if (!it.isRecycled) it.recycle() } }
-    }
     var front by remember(buffers) { mutableIntStateOf(0) }
+    var released by remember(buffers) { mutableStateOf(false) }
 
-    LaunchedEffect(buffers, player) {
+    LaunchedEffect(buffers, videoW, videoH) {
+        val bufs = buffers ?: return@LaunchedEffect
+        val bw = bufs[0].width
+        val bh = bufs[0].height
+        Logs.d(TAG_EXO, "libass 同步尺寸 画布 ${bw}×${bh} 片源 ${videoW}×${videoH}")
+        withContext(Dispatchers.Default) { Libass.setSize(bw, bh, videoW, videoH) }
+    }
+
+    LaunchedEffect(buffers) {
         val bufs = buffers ?: return@LaunchedEffect
         var back = 1
         var force = true      // 位图刚建出来,第一帧必须画
         var last = -1L
-        while (true) {
-            val pos = player.currentPosition
-            // seek / 换片之后要强制重画:libass 的 detect_change 只比「上一次渲染」
-            if (kotlin.math.abs(pos - last) > 1000) force = true
-            last = pos
-            /* 先问「变了没有」再决定画不画。
-               ☠ 画的时候**必须 force**:后备那张装的是上上帧,不整块清就会留着
-                 上上帧的残影(字幕拖出一条尾巴)。而没变的那些帧一个字节都不碰,
-                 对白字幕仍然是「一秒画几次」。 */
-            val paint = force || withContext(Dispatchers.Default) { Libass.changed(pos) }
-            force = false
-            if (paint) {
-                val rc = withContext(Dispatchers.Default) { Libass.render(bufs[back], pos, true) }
-                if (rc > 0) {
-                    val show = back
-                    back = front
-                    front = show
-                    frame++
+        try {
+            while (true) {
+                val pos = currentPlayer.currentPosition
+                // seek / 换片之后要强制重画:libass 的 detect_change 只比「上一次渲染」
+                if (kotlin.math.abs(pos - last) > 1000) force = true
+                last = pos
+                /* 先问「变了没有」再决定画不画。
+                   ☠ 画的时候**必须 force**:后备那张装的是上上帧,不整块清就会留着
+                     上上帧的残影(字幕拖出一条尾巴)。而没变的那些帧一个字节都不碰,
+                     对白字幕仍然是「一秒画几次」。 */
+                val paint = force || withContext(Dispatchers.Default) { Libass.changed(pos) }
+                force = false
+                if (paint) {
+                    val rc = withContext(Dispatchers.Default) { Libass.render(bufs[back], pos, true) }
+                    if (rc > 0) {
+                        val show = back
+                        back = front
+                        front = show
+                        frame++
+                    }
                 }
+                delay(33)         // 30Hz。卡拉OK 够用,对白字幕靠 detect_change 直接跳过
             }
-            delay(33)         // 30Hz。卡拉OK 够用,对白字幕靠 detect_change 直接跳过
+        } finally {
+            // 运行在主线程且必然在上方 Dispatchers.Default 的 Libass.render 返回之后，
+            // 同时消除后台线程原生写入竞态与主线程 Canvas 读取竞态。
+            released = true
+            withContext(NonCancellable) {
+                bufs.forEach { if (!it.isRecycled) it.recycle() }
+            }
         }
     }
 
     Canvas(m.onSizeChanged { size = it }) {
+        if (released) return@Canvas
         val bufs = buffers ?: return@Canvas
         val bmp = bufs[front]
         if (bmp.isRecycled) return@Canvas

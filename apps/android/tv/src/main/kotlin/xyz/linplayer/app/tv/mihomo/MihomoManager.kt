@@ -1,12 +1,17 @@
 package xyz.linplayer.app.tv.mihomo
 
 import android.content.Context
+import android.os.Build
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -24,10 +29,17 @@ import xyz.linplayer.app.data.str
 import xyz.linplayer.app.data.strList
 import xyz.linplayer.app.net.AppProxyBridge
 import xyz.linplayer.app.ui.pages.args
+import java.io.BufferedReader
 import java.io.File
+import java.io.InputStreamReader
+import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URI
+import java.text.SimpleDateFormat
+import java.util.ArrayDeque
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -81,14 +93,22 @@ data class MihomoUiState(
 /**
  * TV 端内置 Mihomo 内核与订阅/节点管理器。
  *
- * ★ Mihomo 内核（含内置 geoip.metadb）直接编译进 liblpcore.so 进程内运行，通过核心命令
- *   `mihomo.start` / `mihomo.stop` / `mihomo.logs` 启停，无需任何外部二进制拉取或子进程执行；
- *   控制面通过本地 External Controller REST API (https://wiki.metacubex.one/api/) 实时交互。
+ * ★ 优先以独立子进程方式拉起 `nativeLibraryDir/libmihomo.so`（随 `:tv` 模块打包），通过
+ *   `GOMEMLIMIT=40MiB` / `GOGC=50` 限制内存并与主进程隔离；保持 stdin 管道打开以确保父进程
+ *   意外退出时子进程收到 EOF 自动退出。
+ * ★ 若本地开发未编译 `libmihomo.so`，平滑回退到原有 `liblpcore.so` 进程内命令
+ *   `mihomo.start` / `mihomo.stop` / `mihomo.logs`，保证零破坏。
+ * ★ 控制面统一通过本地 External Controller REST API (https://wiki.metacubex.one/api/) 实时交互。
  */
 object MihomoManager {
     private const val TAG = "mihomo"
+    private const val MIHOMO_BIN_NAME = "libmihomo.so"
+    private const val MAX_LOG_LINES = 120
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true; encodeDefaults = true }
     private val opLock = Mutex()
+    private val logScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val logLock = Any()
+    private val logRing = ArrayDeque<String>(MAX_LOG_LINES)
 
     @Volatile
     private var appContext: Context? = null
@@ -98,6 +118,18 @@ object MihomoManager {
 
     @Volatile
     private var booted = false
+
+    @Volatile
+    private var subprocess: Process? = null
+
+    @Volatile
+    private var subprocessStdin: OutputStream? = null
+
+    @Volatile
+    private var logReaderJob: Job? = null
+
+    @Volatile
+    private var usingSubprocess: Boolean = false
 
     private val _state = MutableStateFlow(MihomoUiState())
     val state: StateFlow<MihomoUiState> = _state.asStateFlow()
@@ -328,8 +360,12 @@ object MihomoManager {
         }
     }
 
-    /** 从核心层拉取内置 Mihomo 运行日志。 */
+    /** 拉取 Mihomo 运行日志（子进程模式读取环形日志缓冲，回退模式查询核心层）。 */
     suspend fun refreshLogs(app: AppState) {
+        if (usingSubprocess || subprocess != null) {
+            _state.value = _state.value.copy(logs = snapshotSubprocessLogs())
+            return
+        }
         val lines = runCatching { app.call("mihomo.logs").obj().strList("lines") }.getOrNull()
         if (lines != null) {
             _state.value = _state.value.copy(logs = lines)
@@ -427,36 +463,167 @@ object MihomoManager {
         }
     }
 
+    private fun mihomoBinary(ctx: Context): File? {
+        val dir = ctx.applicationInfo.nativeLibraryDir ?: return null
+        val bin = File(dir, MIHOMO_BIN_NAME)
+        if (!bin.exists() || !bin.isFile) return null
+        if (!bin.canExecute()) runCatching { bin.setExecutable(true) }
+        return bin
+    }
+
+    private fun appendSubprocessLog(rawLine: String) {
+        val trimmed = rawLine.trim()
+        if (trimmed.isEmpty()) return
+        val clipped = if (trimmed.length > 280) trimmed.substring(0, 280) else trimmed
+        val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        val entry = "[$ts] $clipped"
+        synchronized(logLock) {
+            while (logRing.size >= MAX_LOG_LINES) {
+                logRing.removeFirst()
+            }
+            logRing.addLast(entry)
+        }
+    }
+
+    private fun snapshotSubprocessLogs(): List<String> = synchronized(logLock) {
+        logRing.toList()
+    }
+
+    private fun isProcessAlive(proc: Process): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            proc.isAlive
+        } else {
+            try {
+                proc.exitValue()
+                false
+            } catch (_: IllegalThreadStateException) {
+                true
+            }
+        }
+
+    private suspend fun stopSubprocess() {
+        val proc = subprocess
+        val stdin = subprocessStdin
+        val readerJob = logReaderJob
+        subprocess = null
+        subprocessStdin = null
+        logReaderJob = null
+
+        if (proc != null) {
+            withContext(Dispatchers.IO) {
+                appendSubprocessLog("正在停止独立 Mihomo 子进程")
+                runCatching { stdin?.close() }
+                runCatching { proc.destroy() }
+                val exited = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    runCatching { proc.waitFor(500, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+                } else {
+                    val deadline = System.currentTimeMillis() + 500L
+                    while (isProcessAlive(proc) && System.currentTimeMillis() < deadline) {
+                        runCatching { Thread.sleep(25) }
+                    }
+                    !isProcessAlive(proc)
+                }
+                if (!exited) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        runCatching { proc.destroyForcibly() }
+                    } else {
+                        runCatching { proc.destroy() }
+                    }
+                }
+                appendSubprocessLog("独立 Mihomo 子进程已停止")
+            }
+        }
+        readerJob?.cancel()
+    }
+
     private suspend fun startKernelInternal(ctx: Context, app: AppState, cfg: MihomoPersistedConfig) {
         _state.value = _state.value.copy(starting = true, lastError = null, kernelAvailable = true)
 
         runtimeSecret = UUID.randomUUID().toString().replace("-", "").take(20)
         val runtimeYaml = writeRuntimeYaml(ctx, cfg)
         val ctrlAddr = "127.0.0.1:${cfg.controllerPort}"
+        val bin = mihomoBinary(ctx)
 
-        val res = runCatching {
-            app.call(
-                "mihomo.start",
-                args(
-                    "config_yaml" to runtimeYaml,
-                    "controller" to ctrlAddr,
-                    "secret" to runtimeSecret,
-                    "home_dir" to baseDir(ctx).absolutePath,
-                ),
-            )
+        var verFromCore: String? = null
+        if (bin != null) {
+            stopSubprocess()
+            usingSubprocess = true
+            val homeDir = baseDir(ctx)
+            val yamlFile = runtimeYamlFile(ctx)
+            val startRes = runCatching {
+                withContext(Dispatchers.IO) {
+                    val pb = ProcessBuilder(
+                        bin.absolutePath,
+                        "-d",
+                        homeDir.absolutePath,
+                        "-f",
+                        yamlFile.absolutePath,
+                        "-ext-ctl",
+                        ctrlAddr,
+                        "-secret",
+                        runtimeSecret,
+                    )
+                    pb.directory(homeDir)
+                    pb.redirectErrorStream(true)
+                    pb.environment().apply {
+                        put("GOMEMLIMIT", "40MiB")
+                        put("GOGC", "50")
+                        put("HOME", homeDir.absolutePath)
+                    }
+                    appendSubprocessLog("正在启动独立 Mihomo 子进程 (ctrl=$ctrlAddr)")
+                    val proc = pb.start()
+                    subprocess = proc
+                    // 刻意保持 stdin 打开：父进程意外死亡时 OS 自动关闭 fd，子进程读到 EOF 立即优雅退出
+                    subprocessStdin = proc.outputStream
+                    logReaderJob = logScope.launch {
+                        runCatching {
+                            BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8)).use { reader ->
+                                while (true) {
+                                    val line = reader.readLine() ?: break
+                                    appendSubprocessLog(line)
+                                }
+                            }
+                        }
+                    }
+                    proc
+                }
+            }
+            if (startRes.isFailure) {
+                stopSubprocess()
+                refreshLogs(app)
+                val msg = startRes.exceptionOrNull()?.message ?: "独立 Mihomo 子进程启动失败"
+                _state.value = _state.value.copy(running = false, starting = false, lastError = msg)
+                error(msg)
+            }
+        } else {
+            usingSubprocess = false
+            val res = runCatching {
+                app.call(
+                    "mihomo.start",
+                    args(
+                        "config_yaml" to runtimeYaml,
+                        "controller" to ctrlAddr,
+                        "secret" to runtimeSecret,
+                        "home_dir" to baseDir(ctx).absolutePath,
+                    ),
+                )
+            }
+            if (res.isFailure) {
+                refreshLogs(app)
+                val msg = res.exceptionOrNull()?.message ?: "内置 Mihomo 内核启动失败"
+                _state.value = _state.value.copy(running = false, starting = false, lastError = msg)
+                error(msg)
+            }
+            verFromCore = res.getOrNull().obj().str("version")
         }
-        if (res.isFailure) {
-            refreshLogs(app)
-            val msg = res.exceptionOrNull()?.message ?: "内置 Mihomo 内核启动失败"
-            _state.value = _state.value.copy(running = false, starting = false, lastError = msg)
-            error(msg)
-        }
 
-        val verFromCore = res.getOrNull().obj().str("version")
-
-        // 等待本地 REST Controller 监听就绪（进程内通常 < 100ms）
+        // 等待本地 REST Controller 监听就绪
         var ver: MihomoVersion? = null
+        val activeProc = subprocess
         for (i in 0 until 25) {
+            if (activeProc != null && !isProcessAlive(activeProc)) {
+                break
+            }
             val v = runCatching { api.version() }.getOrNull()
             if (v != null) {
                 ver = v
@@ -466,8 +633,15 @@ object MihomoManager {
         }
 
         if (ver == null) {
+            if (usingSubprocess) {
+                stopSubprocess()
+            }
             refreshLogs(app)
-            val msg = "内置 Mihomo 控制器连接超时 ($ctrlAddr)"
+            val msg = if (usingSubprocess) {
+                "Mihomo 子进程控制器连接超时 ($ctrlAddr)"
+            } else {
+                "内置 Mihomo 控制器连接超时 ($ctrlAddr)"
+            }
             _state.value = _state.value.copy(running = false, starting = false, lastError = msg)
             error(msg)
         }
@@ -485,7 +659,11 @@ object MihomoManager {
     }
 
     private suspend fun stopKernelInternal(app: AppState, clearAppProxy: Boolean) {
-        runCatching { app.call("mihomo.stop") }
+        if (usingSubprocess || subprocess != null) {
+            stopSubprocess()
+        } else {
+            runCatching { app.call("mihomo.stop") }
+        }
         refreshLogs(app)
         _state.value = _state.value.copy(
             running = false,

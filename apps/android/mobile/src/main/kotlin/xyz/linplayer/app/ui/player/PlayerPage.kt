@@ -251,6 +251,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     var duration by remember { mutableStateOf(0.0) }
     var paused by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(true) }
+    var seekEpoch by remember { mutableLongStateOf(0L) }
     /** ☠ 「时间真的往前走了」才撤黑幕,不是 `position > 0`。 */
     var everMoved by remember { mutableStateOf(false) }
     var speed by remember { mutableStateOf(1.0) }
@@ -665,6 +666,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             return
         }
         val clamped = if (duration > 0) t.coerceIn(0.0, duration) else t.coerceAtLeast(0.0)
+        seekEpoch++
         if (exo != null) exo.seekTo((clamped * 1000).toLong())
         else scope.launch { runCatching { app.call("player.seek", args("pos" to clamped)) } }
         if (!fromSync && latestWpConnected && latestWpIsHost) {
@@ -931,8 +933,18 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         else VideoSurface(app.core, Modifier.fillMaxSize())
 
         // 弹幕层
+        val exoClockProvider = remember(exo) { exo?.let { e -> { e.currentPosition / 1000.0 } } }
         if (DanmakuStyle.enabled.value) DanmakuLayer(
-            DanmakuStyle.layout.value, position, paused, if (boost2x) 2.0 else speed, Modifier.fillMaxSize())
+            layout = DanmakuStyle.layout.value,
+            positionProvider = { position },
+            paused = paused,
+            speed = if (boost2x) 2.0 else speed,
+            modifier = Modifier.fillMaxSize(),
+            buffering = buffering,
+            seekEpoch = seekEpoch,
+            mediaKey = activeItemId,
+            clockProvider = exoClockProvider,
+        )
 
         // 插件覆盖层（非交互）
         xyz.linplayer.app.ui.plugin.PlayerOverlays(pluginOverlays, interactive = false)

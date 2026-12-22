@@ -14,10 +14,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -39,6 +41,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import xyz.linplayer.app.core.CoreException
@@ -187,10 +190,15 @@ fun TvPlayerPage(r: TvRoute.Player) {
     val app = LocalApp.current
     val nav = LocalNav.current
     val scope = rememberCoroutineScope()
-    val activity = LocalContext.current as? Activity
+    val ctx = LocalContext.current
+    val activity = ctx as? Activity
     val overlay = rememberOverlay()
     val mem = LocalFocusMemory.current
     val ui = remember { PlayerUi() }
+    var seekEpoch by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(Unit) {
+        runCatching { coil3.SingletonImageLoader.get(ctx).memoryCache?.clear() }
+    }
 
     /* 壁纸的三个暂停条件之一(D443)。取**页面在不在**而不是插件的
        `player.start` / `player.end`:那两条事件只在核心层的插件运行时里发,过不了 FFI。 */
@@ -260,6 +268,7 @@ fun TvPlayerPage(r: TvRoute.Player) {
 
     fun doSeek(t: Double) {
         val to = t.coerceIn(0.0, if (ui.duration > 0) ui.duration else Double.MAX_VALUE)
+        seekEpoch++
         if (exo != null) exo.seekTo((to * 1000).toLong())
         else scope.launch { runCatching { app.call("player.seek", args("pos" to to)) } }
     }
@@ -493,26 +502,41 @@ fun TvPlayerPage(r: TvRoute.Player) {
         }
     }
     // 跳过片头 / 片尾:每片各跳一次;倒回去看片头不许被再踹走
+    // 用 snapshotFlow 订阅秒级进度,彻底避免 ui.position 进入根作用域导致 4Hz 整页重组
     var skippedIntro by remember(target) { mutableStateOf(false) }
     var skippedOutro by remember(target) { mutableStateOf(false) }
-    LaunchedEffect(ui.position.toLong(), ui.intro, ui.outro) {
-        val p = ui.position
+    LaunchedEffect(target, ui.intro, ui.outro) {
         val intro = ui.intro
         val outro = ui.outro
-        when {
-            intro != null && !skippedIntro && p >= intro.start && p < intro.endInclusive - 1 -> {
-                skippedIntro = true
-                if (ui.skipAuto) { doSeek(intro.endInclusive); app.toast("已跳过片头") }
-                else { ui.skipWhat = "intro"; delay(SkipShowMs); if (ui.skipWhat == "intro") ui.skipWhat = null }
+        if (intro == null && outro == null) return@LaunchedEffect
+        snapshotFlow { ui.position.toLong() }
+            .distinctUntilChanged()
+            .collect {
+                val p = ui.position
+                when {
+                    intro != null && !skippedIntro && p >= intro.start && p < intro.endInclusive - 1 -> {
+                        skippedIntro = true
+                        if (ui.skipAuto) {
+                            doSeek(intro.endInclusive)
+                            app.toast("已跳过片头")
+                        } else {
+                            ui.skipWhat = "intro"
+                            launch { delay(SkipShowMs); if (ui.skipWhat == "intro") ui.skipWhat = null }
+                        }
+                    }
+                    // 片尾只在后面还有内容时才跳【继承 PC A-18】:片尾就是片子最后一段时,跳过去等于直接播完
+                    outro != null && !skippedOutro && p >= outro.start && p < outro.endInclusive - 1 &&
+                        (outro.endInclusive < ui.duration - 2 || ui.next(target.itemId) != null) -> {
+                        skippedOutro = true
+                        if (ui.skipAuto) {
+                            skipOutro(ui, target) { doSeek(it) }
+                        } else {
+                            ui.skipWhat = "outro"
+                            launch { delay(SkipShowMs); if (ui.skipWhat == "outro") ui.skipWhat = null }
+                        }
+                    }
+                }
             }
-            // 片尾只在后面还有内容时才跳【继承 PC A-18】:片尾就是片子最后一段时,跳过去等于直接播完
-            outro != null && !skippedOutro && p >= outro.start && p < outro.endInclusive - 1 &&
-                (outro.endInclusive < ui.duration - 2 || ui.next(target.itemId) != null) -> {
-                skippedOutro = true
-                if (ui.skipAuto) skipOutro(ui, target) { doSeek(it) }
-                else { ui.skipWhat = "outro"; delay(SkipShowMs); if (ui.skipWhat == "outro") ui.skipWhat = null }
-            }
-        }
     }
     // 下一集卡的倒计时。「自动播放下一集」关着:照样出卡,但没有倒计时、不自动播
     LaunchedEffect(ui.nextCard) {
@@ -919,7 +943,19 @@ fun TvPlayerPage(r: TvRoute.Player) {
     ) {
         if (exo != null) ExoSurface(exo, subOff = subOffPref, fit = ui.fit, m = Modifier.fillMaxSize())
         else VideoSurface(app.core, Modifier.fillMaxSize())
-        if (DanmakuStyle.enabled.value) DanmakuLayer(DanmakuStyle.layout.value, ui.position, ui.paused, ui.speed, Modifier.fillMaxSize())
+        val exoClockProvider = remember(exo) { exo?.let { e -> { e.currentPosition / 1000.0 } } }
+        if (DanmakuStyle.enabled.value) DanmakuLayer(
+            layout = DanmakuStyle.layout.value,
+            positionProvider = { ui.position },
+            paused = ui.paused,
+            speed = if (ui.hold) UiPrefs.tvHoldSpeed.value else ui.speed,
+            modifier = Modifier.fillMaxSize(),
+            buffering = ui.buffering,
+            seekEpoch = seekEpoch,
+            mediaKey = target.itemId,
+            clockProvider = exoClockProvider,
+            maxOnScreen = 60,
+        )
 
         /* 插件覆盖层。摆在 OSD **之前**:盖住控制条等于把暂停和进度条一起弄没,
            接管控制条是 `osd[]` 贡献点的事。不声明 interactive 的那批连焦点都进不去。 */

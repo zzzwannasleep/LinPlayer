@@ -27,6 +27,7 @@ type feedComment struct {
 	Text  string  `json:"text"`
 	Mode  int     `json:"mode"`
 	Color int     `json:"color"`
+	Count int     `json:"count"`
 }
 
 // danmakuSet 用灌进来的语料替换当前弹幕。空数组 = 清空。
@@ -40,8 +41,12 @@ func danmakuSet(list []feedComment) int {
 		if mode != 4 && mode != 5 {
 			mode = 1
 		}
+		count := c.Count
+		if count <= 0 {
+			count = 1
+		}
 		items = append(items, danmakuItem{
-			Time: c.Time, Mode: mode, Text: c.Text, Count: 1,
+			Time: c.Time, Mode: mode, Text: c.Text, Count: count,
 			Color: uint32(c.Color) & 0xFFFFFF,
 		})
 	}

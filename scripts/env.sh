@@ -25,10 +25,15 @@ if [ -x "$_lp_root/.toolchain/go/bin/go" ] || [ -x "$_lp_root/.toolchain/go/bin/
   export GOROOT="$(_lp_win "$_lp_root/.toolchain/go")"
   export PATH="$_lp_root/.toolchain/go/bin:$PATH"
 fi
-export GOPATH="$(_lp_win "$_lp_root/.toolchain/gopath")"
-export GOMODCACHE="$GOPATH/pkg/mod"
-export GOCACHE="$(_lp_win "$_lp_root/.toolchain/gocache")"
-export GOBIN="$GOPATH/bin"
+# ★ 仅非 CI 环境（或显式设 LP_USE_PROJECT_GOCACHE=1）时将 Go 缓存重定向到项目目录，
+#   避免覆盖 CI（如 actions/setup-go）托管的 GOMODCACHE/GOCACHE 导致缓存 100% 失效。
+if [ "${CI:-}" != "true" ] || [ "${LP_USE_PROJECT_GOCACHE:-0}" = "1" ]; then
+  export GOPATH="$(_lp_win "$_lp_root/.toolchain/gopath")"
+  export GOMODCACHE="$GOPATH/pkg/mod"
+  export GOCACHE="$(_lp_win "$_lp_root/.toolchain/gocache")"
+  export GOBIN="$GOPATH/bin"
+  export PATH="$_lp_root/.toolchain/gopath/bin:$PATH"
+fi
 
 # 下面三处是实测抓出来的「偷偷写用户目录」,不堵住的话「项目级」就是个说法:
 #   GOENV          默认落在 %AppData%/Roaming/go/env
@@ -56,8 +61,6 @@ if [ -n "$_lp_zig" ]; then
   export PATH="$_lp_root/.toolchain/zig:$PATH"
 fi
 unset _lp_zig
-
-export PATH="$_lp_root/.toolchain/gopath/bin:$PATH"
 
 unset -f _lp_win
 unset _lp_root

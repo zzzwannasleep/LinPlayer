@@ -17,8 +17,10 @@ package imgcache
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -45,7 +47,23 @@ const (
 	touchAfter = 24 * time.Hour
 )
 
-var addedSinceSweep atomic.Int64
+var (
+	addedSinceSweep atomic.Int64
+	sweeping        atomic.Bool
+	tmpSeq          atomic.Uint64
+)
+
+// memLimitBytes 按平台/架构分级限制内存层(L1)上限：
+// 32 位 Android TV/盒子（1-2GB RAM）限制为 16MB，64 位 Android 限制为 64MB，桌面维持 128MB。
+func memLimitBytes() int64 {
+	if runtime.GOOS == "android" {
+		if runtime.GOARCH == "arm" {
+			return 16 * 1024 * 1024
+		}
+		return 64 * 1024 * 1024
+	}
+	return MemMaxBytes
+}
 
 // Dir 缓存目录。**唯一出口是 paths**,别的包不许自己拼路径(SPEC §10.1)。
 func Dir() string { return paths.ImageCache() }
@@ -96,9 +114,10 @@ func MemGet(key string) []byte {
 // ★ 留 10% 余量而不是卡着上限:卡满了会变成「每存一张就得淘汰一张」,
 // 每次都线性扫一遍,扫描成本摊到每一次写入上。
 func MemPut(key string, b []byte) {
+	limit := memLimitBytes()
 	// ★ 单张就超过内存上限 1/8 的(超大 backdrop)不进内存 —— 它会把整个缓存挤空,
 	//   换来的只是它自己一张命中。磁盘层照存。
-	if len(b) == 0 || int64(len(b)) > MemMaxBytes/8 {
+	if len(b) == 0 || int64(len(b)) > limit/8 {
 		return
 	}
 	memMu.Lock()
@@ -110,10 +129,10 @@ func MemPut(key string, b []byte) {
 	}
 	memMap[key] = memEntry{bytes: b, used: memTick}
 	memTotal += int64(len(b))
-	if memTotal <= MemMaxBytes {
+	if memTotal <= limit {
 		return
 	}
-	target := MemMaxBytes / 10 * 9
+	target := limit / 10 * 9
 	type ku struct {
 		k string
 		u uint64
@@ -212,8 +231,8 @@ func Put(key string, b []byte) {
 	p := fileOf(key)
 	/* ★ 先写临时文件再 rename:直接写目标文件的话,写到一半进程被杀,
 	   留下的半张图会被后续 Get 当成有效缓存读出来 —— 表现为「封面永远是坏的,
-	   删缓存才好」。rename 在同一分区上是原子的。 */
-	tmp := p + ".tmp"
+	   删缓存才好」。rename 在同一分区上是原子的；加唯一序号防并发写同一路径冲突。 */
+	tmp := fmt.Sprintf("%s.%d.tmp", p, tmpSeq.Add(1))
 	f, err := os.Create(tmp)
 	if err != nil {
 		return
@@ -226,7 +245,12 @@ func Put(key string, b []byte) {
 	}
 	if addedSinceSweep.Add(int64(len(b))) >= sweepEvery {
 		addedSinceSweep.Store(0)
-		Sweep()
+		if sweeping.CompareAndSwap(false, true) {
+			go func() {
+				defer sweeping.Store(false)
+				Sweep()
+			}()
+		}
 	}
 }
 

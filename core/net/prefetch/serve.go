@@ -172,9 +172,12 @@ func (s *stream) worker(ctx context.Context) {
 		case data != nil && partial:
 			ok = true
 		case data != nil:
-			ok = s.o.disk.put(c, data)
+			ok = s.o.disk.putDirect(c, data)
 		}
 		s.o.liveEnd(c, l, registered) // ★ 必须在落盘之后,别留查不到的空档
+		if !partial {
+			l.release()
+		}
 
 		s.mu.Lock()
 		delete(s.inFlight, c)
@@ -208,24 +211,37 @@ func (s *stream) advanceServe(next int64) {
 	s.windowNotify.notifyAll()
 }
 
+const serveBufSize = 128 * 1024
+
+var serveBufPool = sync.Pool{
+	New: func() any { return make([]byte, serveBufSize) },
+}
+
 // nextBytes 取分段 c 内、从段内偏移 within 起**当前拿得到**的字节(至少 1 字节)。
 // 返回 nil = 失败 / 停服,供给端据此断流。
+func (s *stream) nextBytes(c int64, within int) []byte {
+	buf := make([]byte, serveBufSize)
+	n := s.nextBytesInto(c, within, buf)
+	if n <= 0 {
+		return nil
+	}
+	return buf[:n]
+}
+
+// nextBytesInto 将分段 c 内从 within 起当前拿得到的字节读入调用方复用缓冲 dst（如 128KB）。
+// 优先走 disk.readRange，消除每次 4MB+4MB 整块分配。
 //
 // ★★ 「有多少给多少」,不是「等整段就绪」。整段就绪是**预取**该有的粒度,
 // 不是**供给**该有的粒度 —— 见 live 头部那笔 56~143KB/s 的账。
-func (s *stream) nextBytes(c int64, within int) []byte {
+func (s *stream) nextBytesInto(c int64, within int, dst []byte) int {
 	for {
 		if s.over() {
-			return nil
+			return 0
 		}
-		if s.o.disk.has(c) {
-			// get 返回 nil = 刚好被别的连接挤出槽位(**不是**取数失败),
-			// 落到下面的自愈分支重拉 —— 当失败断流就是给播放器一个 early eof
-			if b := s.o.disk.get(c, s.o.chunkLen(c)); b != nil && within < len(b) {
-				out := make([]byte, len(b)-within)
-				copy(out, b[within:])
-				return out
-			}
+		// readRange 单次持锁校验槽位并按 dst 大小 ReadAt；返回 false 表示未就绪或已被挤掉，
+		// 落到下面的 live / 自愈分支处理。
+		if n, ok := s.o.disk.readRange(c, within, dst); ok && n > 0 {
+			return n
 		}
 
 		/* 整段还没落盘,但它可能**正在飞** —— 已经到货的那部分立刻给播放器。
@@ -241,24 +257,28 @@ func (s *stream) nextBytes(c int64, within int) []byte {
 			l = s.o.liveGet(c)
 		}
 		if l != nil {
-			if part := l.sliceFrom(within); part != nil {
-				return part
+			if n := l.readFrom(within, dst); n > 0 {
+				return n
 			}
 			if !l.isDone() {
 				select {
 				case <-l.n.wait():
 				case <-time.After(250 * time.Millisecond):
 				case <-s.done:
-					return nil
+					return 0
 				}
 				continue
+			}
+			// l 已结束且缓冲可能已归还 chunkPool：若刚落盘则立即从盘读取，不等 250ms 兜底。
+			if n, ok := s.o.disk.readRange(c, within, dst); ok && n > 0 {
+				return n
 			}
 		}
 
 		s.mu.Lock()
 		if s.failed[c] {
 			s.mu.Unlock()
-			return nil
+			return 0
 		}
 		/* ★★ 自愈:我要的这段**曾经拉过、但被挤掉了**,得重拉,不能干等。
 
@@ -281,28 +301,30 @@ func (s *stream) nextBytes(c int64, within int) []byte {
 		case <-s.dataNotify.wait():
 		case <-time.After(250 * time.Millisecond):
 		case <-s.done:
-			return nil
+			return 0
 		}
 	}
 }
 
 // serve 顺序把 [start,end] 喂给播放器。
 func (s *stream) serve(conn net.Conn, start, end int64) error {
+	buf := serveBufPool.Get().([]byte)
+	defer serveBufPool.Put(buf)
+
 	pos := start
 	for pos <= end && !s.over() {
 		c := pos / ChunkSize
 		within := int(pos - c*ChunkSize)
-		piece := s.nextBytes(c, within)
-		if len(piece) == 0 {
+		dst := buf
+		if need := end - pos + 1; need < int64(len(dst)) {
+			dst = dst[:int(need)]
+		}
+		n := s.nextBytesInto(c, within, dst)
+		if n == 0 {
 			break // 失败 / 停服 -> 断流,播放器回退直连
 		}
-		need := int(end - pos + 1)
-		n := len(piece)
-		if n > need {
-			n = need
-		}
 		// write 在 mpv 读慢时自然阻塞 → 端到端背压,预取停在窗口内
-		if _, err := conn.Write(piece[:n]); err != nil {
+		if _, err := conn.Write(dst[:n]); err != nil {
 			return err // 播放器跳走了
 		}
 		pos += int64(n)
@@ -502,26 +524,26 @@ func (o *origin) cachedRun(start, end int64) int64 {
 // 「没缓存的不能用」这条规矩因此落在了传输层:缩略图那边不需要先判断能不能用,
 // 它只是取数失败而已。判断和事实分成两处写,迟早会对不上。
 func (o *origin) serveCached(conn net.Conn, start, end int64) error {
+	buf := serveBufPool.Get().([]byte)
+	defer serveBufPool.Put(buf)
+
 	for pos := start; pos <= end; {
 		c := pos / ChunkSize
-		b := o.disk.get(c, o.chunkLen(c))
+		within := int(pos - c*ChunkSize)
+		dst := buf
+		if need := end - pos + 1; need < int64(len(dst)) {
+			dst = dst[:int(need)]
+		}
+		n, ok := o.disk.readRange(c, within, dst)
 		// 刚才还在、这会儿被别的连接挤掉了(TOCTOU)。断流即可 ——
 		// 缩略图那边失败一次就是「这个位置没有图」,正是要的语义。
-		if b == nil {
+		if !ok || n == 0 {
 			return nil
 		}
-		within := int(pos - c*ChunkSize)
-		if within >= len(b) {
-			return nil
-		}
-		piece := b[within:]
-		if need := int(end - pos + 1); len(piece) > need {
-			piece = piece[:need]
-		}
-		if _, err := conn.Write(piece); err != nil {
+		if _, err := conn.Write(dst[:n]); err != nil {
 			return err
 		}
-		pos += int64(len(piece))
+		pos += int64(n)
 	}
 	return nil
 }

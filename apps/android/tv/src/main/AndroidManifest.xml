@@ -5,6 +5,9 @@
 
     <application
         android:banner="@drawable/tv_banner">
+        <meta-data
+            android:name="lp_variant"
+            android:value="tv" />
         <activity
             android:name="xyz.linplayer.app.tv.TvActivity"
             android:exported="true"

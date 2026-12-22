@@ -55,6 +55,11 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
+
+        <service
+            android:name="xyz.linplayer.app.plugin.SpiderService"
+            android:process=":spider"
+            android:exported="false" />
     </application>
 
 </manifest>

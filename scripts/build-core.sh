@@ -45,7 +45,12 @@ BASE_VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT/apps/windows-slint/Car
 LP_VER="${LP_VERSION:-${BASE_VER:-2.0.0}-dev}"
 VER_FLAG="-X linplayer/core/system.Version=$LP_VER"
 echo "  版本: $LP_VER"
-( cd "$ROOT/core" && go build -buildmode=c-shared -ldflags "-s -w $SEAL $VER_FLAG" -o "$OUT/$LIB" ./ffi )
+BUILD_TAGS=()
+if [ "${LP_WITH_MIHOMO:-0}" != "1" ]; then
+  BUILD_TAGS=(-tags no_mihomo)
+  echo "  (未编入 Mihomo 内核: -tags no_mihomo; 传 LP_WITH_MIHOMO=1 可启用)"
+fi
+( cd "$ROOT/core" && go build -buildmode=c-shared "${BUILD_TAGS[@]}" -ldflags "-s -w $SEAL $VER_FLAG" -o "$OUT/$LIB" ./ffi )
 
 # libmpv 得在 DLL 搜索路径上。Windows 拷一份到产物旁边;
 # Linux **不拷** —— 那边依赖系统安装的 libmpv(SPEC §15.4)。

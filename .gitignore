@@ -23,8 +23,9 @@ plugins/rule-editor/assets/drpy/
 third_party/libmpv/*.dll
 # 安卓侧同理:scripts/fetch-libmpv-android.sh 现拉,每个 ABI 一份 16~20MB
 third_party/libmpv/android/
-# 安卓的 native 产物(liblpcore.so 由 build-core-android.sh 编、libmpv.so 由 fetch 脚本拷)
+# 安卓的 native 产物(liblpcore.so 由 build-core-android.sh 编、libmpv.so 由 fetch 脚本拷、libmihomo.so 由 build-mihomo-android.sh 编)
 apps/android/app/src/main/jniLibs/
+apps/android/tv/src/main/jniLibs/
 # 安卓工程的构建产物与本地配置
 apps/android/build/
 apps/android/app/build/

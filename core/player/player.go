@@ -814,6 +814,7 @@ func playFile(path string) error {
 
 // Close 关停 mpv。必须排在 GLUninit 之后。
 func Close() {
+	hwdecGuardDisarm()
 	drainStop.Store(true)
 	mpvMu.Lock()
 	h := mpvH

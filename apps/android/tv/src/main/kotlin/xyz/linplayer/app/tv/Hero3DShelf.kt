@@ -332,7 +332,7 @@ fun Hero3DStage(
                                     shape = TvR.lg,
                                 ),
                         ) {
-                            TvImage(app.itemImageUrl(item, "Backdrop", 960), Modifier.fillMaxSize())
+                            TvImage(app.itemImageUrl(item, "Backdrop", 360), Modifier.fillMaxSize())
                             // 侧立邻居卡随角度渐入环境暗影，突出中央主剧照的舞台聚光感
                             if (pose.eased > 0.02f) {
                                 Box(

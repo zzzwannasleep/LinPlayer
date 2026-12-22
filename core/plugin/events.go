@@ -16,6 +16,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"time"
 
 	"linplayer/core/bus"
 	"linplayer/core/plugin/rt"
@@ -70,15 +71,123 @@ type pendingPlayerEvent struct {
 	isBufOnly bool
 }
 
-var (
-	evMu   sync.Mutex
-	evLast playerSnapshot
+const (
+	playerEvQueueCap = 64
+	playerEvTimeout  = 5 * time.Second
 )
+
+type playerEventTask struct {
+	ev      pendingPlayerEvent
+	barrier chan struct{} // 仅用于测试重置时等待已入队事件派发完毕
+}
+
+var (
+	evMu            sync.Mutex
+	evLast          playerSnapshot
+	playerEvOnce    sync.Once
+	playerEvCh      chan playerEventTask
+	playerEvStarted bool
+)
+
+func ensurePlayerEventWorker() chan playerEventTask {
+	playerEvOnce.Do(func() {
+		ch := make(chan playerEventTask, playerEvQueueCap)
+		evMu.Lock()
+		playerEvCh = ch
+		playerEvStarted = true
+		evMu.Unlock()
+		go runPlayerEventWorker(ch)
+	})
+	return playerEvCh
+}
+
+func runPlayerEventWorker(ch <-chan playerEventTask) {
+	for task := range ch {
+		if task.barrier != nil {
+			close(task.barrier)
+			continue
+		}
+		dispatchPendingPlayerEvent(task.ev)
+	}
+}
+
+func enqueuePlayerEvent(ev pendingPlayerEvent) {
+	ch := ensurePlayerEventWorker()
+	select {
+	case ch <- playerEventTask{ev: ev}:
+	default:
+		// 队列已满时丢弃，绝不阻塞 pumpStatus / bus.Tap 调用线程
+		bus.Logf("warn", "插件播放事件异步队列已满，丢弃 %s(%s)", ev.name, ev.itemID)
+	}
+}
+
+func dispatchPendingPlayerEvent(ev pendingPlayerEvent) {
+	if ev.isBufOnly {
+		rt.EmitAppEvent(ev.name, map[string]any{"buffering": ev.buffering})
+		return
+	}
+	payload := buildNowPlayingWithTimeout(ev, playerEvTimeout)
+	payload["paused"] = ev.paused
+	if ev.reason != "" {
+		payload["reason"] = ev.reason
+	}
+	rt.EmitAppEvent(ev.name, payload)
+}
+
+func buildNowPlayingWithTimeout(ev pendingPlayerEvent, timeout time.Duration) map[string]any {
+	done := make(chan map[string]any, 1)
+	go func() {
+		done <- buildNowPlaying(ev.itemID, ev.position, ev.duration, ev.meta)
+	}()
+	t := time.NewTimer(timeout)
+	defer t.Stop()
+	select {
+	case payload := <-done:
+		return payload
+	case <-t.C:
+		return fallbackNowPlaying(ev)
+	}
+}
+
+func fallbackNowPlaying(ev pendingPlayerEvent) map[string]any {
+	item := map[string]any{
+		"id":    ev.itemID,
+		"kind":  "movie",
+		"title": ev.meta.title,
+	}
+	if ev.meta.seriesName != "" {
+		item["seriesName"] = ev.meta.seriesName
+	}
+	if ev.meta.season > 0 {
+		item["seasonNo"] = ev.meta.season
+	}
+	if ev.meta.episode > 0 {
+		item["episodeNo"] = ev.meta.episode
+	}
+	return map[string]any{
+		"item":        item,
+		"positionSec": ev.position,
+		"durationSec": ev.duration,
+	}
+}
 
 func resetPlayerEventsForTest() {
 	evMu.Lock()
 	evLast = playerSnapshot{}
+	started := playerEvStarted
+	ch := playerEvCh
 	evMu.Unlock()
+	if started && ch != nil {
+		b := make(chan struct{})
+		select {
+		case ch <- playerEventTask{barrier: b}:
+			select {
+			case <-b:
+			case <-time.After(time.Second):
+			}
+		default:
+		}
+	}
 }
 
 func isValidPos(v float64) bool {
@@ -109,22 +218,28 @@ func mergeMeta(base, incoming playerItemMeta) playerItemMeta {
 func buildNowPlaying(itemID string, pos, dur float64, meta playerItemMeta) map[string]any {
 	np := nowPlaying(itemID, pos, dur)
 	if item, ok := np["item"].(map[string]any); ok {
-		if meta.title != "" && strOf(item["title"]) == "" {
-			item["title"] = meta.title
+		// 拷贝一份 item map 再补齐元数据，避免直接改写 npCache 内的共享 map 导致并发读写竞态。
+		cloned := make(map[string]any, len(item)+4)
+		for k, v := range item {
+			cloned[k] = v
 		}
-		if meta.seriesName != "" && strOf(item["seriesName"]) == "" {
-			item["seriesName"] = meta.seriesName
+		if meta.title != "" && strOf(cloned["title"]) == "" {
+			cloned["title"] = meta.title
+		}
+		if meta.seriesName != "" && strOf(cloned["seriesName"]) == "" {
+			cloned["seriesName"] = meta.seriesName
 		}
 		if meta.season > 0 {
-			if _, has := item["seasonNo"]; !has {
-				item["seasonNo"] = meta.season
+			if _, has := cloned["seasonNo"]; !has {
+				cloned["seasonNo"] = meta.season
 			}
 		}
 		if meta.episode > 0 {
-			if _, has := item["episodeNo"]; !has {
-				item["episodeNo"] = meta.episode
+			if _, has := cloned["episodeNo"]; !has {
+				cloned["episodeNo"] = meta.episode
 			}
 		}
+		np["item"] = cloned
 	}
 	return np
 }
@@ -369,16 +484,7 @@ func applyPlayerStatus(s playerStatusInput) {
 	evMu.Unlock()
 
 	for _, ev := range pending {
-		if ev.isBufOnly {
-			rt.EmitAppEvent(ev.name, map[string]any{"buffering": ev.buffering})
-			continue
-		}
-		payload := buildNowPlaying(ev.itemID, ev.position, ev.duration, ev.meta)
-		payload["paused"] = ev.paused
-		if ev.reason != "" {
-			payload["reason"] = ev.reason
-		}
-		rt.EmitAppEvent(ev.name, payload)
+		enqueuePlayerEvent(ev)
 	}
 }
 

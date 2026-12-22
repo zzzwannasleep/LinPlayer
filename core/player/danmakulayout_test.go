@@ -30,18 +30,80 @@ func TestRollLanesNeverCollide(t *testing.T) {
 		t.Fatal("一条都没排上,分轨等于把弹幕全丢了")
 	}
 	roll := rollSeconds / s.Speed
+	resX := float64(danmakuResX)
 	last := map[int]danmakuItem{}
 	for _, d := range out {
 		prev, ok := last[d.lane]
 		if ok {
-			// 前一条的尾巴进画面的时刻
-			tailIn := prev.Time + prev.w/(float64(danmakuResX)+prev.w)*roll
+			// 条件 1: 后一条进场时,前一条尾巴已进入画面且保持 >= rollMinGap 间距
+			tailIn := prev.Time + (prev.w+rollMinGap)/(resX+prev.w)*roll
 			if d.Time < tailIn-1e-9 {
-				t.Fatalf("第 %d 轨撞了:前一条 %.3fs 的尾巴要到 %.3fs 才进画面,后一条 %.3fs 就来了",
+				t.Fatalf("第 %d 轨进场撞了:前一条 %.3fs 尾巴+间距要到 %.3fs,后一条 %.3fs 就来了",
 					d.lane, prev.Time, tailIn, d.Time)
+			}
+			// 条件 2: 前一条完全离开左边缘时,后一条头部仍距左边缘 >= rollMinGap(防长弹幕追尾短弹幕)
+			noCatchup := prev.Time + (d.w+rollMinGap)/(resX+d.w)*roll
+			if d.Time < noCatchup-1e-9 {
+				t.Fatalf("第 %d 轨追尾撞了:后一条(宽 %.1f)在 %.3fs 进场会追上 %.3fs 的前一条(需 >= %.3fs)",
+					d.lane, d.w, d.Time, prev.Time, noCatchup)
 			}
 		}
 		last[d.lane] = d
+	}
+}
+
+// 双条件防追尾专项校验:短弹幕之后紧跟一条很长的快弹幕,即便短弹幕尾巴已进画面,
+// 也绝不能排到同一轨(否则长弹幕会在离开屏幕前撞穿短弹幕)。
+func TestRollLanesPreventRearEndCollision(t *testing.T) {
+	s := testStyle()
+	shortItem := danmakuItem{Time: 0.0, Mode: 1, Count: 1, Text: "哈"}
+	// 短弹幕宽度 = 40px, (40+48)/(1920+40)*8 ≈ 0.359s 尾巴+间距就已进画面;
+	// 长弹幕(30 个汉字)宽度 = 1200px, 防追尾要求 t2 >= (1200+48)/(1920+1200)*8 = 3.20s。
+	// 在 t = 1.0s 进场满足条件 1,但会追尾,必须换到另一轨。
+	longItem := danmakuItem{Time: 1.0, Mode: 1, Count: 1, Text: strings.Repeat("长", 30)}
+	out := layout([]danmakuItem{shortItem, longItem}, s)
+	if len(out) != 2 {
+		t.Fatalf("两条都该排上,实得 %d 条", len(out))
+	}
+	if out[0].lane == out[1].lane {
+		t.Fatalf("长弹幕在 t=1.0s 进场会追尾短弹幕,不该排在同一轨 %d", out[0].lane)
+	}
+	// 等到 t = 3.25s(>= 3.20s)再进场时,两条全程间距 >= 48px,允许复用第 0 轨
+	safeLong := danmakuItem{Time: 3.25, Mode: 1, Count: 1, Text: strings.Repeat("长", 30)}
+	outSafe := layout([]danmakuItem{shortItem, safeLong}, s)
+	if len(outSafe) != 2 || outSafe[0].lane != outSafe[1].lane {
+		t.Fatalf("满足双条件防追尾后应能复用同轨,实得 %+v", outSafe)
+	}
+}
+
+// 宽度估算与 font_size = 40 对齐:CJK 40、ASCII 22、加粗 ×1.08。
+func TestTextWidthAlignedWithFontSize(t *testing.T) {
+	if got := textWidth("弹幕", 1.0, false); got != 80.0 {
+		t.Fatalf("2 个 CJK 字应为 80.0,实得 %.2f", got)
+	}
+	if got := textWidth("ab12", 1.0, false); got != 88.0 {
+		t.Fatalf("4 个 ASCII 字应为 88.0,实得 %.2f", got)
+	}
+	if got := textWidth("弹a", 1.5, true); got < (62.0*1.08*1.5)-1e-6 || got > (62.0*1.08*1.5)+1e-6 {
+		t.Fatalf("混合+缩放+加粗估算错误,实得 %.4f", got)
+	}
+}
+
+// feedComment 透传上游去重的 Count,且 <=0 兜底为 1。
+func TestDanmakuSetPreservesCount(t *testing.T) {
+	n := danmakuSet([]feedComment{
+		{Time: 1.0, Text: "草", Mode: 1, Color: 0xFFFFFF, Count: 5},
+		{Time: 2.0, Text: "好", Mode: 1, Color: 0xFFFFFF, Count: 0},
+		{Time: 3.0, Text: "赞", Mode: 1, Color: 0xFFFFFF, Count: -2},
+	})
+	if n != 3 {
+		t.Fatalf("期望 3 条,实得 %d", n)
+	}
+	styMu.RLock()
+	raw := append([]danmakuItem(nil), dmRaw...)
+	styMu.RUnlock()
+	if raw[0].Count != 5 || raw[1].Count != 1 || raw[2].Count != 1 {
+		t.Fatalf("Count 透传/兜底错误: %+v", raw)
 	}
 }
 

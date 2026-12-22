@@ -60,14 +60,16 @@ find_build_tool() {
 }
 
 echo "== 1. native =="
-bash scripts/fetch-libmpv-android.sh "${ABIS[@]}" >/dev/null || { bad "libmpv 拉不到"; exit 1; }
-# 只有 TV 端需要内置 Mihomo 内核；手机端通过 no_mihomo 剥离，节省 ~43MB 未压缩体积
+bash scripts/fetch-libmpv-android.sh "${ABIS[@]}" || { bad "libmpv 拉不到"; exit 1; }
+# 手机端与 TV 端主库 liblpcore.so 统一通过 no_mihomo 剥离 Mihomo，立省 ~44MB；
+# TV 端另行编译独立 Mihomo 可执行子进程 libmihomo.so（仅打进 :tv 模块）。
+LP_VERSION="$LP_VER" LP_NO_MIHOMO=1 bash scripts/build-core-android.sh "${ABIS[@]}" || { bad "核心层编不出来"; exit 1; }
 if [ "$IS_TV" = 1 ]; then
-  LP_VERSION="$LP_VER" bash scripts/build-core-android.sh "${ABIS[@]}" >/dev/null || { bad "核心层编不出来"; exit 1; }
+  bash scripts/build-mihomo-android.sh "${ABIS[@]}" || { bad "TV 独立 Mihomo 子进程编不出来"; exit 1; }
+  ok "liblpcore.so + libmihomo.so + libmpv.so × ${#ABIS[@]}"
 else
-  LP_VERSION="$LP_VER" LP_NO_MIHOMO=1 bash scripts/build-core-android.sh "${ABIS[@]}" >/dev/null || { bad "核心层编不出来"; exit 1; }
+  ok "liblpcore.so + libmpv.so × ${#ABIS[@]}"
 fi
-ok "liblpcore.so + libmpv.so × ${#ABIS[@]}"
 
 MOD="mobile"
 [ "$IS_TV" = 1 ] && MOD="tv"

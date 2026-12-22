@@ -61,6 +61,7 @@ extern void          ass_library_done(ASS_Library *);
 extern void          ass_set_fonts_dir(ASS_Library *, const char *);
 extern void          ass_set_extract_fonts(ASS_Library *, int);
 extern void          ass_add_font(ASS_Library *, const char *, const char *, int);
+extern void          ass_clear_fonts(ASS_Library *);
 extern ASS_Renderer *ass_renderer_init(ASS_Library *);
 extern void          ass_renderer_done(ASS_Renderer *);
 extern void          ass_set_frame_size(ASS_Renderer *, int, int);
@@ -141,8 +142,8 @@ static void lpa_apply_style_locked(void) {
 static void lpa_free_locked(void) {
     if (g_track) { ass_free_track(g_track); g_track = NULL; }
     if (g_rend)  { ass_renderer_done(g_rend); g_rend = NULL; }
-    // g_lib 留着不销毁:字体目录扫描是这一层最贵的一步(几十毫秒),
-    // 换一集就重扫一次等于每次起播白等。库本身没有播放状态。
+    // 清理上一集灌入的内存字体，避免跨集累积百 MB 原生 C 堆导致 OOM；保留 g_lib 免重扫 /system/fonts。
+    if (g_lib)   { ass_clear_fonts(g_lib); }
     g_painted = 0;
     lpa_dirty_reset();
 }

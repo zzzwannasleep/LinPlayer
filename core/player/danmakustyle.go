@@ -91,38 +91,46 @@ func relayout() {
 	dmMu.Unlock()
 }
 
+type mergeKey struct {
+	mode int
+	text string
+}
+
 // mergeSame 时间窗口内同文本同类型合并,Count 记次数。
 //
 // ★ 和 core/danmaku 的 dedup 是**两件事**:那一份在取数时做、决定「存哪些」;
 // 这一份在渲染前做、决定「这一屏怎么画」。开关在播放页一拨就要见效,
 // 走取数那条的话得重新拉一次弹幕。
+// 哈希表 O(N) 滑动窗:按时间排序后为每个 (Mode, Text) 维护当前活跃窗口的代表下标。
 func mergeSame(in []danmakuItem, window float64) []danmakuItem {
 	sorted := append([]danmakuItem(nil), in...)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Time < sorted[j].Time })
-	used := make([]bool, len(sorted))
+	lastIdx := make(map[mergeKey]int, len(sorted))
 	out := make([]danmakuItem, 0, len(sorted))
-	for i := range sorted {
-		if used[i] {
+	for _, d := range sorted {
+		cnt := d.Count
+		if cnt <= 0 {
+			cnt = 1
+		}
+		k := mergeKey{mode: d.Mode, text: d.Text}
+		if idx, ok := lastIdx[k]; ok && d.Time-out[idx].Time <= window {
+			out[idx].Count += cnt
 			continue
 		}
-		n := 1
-		for j := i + 1; j < len(sorted); j++ {
-			if used[j] {
-				continue
-			}
-			if sorted[j].Time-sorted[i].Time > window {
-				break // 已按时间排序,后面只会更远
-			}
-			if sorted[j].Text == sorted[i].Text && sorted[j].Mode == sorted[i].Mode {
-				n++
-				used[j] = true
-			}
-		}
-		c := sorted[i]
-		c.Count = n
-		out = append(out, c)
+		d.Count = cnt
+		lastIdx[k] = len(out)
+		out = append(out, d)
 	}
 	return out
+}
+
+// rollMinGap 同一滚动轨道上相邻两条弹幕的最小水平安全间距(1920×1080 画布像素)。
+const rollMinGap = 48.0
+
+type rollLaneState struct {
+	used      bool
+	prevTime  float64
+	prevWidth float64
 }
 
 // layout 分轨。返回的每一条都带定好的 lane 和上屏用的文本;排不下的**丢掉**。
@@ -139,23 +147,24 @@ func layout(in []danmakuItem, s dmStyle) []danmakuItem {
 	if rollLanes < 1 {
 		rollLanes = 1
 	}
-	// free[i] = 第 i 轨最早什么时候能再放一条
-	rollFree := negInf(rollLanes)
+	rollState := make([]rollLaneState, rollLanes)
 	topFree := negInf(s.TopLines)
 	botFree := negInf(s.BottomLines)
 
 	out := make([]danmakuItem, 0, len(items))
 	for _, d := range items {
 		d.Text = displayText(d)
-		d.w = textWidth(d.Text, s.Scale)
+		d.w = textWidth(d.Text, s.Scale, s.Bold)
 		lane := -1
 		switch d.Mode {
 		case 1:
-			lane = pickLane(rollFree, d.Time)
+			lane = pickRollLane(rollState, d.Time, d.w, roll)
 			if lane >= 0 {
-				// 这一轨下次能用 = 本条的**尾巴**进了画面的时刻。
-				// 用「整条走完」的话一轨一次只放得下一条,屏幕会空得离谱。
-				rollFree[lane] = d.Time + d.w/(float64(danmakuResX)+d.w)*roll
+				rollState[lane] = rollLaneState{
+					used:      true,
+					prevTime:  d.Time,
+					prevWidth: d.w,
+				}
 			}
 		case 5:
 			lane = pickLane(topFree, d.Time)
@@ -175,6 +184,30 @@ func layout(in []danmakuItem, s dmStyle) []danmakuItem {
 		out = append(out, d)
 	}
 	return out
+}
+
+// pickRollLane 找一条满足双条件防追尾碰撞检测 + 最小水平安全间距的滚动轨道。
+//
+// 条件 1(进场间距):后一条进场时,前一条尾巴已完全进入画面且留出至少 rollMinGap。
+// 条件 2(离场防追尾):前一条尾巴离开左边缘时,后一条头部仍距左边缘至少 rollMinGap,
+// 避免长弹幕(速度更快)在中途追上并撞穿前一条短弹幕。
+func pickRollLane(lanes []rollLaneState, now, width, roll float64) int {
+	resX := float64(danmakuResX)
+	for i, st := range lanes {
+		if !st.used {
+			return i
+		}
+		tTailIn := st.prevTime + (st.prevWidth+rollMinGap)/(resX+st.prevWidth)*roll
+		if now < tTailIn {
+			continue
+		}
+		tNoCatchup := st.prevTime + (width+rollMinGap)/(resX+width)*roll
+		if now < tNoCatchup {
+			continue
+		}
+		return i
+	}
+	return -1
 }
 
 func negInf(n int) []float64 {
@@ -203,18 +236,21 @@ func displayText(d danmakuItem) string {
 	return d.Text
 }
 
-// textWidth 估算文本像素宽。
+// textWidth 估算文本像素宽(与 font_size = 40 对齐)。
 //
-// ★ 只能估:精确宽度得问两端各自的排字引擎,而排版在核心层跑。
-//   估宽只影响「一轨能塞多密」和「什么时候完全走出左边」,偏一点不会画错。
-func textWidth(text string, scale float64) float64 {
+// ★ CJK 按 40.0、ASCII/半角按 22.0、加粗按 ×1.08 估算,避免估宽偏小导致
+//   滚动弹幕左边缘闪消与顶底固定弹幕偏右。
+func textWidth(text string, scale float64, bold bool) float64 {
 	w := 0.0
 	for _, r := range text {
 		if r < 0x2E80 { // 拉丁 / 数字 / 标点:大约半角
-			w += 13
+			w += 22.0
 		} else {
-			w += 26
+			w += 40.0
 		}
+	}
+	if bold {
+		w *= 1.08
 	}
 	return w * scale
 }

@@ -15,10 +15,21 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 )
+
+// dynamicTransport 通过 atomic.Pointer[http.Transport] 无锁读取当前优选 IP 的底层 Transport，
+// 彻底消除 UpdateIP 并发替换 ReverseProxy.Transport 带来的 Data Race。
+type dynamicTransport struct {
+	cur atomic.Pointer[http.Transport]
+}
+
+func (d *dynamicTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return d.cur.Load().RoundTrip(req)
+}
 
 // Handle 一个跑着的反代。**Close 即停服。**
 type Handle struct {
@@ -29,6 +40,7 @@ type Handle struct {
 	srv    *http.Server
 	ln     net.Listener
 	proxy  *httputil.ReverseProxy
+	tr     *dynamicTransport
 	closed atomic.Bool
 
 	scheme, host  string
@@ -49,12 +61,17 @@ func (h *Handle) PinnedIP() string {
 // 旧连接自然淘汰,不用去追。
 func (h *Handle) UpdateIP(ip string) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if h.ip == ip || ip == "" {
+		h.mu.Unlock()
 		return
 	}
 	h.ip = ip
-	h.proxy.Transport = transportFor(ip, h.upPort, h.allowInsecure)
+	next := transportFor(ip, h.upPort, h.allowInsecure)
+	old := h.tr.cur.Swap(next)
+	h.mu.Unlock()
+	if old != nil {
+		go old.CloseIdleConnections()
+	}
 }
 
 // Close 停服。
@@ -64,6 +81,37 @@ func (h *Handle) Close() {
 	}
 	_ = h.srv.Close()
 	_ = h.ln.Close()
+	if h.tr != nil {
+		if cur := h.tr.cur.Load(); cur != nil {
+			cur.CloseIdleConnections()
+		}
+	}
+}
+
+// shouldCloseConn 判定是否需要向客户端回 `Connection: close`。
+//
+// Emby API（JSON / 图片 / 204 / 304）保持回环 keep-alive 复用连接；
+// 流媒体及带 Content-Range / Accept-Ranges / 206（或未知裸字节流）响应维持 Connection: close，
+// 防止 mpv/ffmpeg 管线化 seek 到同一条 socket 引发黑屏卡死。
+func shouldCloseConn(resp *http.Response) bool {
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if strings.HasPrefix(ct, "application/json") ||
+		strings.Contains(ct, "+json") ||
+		strings.HasPrefix(ct, "image/") {
+		return false
+	}
+	if resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotModified {
+		return false
+	}
+	if resp.StatusCode == http.StatusPartialContent ||
+		resp.Header.Get("Content-Range") != "" ||
+		resp.Header.Get("Accept-Ranges") != "" ||
+		strings.HasPrefix(ct, "video/") ||
+		strings.HasPrefix(ct, "audio/") ||
+		strings.HasPrefix(ct, "application/octet-stream") {
+		return true
+	}
+	return true
 }
 
 // transportFor 把上游 host 的 DNS **钉到指定 IP**,而 TLS SNI / HTTP Host 仍是真实域名。
@@ -101,6 +149,9 @@ func Start(scheme, host string, port int, ip string, allowInsecure bool) (*Handl
 		return nil, fmt.Errorf("起本地反代失败: %w", err)
 	}
 
+	dt := &dynamicTransport{}
+	dt.cur.Store(transportFor(ip, port, allowInsecure))
+
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(target)
@@ -110,21 +161,17 @@ func Start(scheme, host string, port int, ip string, allowInsecure bool) (*Handl
 			   把用户的内网地址捅到公网上没有任何好处。 */
 			r.Out.Header.Del("X-Forwarded-For")
 		},
-		Transport: transportFor(ip, port, allowInsecure),
+		Transport: dt,
 		/* ★ 反代**忠实透传,不代客户端跟跳** —— 跟了的话客户端拿不到 302,
 		   而 302 的落点(CDN 直链)恰恰是取流那条路要自己缓存的东西。 */
 		ModifyResponse: func(resp *http.Response) error {
-			/* ★★ 必须显式 `Connection: close`。
-			   这和预取代理是**同一个坑**:那边 2026-07-19 修了,这份同构代码当时**漏了**,
-			   用户 2026-08-01 报的「没有画面也没有声音…即便有时候显示有流量,
-			   也依然加载不出来」和当年一字不差。
-
-			   HTTP/1.1 默认长连接。不写这个头就是在对播放器承诺「这条连接还能再发请求」,
-			   而 mpv/ffmpeg 起播必 seek(MKV 索引在末尾),它会把下一个 `Range:`
-			   **管线化发在同一条 socket 上** —— 那个请求进黑洞、响应永不来,
-			   播放器干等,超时后重连从头线性读 = 有流量、黑屏无声、慢得离谱。 */
-			resp.Header.Set("Connection", "close")
-			resp.Close = true
+			/* ★★ 流媒体与分段响应必须显式 `Connection: close`，防止 mpv/ffmpeg
+			   将 seek 的 Range 管线化发到同一条 socket 导致黑屏卡死；
+			   Emby JSON / 图片 API 保留回环 keep-alive，不再破坏连接复用。 */
+			if shouldCloseConn(resp) {
+				resp.Header.Set("Connection", "close")
+				resp.Close = true
+			}
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -138,7 +185,7 @@ func Start(scheme, host string, port int, ip string, allowInsecure bool) (*Handl
 
 	h := &Handle{
 		Port: ln.Addr().(*net.TCPAddr).Port,
-		ip:   ip, ln: ln, proxy: rp,
+		ip:   ip, ln: ln, proxy: rp, tr: dt,
 		scheme: scheme, host: host, upPort: port, allowInsecure: allowInsecure,
 	}
 	h.srv = &http.Server{Handler: rp, ReadHeaderTimeout: 15 * time.Second}

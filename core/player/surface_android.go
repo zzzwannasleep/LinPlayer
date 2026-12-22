@@ -23,11 +23,13 @@ extern void  mpv_free(void*);
 import "C"
 
 import (
+	"bufio"
 	"fmt"
 	"os"
 	"runtime"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -35,20 +37,57 @@ import (
 	"linplayer/core/bus"
 )
 
+// androidTotalMemMB 读取 /proc/meminfo 中的系统总物理内存（MiB），失败返回 0。
+func androidTotalMemMB() int64 {
+	f, err := os.Open("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := sc.Text()
+		if strings.HasPrefix(line, "MemTotal:") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				if kb, err := strconv.ParseInt(fields[1], 10, 64); err == nil && kb > 0 {
+					return kb / 1024
+				}
+			}
+			break
+		}
+	}
+	return 0
+}
+
+// isLowMemAndroid32 判定是否为低内存 32 位 Android TV/盒子（<= 2GB 或无法读取）。
+func isLowMemAndroid32() bool {
+	if runtime.GOARCH != "arm" {
+		return false
+	}
+	mb := androidTotalMemMB()
+	return mb == 0 || mb <= 2048
+}
+
 func init() {
-	// 32 位 Android TV/盒子常见仅 1-2GB RAM，且 liblpcore.so 静态映射已占 ~105MB，
-	// 给 Go 堆设软上限以尽早触发 GC，避免起播加载阶段被系统 OOM Killer 强杀。
-	if runtime.GOARCH == "arm" {
-		debug.SetMemoryLimit(160 << 20)
+	// 32 位 Android TV/盒子常见仅 1-2GB RAM：
+	// 低内存设备收紧 Go 堆软上限至 56MiB + GCPercent=50，尽早归还内存避免起播期被 lmkd 强杀。
+	if isLowMemAndroid32() {
+		debug.SetGCPercent(50)
+		debug.SetMemoryLimit(56 << 20)
+	} else if runtime.GOARCH == "arm" {
+		debug.SetMemoryLimit(128 << 20)
 	}
 }
 
-// decodeThreads 封顶：64 位封顶 8，32 位 Android 封顶 4，避免每条线程的帧缓冲
-// 在 1-2GB 电视盒子上撑爆内存。
+// decodeThreads 封顶：低内存 32 位 TV 封顶 2，普通 32 位封顶 4，64 位封顶 8，
+// 避免每条解码线程的参考帧缓冲在 1GB 电视上撑爆内存。
 func decodeThreads() int {
 	n := runtime.NumCPU()
 	maxT := 8
-	if runtime.GOARCH == "arm" {
+	if isLowMemAndroid32() {
+		maxT = 2
+	} else if runtime.GOARCH == "arm" {
 		maxT = 4
 	}
 	if n > maxT {
@@ -194,7 +233,18 @@ func platformOptions() [][2]string {
 		{"hdr-compute-peak", "no"},
 	}
 	// 32 位 Android TV 限制解复用缓存上限（mpv 默认 150MiB+50MiB=200MiB，低内存盒子加载一会儿即 OOM）
-	if runtime.GOARCH == "arm" {
+	if isLowMemAndroid32() {
+		opts = append(opts,
+			[2]string{"demuxer-max-bytes", "12MiB"},
+			[2]string{"demuxer-max-back-bytes", "4MiB"},
+			// 轻量 GPU 缩放，降低 1GB 电视共享显存与 libplacebo FBO 占用
+			[2]string{"scale", "bilinear"},
+			[2]string{"dscale", "bilinear"},
+			[2]string{"cscale", "bilinear"},
+			[2]string{"dither-depth", "no"},
+			[2]string{"correct-downscaling", "no"},
+		)
+	} else if runtime.GOARCH == "arm" {
 		opts = append(opts,
 			[2]string{"demuxer-max-bytes", "32MiB"},
 			[2]string{"demuxer-max-back-bytes", "16MiB"},

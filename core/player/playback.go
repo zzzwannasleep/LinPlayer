@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strconv"
 	"sync"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"linplayer/core/config"
 	"linplayer/core/emby"
 	"linplayer/core/history"
+	"linplayer/core/imgcache"
 )
 
 // current 当前这次播放的目标。上报三件套要靠它拿 PlaySessionId。
@@ -199,6 +201,10 @@ func play(ctx context.Context, s *emby.Session, itemID string, resumeSecs float6
 	// 画面增强按剧记:先定这一片属于哪部剧,applyPlaybackDefaults 才挂得对档位（使用规范账号主键）
 	setShaderScope(seriesScope(sessionCanonicalServer(s), whCtx))
 	if useMpv {
+		if runtime.GOOS == "android" && runtime.GOARCH == "arm" {
+			// 32 位低内存 TV 起播前清空 Go 图片 L1 内存缓存（磁盘 L2 仍保留），为播放器腾出物理内存
+			imgcache.MemClear()
+		}
 		if r := ensureMpv(); r != 0 {
 			return nil, errors.New(mpvDownMsg)
 		}
@@ -222,6 +228,7 @@ func play(ctx context.Context, s *emby.Session, itemID string, resumeSecs float6
 	     而且画面照放,只有服务端日志里看得出来。 */
 	if useMpv {
 		if err := loadWith(playURL, resumeSecs, target.Headers, ""); err != nil {
+			hwdecGuardDisarm()
 			return nil, err
 		}
 	}
@@ -277,6 +284,14 @@ func startPrefetch(ctx context.Context, s *emby.Session, target *emby.PlaybackTa
 	acc := config.Current().ActiveAccount()
 	// ★ 按当前实际生效线路判断是否启用多线程预取（兼容旧的按服务器开关）
 	on := acc != nil && p.PrefetchEnabledForLine(acc.Server, acc.DirectLineURL())
+
+	// 32 位 Android TV 已禁用进度条缩略图（thumb.go），未开启多线程预取时
+	// 直接把原始流地址交给 mpv，彻底跳过 StartPassthrough 本地代理，避免 4MB 堆分配尖峰与双倍拷贝。
+	if !on && runtime.GOOS == "android" && runtime.GOARCH == "arm" {
+		closeSharedProxy()
+		bus.Logf("info", "32 位安卓未开多线程预取：直连原始流，跳过本地代理")
+		return target.URL
+	}
 
 	/* ★★ 预热已经把这条流的头部灌进某个代理的环形缓存里了 —— 那就**必须走那个代理**,
 	   否则预热白做。判据是**上游地址一致**(同一条流)。 */
@@ -416,6 +431,7 @@ func watchedNow(pos float64) bool {
 
 // Stop 停播并上报。pos 是停在哪一秒。
 func Stop(ctx context.Context, s *emby.Session, pos float64) error {
+	hwdecGuardDisarm()
 	cancelActiveTranslation()
 	t := Current()
 	currentMu.Lock()
