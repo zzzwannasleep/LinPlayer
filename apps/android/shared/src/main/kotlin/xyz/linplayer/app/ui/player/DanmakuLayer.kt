@@ -88,6 +88,9 @@ fun parseDmLayout(r: JsonObject?): DmLayout? {
     )
 }
 
+/** 硬对齐阈值(秒):轮询期望位置与当前弹幕钟差过此值判定为 seek / 换片,立刻硬对齐。 */
+private const val DM_SEEK_THRESHOLD_SECS = 1.0
+
 /** 软对表收敛速率(1/s):60Hz 下 `1 - exp(-5/60) ≈ 0.080`,高刷屏下按 `dt` 归一化不放大回拉。 */
 private const val DM_PULL_RATE = 5.0
 
@@ -104,15 +107,18 @@ private const val DM_MAX_EXTRAPOLATE_MEDIA_SECS = 0.85
  * 追赶系数按 `dt` 归一化(而不是固定每帧 8%),60Hz / 120Hz / 144Hz 物理收敛速率一致。
  */
 fun dmTick(clock: Double, target: Double, dt: Double, speed: Double): Double {
+    if (!clock.isFinite() || !target.isFinite()) return if (target.isFinite()) target else 0.0
+    val safeDt = if (dt.isFinite() && dt > 0.0) dt else 0.0
+    val safeSpeed = if (speed.isFinite() && speed > 0.0) speed else 0.0
     // 差过一秒就是 seek / 换片,直接对齐;按 target - clock 判而不是 target - next,
     // 避免高倍速缓冲恢复瞬间叠加单帧抖动(dt*speed)误触发倒退硬跳
-    if (abs(target - clock) > 1.0) return target
-    val next = clock + dt * speed
+    if (abs(target - clock) > DM_SEEK_THRESHOLD_SECS) return target
+    val next = clock + safeDt * safeSpeed
     val drift = target - next
-    val alpha = if (dt > 0.0) 1.0 - exp(-DM_PULL_RATE * dt) else 0.08
+    val alpha = if (safeDt > 0.0) 1.0 - exp(-DM_PULL_RATE * safeDt) else 0.08
     val candidate = next + drift * alpha
     // 正常前进帧里略微超前(例如缓冲恢复)只减速等待,不倒退向右滑
-    return if (dt > 0.0 && drift < 0.0) maxOf(clock, candidate) else candidate
+    return if (safeDt > 0.0 && drift < 0.0) maxOf(clock, candidate) else candidate
 }
 
 /**
@@ -121,25 +127,50 @@ fun dmTick(clock: Double, target: Double, dt: Double, speed: Double): Double {
  * ☠ **不能直接拿轮询来的 `position` 当每帧 `target`。**
  * 播放器每 250ms(4Hz) 报一次位置,两拍之间 `position` 纹丝不动;
  * 直接往滞后的 `position` 回拉,120Hz 屏上每 250ms 会出现 2.6x 急冲 → 0.23x 刹停的周期顿挫。
- * 将「距上次轮询变化的墙钟时长」([sincePoll]) 与「累计外推的片源时长」([extrapolatedMedia]) 分开追踪:
- * 正常轮询间隙按 `speed` 匀速外推;切倍速既不回跳也不重置停滞超时;高倍速缓冲恢复也不会跨过 1s seek 阈值。
+ * 将「距上次轮询变化的墙钟时长」([sincePoll]) 与「累计外推的片源时长」([extrapolatedMedia]) 分开追踪,
+ * 并守住两条归纳不变量:非 seek 帧单调不倒退,且时钟始终不超出 `lastPolled + 0.85s` 上界。
  */
 class DmClock(initialPos: Double) {
-    var value: Double = initialPos
+    var value: Double = if (initialPos.isFinite()) initialPos else 0.0
         private set
-    private var lastPolled: Double = initialPos
+    private var lastPolled: Double = value
     private var sincePoll: Double = 0.0
     private var extrapolatedMedia: Double = 0.0
 
     fun reset(pos: Double) {
-        value = pos
-        lastPolled = pos
+        val safe = if (pos.isFinite()) pos else 0.0
+        value = safe
+        lastPolled = safe
         sincePoll = 0.0
         extrapolatedMedia = 0.0
     }
 
+    /** 暂停态同步:仅在轮询位置真正变化(如暂停时拖动进度条)时硬对齐,避免刚点暂停就回退到旧轮询值。 */
+    fun syncPaused(polledPos: Double): Double {
+        if (polledPos.isFinite() && polledPos != lastPolled) reset(polledPos)
+        return value
+    }
+
+    /** 恢复播放:若轮询值未变则原地续走并保留当前超前量,避免恢复瞬间回跳;若已变则硬对齐。 */
+    fun resume(polledPos: Double): Double {
+        if (!polledPos.isFinite()) return value
+        if (polledPos != lastPolled) {
+            reset(polledPos)
+        } else {
+            // 正常暂停恢复留足一拍轮询余量;若暂停前已处于缓冲停滞态则不续命
+            if (sincePoll < DM_MAX_EXTRAPOLATE_SECS) {
+                sincePoll = minOf(sincePoll, 0.25)
+            }
+            extrapolatedMedia = (value - lastPolled).coerceIn(0.0, DM_MAX_EXTRAPOLATE_MEDIA_SECS)
+        }
+        return value
+    }
+
     fun step(polledPos: Double, dt: Double, speed: Double): Double {
-        val safeDt = dt.coerceAtLeast(0.0)
+        if (!polledPos.isFinite()) return value
+        val safeDt = if (dt.isFinite() && dt > 0.0) dt else 0.0
+        val safeSpeed = if (speed.isFinite() && speed > 0.0) speed else 0.0
+
         if (polledPos != lastPolled) {
             lastPolled = polledPos
             sincePoll = 0.0
@@ -148,14 +179,32 @@ class DmClock(initialPos: Double) {
             val remainWall = (DM_MAX_EXTRAPOLATE_SECS - sincePoll).coerceAtLeast(0.0)
             val activeDt = minOf(safeDt, remainWall)
             sincePoll += safeDt
-            extrapolatedMedia = (extrapolatedMedia + activeDt * speed)
+            extrapolatedMedia = (extrapolatedMedia + activeDt * safeSpeed)
                 .coerceAtMost(DM_MAX_EXTRAPOLATE_MEDIA_SECS)
         }
 
         val expected = lastPolled + extrapolatedMedia
+        if (abs(expected - value) > DM_SEEK_THRESHOLD_SECS) {
+            value = expected
+            return value
+        }
+
         val stalled = sincePoll > DM_MAX_EXTRAPOLATE_SECS ||
             extrapolatedMedia >= DM_MAX_EXTRAPOLATE_MEDIA_SECS
-        value = dmTick(value, expected, if (stalled) 0.0 else safeDt, speed)
+        if (stalled) {
+            // 已达缓冲外推上限:只允许正向收口到 expected,绝不倒退向右滑
+            if (expected > value) {
+                val alpha = if (safeDt > 0.0) 1.0 - exp(-DM_PULL_RATE * safeDt) else 0.08
+                value = minOf(expected, value + (expected - value) * alpha)
+            }
+            return value
+        }
+
+        val stepped = dmTick(value, expected, safeDt, safeSpeed)
+        // 归纳上界:连续二次/多次缓冲也不会把时钟推高过 lastPolled + 0.85s,
+        // 既杜绝再次触发 stalled 时的回弹,也保证恢复时绝不误触 1s seek 硬跳
+        val ceiling = maxOf(value, lastPolled + DM_MAX_EXTRAPOLATE_MEDIA_SECS)
+        value = maxOf(value, minOf(stepped, ceiling))
         return value
     }
 }
@@ -206,8 +255,7 @@ fun DanmakuLayer(
     val currentSpeed = rememberUpdatedState(speed)
     LaunchedEffect(paused) {
         if (paused) return@LaunchedEffect
-        dmClock.reset(target.value)
-        clock.doubleValue = dmClock.value
+        clock.doubleValue = dmClock.resume(target.value)
         var last = withFrameNanos { it }
         while (true) {
             withFrameNanos { n ->
@@ -217,11 +265,10 @@ fun DanmakuLayer(
             }
         }
     }
-    // 暂停时钟停了,而这期间用户可能拖了进度条 —— 那时只能硬对
+    // 暂停时原地冻结;仅在暂停期间拖了进度条(position 变化)才硬对
     LaunchedEffect(position, paused) {
         if (paused) {
-            dmClock.reset(position)
-            clock.doubleValue = position
+            clock.doubleValue = dmClock.syncPaused(position)
         }
     }
 

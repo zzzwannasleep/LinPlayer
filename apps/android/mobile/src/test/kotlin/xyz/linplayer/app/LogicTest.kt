@@ -856,15 +856,33 @@ class LogicTest {
         assertEquals(50.0, c.step(50.0, dt, 1.0), 1e-9)
     }
 
-    @Test fun `弹幕钟在3倍速缓冲恢复时不误触发seek回跳`() {
+    @Test fun `弹幕钟在3倍速连续双缓冲及降速再缓冲时不倒退不误跳`() {
         val dt = 1.0 / 120.0
         val c = DmClock(10.0)
-        repeat(240) { c.step(10.0, dt, 3.0) } // 3x 缓冲停滞 2s
+        var prev = c.value
+        // 阶段1: 3x 在 10.0s 缓冲 2s -> 停稳在 <= 10.85s
+        repeat(240) {
+            val cur = c.step(10.0, dt, 3.0)
+            assertTrue("阶段1不得倒退: $cur < $prev", cur >= prev - 1e-12)
+            prev = cur
+        }
         assertTrue("3x 缓冲外推必须严格低于 1s seek 阈值: ${c.value}", c.value <= 10.85 + 1e-6)
-        val stalledVal = c.value
-        // 正常恢复(甚至叠加 100ms 掉帧)都不许误判成 seek 倒退回跳
-        val resumed = c.step(10.25, 0.1, 3.0)
-        assertTrue("3x 缓冲恢复不许倒退跳回: $resumed < $stalledVal", resumed >= stalledVal)
+        // 阶段2: 短暂恢复至 10.25s(叠加 100ms 掉帧)后立刻二次缓冲 2s -> 全程不得超调回退
+        val firstResumed = c.step(10.25, 0.1, 3.0)
+        assertTrue("3x 缓冲恢复不许倒退跳回: $firstResumed < $prev", firstResumed >= prev - 1e-12)
+        prev = firstResumed
+        repeat(240) {
+            val cur = c.step(10.25, dt, 3.0)
+            assertTrue("二次缓冲全程不得倒退: $cur < $prev", cur >= prev - 1e-12)
+            assertTrue("二次缓冲不得突破上界: $cur", cur <= 10.25 + 0.85 + 1e-6)
+            prev = cur
+        }
+        // 阶段3: 恢复至 10.30s 并降速到 1x 再次缓冲 -> 停滞目标低于当前时钟时原地等待绝不倒退
+        repeat(120) {
+            val cur = c.step(10.30, dt, 1.0)
+            assertTrue("降速再缓冲不得倒退: $cur < $prev", cur >= prev - 1e-12)
+            prev = cur
+        }
     }
 
     @Test fun `弹幕钟缓冲期间反复切倍速不续命`() {
@@ -877,6 +895,34 @@ class LogicTest {
             repeat(60) { c.step(10.0, dt, spd) }
         }
         assertEquals(stalledAt1x, c.value, 1e-3)
+    }
+
+    @Test fun `弹幕钟暂停恢复不回跳且暂停拖进度条立即对齐`() {
+        val dt = 1.0 / 120.0
+        val c = DmClock(10.0)
+        repeat(24) { c.step(10.0, dt, 3.0) } // 3x 轮询间隙走了 0.2s -> 10.6s
+        val beforePause = c.value
+        assertEquals(10.6, beforePause, 1e-6)
+        // 刚点暂停时 position 仍是旧的 10.0:必须原地冻结,不能回跳到 10.0
+        assertEquals(beforePause, c.syncPaused(10.0), 1e-9)
+        // 未拖进度条直接恢复:原地续走不回跳
+        assertEquals(beforePause, c.resume(10.0), 1e-9)
+        val afterResume = c.step(10.0, dt, 3.0)
+        assertTrue("恢复后应无缝正向推进: $afterResume <= $beforePause", afterResume > beforePause)
+        // 暂停期间拖动进度条到 35.0:立即硬对齐
+        assertEquals(35.0, c.syncPaused(35.0), 1e-9)
+        assertEquals(35.0, c.resume(35.0), 1e-9)
+    }
+
+    @Test fun `弹幕钟对非有限值与非正倍速免疫`() {
+        val c = DmClock(10.0)
+        assertEquals(10.0, c.step(Double.NaN, 1.0 / 60.0, 1.0), 1e-9)
+        assertEquals(10.0, c.step(10.0, 1.0 / 60.0, Double.NaN), 1e-9)
+        assertEquals(10.0, c.step(10.0, Double.POSITIVE_INFINITY, 1.0), 1e-9)
+        assertEquals(10.0, c.step(10.0, 1.0 / 60.0, -2.0), 1e-9)
+        // 异常输入后时钟仍健康,后续正常帧可继续推进
+        val next = c.step(10.0, 1.0 / 60.0, 1.0)
+        assertEquals(10.0 + 1.0 / 60.0, next, 1e-9)
     }
 
     @Test fun `工作室落地页必须按id筛不能按名字`() {
