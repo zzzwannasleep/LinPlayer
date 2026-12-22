@@ -94,6 +94,9 @@ private const val DM_PULL_RATE = 5.0
 /** 轮询值停滞时的最大外推时长(秒):覆盖 4Hz(0.25s) 正常抖动,真缓冲卡顿时及时停稳不飞走。 */
 private const val DM_MAX_EXTRAPOLATE_SECS = 0.5
 
+/** 单次轮询间隙最多外推的片源时长(秒):完整覆盖 3x 下 0.25s 轮询(0.75s),且严格小于 1.0s seek 阈值。 */
+private const val DM_MAX_EXTRAPOLATE_MEDIA_SECS = 0.85
+
 /**
  * 弹幕钟走一帧。`target` 是**当前时刻**的期望播放位置,`dt` 是这一帧过了多少秒。
  *
@@ -101,10 +104,11 @@ private const val DM_MAX_EXTRAPOLATE_SECS = 0.5
  * 追赶系数按 `dt` 归一化(而不是固定每帧 8%),60Hz / 120Hz / 144Hz 物理收敛速率一致。
  */
 fun dmTick(clock: Double, target: Double, dt: Double, speed: Double): Double {
+    // 差过一秒就是 seek / 换片,直接对齐;按 target - clock 判而不是 target - next,
+    // 避免高倍速缓冲恢复瞬间叠加单帧抖动(dt*speed)误触发倒退硬跳
+    if (abs(target - clock) > 1.0) return target
     val next = clock + dt * speed
     val drift = target - next
-    // 差过一秒就是 seek / 换片,直接对齐;否则按时间常数平滑追齐
-    if (abs(drift) > 1.0) return target
     val alpha = if (dt > 0.0) 1.0 - exp(-DM_PULL_RATE * dt) else 0.08
     val candidate = next + drift * alpha
     // 正常前进帧里略微超前(例如缓冲恢复)只减速等待,不倒退向右滑
@@ -117,41 +121,40 @@ fun dmTick(clock: Double, target: Double, dt: Double, speed: Double): Double {
  * ☠ **不能直接拿轮询来的 `position` 当每帧 `target`。**
  * 播放器每 250ms(4Hz) 报一次位置,两拍之间 `position` 纹丝不动;
  * 直接往滞后的 `position` 回拉,120Hz 屏上每 250ms 会出现 2.6x 急冲 → 0.23x 刹停的周期顿挫。
- * 记录上次轮询变化时的锚点并在两拍之间按 `speed` 匀速外推,只在真实误差出现时由 [dmTick] 平滑吸收。
+ * 将「距上次轮询变化的墙钟时长」([sincePoll]) 与「累计外推的片源时长」([extrapolatedMedia]) 分开追踪:
+ * 正常轮询间隙按 `speed` 匀速外推;切倍速既不回跳也不重置停滞超时;高倍速缓冲恢复也不会跨过 1s seek 阈值。
  */
 class DmClock(initialPos: Double) {
     var value: Double = initialPos
         private set
     private var lastPolled: Double = initialPos
-    private var anchorPos: Double = initialPos
-    private var anchorElapsed: Double = 0.0
-    private var lastSpeed: Double = 1.0
+    private var sincePoll: Double = 0.0
+    private var extrapolatedMedia: Double = 0.0
 
     fun reset(pos: Double) {
         value = pos
         lastPolled = pos
-        anchorPos = pos
-        anchorElapsed = 0.0
+        sincePoll = 0.0
+        extrapolatedMedia = 0.0
     }
 
     fun step(polledPos: Double, dt: Double, speed: Double): Double {
         val safeDt = dt.coerceAtLeast(0.0)
         if (polledPos != lastPolled) {
             lastPolled = polledPos
-            anchorPos = polledPos
-            anchorElapsed = 0.0
+            sincePoll = 0.0
+            extrapolatedMedia = 0.0
         } else {
-            if (speed != lastSpeed) {
-                // 轮询间隙切倍速(如长按 2x):先在当前外推点重锚,再换斜率,避免回跳到旧轮询值
-                anchorPos += minOf(anchorElapsed, DM_MAX_EXTRAPOLATE_SECS) * lastSpeed
-                anchorElapsed = 0.0
-            }
-            anchorElapsed += safeDt
+            val remainWall = (DM_MAX_EXTRAPOLATE_SECS - sincePoll).coerceAtLeast(0.0)
+            val activeDt = minOf(safeDt, remainWall)
+            sincePoll += safeDt
+            extrapolatedMedia = (extrapolatedMedia + activeDt * speed)
+                .coerceAtMost(DM_MAX_EXTRAPOLATE_MEDIA_SECS)
         }
-        lastSpeed = speed
 
-        val stalled = anchorElapsed > DM_MAX_EXTRAPOLATE_SECS
-        val expected = anchorPos + minOf(anchorElapsed, DM_MAX_EXTRAPOLATE_SECS) * speed
+        val expected = lastPolled + extrapolatedMedia
+        val stalled = sincePoll > DM_MAX_EXTRAPOLATE_SECS ||
+            extrapolatedMedia >= DM_MAX_EXTRAPOLATE_MEDIA_SECS
         value = dmTick(value, expected, if (stalled) 0.0 else safeDt, speed)
         return value
     }

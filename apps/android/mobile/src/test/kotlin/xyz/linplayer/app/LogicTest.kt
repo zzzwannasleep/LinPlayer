@@ -856,6 +856,29 @@ class LogicTest {
         assertEquals(50.0, c.step(50.0, dt, 1.0), 1e-9)
     }
 
+    @Test fun `弹幕钟在3倍速缓冲恢复时不误触发seek回跳`() {
+        val dt = 1.0 / 120.0
+        val c = DmClock(10.0)
+        repeat(240) { c.step(10.0, dt, 3.0) } // 3x 缓冲停滞 2s
+        assertTrue("3x 缓冲外推必须严格低于 1s seek 阈值: ${c.value}", c.value <= 10.85 + 1e-6)
+        val stalledVal = c.value
+        // 正常恢复(甚至叠加 100ms 掉帧)都不许误判成 seek 倒退回跳
+        val resumed = c.step(10.25, 0.1, 3.0)
+        assertTrue("3x 缓冲恢复不许倒退跳回: $resumed < $stalledVal", resumed >= stalledVal)
+    }
+
+    @Test fun `弹幕钟缓冲期间反复切倍速不续命`() {
+        val dt = 1.0 / 120.0
+        val c = DmClock(10.0)
+        repeat(120) { c.step(10.0, dt, 1.0) } // 1s 缓冲, 已达 0.5s 墙钟上限 -> 10.5s
+        val stalledAt1x = c.value
+        // 缓冲期间反复切换倍速(1x -> 2x -> 3x -> 1x), 不得重置停滞计时继续往前走
+        for (spd in listOf(2.0, 3.0, 1.0, 2.0, 1.0)) {
+            repeat(60) { c.step(10.0, dt, spd) }
+        }
+        assertEquals(stalledAt1x, c.value, 1e-3)
+    }
+
     @Test fun `工作室落地页必须按id筛不能按名字`() {
         assertEquals("genres", facetParam("genre"))
         assertEquals("tags", facetParam("tag"))
