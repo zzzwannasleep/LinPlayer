@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlinx.serialization.json.JsonObject
 import xyz.linplayer.app.data.arr
 import xyz.linplayer.app.data.bool
@@ -87,18 +88,73 @@ fun parseDmLayout(r: JsonObject?): DmLayout? {
     )
 }
 
+/** 软对表收敛速率(1/s):60Hz 下 `1 - exp(-5/60) ≈ 0.080`,高刷屏下按 `dt` 归一化不放大回拉。 */
+private const val DM_PULL_RATE = 5.0
+
+/** 轮询值停滞时的最大外推时长(秒):覆盖 4Hz(0.25s) 正常抖动,真缓冲卡顿时及时停稳不飞走。 */
+private const val DM_MAX_EXTRAPOLATE_SECS = 0.5
+
 /**
- * 弹幕钟走一帧。`target` 是轮询报回来的播放位置,`dt` 是这一帧过了多少秒。
+ * 弹幕钟走一帧。`target` 是**当前时刻**的期望播放位置,`dt` 是这一帧过了多少秒。
  *
- * 软对表而不是硬赋值:轮询一秒来 4~10 拍,每拍都把钟拽到轮询值上的话,
- * 整屏弹幕会跟着一起跳 —— 那正是用户说的「抽帧」。
+ * 软对表而不是硬赋值:轮询偶尔有几十毫秒抖动,每拍硬赋值会让整屏一起跳。
+ * 追赶系数按 `dt` 归一化(而不是固定每帧 8%),60Hz / 120Hz / 144Hz 物理收敛速率一致。
  */
 fun dmTick(clock: Double, target: Double, dt: Double, speed: Double): Double {
     val next = clock + dt * speed
     val drift = target - next
-    // 差过一秒就是 seek / 换片,直接对齐;否则每帧只追 8% ——
-    // 硬对表会让整屏弹幕在每一拍轮询上一起跳一下,那正是「抽帧」的样子
-    return if (abs(drift) > 1.0) target else next + drift * 0.08
+    // 差过一秒就是 seek / 换片,直接对齐;否则按时间常数平滑追齐
+    if (abs(drift) > 1.0) return target
+    val alpha = if (dt > 0.0) 1.0 - exp(-DM_PULL_RATE * dt) else 0.08
+    val candidate = next + drift * alpha
+    // 正常前进帧里略微超前(例如缓冲恢复)只减速等待,不倒退向右滑
+    return if (dt > 0.0 && drift < 0.0) maxOf(clock, candidate) else candidate
+}
+
+/**
+ * 带采样锚点的弹幕时钟。
+ *
+ * ☠ **不能直接拿轮询来的 `position` 当每帧 `target`。**
+ * 播放器每 250ms(4Hz) 报一次位置,两拍之间 `position` 纹丝不动;
+ * 直接往滞后的 `position` 回拉,120Hz 屏上每 250ms 会出现 2.6x 急冲 → 0.23x 刹停的周期顿挫。
+ * 记录上次轮询变化时的锚点并在两拍之间按 `speed` 匀速外推,只在真实误差出现时由 [dmTick] 平滑吸收。
+ */
+class DmClock(initialPos: Double) {
+    var value: Double = initialPos
+        private set
+    private var lastPolled: Double = initialPos
+    private var anchorPos: Double = initialPos
+    private var anchorElapsed: Double = 0.0
+    private var lastSpeed: Double = 1.0
+
+    fun reset(pos: Double) {
+        value = pos
+        lastPolled = pos
+        anchorPos = pos
+        anchorElapsed = 0.0
+    }
+
+    fun step(polledPos: Double, dt: Double, speed: Double): Double {
+        val safeDt = dt.coerceAtLeast(0.0)
+        if (polledPos != lastPolled) {
+            lastPolled = polledPos
+            anchorPos = polledPos
+            anchorElapsed = 0.0
+        } else {
+            if (speed != lastSpeed) {
+                // 轮询间隙切倍速(如长按 2x):先在当前外推点重锚,再换斜率,避免回跳到旧轮询值
+                anchorPos += minOf(anchorElapsed, DM_MAX_EXTRAPOLATE_SECS) * lastSpeed
+                anchorElapsed = 0.0
+            }
+            anchorElapsed += safeDt
+        }
+        lastSpeed = speed
+
+        val stalled = anchorElapsed > DM_MAX_EXTRAPOLATE_SECS
+        val expected = anchorPos + minOf(anchorElapsed, DM_MAX_EXTRAPOLATE_SECS) * speed
+        value = dmTick(value, expected, if (stalled) 0.0 else safeDt, speed)
+        return value
+    }
 }
 
 /**
@@ -141,21 +197,30 @@ fun DanmakuLayer(
        重启一次帧循环:硬对一次表 + 起手那句 `withFrameNanos` 白丢一帧,
        一秒 4~10 次,看上去正是用户说的「弹幕滚动像抽帧」(2026-09-12)。
        改成一条长命的循环 + 每帧软对表,见 [dmTick]。 */
+    val dmClock = remember { DmClock(position) }
     val clock = remember { mutableDoubleStateOf(position) }
     val target = rememberUpdatedState(position)
-    LaunchedEffect(paused, speed) {
+    val currentSpeed = rememberUpdatedState(speed)
+    LaunchedEffect(paused) {
         if (paused) return@LaunchedEffect
+        dmClock.reset(target.value)
+        clock.doubleValue = dmClock.value
         var last = withFrameNanos { it }
         while (true) {
             withFrameNanos { n ->
-                clock.doubleValue = dmTick(
-                    clock.doubleValue, target.value, (n - last) / 1_000_000_000.0, speed)
+                val dt = ((n - last) / 1_000_000_000.0).coerceIn(0.0, 0.25)
                 last = n
+                clock.doubleValue = dmClock.step(target.value, dt, currentSpeed.value)
             }
         }
     }
     // 暂停时钟停了,而这期间用户可能拖了进度条 —— 那时只能硬对
-    LaunchedEffect(position, paused) { if (paused) clock.doubleValue = position }
+    LaunchedEffect(position, paused) {
+        if (paused) {
+            dmClock.reset(position)
+            clock.doubleValue = position
+        }
+    }
 
     // 两支笔跨帧复用:每帧新建 Paint 会把 GC 拖进渲染帧里
     val fill = remember { Paint(Paint.ANTI_ALIAS_FLAG) }

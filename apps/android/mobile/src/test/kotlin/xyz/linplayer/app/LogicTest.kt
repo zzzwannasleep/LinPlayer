@@ -17,6 +17,7 @@ import xyz.linplayer.app.ui.pages.moved
 import xyz.linplayer.app.ui.pages.facetParam
 import xyz.linplayer.app.ui.pages.needRefetch
 import xyz.linplayer.app.ui.player.DanmakuStyle
+import xyz.linplayer.app.ui.player.DmClock
 import xyz.linplayer.app.ui.player.DmItem
 import xyz.linplayer.app.ui.player.dmFirstAtOrAfter
 import xyz.linplayer.app.ui.player.dmRollX
@@ -803,6 +804,56 @@ class LogicTest {
         assertEquals(10.0, dmTick(50.0, 10.0, 0.0, 1.0), 1e-9)
         // 倍速要参与走表,否则 2 倍速下弹幕比画面慢一半
         assertEquals(10.0 + 2 / 60.0, dmTick(10.0, 10.0 + 2 / 60.0, 1 / 60.0, 2.0), 1e-9)
+    }
+
+    @Test fun `弹幕钟在4Hz轮询与120Hz高刷下保持匀速不急冲刹停`() {
+        val frameDur = 1001.0 / 24000.0 // 23.976fps 片源的 time-pos 量化步长
+        for (hz in listOf(60, 120)) {
+            val dt = 1.0 / hz
+            val c = DmClock(10.0)
+            var realT = 10.0
+            var polled = 10.0
+            var lastPoll = 10.0
+            var minSpeed = Double.POSITIVE_INFINITY
+            var maxSpeed = Double.NEGATIVE_INFINITY
+            for (step in 0 until hz * 3) {
+                realT += dt
+                if (realT - lastPoll >= 0.25 - 1e-9) {
+                    polled = kotlin.math.floor(realT / frameDur) * frameDur
+                    lastPoll = realT
+                }
+                val prev = c.value
+                val cur = c.step(polled, dt, 1.0)
+                if (step >= hz) {
+                    val v = (cur - prev) / dt
+                    if (v < minSpeed) minSpeed = v
+                    if (v > maxSpeed) maxSpeed = v
+                }
+            }
+            assertTrue("@${hz}Hz 最低速度不应掉速刹停: $minSpeed", minSpeed > 0.95)
+            assertTrue("@${hz}Hz 最高速度不应急冲: $maxSpeed", maxSpeed < 1.05)
+        }
+    }
+
+    @Test fun `弹幕钟轮询间隙切倍速不回跳`() {
+        val dt = 1.0 / 120.0
+        val c = DmClock(10.0)
+        repeat(20) { c.step(10.0, dt, 1.0) } // 轮询间隙走了 ~167ms
+        val before = c.value
+        val after = c.step(10.0, dt, 2.0)
+        assertEquals(2.0, (after - before) / dt, 1e-6)
+    }
+
+    @Test fun `弹幕钟缓冲停滞有上限且恢复不倒退`() {
+        val dt = 1.0 / 120.0
+        val c = DmClock(10.0)
+        repeat(240) { c.step(10.0, dt, 1.0) } // 2s 轮询纹丝不动(缓冲中)
+        assertTrue("缓冲超过外推上限后应停稳不飞走: ${c.value}", c.value in 10.45..10.55)
+        val stalledVal = c.value
+        val resumed = c.step(10.25, dt, 1.0) // 恢复播放后轮询略落后于外推点
+        assertTrue("小幅超前恢复时弹幕不许倒退向右滑: $resumed < $stalledVal", resumed >= stalledVal)
+        // 大幅 seek 仍然硬对
+        assertEquals(50.0, c.step(50.0, dt, 1.0), 1e-9)
     }
 
     @Test fun `工作室落地页必须按id筛不能按名字`() {
