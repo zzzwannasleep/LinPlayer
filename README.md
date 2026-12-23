@@ -31,25 +31,6 @@
 
 ---
 
-## 用起来怎么样
-
-LinPlayer 的思路很简单：把 Emby 协议、播放控制、弹幕、补帧超分、预取下载这些重逻辑都写进一套共用的 **Go 核心**里，然后给 Windows、Android 手机和 Android TV 分别做一套顺手的原生界面，不套壳。
-
-- **能播，而且播得稳**
-  全端内置 `libmpv`，硬解、HDR、杜比视界软解兜底、PGS/SUP 图形字幕和 libass 特效字幕开箱就能看；安卓端还可以随时切到 `ExoPlayer`。支持多线程并发预取，起播和拖进度条不卡顿，也能直接分段下载或整季缓存。
-- **画质和补帧直接内置**
-  自带 Anime4K 六档超分和 FSR / CAS / NIS 着色器，点一下就能开；自带 mpv GPU 时域补帧，Windows 端还支持 VapourSynth + DRBA / RIFE（DirectML / NVIDIA TensorRT）2x~4x AI 补帧。
-- **多服管理和防风控都替你想好了**
-  手上有好几个 Emby 服也没关系：支持跨服聚合视图、全局搜索、多服同一部片子自动取最新进度、多线路切换和 CF 优选 IP 测速；内置并发限流和 429 自动冷却，尽量避免把服务器刷风控。
-- **追番看剧不割裂**
-  弹弹play 等多来源弹幕自动匹配集数，屏蔽词、速度和显示区域都能调；内置 TMDB / Bangumi 热榜和每日新番时间表，直接标出你库里哪些已经入库、点一下就能看；支持 Trakt、Ducklog、Bangumi 观影进度同步，也能把 Trakt 记录一键迁到 Ducklog。
-- **每个端按各自的使用习惯来**
-  - **Windows**（Rust + Slint）：纯原生桌面端，全键盘快捷键，绿色解压即用，数据全在同级 `userdata/` 里。
-  - **Android 手机**（Jetpack Compose）：沉浸式海报与横屏 OSD，单手浏览和横屏观影都顺手。
-  - **Android TV**（Compose for TV）：完整遥控器焦点操作，手机扫电视上的二维码就能直接输服务器地址、搜片和当遥控器用，不用拿遥控器一个个字母按。
-
----
-
 ## 下载
 
 去 [**Releases**](https://github.com/zzzwannasleep/LinPlayer/releases) 下对应平台的包就行：
