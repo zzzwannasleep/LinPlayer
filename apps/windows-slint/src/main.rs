@@ -12,6 +12,7 @@ mod pages;
 mod perf_bench;
 mod player;
 mod shortcuts;
+mod telemetry;
 mod win_chrome;
 
 use std::collections::HashMap;
@@ -267,6 +268,7 @@ fn run_player_window_mode(core: CoreClient, data_dir: PathBuf, spec_path: PathBu
 }
 
 fn main() -> Result<()> {
+    let _sentry_guard = telemetry::init(LP_VERSION);
     if std::env::var("LP_PERF_BENCH").is_ok() {
         return perf_bench::run();
     }

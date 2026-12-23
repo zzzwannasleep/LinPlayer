@@ -3,6 +3,7 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-env-changed=LP_VERSION");
+    println!("cargo:rerun-if-env-changed=SENTRY_DSN");
 
     // 优先使用 CI 注入的 LP_VERSION，本地开发默认取 Cargo.toml 的包版本加 -dev。
     let ver = std::env::var("LP_VERSION")
