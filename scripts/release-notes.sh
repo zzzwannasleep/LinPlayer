@@ -39,7 +39,29 @@ RANGE="${PREV:+$PREV..}${TARGET}"
 
 MAX_LINES=40
 if [ "$MODE" = "release" ]; then
-  MAX_LINES=80
+  MAX_LINES=120
+fi
+
+PRE_TAGS=""
+if [ "$MODE" = "release" ]; then
+  PRE_TAGS=$(git tag --list 'v*-pre' --merged "$TARGET" --sort=version:refname 2>/dev/null | awk -v prev="$PREV" '
+    {
+      if (prev != "") {
+        tags[++n] = $0
+      } else {
+        tags[++n] = $0
+      }
+    }
+    END {
+      for (i = 1; i <= n; i++) print tags[i]
+    }' || true)
+  if [ -n "$PREV" ] && [ -n "$PRE_TAGS" ]; then
+    PRE_TAGS=$(printf '%s\n' "$PRE_TAGS" | while IFS= read -r t; do
+      if git merge-base --is-ancestor "$PREV" "$t" 2>/dev/null && [ "$t" != "$PREV" ]; then
+        echo "$t"
+      fi
+    done)
+  fi
 fi
 
 # 区间内非合并提交数较少（≤ 8 条）时，自动展开结构化正文要点，避免大提交只剩一行标题。
@@ -206,6 +228,17 @@ END {
 {
   echo "## 更新内容"
   echo
+  if [ "$MODE" = "release" ] && [ -n "$PRE_TAGS" ]; then
+    PRE_COUNT=$(printf '%s\n' "$PRE_TAGS" | grep -c .)
+    PRE_FIRST=$(printf '%s\n' "$PRE_TAGS" | head -n 1)
+    PRE_LAST=$(printf '%s\n' "$PRE_TAGS" | tail -n 1)
+    if [ "$PRE_COUNT" -eq 1 ]; then
+      echo "> 汇总预发布版本：\`$PRE_FIRST\`${PREV:+（自上一正式版 \`$PREV\` 起）}"
+    else
+      echo "> 汇总 \`$PRE_FIRST\` ～ \`$PRE_LAST\` 共 $PRE_COUNT 个预发布版本的更新${PREV:+（自上一正式版 \`$PREV\` 起）}"
+    fi
+    echo
+  fi
   if [ -z "$GROUPED" ]; then
     echo "- 这一版没有新的代码改动（仅重新打包）。"
   else
