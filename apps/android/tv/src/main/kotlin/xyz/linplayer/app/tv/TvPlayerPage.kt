@@ -969,7 +969,12 @@ fun TvPlayerPage(r: TvRoute.Player) {
         xyz.linplayer.app.ui.plugin.PlayerOverlays(pluginOverlays, interactive = false)
         xyz.linplayer.app.ui.plugin.PlayerOverlays(pluginOverlays, interactive = true)
         val failed = ui.failed
-        if (failed != null) PlayerFailure(failed, retried = autoRetried, onRetry = { attempt++ },
+        var reportSending by remember(failed) { mutableStateOf(false) }
+        var reportSent by remember(failed) { mutableStateOf(false) }
+        if (failed != null) PlayerFailure(
+            failed,
+            retried = autoRetried,
+            onRetry = { attempt++ },
             onSwitchEngine = if (target.localEntry || target.download) null else ({
                 scope.launch { switchTo(target.copy(engine = if (engine == "exo") "mpv" else "exo")) }
             }),
@@ -979,7 +984,35 @@ fun TvPlayerPage(r: TvRoute.Player) {
                         .firstOrNull { it.isActive }?.id ?: return@launch
                     nav.push(TvRoute.Lines(id, ""))
                 }
-            }))
+            }),
+            reportLabel = when {
+                reportSending -> "发送中…"
+                reportSent -> "已发送"
+                else -> "发送脱敏日志"
+            },
+            onReport = {
+                if (reportSending || reportSent) return@PlayerFailure
+                reportSending = true
+                val eng = engine
+                scope.launch {
+                    val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val log = xyz.linplayer.app.core.Logs.dump()
+                        xyz.linplayer.app.Telemetry.reportPlaybackError("tv", eng, failed, log)
+                    }
+                    reportSending = false
+                    when (res) {
+                        xyz.linplayer.app.Telemetry.ReportResult.Sent -> {
+                            reportSent = true
+                            app.toast("已发送脱敏日志，谢谢", xyz.linplayer.app.data.ToastKind.Ok)
+                        }
+                        xyz.linplayer.app.Telemetry.ReportResult.NotConfigured ->
+                            app.toast("当前构建未启用 Sentry 上报", xyz.linplayer.app.data.ToastKind.Error)
+                        xyz.linplayer.app.Telemetry.ReportResult.Failed ->
+                            app.toast("发送失败，请稍后重试", xyz.linplayer.app.data.ToastKind.Error)
+                    }
+                }
+            },
+        )
         else if (!ui.everMoved) Curtain(ui)
         if (failed == null) {
             PlayerOsd(

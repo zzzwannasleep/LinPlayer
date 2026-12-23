@@ -346,6 +346,8 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     /** 起播失败(一次都没出画就 eof)。**不许静默退回去**。 */
     var openFailed by remember { mutableStateOf(false) }
     var failReason by remember { mutableStateOf<String?>(null) }
+    var reportSending by remember { mutableStateOf(false) }
+    var reportSent by remember { mutableStateOf(false) }
 
     // 退场:先松方向锁、等屏幕转回去,再 pop
     var leaving by remember { mutableStateOf(false) }
@@ -1039,6 +1041,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                         onClick = {
                             failReason = null
                             openFailed = false
+                            reportSent = false
                             playAttempt++
                         },
                         kind = xyz.linplayer.app.ui.components.BtnKind.Primary,
@@ -1051,12 +1054,44 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                             onClick = {
                                 failReason = null
                                 openFailed = false
+                                reportSent = false
                                 engine = nextEngine
                                 playAttempt++
                             },
                             kind = xyz.linplayer.app.ui.components.BtnKind.Secondary,
                         )
                     }
+                    xyz.linplayer.app.ui.components.LpButton(
+                        when {
+                            reportSending -> "发送中…"
+                            reportSent -> "已发送"
+                            else -> "发送脱敏日志"
+                        },
+                        onClick = {
+                            if (reportSending || reportSent) return@LpButton
+                            reportSending = true
+                            val err = failReason ?: "unknown"
+                            val eng = engine
+                            scope.launch {
+                                val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    val log = xyz.linplayer.app.core.Logs.dump()
+                                    xyz.linplayer.app.Telemetry.reportPlaybackError("mobile", eng, err, log)
+                                }
+                                reportSending = false
+                                when (res) {
+                                    xyz.linplayer.app.Telemetry.ReportResult.Sent -> {
+                                        reportSent = true
+                                        app.toast("已发送脱敏日志，谢谢", ToastKind.Ok)
+                                    }
+                                    xyz.linplayer.app.Telemetry.ReportResult.NotConfigured ->
+                                        app.toast("当前构建未启用 Sentry 上报", ToastKind.Error)
+                                    xyz.linplayer.app.Telemetry.ReportResult.Failed ->
+                                        app.toast("发送失败，请稍后重试", ToastKind.Error)
+                                }
+                            }
+                        },
+                        kind = xyz.linplayer.app.ui.components.BtnKind.Secondary,
+                    )
                     xyz.linplayer.app.ui.components.LpButton(
                         "返回", leave, kind = xyz.linplayer.app.ui.components.BtnKind.Secondary,
                     )

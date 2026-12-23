@@ -143,12 +143,30 @@ internal fun Curtain(ui: PlayerUi) {
 
 /** 起播失败 / 放不出来(§8.6)。第一行给人看,第二行是核心层原话;换线路不在这里做,跳去线路管理。 */
 @Composable
-internal fun PlayerFailure(reason: String, retried: Boolean, onRetry: () -> Unit, onSwitchEngine: (() -> Unit)?, onLines: (() -> Unit)?) {
-    val labels = listOfNotNull("重试", onSwitchEngine?.let { "换内核重播" }, onLines?.let { "线路管理" })
+internal fun PlayerFailure(
+    reason: String,
+    retried: Boolean,
+    onRetry: () -> Unit,
+    onSwitchEngine: (() -> Unit)?,
+    onLines: (() -> Unit)?,
+    onReport: (() -> Unit)? = null,
+    reportLabel: String = "发送脱敏日志",
+) {
+    val labels = listOfNotNull(
+        "重试",
+        onSwitchEngine?.let { "换内核重播" },
+        onLines?.let { "线路管理" },
+        onReport?.let { reportLabel },
+    )
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         FullState(LpIcons.info, "无法播放这个文件", sub = if (retried) "已自动重试 1 次仍然失败" else null, detail = reason,
             buttons = labels, tone = TvC.bad, onButton = { i ->
-            when (labels[i]) { "重试" -> onRetry(); "换内核重播" -> onSwitchEngine?.invoke(); else -> onLines?.invoke() }
+            when (labels[i]) {
+                "重试" -> onRetry()
+                "换内核重播" -> onSwitchEngine?.invoke()
+                "线路管理" -> onLines?.invoke()
+                else -> onReport?.invoke()
+            }
         })
     }
 }
