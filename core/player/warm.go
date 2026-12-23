@@ -61,6 +61,26 @@ func proxyFor(ctx context.Context, upstreamURL string, p config.Prefs, readAhead
 	return h
 }
 
+// relayProxyFor 取一个极轻量纯流式透传代理（32KB 缓冲、无磁盘缓存），专供 32 位低内存 Android TV。
+func relayProxyFor(ctx context.Context, upstreamURL string) *prefetch.Handle {
+	proxyMu.Lock()
+	defer proxyMu.Unlock()
+	if sharedProxy != nil {
+		if sharedProxy.Upstream() == upstreamURL {
+			return sharedProxy
+		}
+		sharedProxy.Close()
+		sharedProxy = nil
+	}
+	h, err := prefetch.StartStreamRelay(ctx, upstreamURL)
+	if err != nil {
+		bus.Logf("warn", "轻量透传代理起不来,回退直连: %v", err)
+		return nil
+	}
+	sharedProxy = h
+	return h
+}
+
 // currentProxy 当前那个共享代理句柄(可能为 nil)。缩略图和进度条都要问它。
 func currentProxy() *prefetch.Handle {
 	proxyMu.Lock()

@@ -582,6 +582,14 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             }
         }
         app.core.events.collect { ev ->
+            if (ev.name == "player.error") {
+                if (!openFailed) {
+                    val msg = (ev.data as? JsonObject).str("message")?.takeIf { it.isNotBlank() }
+                    failReason = msg ?: failureDiag(app)
+                    openFailed = true
+                }
+                return@collect
+            }
             if (ev.name != "player.status") return@collect
             val o = ev.data as? JsonObject
             val p = o.dbl("position") ?: 0.0

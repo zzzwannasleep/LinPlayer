@@ -108,6 +108,7 @@ type Handle struct {
 	CachedURL string
 	origin    *origin
 	ln        net.Listener
+	relaySrv  *http.Server
 }
 
 // cachedPath 只读端点的路径;status416 「这段没有」的回应。
@@ -131,7 +132,7 @@ var readBufPool = sync.Pool{
 
 func (h *Handle) CachedSpans() [][2]float64 {
 	o := h.origin
-	if o.totalSize <= 0 {
+	if o == nil || o.disk == nil || o.totalSize <= 0 {
 		return nil
 	}
 	cached := o.disk.cachedChunks()
@@ -171,15 +172,25 @@ func (h *Handle) Upstream() string {
 }
 
 // CachePathForTest 缓存文件路径。**只给测试用**(验换片时旧文件真的删了)。
-func (h *Handle) CachePathForTest() string { return h.origin.disk.path }
+func (h *Handle) CachePathForTest() string {
+	if h.origin == nil || h.origin.disk == nil {
+		return ""
+	}
+	return h.origin.disk.path
+}
 
 // Close 停服、释放 HTTP 空闲连接并删掉缓存文件。
 func (h *Handle) Close() {
 	h.origin.closed.Store(true)
 	h.origin.stop.notifyAll()
+	if h.relaySrv != nil {
+		_ = h.relaySrv.Close()
+	}
 	_ = h.ln.Close()
 	h.origin.closeIdleConns()
-	h.origin.disk.close()
+	if h.origin.disk != nil {
+		h.origin.disk.close()
+	}
 }
 
 func (o *origin) closeIdleConns() {

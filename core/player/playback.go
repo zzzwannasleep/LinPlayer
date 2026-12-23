@@ -286,10 +286,13 @@ func startPrefetch(ctx context.Context, s *emby.Session, target *emby.PlaybackTa
 	on := acc != nil && p.PrefetchEnabledForLine(acc.Server, acc.DirectLineURL())
 
 	// 32 位 Android TV 已禁用进度条缩略图（thumb.go），未开启多线程预取时
-	// 直接把原始流地址交给 mpv，彻底跳过 StartPassthrough 本地代理，避免 4MB 堆分配尖峰与双倍拷贝。
+	// 走 32KB 极轻量纯流式透传（无磁盘缓存、无 4MB 分片池），既避免内存尖峰，
+	// 又保留 Go httpx 对 Android 9 过期证书 / Mihomo 代理 / 反代 302 的完整兼容。
 	if !on && runtime.GOOS == "android" && runtime.GOARCH == "arm" {
-		closeSharedProxy()
-		bus.Logf("info", "32 位安卓未开多线程预取：直连原始流，跳过本地代理")
+		if h := relayProxyFor(ctx, target.URL); h != nil {
+			bus.Logf("info", "32 位安卓未开多线程预取：启用轻量流式透传(32KB 缓冲)")
+			return h.URL
+		}
 		return target.URL
 	}
 

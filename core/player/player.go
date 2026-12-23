@@ -142,9 +142,26 @@ typedef struct lp_log_msg {
     int log_level;
 } lp_log_msg;
 
+typedef struct lp_end_file {
+    int reason;
+    int error;
+} lp_end_file;
+
 extern int mpv_request_log_messages(void*, const char*);
 
 static int lp_event_id(void *ev) { return ev ? ((lp_mpv_event*)ev)->event_id : 0; }
+
+static int lp_event_end_file_reason(void *ev) {
+    if (!ev) return -1;
+    void *d = ((lp_mpv_event*)ev)->data;
+    return d ? ((lp_end_file*)d)->reason : -1;
+}
+
+static int lp_event_end_file_error(void *ev) {
+    if (!ev) return 0;
+    void *d = ((lp_mpv_event*)ev)->data;
+    return d ? ((lp_end_file*)d)->error : 0;
+}
 
 // lp_event_log_text 取一条 MPV_EVENT_LOG_MESSAGE 的正文。非日志事件返回 0。
 static const char* lp_event_log_text(void *ev) {
@@ -441,10 +458,23 @@ func drainEvents(h unsafe.Pointer) {
 				bus.Logf("warn", "mpv: %s", strings.TrimSpace(txt))
 			}
 		case evEndFile:
-			// ★ keep-open=yes 时 END_FILE **永远不发**(文件不卸载)。
-			//   判「播完」必须读 eof-reached 属性 —— 旧版「播完不回写」就栽在这。
-			//   这个分支留着只为文档:真走到这儿说明 keep-open 被谁改了。
-			bus.Logf("info", "mpv END_FILE(keep-open 下本不该出现)")
+			// keep-open=yes 只抑制正常播完（MPV_END_FILE_REASON_EOF=0）；
+			// 当起播/打开/解码出错（MPV_END_FILE_REASON_ERROR=4）时，libmpv 仍会发 END_FILE
+			// 且 eof-reached 保持 false。不转发给 UI 就会永远黑屏转圈不报错。
+			reason := int(C.lp_event_end_file_reason(ev))
+			errCode := int(C.lp_event_end_file_error(ev))
+			if reason == 4 {
+				hwdecGuardDisarm()
+				msg := LastMpvError()
+				bus.Logf("error", "mpv 起播/播放失败 reason=%d error=%d: %s", reason, errCode, msg)
+				bus.Emit("player.error", map[string]any{
+					"reason":  reason,
+					"error":   errCode,
+					"message": msg,
+				}, "")
+			} else {
+				bus.Logf("info", "mpv END_FILE reason=%d error=%d", reason, errCode)
+			}
 		}
 	}
 }

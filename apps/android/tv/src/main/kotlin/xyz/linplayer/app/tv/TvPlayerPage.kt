@@ -415,6 +415,13 @@ fun TvPlayerPage(r: TvRoute.Player) {
                 }
                 return@collect
             }
+            if (ev.name == "player.error") {
+                if (!ui.nextCard && ui.failed == null) {
+                    val msg = ev.data.obj().str("message")?.takeIf { it.isNotBlank() }
+                    ui.failed = msg ?: failureDiag(app)
+                }
+                return@collect
+            }
             if (ev.name != "player.status") return@collect
             val o = ev.data.obj()
             val p = o.dbl("position") ?: 0.0
