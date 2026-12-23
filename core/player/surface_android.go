@@ -221,6 +221,10 @@ func platformOptions() [][2]string {
 		{"vo", "gpu"},
 		{"gpu-context", "android"},
 		{"opengl-es", "yes"},
+		// 安卓自编 libmpv（FFmpeg/mbedTLS）无法直接读取 Android Conscrypt/KeyStore 散列 CA 目录，
+		// 且旧版 Android 7–9 电视内置根证书普遍过期；直连 HTTPS 流与转码流必须关闭 mpv 侧 TLS 校验
+		// （与 mpv-android 默认行为一致，会话鉴权已由 Go 核心层完成）。
+		{"tls-verify", "no"},
 		// 显式优先使用 AudioTrack / OpenSLES，绕过部分 Android 8/9 TV 盒子上不稳定的 AAudio 驱动崩溃
 		{"ao", "audiotrack,opensles"},
 		{"sub-fonts-dir", "/system/fonts"},
