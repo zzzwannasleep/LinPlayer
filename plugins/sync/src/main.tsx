@@ -9,7 +9,7 @@
  */
 import {
   definePlugin, h, Fragment, useState, useEffect, useSetting,
-  trakt, bangumi, events, settings, nav,
+  trakt, ducklog, bangumi, events, settings, nav,
   View, Column, Row, Text, Button, Chip, ChipGroup, Divider, EmptyState, Switch,
 } from '@linplayer/plugin-sdk'
 
@@ -68,10 +68,11 @@ function SettingsBlock() {
     let live = true
     Promise.all([
       trakt.request('GET', '/users/me').then(() => true, () => false),
+      ducklog.request('GET', '/users/me?extended=full').then(() => true, () => false),
       bangumi.request('GET', '/v0/me').then(() => true, () => false),
-    ]).then(([t, b]) => {
+    ]).then(([t, d, b]) => {
       if (live) {
-        setWho({ trakt: t, bangumi: b, loading: false })
+        setWho({ trakt: t, ducklog: d, bangumi: b, loading: false })
         setLast(getLastSyncStatus())
       }
     })
@@ -88,8 +89,8 @@ function SettingsBlock() {
         <Text style={{ color: 'token:color.ink3' }}>查询已连接的账号…</Text>
       ) : (
         <Text style={{ color: 'token:color.ink3' }}>
-          Trakt {who.trakt ? '已连接' : '未连接'} · Bangumi {who.bangumi ? '已连接' : '未连接'}
-          {who.trakt || who.bangumi ? '' : ' —— 到设置里的账号页连一次'}
+          Trakt {who.trakt ? '已连接' : '未连接'} · Ducklog {who.ducklog ? '已连接' : '未连接'} · Bangumi {who.bangumi ? '已连接' : '未连接'}
+          {who.trakt || who.ducklog || who.bangumi ? '' : ' —— 到设置里的账号页连一次'}
         </Text>
       )}
       {last ? (

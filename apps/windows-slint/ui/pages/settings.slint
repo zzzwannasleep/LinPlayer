@@ -903,6 +903,19 @@ export component SettingsPage inherits Rectangle {
     in property <bool> trakt-auth-pending: false;
     in property <string> trakt-user: "";
     in property <string> trakt-code-hint: "";
+    in property <bool> ducklog-connected: false;
+    in property <bool> ducklog-needs-reauth: false;
+    in property <bool> ducklog-auth-pending: false;
+    in property <string> ducklog-user: "";
+    in property <string> ducklog-code-hint: "";
+    in property <string> ducklog-user-code: "";
+    in property <string> ducklog-verify-url: "";
+    in property <bool> ducklog-migrating: false;
+    in property <string> ducklog-migrate-result: "";
+    private property <bool> ducklog-migrate-dialog-open: false;
+    private property <bool> ducklog-migrate-history: true;
+    private property <bool> ducklog-migrate-watchlist: true;
+    private property <bool> ducklog-migrate-favorites: false;
     in property <bool> bangumi-connected: false;
     in property <bool> bangumi-needs-reauth: false;
     in property <string> bangumi-user: "";
@@ -1083,6 +1096,12 @@ export component SettingsPage inherits Rectangle {
     callback start-trakt-auth();
     callback cancel-trakt-auth();
     callback logout-trakt();
+    callback start-ducklog-auth();
+    callback cancel-ducklog-auth();
+    callback copy-ducklog-code();
+    callback open-ducklog-auth-url();
+    callback logout-ducklog();
+    callback migrate-trakt-to-ducklog(bool, bool, bool);
     callback login-bangumi-token(string);
     callback logout-bangumi();
     callback delete-watch-history(string);
@@ -3713,6 +3732,40 @@ export component SettingsPage inherits Rectangle {
                                 }
 
                                 SettingRow {
+                                    title: "Ducklog";
+                                    subtitle: root.ducklog-connected
+                                        ? ((root.ducklog-user != "" ? ("已连接：" + root.ducklog-user) : "已连接") + (root.ducklog-needs-reauth ? "（需重新授权）" : ""))
+                                        : (root.ducklog-code-hint != "" ? root.ducklog-code-hint : "未连接（兼容 Trakt，直连免代理）");
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        if !root.ducklog-connected && !root.ducklog-auth-pending: SettingActionBtn { label: "设备码授权"; primary: true; clicked => { root.start-ducklog-auth(); } }
+                                        if !root.ducklog-connected && root.ducklog-auth-pending: SettingActionBtn { label: "取消授权"; danger: true; clicked => { root.cancel-ducklog-auth(); } }
+                                        if root.ducklog-connected && root.ducklog-needs-reauth: SettingActionBtn { label: "重新授权"; primary: true; clicked => { root.start-ducklog-auth(); } }
+                                        if root.ducklog-connected: SettingActionBtn { label: "断开"; danger: true; clicked => { root.logout-ducklog(); } }
+                                    }
+                                }
+
+                                if root.ducklog-connected: SettingRow {
+                                    title: "从 Trakt 一键迁移到 Ducklog";
+                                    subtitle: !root.trakt-connected
+                                        ? "请先在上方连接 Trakt 账号，连接后可一键迁移观看历史、待看与收藏"
+                                        : (root.ducklog-migrate-result != ""
+                                            ? root.ducklog-migrate-result
+                                            : "将 Trakt 观看历史、待看列表与收藏无缝迁移到 Ducklog（重复项自动跳过）");
+                                    SettingActionBtn {
+                                        label: !root.trakt-connected ? "先连接 Trakt" : (root.ducklog-migrating ? "迁移中…" : "一键迁移");
+                                        primary: true;
+                                        clicked => {
+                                            if !root.trakt-connected {
+                                                root.start-trakt-auth();
+                                            } else if !root.ducklog-migrating {
+                                                root.ducklog-migrate-dialog-open = true;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingRow {
                                     title: "Bangumi 番组计划";
                                     subtitle: root.bangumi-connected
                                         ? ((root.bangumi-user != "" ? ("已连接：" + root.bangumi-user) : "已连接") + (root.bangumi-needs-reauth ? "（需重新授权）" : ""))
@@ -4952,6 +5005,328 @@ export component SettingsPage inherits Rectangle {
                         clicked => {
                             root.webdav-confirm-push-overwrite = false;
                             root.webdav-dismiss-initial();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── Ducklog 设备码授权弹窗（大号加粗展示配对码，避免浏览器抢焦点看不到码） ──
+    if root.ducklog-auth-pending && root.ducklog-user-code != "": Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        background: #00000099;
+
+        TouchArea {}
+
+        Rectangle {
+            width: min(520px, root.width - 48px);
+            height: da-col.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 16px;
+            background: Theme.surface-card;
+            border-width: 1.5px;
+            border-color: Theme.border-strong;
+
+            da-col := VerticalLayout {
+                padding: 28px;
+                spacing: 16px;
+
+                Text {
+                    text: "Ducklog 设备码授权";
+                    color: Theme.text;
+                    font-size: 22px;
+                    font-weight: 800;
+                }
+
+                Text {
+                    text: "设备码已自动复制到剪贴板。请点击下方「打开授权页」，在页面中粘贴并输入此配对码完成授权：";
+                    color: Theme.text-muted;
+                    font-size: 15px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+
+                Rectangle {
+                    height: 84px;
+                    border-radius: 12px;
+                    background: Theme.surface;
+                    border-width: 2px;
+                    border-color: Theme.primary-bg;
+                    Text {
+                        text: root.ducklog-user-code;
+                        color: Theme.text;
+                        font-size: 36px;
+                        font-weight: 800;
+                        letter-spacing: 6px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if root.ducklog-verify-url != "": Text {
+                    text: "授权地址：" + root.ducklog-verify-url;
+                    color: Theme.text-muted;
+                    font-size: 14px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+
+                Text {
+                    text: "正在等待浏览器确认授权，确认后此窗口会自动关闭…";
+                    color: Theme.primary-bg;
+                    font-size: 14px;
+                    font-weight: 700;
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: end;
+                    SettingActionBtn {
+                        label: "取消授权";
+                        danger: true;
+                        btn-height: 40px;
+                        clicked => { root.cancel-ducklog-auth(); }
+                    }
+                    SettingActionBtn {
+                        label: "复制设备码";
+                        btn-height: 40px;
+                        clicked => { root.copy-ducklog-code(); }
+                    }
+                    SettingActionBtn {
+                        label: "打开授权页";
+                        primary: true;
+                        btn-height: 40px;
+                        clicked => { root.open-ducklog-auth-url(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── Trakt → Ducklog 一键迁移二次确认弹窗（大号加粗字体，防止看不清） ──────────
+    if root.ducklog-migrate-dialog-open: Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        background: #00000099;
+
+        TouchArea { clicked => { root.ducklog-migrate-dialog-open = false; } }
+
+        Rectangle {
+            width: min(560px, root.width - 48px);
+            height: dm-col.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 16px;
+            background: Theme.surface-card;
+            border-width: 1.5px;
+            border-color: Theme.border-strong;
+
+            TouchArea {}
+
+            dm-col := VerticalLayout {
+                padding: 26px;
+                spacing: 16px;
+
+                Text {
+                    text: "确认从 Trakt 迁移记录到 Ducklog";
+                    color: Theme.text;
+                    font-size: 22px;
+                    font-weight: 800;
+                    wrap: word-wrap;
+                }
+
+                Text {
+                    text: "请勾选需要迁移的项目。重复记录会自动跳过，不会删除或修改你现有的 Trakt 数据。";
+                    color: Theme.text-muted;
+                    font-size: 16px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+
+                // 选项 1：观看历史
+                Rectangle {
+                    height: 68px;
+                    border-radius: 10px;
+                    background: root.ducklog-migrate-history ? Theme.surface-hover : Theme.surface;
+                    border-width: 1.5px;
+                    border-color: root.ducklog-migrate-history ? Theme.primary-bg : Theme.border;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.ducklog-migrate-history = !root.ducklog-migrate-history; }
+                    }
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 14px;
+                        alignment: start;
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 6px;
+                            background: root.ducklog-migrate-history ? Theme.primary-bg : transparent;
+                            border-width: 2px;
+                            border-color: root.ducklog-migrate-history ? Theme.primary-bg : Theme.text-muted;
+                            Text {
+                                text: root.ducklog-migrate-history ? "✓" : "";
+                                color: #ffffff;
+                                font-size: 16px;
+                                font-weight: 800;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: "观看历史（电影 + 剧集单集）";
+                                color: Theme.text;
+                                font-size: 17px;
+                                font-weight: 700;
+                            }
+                            Text {
+                                text: "保留原始观看时间，自动按 TMDB / IMDb 精确匹配";
+                                color: Theme.text-muted;
+                                font-size: 14px;
+                                font-weight: 600;
+                            }
+                        }
+                    }
+                }
+
+                // 选项 2：待看列表
+                Rectangle {
+                    height: 68px;
+                    border-radius: 10px;
+                    background: root.ducklog-migrate-watchlist ? Theme.surface-hover : Theme.surface;
+                    border-width: 1.5px;
+                    border-color: root.ducklog-migrate-watchlist ? Theme.primary-bg : Theme.border;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.ducklog-migrate-watchlist = !root.ducklog-migrate-watchlist; }
+                    }
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 14px;
+                        alignment: start;
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 6px;
+                            background: root.ducklog-migrate-watchlist ? Theme.primary-bg : transparent;
+                            border-width: 2px;
+                            border-color: root.ducklog-migrate-watchlist ? Theme.primary-bg : Theme.text-muted;
+                            Text {
+                                text: root.ducklog-migrate-watchlist ? "✓" : "";
+                                color: #ffffff;
+                                font-size: 16px;
+                                font-weight: 800;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: "待看列表（Watchlist）";
+                                color: Theme.text;
+                                font-size: 17px;
+                                font-weight: 700;
+                            }
+                            Text {
+                                text: "同步 Trakt 中的想看电影与追剧清单";
+                                color: Theme.text-muted;
+                                font-size: 14px;
+                                font-weight: 600;
+                            }
+                        }
+                    }
+                }
+
+                // 选项 3：收藏列表
+                Rectangle {
+                    height: 68px;
+                    border-radius: 10px;
+                    background: root.ducklog-migrate-favorites ? Theme.surface-hover : Theme.surface;
+                    border-width: 1.5px;
+                    border-color: root.ducklog-migrate-favorites ? Theme.primary-bg : Theme.border;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.ducklog-migrate-favorites = !root.ducklog-migrate-favorites; }
+                    }
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 14px;
+                        alignment: start;
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 6px;
+                            background: root.ducklog-migrate-favorites ? Theme.primary-bg : transparent;
+                            border-width: 2px;
+                            border-color: root.ducklog-migrate-favorites ? Theme.primary-bg : Theme.text-muted;
+                            Text {
+                                text: root.ducklog-migrate-favorites ? "✓" : "";
+                                color: #ffffff;
+                                font-size: 16px;
+                                font-weight: 800;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: "收藏列表（Favorites，可选）";
+                                color: Theme.text;
+                                font-size: 17px;
+                                font-weight: 700;
+                            }
+                            Text {
+                                text: "Ducklog 收藏上限 100 部，超出部分将自动跳过";
+                                color: Theme.text-muted;
+                                font-size: 14px;
+                                font-weight: 600;
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: end;
+                    SettingActionBtn {
+                        label: "取消";
+                        btn-height: 42px;
+                        clicked => { root.ducklog-migrate-dialog-open = false; }
+                    }
+                    SettingActionBtn {
+                        label: "确认开始迁移";
+                        primary: true;
+                        btn-height: 42px;
+                        clicked => {
+                            if root.ducklog-migrate-history || root.ducklog-migrate-watchlist || root.ducklog-migrate-favorites {
+                                root.ducklog-migrate-dialog-open = false;
+                                root.migrate-trakt-to-ducklog(
+                                    root.ducklog-migrate-history,
+                                    root.ducklog-migrate-watchlist,
+                                    root.ducklog-migrate-favorites,
+                                );
+                            }
                         }
                     }
                 }

@@ -58,6 +58,54 @@ func RegisterCommands(version string) {
 		return TraktCalendar(ctx, acc, 7, 21, boolArg(a, "only_mine")), nil
 	})
 
+	// ---- Ducklog (Trakt API 兼容 · 公开客户端直连) ----
+	bus.Register("sync.ducklogAccount", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
+		return Load("ducklog").Public(), nil
+	})
+
+	bus.Register("sync.ducklogDeviceCode", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
+		c, err := DucklogRequestDeviceCode(ctx)
+		if err != nil {
+			return nil, upstream(err)
+		}
+		return c, nil
+	})
+
+	bus.Register("sync.ducklogPoll", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
+		r := DucklogPollOnce(ctx, str(a, "device_code"))
+		if r.State == "authorized" && r.rawAccount != nil {
+			if err := Save("ducklog", r.rawAccount); err != nil {
+				return nil, bus.NewErr(bus.EInternal, "配置保存失败: %v", err)
+			}
+			r.Account = r.rawAccount.Public()
+		}
+		return r, nil
+	})
+
+	bus.Register("sync.ducklogLogout", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
+		if acc := Load("ducklog"); acc != nil {
+			DucklogRevoke(ctx, acc)
+		}
+		return nil, Save("ducklog", nil)
+	})
+
+	bus.Register("sync.ducklogCalendar", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
+		acc := Load("ducklog")
+		if acc == nil {
+			return nil, bus.NewErr(bus.EAuth, "还没有连接 Ducklog")
+		}
+		return DucklogCalendar(ctx, acc, 7, 21), nil
+	})
+
+	bus.Register("sync.migrateTraktToDucklog", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
+		opt := MigrateTraktToDucklogOptions{
+			IncludeHistory:   boolArgDefault(a, "include_history", true),
+			IncludeWatchlist: boolArgDefault(a, "include_watchlist", true),
+			IncludeFavorites: boolArgDefault(a, "include_favorites", false),
+		}
+		return MigrateTraktToDucklog(ctx, opt)
+	})
+
 	// ---- Bangumi ----
 	bus.Register("sync.bangumiAccount", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
 		return Load("bangumi").Public(), nil

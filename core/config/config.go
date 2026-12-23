@@ -57,9 +57,10 @@ type AppConfig struct {
 	Prefs          json.RawMessage `json:"prefs,omitempty"`
 	DanmakuSources json.RawMessage `json:"danmaku_sources,omitempty"`
 	Proxy          json.RawMessage `json:"proxy,omitempty"`
-	// SyncTrakt / SyncBangumi 宿主里连接的 Trakt / Bangumi 账号(追剧日历用;同步插件经宿主借用,D365)。
+	// SyncTrakt / SyncBangumi / SyncDucklog 宿主里连接的同步账号(追剧日历用;同步插件经宿主借用,D365)。
 	SyncTrakt   json.RawMessage `json:"sync_trakt,omitempty"`
 	SyncBangumi json.RawMessage `json:"sync_bangumi,omitempty"`
+	SyncDucklog json.RawMessage `json:"sync_ducklog,omitempty"`
 
 	// 实例级并发锁：mu 保护字段与 unknown 读写；writeMu 串行化落盘，防止旧快照回盖新状态。
 	mu      sync.RWMutex
@@ -246,6 +247,7 @@ func (c *AppConfig) snapshotLocked() *AppConfig {
 		Proxy:            cloneRaw(c.Proxy),
 		SyncTrakt:        cloneRaw(c.SyncTrakt),
 		SyncBangumi:      cloneRaw(c.SyncBangumi),
+		SyncDucklog:      cloneRaw(c.SyncDucklog),
 		unknown:          cloneRawMap(c.unknown),
 	}
 	if c.AccountList != nil {

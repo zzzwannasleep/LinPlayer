@@ -49,7 +49,7 @@ func hasDotDotSegment(p string) bool {
 
 func isAllowedProxyPath(service, cleaned string) bool {
 	switch service {
-	case "trakt":
+	case "trakt", "ducklog":
 		for _, pref := range traktAllowedPrefixes {
 			if strings.HasPrefix(cleaned, pref) {
 				return true
@@ -216,6 +216,8 @@ func ProxyRequest(ctx context.Context, service, method, rawPath string, body any
 			fresh = TraktForceRefresh(ctx, acc)
 		case "bangumi":
 			fresh = BangumiForceRefresh(ctx, acc)
+		case "ducklog":
+			fresh = DucklogForceRefresh(ctx, acc)
 		}
 		if fresh != nil {
 			hdr.Set("Authorization", "Bearer "+fresh.AccessToken)
@@ -271,6 +273,16 @@ func serviceAuth(ctx context.Context, service string) (string, http.Header, *Acc
 			return "", nil, nil, bus.NewErr(bus.EAuth, "Bangumi 登录已过期,请重新连接")
 		}
 		return BangumiAPIOfficial, http.Header{"Authorization": {"Bearer " + v.AccessToken}}, v, nil
+	case "ducklog":
+		v := DucklogEnsureValid(ctx, a)
+		if v == nil {
+			return "", nil, nil, bus.NewErr(bus.EAuth, "Ducklog 登录已过期,请重新连接")
+		}
+		return DucklogAPI, http.Header{
+			"Authorization":     {"Bearer " + v.AccessToken},
+			"trakt-api-version": {"2"},
+			"trakt-api-key":     {DucklogClientID()},
+		}, v, nil
 	}
 	return "", nil, nil, bus.NewErr(bus.EInvalid, "未知服务 %s", service)
 }
@@ -283,7 +295,7 @@ func truncate(s string, n int) string {
 }
 
 func registerProxyRequests() {
-	for _, svc := range []string{"trakt", "bangumi"} {
+	for _, svc := range []string{"trakt", "bangumi", "ducklog"} {
 		service := svc
 		bus.Register("sync."+service+"Request", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
 			method, _ := a["method"].(string)

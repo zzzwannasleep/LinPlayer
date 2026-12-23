@@ -1777,6 +1777,9 @@ func (a *realDataAdapter) ExportBlob(blob string, scopes Scopes) (map[string]jso
 		if len(bytes.TrimSpace(snap.SyncBangumi)) > 0 && !bytes.Equal(bytes.TrimSpace(snap.SyncBangumi), []byte("null")) {
 			out["sync_bangumi"] = snap.SyncBangumi
 		}
+		if len(bytes.TrimSpace(snap.SyncDucklog)) > 0 && !bytes.Equal(bytes.TrimSpace(snap.SyncDucklog), []byte("null")) {
+			out["sync_ducklog"] = snap.SyncDucklog
+		}
 		if len(bytes.TrimSpace(snap.Prefs)) > 0 {
 			m := map[string]json.RawMessage{}
 			if json.Unmarshal(snap.Prefs, &m) == nil {
@@ -1967,6 +1970,9 @@ func (a *realDataAdapter) ApplyBlob(blob string, active map[string]json.RawMessa
 			}
 			if v, ok := active["sync_bangumi"]; ok {
 				c.SyncBangumi = v
+			}
+			if v, ok := active["sync_ducklog"]; ok {
+				c.SyncDucklog = v
 			}
 			cur := map[string]json.RawMessage{}
 			if len(bytes.TrimSpace(c.Prefs)) > 0 {

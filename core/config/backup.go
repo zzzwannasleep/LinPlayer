@@ -50,6 +50,7 @@ type backupSettings struct {
 	Proxy            json.RawMessage `json:"proxy,omitempty"`
 	SyncTrakt        json.RawMessage `json:"sync_trakt,omitempty"`
 	SyncBangumi      json.RawMessage `json:"sync_bangumi,omitempty"`
+	SyncDucklog      json.RawMessage `json:"sync_ducklog,omitempty"`
 }
 
 // BackupSections 细粒度导入勾选项。未传字段默认跟随 legacy 的 accounts/settings 布尔。
@@ -148,6 +149,10 @@ func SanitizeSettingsForShare(st backupSettings) (backupSettings, []string) {
 	if isNonEmptyJSON(out.SyncTrakt) {
 		out.SyncTrakt = nil
 		stripped = append(stripped, "trakt_token")
+	}
+	if isNonEmptyJSON(out.SyncDucklog) {
+		out.SyncDucklog = nil
+		stripped = append(stripped, "ducklog_token")
 	}
 
 	// ② Bangumi Token
@@ -298,6 +303,7 @@ func EncodeBackupWithReport(c *AppConfig, exportTimeUnix int64, withAccounts, wi
 			Proxy:            snap.Proxy,
 			SyncTrakt:        snap.SyncTrakt,
 			SyncBangumi:      snap.SyncBangumi,
+			SyncDucklog:      snap.SyncDucklog,
 		}
 		if !withAccounts {
 			st, stripped = SanitizeSettingsForShare(st)
@@ -409,7 +415,7 @@ func PreviewBackup(container map[string]any) BackupPreview {
 				p.HasPrefs = isNonEmptyJSON(st.Prefs)
 				p.HasDanmaku = isNonEmptyJSON(st.DanmakuSources)
 				p.HasProxy = isNonEmptyJSON(st.Proxy)
-				p.HasSyncAccounts = isNonEmptyJSON(st.SyncTrakt) || isNonEmptyJSON(st.SyncBangumi)
+				p.HasSyncAccounts = isNonEmptyJSON(st.SyncTrakt) || isNonEmptyJSON(st.SyncBangumi) || isNonEmptyJSON(st.SyncDucklog)
 				p.HasCompanion = st.CompanionEnabled != nil
 				p.HasTheme = st.Theme != nil && *st.Theme != ""
 				if p.HasSyncAccounts {
@@ -498,6 +504,7 @@ func ApplyBackupWithSections(c *AppConfig, container map[string]any, withAccount
 	if sec.syncAccounts {
 		assignIfValid(&c.SyncTrakt, st.SyncTrakt)
 		assignIfValid(&c.SyncBangumi, st.SyncBangumi)
+		assignIfValid(&c.SyncDucklog, st.SyncDucklog)
 	}
 	if sec.prefs && isNonEmptyJSON(st.Prefs) {
 		c.Prefs = mergePrefsJSON(c.Prefs, dropDeadPaths(st.Prefs))

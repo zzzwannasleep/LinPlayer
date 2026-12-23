@@ -55,7 +55,9 @@ var (
 	// 但图片反代没问题;而官方图片 lain.bgm.tv 国内常不通。两边各取其长。
 	BangumiImgMirror = "https://bgmimg.anibt.net"
 
-	TraktAPI = "https://api.trakt.tv"
+	TraktAPI    = "https://api.trakt.tv"
+	DucklogAPI  = "https://ducklog-api.feifeiduck.cn"
+	DucklogAuth = "https://ducklog.feifeiduck.cn"
 )
 
 // 环境变量覆盖:给**真机自检**用(scripts/selfcheck-win.sh)。
@@ -69,6 +71,12 @@ func init() {
 	}
 	if v := os.Getenv("LP_TRAKT_API"); v != "" {
 		TraktAPI = v
+	}
+	if v := os.Getenv("LP_DUCKLOG_API"); v != "" {
+		DucklogAPI = v
+	}
+	if v := os.Getenv("LP_DUCKLOG_AUTH"); v != "" {
+		DucklogAuth = v
 	}
 }
 
@@ -106,6 +114,11 @@ var (
 	bangumiIDCipher = []byte{
 		8, 31, 88, 107, 89, 35, 247, 29, 50, 150, 245, 40, 76, 85, 220, 59, 28, 72, 179, 139,
 	}
+	ducklogIDCipher = []byte{
+		95, 77, 86, 102, 87, 36, 243, 25, 105, 150, 245, 127, 74, 4, 129, 60, 78, 74, 225, 223, 182,
+		166, 2, 39, 43, 95, 182, 134, 220, 153, 180, 115, 14, 27, 4, 104, 95, 119, 245, 19, 62, 198,
+		250, 46, 31, 7, 143, 108,
+	}
 )
 
 // TraktClientID Trakt 的公开 client_id。
@@ -113,6 +126,14 @@ func TraktClientID() string { return reveal(traktIDCipher) }
 
 // BangumiAppID Bangumi 的公开 app_id。
 func BangumiAppID() string { return reveal(bangumiIDCipher) }
+
+// DucklogClientID Ducklog 的公开 client_id（公开客户端，无需 client_secret）。
+func DucklogClientID() string {
+	if v := os.Getenv("LP_DUCKLOG_CLIENT_ID"); v != "" {
+		return v
+	}
+	return reveal(ducklogIDCipher)
+}
 
 // ---------- 已连接账号 ----------
 
@@ -194,6 +215,8 @@ func Load(service string) *Account {
 		raw = c.SyncTrakt
 	case "bangumi":
 		raw = c.SyncBangumi
+	case "ducklog":
+		raw = c.SyncDucklog
 	default:
 		return nil
 	}
@@ -210,7 +233,7 @@ func Load(service string) *Account {
 
 // Save 通过 config.Update 并发安全地落盘一个服务的账号。传 nil = 退出登录。
 func Save(service string, a *Account) error {
-	if service != "trakt" && service != "bangumi" {
+	if service != "trakt" && service != "bangumi" && service != "ducklog" {
 		return fmt.Errorf("未知同步服务: %s", service)
 	}
 	var raw json.RawMessage
@@ -229,6 +252,8 @@ func Save(service string, a *Account) error {
 			c.SyncTrakt = raw
 		case "bangumi":
 			c.SyncBangumi = raw
+		case "ducklog":
+			c.SyncDucklog = raw
 		}
 		return nil
 	})

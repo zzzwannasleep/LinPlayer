@@ -462,6 +462,15 @@ export component MainWindow inherits Window {
     in-out property <bool> pref-trakt-auth-pending: false;
     in-out property <string> pref-trakt-user: "";
     in-out property <string> pref-trakt-code-hint: "";
+    in-out property <bool> pref-ducklog-connected: false;
+    in-out property <bool> pref-ducklog-needs-reauth: false;
+    in-out property <bool> pref-ducklog-auth-pending: false;
+    in-out property <string> pref-ducklog-user: "";
+    in-out property <string> pref-ducklog-code-hint: "";
+    in-out property <string> pref-ducklog-user-code: "";
+    in-out property <string> pref-ducklog-verify-url: "";
+    in-out property <bool> pref-ducklog-migrating: false;
+    in-out property <string> pref-ducklog-migrate-result: "";
     in-out property <bool> pref-bangumi-connected: false;
     in-out property <bool> pref-bangumi-needs-reauth: false;
     in-out property <string> pref-bangumi-user: "";
@@ -836,6 +845,12 @@ export component MainWindow inherits Window {
     callback start-trakt-auth();
     callback cancel-trakt-auth();
     callback logout-trakt();
+    callback start-ducklog-auth();
+    callback cancel-ducklog-auth();
+    callback copy-ducklog-code();
+    callback open-ducklog-auth-url();
+    callback logout-ducklog();
+    callback migrate-trakt-to-ducklog(bool, bool, bool);
     callback login-bangumi-token(string);
     callback logout-bangumi();
     callback delete-watch-history(string);
@@ -1569,6 +1584,15 @@ export component MainWindow inherits Window {
                 trakt-auth-pending: root.pref-trakt-auth-pending;
                 trakt-user: root.pref-trakt-user;
                 trakt-code-hint: root.pref-trakt-code-hint;
+                ducklog-connected: root.pref-ducklog-connected;
+                ducklog-needs-reauth: root.pref-ducklog-needs-reauth;
+                ducklog-auth-pending: root.pref-ducklog-auth-pending;
+                ducklog-user: root.pref-ducklog-user;
+                ducklog-code-hint: root.pref-ducklog-code-hint;
+                ducklog-user-code: root.pref-ducklog-user-code;
+                ducklog-verify-url: root.pref-ducklog-verify-url;
+                ducklog-migrating: root.pref-ducklog-migrating;
+                ducklog-migrate-result: root.pref-ducklog-migrate-result;
                 bangumi-connected: root.pref-bangumi-connected;
                 bangumi-needs-reauth: root.pref-bangumi-needs-reauth;
                 bangumi-user: root.pref-bangumi-user;
@@ -1726,6 +1750,12 @@ export component MainWindow inherits Window {
                 start-trakt-auth => { root.start-trakt-auth(); }
                 cancel-trakt-auth => { root.cancel-trakt-auth(); }
                 logout-trakt => { root.logout-trakt(); }
+                start-ducklog-auth => { root.start-ducklog-auth(); }
+                cancel-ducklog-auth => { root.cancel-ducklog-auth(); }
+                copy-ducklog-code => { root.copy-ducklog-code(); }
+                open-ducklog-auth-url => { root.open-ducklog-auth-url(); }
+                logout-ducklog => { root.logout-ducklog(); }
+                migrate-trakt-to-ducklog(h, w, f) => { root.migrate-trakt-to-ducklog(h, w, f); }
                 login-bangumi-token(t) => { root.login-bangumi-token(t); }
                 logout-bangumi => { root.logout-bangumi(); }
                 delete-watch-history(id) => { root.delete-watch-history(id); }

@@ -286,6 +286,12 @@ object LinPlayerCommandNames {
         "sync.traktPoll",
         "sync.traktLogout",
         "sync.traktCalendar",
+        "sync.ducklogAccount",
+        "sync.ducklogDeviceCode",
+        "sync.ducklogPoll",
+        "sync.ducklogLogout",
+        "sync.ducklogCalendar",
+        "sync.migrateTraktToDucklog",
         "sync.bangumiAccount",
         "sync.bangumiAuthorizeUrl",
         "sync.bangumiExchange",
@@ -331,6 +337,7 @@ object LinPlayerCommandNames {
         "plugin.settingsSections",
         "sync.traktRequest",
         "sync.bangumiRequest",
+        "sync.ducklogRequest",
         "player.getSubtitleText",
         "plugin.setEnv",
         "plugin.shellResult",
@@ -920,7 +927,7 @@ suspend fun LinPlayerCommands.companionSetEnabled(args: Map<String, Any?>? = nul
 suspend fun LinPlayerCommands.companionSetNowPlaying(args: Map<String, Any?>? = null): JsonElement =
     call("companion.setNowPlaying", args)
 
-// ---- 同步账号与追剧日历 · sync.* (14 条) ----
+// ---- 同步账号与追剧日历 · sync.* (20 条) ----
 suspend fun LinPlayerCommands.syncTraktAccount(args: Map<String, Any?>? = null): JsonElement =
     call("sync.traktAccount", args)
 suspend fun LinPlayerCommands.syncTraktDeviceCode(args: Map<String, Any?>? = null): JsonElement =
@@ -931,6 +938,18 @@ suspend fun LinPlayerCommands.syncTraktLogout(args: Map<String, Any?>? = null): 
     call("sync.traktLogout", args)
 suspend fun LinPlayerCommands.syncTraktCalendar(args: Map<String, Any?>? = null): JsonElement =
     call("sync.traktCalendar", args)
+suspend fun LinPlayerCommands.syncDucklogAccount(args: Map<String, Any?>? = null): JsonElement =
+    call("sync.ducklogAccount", args)
+suspend fun LinPlayerCommands.syncDucklogDeviceCode(args: Map<String, Any?>? = null): JsonElement =
+    call("sync.ducklogDeviceCode", args)
+suspend fun LinPlayerCommands.syncDucklogPoll(args: Map<String, Any?>? = null): JsonElement =
+    call("sync.ducklogPoll", args)
+suspend fun LinPlayerCommands.syncDucklogLogout(args: Map<String, Any?>? = null): JsonElement =
+    call("sync.ducklogLogout", args)
+suspend fun LinPlayerCommands.syncDucklogCalendar(args: Map<String, Any?>? = null): JsonElement =
+    call("sync.ducklogCalendar", args)
+suspend fun LinPlayerCommands.syncMigrateTraktToDucklog(args: Map<String, Any?>? = null): JsonElement =
+    call("sync.migrateTraktToDucklog", args)
 suspend fun LinPlayerCommands.syncBangumiAccount(args: Map<String, Any?>? = null): JsonElement =
     call("sync.bangumiAccount", args)
 suspend fun LinPlayerCommands.syncBangumiAuthorizeUrl(args: Map<String, Any?>? = null): JsonElement =
@@ -950,7 +969,7 @@ suspend fun LinPlayerCommands.syncCalendarLibrary(args: Map<String, Any?>? = nul
 suspend fun LinPlayerCommands.syncCalendarDue(args: Map<String, Any?>? = null): JsonElement =
     call("sync.calendarDue", args)
 
-// ---- 插件 · plugin.* (60 条) ----
+// ---- 插件 · plugin.* (61 条) ----
 suspend fun LinPlayerCommands.pluginList(args: Map<String, Any?>? = null): JsonElement =
     call("plugin.list", args)
 suspend fun LinPlayerCommands.pluginPendingRestart(args: Map<String, Any?>? = null): JsonElement =
@@ -1023,6 +1042,8 @@ suspend fun LinPlayerCommands.syncTraktRequest(args: Map<String, Any?>? = null):
     call("sync.traktRequest", args)
 suspend fun LinPlayerCommands.syncBangumiRequest(args: Map<String, Any?>? = null): JsonElement =
     call("sync.bangumiRequest", args)
+suspend fun LinPlayerCommands.syncDucklogRequest(args: Map<String, Any?>? = null): JsonElement =
+    call("sync.ducklogRequest", args)
 suspend fun LinPlayerCommands.playerGetSubtitleText(args: Map<String, Any?>? = null): JsonElement =
     call("player.getSubtitleText", args)
 suspend fun LinPlayerCommands.pluginSetEnv(args: Map<String, Any?>? = null): JsonElement =

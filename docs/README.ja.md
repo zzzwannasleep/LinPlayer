@@ -1,96 +1,64 @@
+<div align="center">
+
 # LinPlayer
 
-<p align="center">
-  <a href="https://github.com/zzzwannasleep/LinPlayer/stargazers"><img src="https://img.shields.io/github/stars/zzzwannasleep/LinPlayer?style=flat&logo=github&label=Stars" alt="Stars"></a>
-  <a href="https://github.com/zzzwannasleep/LinPlayer/releases"><img src="https://img.shields.io/github/v/release/zzzwannasleep/LinPlayer?label=stable&color=blue" alt="Stable"></a>
-  <a href="https://github.com/zzzwannasleep/LinPlayer/releases"><img src="https://img.shields.io/github/v/release/zzzwannasleep/LinPlayer?include_prereleases&label=pre-release&color=orange" alt="Pre-release"></a>
-  <a href="https://github.com/zzzwannasleep/LinPlayer/releases"><img src="https://img.shields.io/github/downloads/zzzwannasleep/LinPlayer/total?label=downloads&color=green&logo=github" alt="Downloads"></a>
+**Windows / Android スマホ / Android TV** 向けのクロスプラットフォーム **Emby** ネイティブクライアント。
+
+<p>
+  <a href="https://github.com/zzzwannasleep/LinPlayer/stargazers"><img src="https://img.shields.io/endpoint?url=https://291277.xyz/gh/stars&style=flat&logo=github&label=Stars" alt="Stars"></a>
+  <a href="https://github.com/zzzwannasleep/LinPlayer/releases"><img src="https://img.shields.io/endpoint?url=https://291277.xyz/gh/stable&label=stable" alt="Stable"></a>
+  <a href="https://github.com/zzzwannasleep/LinPlayer/releases"><img src="https://img.shields.io/endpoint?url=https://291277.xyz/gh/prerelease&label=pre-release" alt="Pre-release"></a>
+  <a href="https://github.com/zzzwannasleep/LinPlayer/releases"><img src="https://img.shields.io/endpoint?url=https://291277.xyz/gh/downloads&logo=github&label=downloads" alt="Downloads"></a>
   <img src="https://img.shields.io/endpoint?url=https://291277.xyz/sentry/users&label=Active%20User" alt="Active User">
-  <a href="https://github.com/zzzwannasleep/LinPlayer/blob/main/LICENSE"><img src="https://img.shields.io/github/license/zzzwannasleep/LinPlayer" alt="License"></a>
+  <a href="https://github.com/zzzwannasleep/LinPlayer/blob/main/LICENSE"><img src="https://img.shields.io/endpoint?url=https://291277.xyz/gh/license&label=license" alt="License"></a>
+</p>
+
+<p>
   <img src="https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white" alt="Go">
   <img src="https://img.shields.io/badge/Rust-Slint-DEA584?logo=rust&logoColor=white" alt="Rust + Slint">
-  <img src="https://img.shields.io/badge/Kotlin-Compose-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin">
+  <img src="https://img.shields.io/badge/Kotlin-Compose-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin + Compose">
   <a href="https://github.com/zzzwannasleep/LinPlayer/actions"><img src="https://img.shields.io/github/actions/workflow/status/zzzwannasleep/LinPlayer/build.yml?branch=main&label=build&logo=github" alt="Build"></a>
   <a href="https://t.me/MikudesuChannels"><img src="https://img.shields.io/badge/Telegram-MikudesuChannels-26A5E4?logo=telegram&logoColor=white" alt="Telegram"></a>
 </p>
 
-<p align="center">
+<p>
   <a href="../README.md">简体中文</a> ·
   <a href="README.en.md">English</a> ·
   <b>日本語</b>
 </p>
 
-**LinPlayer** はクロスプラットフォームの **Emby** サードパーティクライアントです。全プラットフォーム共通の **Go コア**（Emby プロトコル、libmpv 再生制御、弾幕、リアルタイムフレーム補間、画質強化、マルチスレッド先読み、ダウンロード、プラグインエンジン）に、各プラットフォームのネイティブ UI を組み合わせています。
-**Windows / Android スマートフォン・タブレット / Android TV** に対応し、v2.0 プラグインによる拡張も利用できます。
+</div>
 
 ---
 
-## 各プラットフォームの状況
+## 使い心地と特徴
 
-| プラットフォーム | UI 構成 | 状況と説明 |
-|:--|:--|:--|
-| **Windows** | Rust + Slint (`apps/windows-slint/`) | 追加ランタイム不要のネイティブデスクトップ版。GPU レンダリングとスプリング物理の滑らかなスクロール、埋め込み libmpv 映像層、右ドック式 OSD パネルを搭載。インストール不要の ZIP で、データは実行ファイルと同じ階層の `userdata/` に保存 |
-| **Android スマホ / タブレット** | Kotlin + Jetpack Compose (`apps/android/`) | 安定して利用可能。**mpv / ExoPlayer** の 2 つの再生コアを切り替え可能 |
-| **Android TV** | Kotlin + Compose for TV (`apps/android/`) | 全画面が Go コアに接続済み。リモコンのフォーカス操作および LAN 内スマホ Web リモコンに対応。TV ボックス向け 32 ビット版を配布 |
+LinPlayer の設計はシンプルです。Emby プロトコル、再生制御、弾幕、超解像・フレーム補間、先読みダウンロードといった重い処理を共通の **Go コア**にまとめ、Windows・Android スマホ・Android TV それぞれに使い慣れたネイティブ UI を用意しています。
 
----
-
-## 主な機能
-
-ビジネスロジックは共通の Go コア（`lpcore` 共有ライブラリ）に集約され、各プラットフォームはネイティブ UI のみを実装しています。下表の ⬜ は**コアには実装済みだが、そのプラットフォームの UI が未接続**であることを意味します。
-
-| 機能 | 説明 | Windows | スマホ / タブレット | TV |
-|:--|:--|:--:|:--:|:--:|
-| **mpv フルフォーマットコア** | ハードウェアデコード；HDR / Dolby Vision のソフトデコード自動切替；PGS/SUP 画像字幕；libass フル効果；レジューム位置付き外部プレーヤー起動 | ✅ | ✅ | ✅ |
-| **ExoPlayer（第 2 コア）** | Android 専用、設定からいつでも切替可能 | — | ✅ | ✅ |
-| **リアルタイムフレーム補間** | mpv ネイティブ GPU 時間平滑補間（追加ランタイム不要）；Windows は VapourSynth + DRBA / RIFE 2x〜4x AI 補間（DirectML / **NVIDIA TensorRT 加速パック**）；Android は OpenCL オプティカルフロー補間 | ✅ | ✅ | ✅ |
-| **画質強化（超解像）** | Anime4K 公式 6 プリセット（Mode A / B / C / A+A / B+B / C+A）、解像度を問わず利用可能 | ✅ | ✅ | ✅ |
-| **弾幕** | DanDanPlay ほか複数ソース、話数の自動マッチング、NG ワード・速度・透明度・表示領域のカスタマイズ | ✅ | ✅ | ✅ |
-| **字幕** | Emby の内蔵 / 外部字幕切替・遅延・スタイル調整；公式プラグイン併用で AI 字幕翻訳・Whisper 文字起こしにも対応 | ✅ | ✅ | ✅ |
-| **ランキングと放送カレンダー** | TMDB / Bangumi ランキング；Bangumi / Bilibili 週間放送カレンダーと Emby ライブラリ内作品の自動照合（全ユーザーに開放） | ✅ | ✅ | ✅ |
-| **サーバー間レジュームと集約表示** | Emby への進捗報告（複数サーバーのうち最も進んだ位置を採用）；集約お気に入り、グローバル視聴履歴、横断検索 | ✅ | ✅ | ✅ |
-| **マルチスレッド先読み・ダウンロード** | 並列 Range 先読みローカルプロキシによる高速再生・シーク；マルチスレッド分割およびシーズン一括ダウンロード | ✅ | ✅ | ✅ |
-| **レート制限対策とネットワーク加速** | Emby 並列数制御・HTTP 429 クールダウン・ページング上限保護；複数回線管理、Cloudflare 最速 IP 測定 | ✅ | ✅ | ✅ |
-| **カスタムネットワークプロキシ** | 個別のプロキシ設定 | ✅ | ⬜ | ✅ |
-| **プラグインシステム v2.0** | 組み込み goja サンドボックス、プラグインマーケット、クラッシュ時のセーフモード；データソース・ライブ・翻訳・同期・テーマ拡張に対応 | ✅ | ✅ | ✅ |
-| **ローカルフォルダー再生** | ローカルディレクトリを選んで直接閲覧・再生 | ✅ | ✅ | ✅ |
-| **サーバー一括追加・QR 移行** | 複数行テキストの一括解析インポート；クラウドを経由しない LAN 内 QR 設定移行（認証情報含む） | ✅ | ⬜ | ⬜ |
-| **スマホリモコン** | TV の QR コードを読み取り、LAN 内 Web 画面から操作・検索・サーバー追加 | — | — | ✅ |
-| **キーボードショートカット** | 再生画面のキーボード操作と一覧表示 | ✅ | — | — |
-| **アプリ内更新** | stable / pre-release の 2 チャンネル、プラットフォームとアーキテクチャを自動判別して上書き更新 | ✅ | ✅ | ✅ |
-
-<sub>✅ 利用可能 · ⬜ コア実装済み・UI 未接続 · — 対象外</sub>
-
----
-
-## プラグインエコシステム
-
-LinPlayer 本体は **Emby + ローカルメディア**に専念し、拡張機能は **v2.0 プラグインシステム**（仕様：[`plugin-system/SPEC.md`](plugin-system/SPEC.md)、中国語）から必要に応じて追加できます。公式リポジトリに含まれる主なプラグイン（**プラグイン自体はいかなる映像ソースも内蔵しません**）：
-
-| プラグイン | 概要 |
-|:--|:--|
-| `linplayer/tvbox` | ユーザー自身の TVBox 購読設定や drpy ルールを取り込み、閲覧・横断検索・再生に対応 |
-| `linplayer/live` | M3U / TXT ライブ配信、同名チャンネルの複数ソース自動切替、XMLTV 番組表・見逃し再生 |
-| `linplayer/subtitle-translate` | AI 字幕翻訳（OpenAI 互換 / Anthropic / Baidu）とローカル Whisper 音声文字起こし（話数単位キャッシュ） |
-| `linplayer/sync` | Trakt / Bangumi との視聴進捗・コレクション同期 |
-| `linplayer/uhd` | UHD サイト向けの通信量確認・リクエスト・回線速度測定ヘルパー |
-| `linplayer/rule-editor` | 隔離サンドボックス付きの drpy ルールエディター |
-| `linplayer/theme-midnight` | 公式テーマプラグインのサンプル |
-| `linplayer/devtools` | プラグイン開発者向けデバッグパネル（ログ・通信・UI ツリー・ストレージ） |
+- **何でも安定して再生できる**
+  全プラットフォームに `libmpv` を内蔵。ハードウェアデコード、HDR / Dolby Vision のソフトデコード自動切替、PGS/SUP 画像字幕、libass 特効字幕にそのまま対応します。Android では設定から `ExoPlayer` にも切り替え可能。マルチスレッド先読みにより再生開始やシークも快適で、エピソード単位・シーズン一括のキャッシュにも対応しています。
+- **超解像とフレーム補間を標準搭載**
+  Anime4K 公式 6 プリセットと FSR / CAS / NIS シェーダーを内蔵し、ワンクリックで適用可能。追加ランタイム不要の mpv GPU 時間平滑補間に加え、Windows では VapourSynth + DRBA / RIFE（DirectML / NVIDIA TensorRT）による 2x〜4x AI フレーム補間も利用できます。
+- **複数サーバー運用にも配慮**
+  複数の Emby サーバーを使い分けていても、集約ビューや横断検索、同一作品の最新進捗レジューム、複数回線切替、Cloudflare 最速 IP 測定をまとめて扱えます。並列数制限と HTTP 429 自動クールダウンにより、サーバーへの負荷やレート制限も抑えます。
+- **視聴と記録がシームレス**
+  DanDanPlay など複数ソースの弾幕を話数に合わせて自動マッチ。TMDB / Bangumi ランキングや週間放送カレンダーでは、ライブラリ内にある再生可能な作品を自動で紐づけて表示します。Trakt・Ducklog・Bangumi の視聴進捗同期に対応し、Trakt から Ducklog へのワンクリック移行も可能です。
+- **端末ごとの操作感に最適化**
+  - **Windows**（Rust + Slint）：軽快なネイティブデスクトップ版。フルキーボード操作に対応し、解凍するだけで使えるポータブル構成（データは同階層の `userdata/` に保存）。
+  - **Android スマホ**（Jetpack Compose）：没入感のあるポスター UI と横画面 OSD で、片手閲覧から視聴までスムーズ。
+  - **Android TV**（Compose for TV）：リモコンのフォーカス操作に完全対応。画面の QR コードをスマホで読み取れば、サーバー入力・検索・リモコン操作をスマホのブラウザーから行えます。
 
 ---
 
 ## ダウンロード
 
-[**Releases**](https://github.com/zzzwannasleep/LinPlayer/releases) から入手できます：
+[**Releases**](https://github.com/zzzwannasleep/LinPlayer/releases) からお使いの端末向けのビルドをダウンロードしてください：
 
-| プラットフォーム | ファイル | 説明 |
-|:--|:--|:--|
-| Windows | `LinPlayer-Windows-*.zip` | 解凍してそのまま実行、レジストリ非使用。同じフォルダーに上書き更新しても `userdata/` は保持されます |
-| Android スマホ / タブレット | `app-arm64-v8a-release.apk` | arm64-v8a |
-| Android TV | `app-tv-armeabi-v7a-release.apk` | armeabi-v7a（32 ビット）。TV ボックスの対応アーキテクチャを事前にご確認ください |
+- **Windows**：`LinPlayer-Windows-*.zip` を解凍して実行するだけです。レジストリは使用せず、設定とアカウントはすべて同階層の `userdata/` に保存されるため、アップデート時はそのまま上書きできます。
+- **Android スマホ**：`app-arm64-v8a-release.apk`（64 ビット）。
+- **Android TV**：`app-tv-armeabi-v7a-release.apk`（32 ビット、多くの TV ボックス向け）。
 
-**stable** と **pre-release** の 2 チャンネルがあり、「設定 → 更新を確認」から直接アップデートできます。
+導入後は「設定 → 更新を確認」からアプリ内で直接アップデートでき、`stable`（安定版）と `pre-release`（先行版）を自由に切り替えられます。
 
 ---
 
@@ -98,56 +66,110 @@ LinPlayer 本体は **Emby + ローカルメディア**に専念し、拡張機�
 
 ### デスクトップ（Windows）
 
-> 表示内容は [**UHD MEDIA**](https://www.uhdnow.com) によるものです。
+> スクリーンショット内のコンテンツ提供：[**UHD MEDIA**](https://www.uhdnow.com)
 
 <table>
   <tr>
-    <td colspan="2"><img src="images/screenshots/pc-player.jpg" width="100%" alt="プレーヤー"><br><sub><b>プレーヤー</b> —— 弾幕・二言語字幕・画質強化・リアルタイム補間に対応</sub></td>
+    <td colspan="2" align="center">
+      <img src="images/screenshots/pc-player.jpg" width="100%" alt="Windows 再生画面"><br>
+      <sub><b>再生画面</b> — 弾幕・二言語字幕・画質強化・リアルタイムフレーム補間</sub>
+    </td>
   </tr>
   <tr>
-    <td width="50%"><img src="images/screenshots/pc-home.jpg" width="100%" alt="ホーム"><br><sub><b>ホーム</b></sub></td>
-    <td width="50%"><img src="images/screenshots/pc-library.jpg" width="100%" alt="ライブラリ"><br><sub><b>ライブラリ</b></sub></td>
+    <td width="50%" align="center">
+      <img src="images/screenshots/pc-home.jpg" width="100%" alt="Windows ホーム"><br>
+      <sub><b>ホーム</b></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="images/screenshots/pc-library.jpg" width="100%" alt="Windows ライブラリ"><br>
+      <sub><b>ライブラリ</b></sub>
+    </td>
   </tr>
   <tr>
-    <td><img src="images/screenshots/pc-series-detail.jpg" width="100%" alt="シリーズ詳細"><br><sub><b>シリーズ詳細</b></sub></td>
-    <td><img src="images/screenshots/pc-movie-detail.jpg" width="100%" alt="映画詳細"><br><sub><b>映画詳細</b></sub></td>
+    <td align="center">
+      <img src="images/screenshots/pc-series-detail.jpg" width="100%" alt="Windows シリーズ詳細"><br>
+      <sub><b>シリーズ詳細</b></sub>
+    </td>
+    <td align="center">
+      <img src="images/screenshots/pc-episode-detail.jpg" width="100%" alt="Windows エピソード一覧"><br>
+      <sub><b>エピソード一覧</b></sub>
+    </td>
   </tr>
   <tr>
-    <td><img src="images/screenshots/pc-episode-detail.jpg" width="100%" alt="エピソード詳細"><br><sub><b>エピソード詳細</b></sub></td>
-    <td><img src="images/screenshots/pc-add-server.jpg" width="100%" alt="サーバー追加"><br><sub><b>サーバー追加</b> —— 初回ログインと一括取り込み</sub></td>
+    <td align="center">
+      <img src="images/screenshots/pc-discover.jpg" width="100%" alt="Windows ランキング"><br>
+      <sub><b>ランキング</b></sub>
+    </td>
+    <td align="center">
+      <img src="images/screenshots/pc-calendar.jpg" width="100%" alt="Windows 放送カレンダー"><br>
+      <sub><b>放送カレンダー</b></sub>
+    </td>
   </tr>
 </table>
 
-### タブレット（Android）
+### テレビ（Android TV）
 
-> 表示内容は [**稳健115**](https://shop.wenjian.de) によるものです。
+> スクリーンショット内のコンテンツ提供：[**稳健115**](https://shop.wenjian.de)
 
 <table>
   <tr>
-    <td width="33%"><img src="images/screenshots/tablet-home.jpg" width="100%" alt="ホーム"><br><sub><b>ホーム</b></sub></td>
-    <td width="33%"><img src="images/screenshots/tablet-series-detail.jpg" width="100%" alt="シリーズ詳細"><br><sub><b>シリーズ詳細</b></sub></td>
-    <td width="33%"><img src="images/screenshots/tablet-episode-detail.jpg" width="100%" alt="エピソード詳細"><br><sub><b>エピソード詳細</b></sub></td>
+    <td colspan="2" align="center">
+      <img src="images/screenshots/tv-player.jpg" width="100%" alt="TV 再生画面"><br>
+      <sub><b>再生画面</b> — リモコンの下キーでバージョン・エピソード・シーズン・各種設定のボトムドックを展開</sub>
+    </td>
   </tr>
   <tr>
-    <td><img src="images/screenshots/tablet-player.jpg" width="100%" alt="プレーヤー"><br><sub><b>プレーヤー</b></sub></td>
+    <td width="50%" align="center">
+      <img src="images/screenshots/tv-home.jpg" width="100%" alt="TV ホーム"><br>
+      <sub><b>ホーム</b></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="images/screenshots/tv-library.jpg" width="100%" alt="TV ライブラリ"><br>
+      <sub><b>ライブラリ</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="images/screenshots/tv-discover.jpg" width="100%" alt="TV ポスターウォール"><br>
+      <sub><b>ポスターウォール・絞り込み</b></sub>
+    </td>
+    <td align="center">
+      <img src="images/screenshots/tv-series-detail.jpg" width="100%" alt="TV シリーズ詳細"><br>
+      <sub><b>シリーズ詳細・関連作品</b></sub>
+    </td>
   </tr>
 </table>
 
 ### スマートフォン（Android）
 
-> 表示内容は [**ME MEDIA**](https://shop.mebimmer.de) によるものです。
+> スクリーンショット内のコンテンツ提供：[**ME MEDIA**](https://shop.mebimmer.de)
 
 <table>
   <tr>
-    <td colspan="3"><img src="images/screenshots/phone-player.jpg" width="100%" alt="プレーヤー"><br><sub><b>プレーヤー</b> —— 横画面 OSD（画面比率 / バージョンと回線 / 音声トラック / 弾幕 / 字幕スタイル）</sub></td>
+    <td colspan="2" align="center">
+      <img src="images/screenshots/phone-player.jpg" width="100%" alt="スマホ再生画面"><br>
+      <sub><b>再生画面</b> — 横画面 OSD、右パネルからアスペクト比・回線・音声・弾幕・字幕スタイルを調整可能</sub>
+    </td>
   </tr>
   <tr>
-    <td width="33%"><img src="images/screenshots/phone-home.jpg" width="100%" alt="ホーム"><br><sub><b>ホーム</b></sub></td>
-    <td width="33%"><img src="images/screenshots/phone-aggregate.jpg" width="100%" alt="集約ビュー"><br><sub><b>集約ビュー</b> —— サーバー横断のお気に入り・ダウンロード</sub></td>
-    <td width="33%"><img src="images/screenshots/phone-series-detail.jpg" width="100%" alt="シリーズ詳細"><br><sub><b>シリーズ詳細</b></sub></td>
+    <td width="50%" align="center">
+      <img src="images/screenshots/phone-home.jpg" width="100%" alt="スマホホーム"><br>
+      <sub><b>ホーム</b></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="images/screenshots/phone-series-detail.jpg" width="100%" alt="スマホ詳細画面"><br>
+      <sub><b>詳細画面</b></sub>
+    </td>
   </tr>
   <tr>
-    <td><img src="images/screenshots/phone-settings.jpg" width="100%" alt="設定"><br><sub><b>設定</b></sub></td>
+    <td align="center">
+      <img src="images/screenshots/phone-aggregate.jpg" width="100%" alt="スマホ集約ビュー"><br>
+      <sub><b>集約ビュー</b></sub>
+    </td>
+    <td align="center">
+      <img src="images/screenshots/phone-settings.jpg" width="100%" alt="スマホ設定"><br>
+      <sub><b>設定</b></sub>
+    </td>
   </tr>
 </table>
 
@@ -155,113 +177,122 @@ LinPlayer 本体は **Emby + ローカルメディア**に専念し、拡張機�
 
 ## 開発とリポジトリ構成
 
-ローカルビルド、ツールチェーン、品質ゲートについては **[開発ドキュメント](DEVELOPMENT.md)**（中国語）を参照してください：
+環境構築、チェック項目、ビルド手順は **[docs/DEVELOPMENT.md](DEVELOPMENT.md)** をご覧ください。
 
 ```text
-core/                Go コア（lpcore 共有ライブラリ、C ABI 経由で各プラットフォームから利用）
-apps/
-  windows-slint/     Rust + Slint Windows ネイティブクライアント
-  android/           Kotlin + Compose（スマホ / タブレット / TV 単一プロジェクト）
-bindings/            docs/go-migration/COMMANDS.md から自動生成されるコマンドバインディング（Rust / Kotlin）
-plugins/             公式プラグインソース（tvbox / live / subtitle-translate / sync / uhd / テーマ等）
-scripts/             ビルド・パッケージ・ゲートスクリプト（pack-win-slint.sh / pack-android.sh）
-docs/                アーキテクチャ設計・コマンド契約・プラグイン仕様・開発ノート
+LinPlayer/
+├── core/                  # C ABI 経由で各端末から呼び出される共通 Go コア（lpcore）
+├── apps/
+│   ├── windows-slint/     # Rust + Slint Windows ネイティブフロントエンド
+│   └── android/           # Kotlin + Compose（Android スマホ / TV 統合プロジェクト）
+├── bindings/              # docs/go-migration/COMMANDS.md から自動生成されるバインディング（Rust / Kotlin）
+├── scripts/               # ビルド・パッケージング・検証スクリプト（pack-win-slint.sh / pack-android.sh）
+└── docs/                  # アーキテクチャ設計、コマンド契約、開発ドキュメント
 ```
 
 ---
 
-## 免責事項
+## 免責事項とプライバシー
 
-### コンテンツ・リソースについて
+### コンテンツに関する免責事項
 
-- LinPlayer は**純粋なローカルプレーヤー / サードパーティクライアント**であり、それ自体は**いかなる映像リソースも提供・保存・ホスト・配布しません**。コンテンツソースも内蔵していません。
-- アプリ内で表示・再生されるすべてのメディアは、**ユーザー自身が追加したサーバー（Emby など）またはユーザー自身が設定した提供元**に由来し、その出所・著作権・適法性は**すべてユーザー自身の責任**です。
-- **合法的に所有している、または利用を許諾されている**コンテンツのみを再生し、お住まいの国・地域の法令を遵守してください。利用者の不適切な使用に起因するいかなる紛争・損失・法的責任も**利用者自身が負う**ものとし、本プロジェクトおよび開発者とは一切関係ありません。
-- 本プロジェクトは**無料・オープンソース・非営利**のソフトウェアであり、コンテンツの伝播からいかなる形でも利益を得ません。権利者の方がコンテンツを不適切とお考えの場合、問題は提供元にありますので、該当するリソース／サーバーの提供者へお問い合わせください。
+- LinPlayer は**ローカルプレーヤー兼サードパーティクライアント**であり、**いかなる映像コンテンツも提供・保存・ホスティング・配信せず**、コンテンツソースも内蔵しません。
+- アプリ内で表示・再生されるメディアはすべて**ユーザーが自身で追加したサーバー（Emby 等）またはローカルファイル**に由来し、その出所・著作権・適法性については**ユーザーが単独で責任を負います**。
+- **正当に所有または利用許諾を得たコンテンツ**の再生にのみ使用し、お住まいの国・地域の法令を遵守してください。不適切な使用により生じた紛争・損害・法的責任はすべて利用者に帰属します。
+- 本プロジェクトは**無料・オープンソース・非営利**のソフトウェアです。コンテンツの権利に関するお問い合わせは、該当するサーバーまたはソース提供元へ直接ご連絡ください。
 
-### テレメトリとプライバシーについて
+### テレメトリとプライバシー
 
-- **配布版（Windows / Android / Android TV）には匿名のクラッシュ報告（Sentry）が含まれます**：クラッシュ時にスタックトレース、OS とアプリのバージョン、ランダム生成の匿名インストール識別子（アクティブ端末数の集計のみに使用）を送信します。送信前にユーザーフォルダのパスを `~` に、URL 内の token / api_key を伏せ字に置き換えます。パフォーマンス計測・画面録画は行いません。ご自身でビルドした版には送信先が含まれず、一切送信しません。
-- **クラッシュ後の次回起動時、クラッシュ情報と直近のログを自動で開発者に送信します**。エラー表示や設定のフィードバック機能も同じ経路を使い、送信前にサーバーアドレス・アカウント・トークン・ユーザー名を削除します。
-- 私たちは**個人を特定できる情報を一切収集しません**：アカウント、パスワード、Cookie、トークン、サーバーアドレス、ライブラリの内容、視聴履歴、IP アドレスのいずれも収集せず、**画面録画も行動追跡も行いません**。
-- クラッシュデータは**販売・共有したり、広告その他いかなる商業目的にも使用しません**。Sentry の保持ポリシー（既定で最長 90 日）に従って自動削除されます。
-
----
-
-## ライセンス
-
-[LICENSE](../LICENSE)
+- **匿名クラッシュ報告（Sentry）**：公式リリース版ではクラッシュ時にエラーのスタックトレース、OS・アプリバージョン、およびランダム生成された匿名インストール ID（アクティブ台数集計のみに使用）を送信します。送信前にローカルのユーザーパスを `~` に置換し、URL 内の `token` / `api_key` を除去します。パフォーマンス計測や画面録画は行いません。ソースから独自ビルドしたバイナリには送信先が含まれず、一切送信されません。
+- **クラッシュ診断ログとフィードバック**：クラッシュ後の次回起動時に診断ログが自動送信され、エラー画面の「フィードバック」や設定の「開発者へログを送信」も同じ経路を使用します。送信前にサーバーアドレス・アカウント・トークン・ユーザー名は端末内でマスク処理されます。
+- **個人情報の非収集**：アカウント、パスワード、Cookie、トークン、サーバー URL、ライブラリ内容、視聴履歴、IP アドレス、行動トラッキング情報は一切収集しません。
+- **保持期間**：クラッシュデータを販売・共有・広告利用することはなく、Sentry の規定（最長 90 日）に従い自動削除されます。
 
 ---
 
 ## 謝辞
 
-LinPlayer は以下のオープンソースプロジェクト、メディアサービス、コアの肩の上に立っています：
+LinPlayer は以下のオープンソースプロジェクト、ツール、サービス、コミュニティの支えによって成り立っています。心より感謝申し上げます。
 
-### 再生・映像エンジン
+### 再生コア・画質エンジン
 
-- [mpv](https://github.com/mpv-player/mpv) / libmpv — 全フォーマット再生コア
-- [shinchiro mpv-winbuild](https://github.com/shinchiro/mpv-winbuild-cmake) — Windows 向けフル機能 libmpv プリビルド（PGS/SUP デコーダー込み）
-- [AndroidX Media3 / ExoPlayer](https://github.com/androidx/media) — Android で切り替えられる第 2 の再生コア
-- [Anime4K](https://github.com/bloc97/Anime4K) — アニメ向けリアルタイム超解像 GLSL シェーダー
-- [VapourSynth](https://github.com/vapoursynth/vapoursynth) / [RIFE](https://github.com/megvii-research/ECCV2022-RIFE) / [DRBA](https://github.com/routineLife1/DRBA) / [NVIDIA TensorRT](https://github.com/NVIDIA/TensorRT) — Windows AI リアルタイムフレーム補間パイプライン
-- [mpv_PlayKit](https://github.com/hooke007/mpv_PlayKit) — 画質プリセットシェーダーの移植とドキュメント
-- [AMD FidelityFX (FSR / CAS)](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) — アップスケールとシャープ化シェーダー
-- [NVIDIA Image Scaling](https://github.com/NVIDIAGameWorks/NVIDIAImageScaling) — NVScaler / NVSharpen シェーダー
+- [**mpv**](https://github.com/mpv-player/mpv) / **libmpv** — フルフォーマット再生コア
+- [**shinchiro mpv-winbuild-cmake**](https://github.com/shinchiro/mpv-winbuild-cmake) — Windows 向け完全版 libmpv プリビルド（PGS/SUP デコーダー含む）
+- [**AndroidX Media3 / ExoPlayer**](https://github.com/androidx/media) — Android 版で切り替え可能な第 2 再生コア
+- [**Anime4K**](https://github.com/bloc97/Anime4K) — アニメ向けリアルタイム超解像 GLSL シェーダー
+- [**VapourSynth**](https://github.com/vapoursynth/vapoursynth) / [**RIFE**](https://github.com/megvii-research/ECCV2022-RIFE) / [**DRBA**](https://github.com/routineLife1/DRBA) / [**NVIDIA TensorRT**](https://github.com/NVIDIA/TensorRT) — Windows AI リアルタイムフレーム補間パイプライン
+- [**mpv_PlayKit**](https://github.com/hooke007/mpv_PlayKit) — 画質プリセットシェーダー移植とドキュメント参考
+- [**AMD FidelityFX (FSR / CAS)**](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) — アップスケールおよびシャープニングシェーダー
+- [**NVIDIA Image Scaling**](https://github.com/NVIDIAGameWorks/NVIDIAImageScaling) — NVScaler / NVSharpen シェーダー
 
-### UI とランタイム
+### 言語・UI フレームワーク・主要ライブラリ
 
-- [Go](https://go.dev) — 全プラットフォーム共通のビジネスコア
-- [Rust](https://www.rust-lang.org) / [Slint](https://github.com/slint-ui/slint) — Windows ネイティブ版 UI フレームワーク
-- [Kotlin](https://kotlinlang.org) / [Jetpack Compose](https://developer.android.com/compose) / Compose for TV — Android スマホ版と TV 版
-- [goja](https://github.com/dop251/goja) — プラグインシステム組み込み JavaScript ランタイム
+- [**Go**](https://go.dev) — 全プラットフォーム共通のコアロジック
+- [**Rust**](https://www.rust-lang.org) / [**Slint**](https://github.com/slint-ui/slint) — Windows ネイティブデスクトップ UI フレームワーク
+- [**Kotlin**](https://kotlinlang.org) / [**Jetpack Compose**](https://developer.android.com/compose) / **Compose for TV** — Android スマホ・TV 向け UI フレームワーク
+- [**Coil**](https://github.com/coil-kt/coil) — Android 向け非同期画像読み込み・キャッシュ
+- [**Haze**](https://github.com/chrisbanes/haze) — Jetpack Compose 向けすりガラスブラー表現
+- [**goja**](https://github.com/dop251/goja) — 組み込み JavaScript サンドボックスランタイム
+- [**esbuild**](https://github.com/evanw/esbuild) — スクリプトのバンドル・ビルドツール
+- [**mihomo (Clash Meta)**](https://github.com/MetaCubeX/mihomo) — 内蔵カスタムネットワークプロキシコア
 
-### サービスとデータソース
+### サービス・同期・データソース
 
-- [Emby](https://emby.media/) — メディアサーバー
-- [DanDanPlay](https://www.dandanplay.com/) — 弾幕データ
-- [Bangumi (bgm.tv)](https://bgm.tv/) — 作品メタデータおよび放送カレンダーデータ
+- [**Emby**](https://emby.media/) — メディアサーバーおよびプロトコルエコシステム
+- [**Ducklog**](https://ducklog.feifeiduck.cn/?ref=LINPLAYER) — Trakt API 互換の視聴記録サービス。LinPlayer からの直接同期と Trakt からのワンクリック移行に対応（専用リンクからの登録または紹介コード `LINPLAYER` の利用で本プロジェクトの継続開発を支援いただけます）
+- [**Trakt**](https://trakt.tv/) — 視聴進捗・コレクション同期サービス
+- [**TMDB (The Movie Database)**](https://www.themoviedb.org/) — 作品メタデータおよび人気ランキング
+- [**Bangumi (bgm.tv)**](https://bgm.tv/) — アニメ作品情報、ランキング、放送カレンダー、進捗同期
+- [**DanDanPlay（弹弹play）**](https://www.dandanplay.com/) — 弾幕データ集約ソース
+- [**Sentry**](https://sentry.io/) — リリース版の匿名クラッシュ収集・診断
 
-### Emby サーバー
+### ネットワーク・ツール
 
-UI デモと長期的なサポートを提供いただいた以下の Emby サーバーに感謝します：
+- [**CloudflareSpeedTest**](https://github.com/XIU2/CloudflareSpeedTest) — Cloudflare 最速 IP 測定の着想と参考
+- [**Whisper**](https://github.com/openai/whisper) — ローカル AI 音声文字起こし字幕機能
 
-- [UHD MEDIA](https://www.uhdnow.com) — デスクトップのスクリーンショット提供
-- [稳健115](https://shop.wenjian.de) — タブレットのスクリーンショット提供
-- [ME MEDIA](https://shop.mebimmer.de) — スマートフォンのスクリーンショット提供
+### Emby サーバー協力
 
-### ネットワークとツール
+スクリーンショットのデモ素材提供および継続的なサポートに感謝いたします：
 
-- [CloudflareSpeedTest](https://github.com/XIU2/CloudflareSpeedTest) — Cloudflare 最速 IP 機能の着想元
+- [**UHD MEDIA**](https://www.uhdnow.com) — デスクトップ版スクリーンショット素材
+- [**稳健115**](https://shop.wenjian.de) — TV 版スクリーンショット素材
+- [**ME MEDIA**](https://shop.mebimmer.de) — スマートフォン版スクリーンショット素材
 
-> DanDanPlay のコンテンツの著作権はそれぞれの権利者に帰属します。本プロジェクトは集約・表示を行うのみで、著作権保護されたメディアの保存や配布は行いません。
+> <sub>各データソース（DanDanPlay、TMDB、Bangumi 等）の著作権はそれぞれの権利者に帰属します。本プロジェクトはメタデータの集約表示のみを行い、著作物メディアの保存・配信は行いません。</sub>
 
 ---
 
-## Star History
+## ライセンス
 
-<!-- 自建实时图(oauth-proxy/functions/star/history.svg.js)。
-     不用 star-history.com:它没命中缓存就现场去 GitHub 拉,超过自己 10 秒上限就回 500。 -->
-<a href="https://github.com/zzzwannasleep/LinPlayer/stargazers">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://291277.xyz/star/history.svg?theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://291277.xyz/star/history.svg" />
-   <img alt="Star History Chart" src="https://291277.xyz/star/history.svg" width="100%" />
- </picture>
-</a>
+[**GNU Affero General Public License v3.0 (AGPL-3.0)**](../LICENSE) の下で公開されています。
 
-## プロジェクトの活動
+---
 
-![Alt](https://repobeats.axiom.co/api/embed/4858243f2148dfeaa4e82f119fa918f3ec581a11.svg "Repobeats analytics image")
+## コミュニティ・スポンサー
 
-## スポンサー
+### Telegram チャンネル
 
-[Afdian（爱发电）](https://afdian.com/a/zzzwannasleep) で LinPlayer を支援してくださっている皆様に感謝します（リストはリアルタイム更新）：
+[**@MikudesuChannels**](https://t.me/MikudesuChannels) — リリース情報・アップデート予告・交流。
+
+### スポンサー
+
+[**Afdian（愛発電）**](https://afdian.com/a/zzzwannasleep) で LinPlayer をご支援くださっている皆様に感謝いたします（リアルタイム更新）：
 
 <p align="center">
   <a href="https://afdian.com/a/zzzwannasleep"><img src="https://291277.xyz/afdian/sponsors.svg" alt="Afdian スポンサー"></a>
 </p>
 
-## チャンネル
+### Star History
 
-Telegram チャンネル [**@MikudesuChannels**](https://t.me/MikudesuChannels) —— リリース、更新予告、ディスカッション。
+<a href="https://github.com/zzzwannasleep/LinPlayer/stargazers">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://291277.xyz/star/history.svg?theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://291277.xyz/star/history.svg" />
+    <img alt="Star History Chart" src="https://291277.xyz/star/history.svg" width="100%" />
+  </picture>
+</a>
+
+### リポジトリアクティビティ
+
+![Repobeats analytics](https://repobeats.axiom.co/api/embed/4858243f2148dfeaa4e82f119fa918f3ec581a11.svg "Repobeats analytics image")

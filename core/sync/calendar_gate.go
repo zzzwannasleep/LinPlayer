@@ -10,6 +10,7 @@ func calendarUnlocked() bool { return true }
 // gatedCalendarCommands 原受门禁保护的四条日历命令清单（保留给单测验证均已直接放行）。
 var gatedCalendarCommands = []string{
 	"sync.traktCalendar",
+	"sync.ducklogCalendar",
 	"sync.bangumiCalendar",
 	"sync.calendarLibrary",
 	"sync.calendarDue",

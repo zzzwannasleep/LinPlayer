@@ -999,6 +999,10 @@ export declare namespace bangumi {
   function request(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: Json): Promise<Json>
 }
 
+export declare namespace ducklog {
+  function request(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: Json): Promise<Json>
+}
+
 export declare namespace download {
   /** 让官方下载器下 Emby 片;与官方下载同一道权限门,无权限抛 permission。@see D309 D190 */
   function enqueue(itemId: string, opts?: { server?: string }): Promise<void>
@@ -1033,6 +1037,7 @@ interface BorrowedAccount {
 
 export declare const trakt: BorrowedAccount
 export declare const bangumi: BorrowedAccount
+export declare const ducklog: BorrowedAccount
 
 // ════════════════════════════════════════════════════════════════════
 // 24. 播放器 @see D32 D33 D95 D106 D161 D164 D298 D299 D301 D302 D310 D487 D488 D538

@@ -2459,6 +2459,7 @@ fn parse_restore_report(v: &Value) -> RestoreReportDto {
 fn secret_label(key: &str) -> &str {
     match key {
         "trakt_token" => "Trakt 令牌",
+        "ducklog_token" => "Ducklog 令牌",
         "bangumi_token" => "Bangumi 令牌",
         "proxy_credentials" => "代理账密",
         "ai_api_key" => "AI API Key",
@@ -3046,6 +3047,12 @@ pub fn refresh_sync_and_history(ctx: &AppCtx) {
             .ok()
             .map(|v| parse_sync_account(&v))
             .unwrap_or((false, String::new(), false));
+        let (ducklog_connected, ducklog_user, ducklog_needs_reauth) = ctx
+            .core
+            .sync_ducklog_account(json!({}))
+            .ok()
+            .map(|v| parse_sync_account(&v))
+            .unwrap_or((false, String::new(), false));
         let (bgm_connected, bgm_user, bgm_needs_reauth) = ctx
             .core
             .sync_bangumi_account(json!({}))
@@ -3076,6 +3083,9 @@ pub fn refresh_sync_and_history(ctx: &AppCtx) {
                 ui.set_pref_trakt_connected(trakt_connected);
                 ui.set_pref_trakt_needs_reauth(trakt_needs_reauth);
                 ui.set_pref_trakt_user(trakt_user.into());
+                ui.set_pref_ducklog_connected(ducklog_connected);
+                ui.set_pref_ducklog_needs_reauth(ducklog_needs_reauth);
+                ui.set_pref_ducklog_user(ducklog_user.into());
                 ui.set_pref_bangumi_connected(bgm_connected);
                 ui.set_pref_bangumi_needs_reauth(bgm_needs_reauth);
                 ui.set_pref_bangumi_user(bgm_user.into());
@@ -3275,6 +3285,252 @@ pub fn logout_trakt(ctx: &AppCtx) {
         Err(e) => {
             ctx.toast(e.advice(), true);
             refresh_sync_and_history(&ctx);
+        }
+    });
+}
+
+static DUCKLOG_POLL_GEN: AtomicU64 = AtomicU64::new(0);
+
+fn clear_ducklog_hint(ctx: &AppCtx) {
+    let ui_w = ctx.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_w.upgrade() {
+            ui.set_pref_ducklog_code_hint("".into());
+            ui.set_pref_ducklog_user_code("".into());
+            ui.set_pref_ducklog_verify_url("".into());
+            ui.set_pref_ducklog_auth_pending(false);
+        }
+    });
+}
+
+pub fn copy_ducklog_code(ctx: &AppCtx) {
+    if let Some(ui) = ctx.ui.upgrade() {
+        let code = ui.get_pref_ducklog_user_code().to_string();
+        if !code.is_empty() {
+            let _ = win_chrome::copy_to_clipboard(&code);
+            ctx.toast(format!("已复制设备码：{code}"), false);
+        }
+    }
+}
+
+pub fn open_ducklog_auth_url(ctx: &AppCtx) {
+    if let Some(ui) = ctx.ui.upgrade() {
+        let code = ui.get_pref_ducklog_user_code().to_string();
+        let url = ui.get_pref_ducklog_verify_url().to_string();
+        if !code.is_empty() {
+            let _ = win_chrome::copy_to_clipboard(&code);
+        }
+        if !url.is_empty() {
+            win_chrome::open_external(&url);
+            ctx.toast("已复制设备码并打开授权页，请在浏览器粘贴确认", false);
+        }
+    }
+}
+
+pub fn cancel_ducklog_auth(ctx: &AppCtx) {
+    DUCKLOG_POLL_GEN.fetch_add(1, Ordering::SeqCst);
+    clear_ducklog_hint(ctx);
+    ctx.toast("已取消 Ducklog 授权等待", false);
+}
+
+pub fn start_ducklog_auth(ctx: &AppCtx) {
+    let my_gen = DUCKLOG_POLL_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let ctx = ctx.clone();
+    std::thread::spawn(move || match ctx.core.sync_ducklog_device_code(json!({})) {
+        Ok(v) => {
+            if DUCKLOG_POLL_GEN.load(Ordering::SeqCst) != my_gen {
+                return;
+            }
+            let user_code = str_field(&v, "user_code");
+            let dev_code = str_field(&v, "device_code");
+            let url = str_field(&v, "verification_url");
+            let mut interval = v
+                .get("interval")
+                .and_then(Value::as_u64)
+                .unwrap_or(5)
+                .clamp(3, 30);
+            let expires_in = v
+                .get("expires_in")
+                .and_then(Value::as_u64)
+                .unwrap_or(600)
+                .clamp(30, 600);
+            let deadline = Instant::now() + Duration::from_secs(expires_in);
+            let _ = win_chrome::copy_to_clipboard(&user_code);
+            let note = format!("设备码 {user_code} 已复制，请在浏览器打开 {url} 完成授权...");
+            let ui_code = user_code.clone();
+            let ui_url = url.clone();
+            let ui_weak = ctx.ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_pref_ducklog_code_hint(note.into());
+                    ui.set_pref_ducklog_user_code(ui_code.into());
+                    ui.set_pref_ducklog_verify_url(ui_url.into());
+                    ui.set_pref_ducklog_auth_pending(true);
+                }
+            });
+
+            let mut consecutive_errors: u32 = 0;
+            while Instant::now() < deadline {
+                let sleep_until = (Instant::now() + Duration::from_secs(interval)).min(deadline);
+                while Instant::now() < sleep_until {
+                    if DUCKLOG_POLL_GEN.load(Ordering::SeqCst) != my_gen {
+                        return;
+                    }
+                    let remain = sleep_until.saturating_duration_since(Instant::now());
+                    std::thread::sleep(remain.min(Duration::from_millis(500)));
+                }
+                if DUCKLOG_POLL_GEN.load(Ordering::SeqCst) != my_gen {
+                    return;
+                }
+
+                let p = match ctx.core.sync_ducklog_poll(json!({ "device_code": dev_code })) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        consecutive_errors += 1;
+                        if consecutive_errors >= TRAKT_MAX_TRANSIENT_ERRORS {
+                            clear_ducklog_hint(&ctx);
+                            ctx.toast("Ducklog 轮询连续网络失败，请检查网络后重试", true);
+                            return;
+                        }
+                        continue;
+                    }
+                };
+                if DUCKLOG_POLL_GEN.load(Ordering::SeqCst) != my_gen {
+                    return;
+                }
+
+                match str_field(&p, "state").as_str() {
+                    "authorized" => {
+                        clear_ducklog_hint(&ctx);
+                        ctx.toast("Ducklog 账号连接成功", false);
+                        refresh_sync_and_history(&ctx);
+                        return;
+                    }
+                    "slowDown" => {
+                        consecutive_errors = 0;
+                        interval = (interval + 5).min(30);
+                    }
+                    "pending" => {
+                        consecutive_errors = 0;
+                    }
+                    "expired" | "denied" => {
+                        clear_ducklog_hint(&ctx);
+                        ctx.toast("Ducklog 授权已过期或被拒绝", true);
+                        return;
+                    }
+                    "error" => {
+                        consecutive_errors += 1;
+                        if consecutive_errors >= TRAKT_MAX_TRANSIENT_ERRORS {
+                            clear_ducklog_hint(&ctx);
+                            let err = str_field(&p, "error");
+                            ctx.toast(
+                                if err.is_empty() {
+                                    "Ducklog 授权出错，请重试".to_string()
+                                } else {
+                                    format!("Ducklog 授权出错：{err}")
+                                },
+                                true,
+                            );
+                            return;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if DUCKLOG_POLL_GEN.load(Ordering::SeqCst) == my_gen {
+                clear_ducklog_hint(&ctx);
+                ctx.toast("Ducklog 授权已超时，请重新发起", true);
+            }
+        }
+        Err(e) => {
+            if DUCKLOG_POLL_GEN.load(Ordering::SeqCst) == my_gen {
+                clear_ducklog_hint(&ctx);
+                ctx.toast(e.advice(), true);
+            }
+        }
+    });
+}
+
+pub fn logout_ducklog(ctx: &AppCtx) {
+    DUCKLOG_POLL_GEN.fetch_add(1, Ordering::SeqCst);
+    clear_ducklog_hint(ctx);
+    let ctx = ctx.clone();
+    std::thread::spawn(move || match ctx.core.sync_ducklog_logout(json!({})) {
+        Ok(_) => {
+            ctx.toast("已断开 Ducklog 连接", false);
+            refresh_sync_and_history(&ctx);
+        }
+        Err(e) => {
+            ctx.toast(e.advice(), true);
+            refresh_sync_and_history(&ctx);
+        }
+    });
+}
+
+pub fn migrate_trakt_to_ducklog(
+    ctx: &AppCtx,
+    include_history: bool,
+    include_watchlist: bool,
+    include_favorites: bool,
+) {
+    let ui_w = ctx.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_w.upgrade() {
+            ui.set_pref_ducklog_migrating(true);
+            ui.set_pref_ducklog_migrate_result("正在从 Trakt 拉取并写入 Ducklog，请稍候…".into());
+        }
+    });
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let res = ctx.core.sync_migrate_trakt_to_ducklog(json!({
+            "include_history": include_history,
+            "include_watchlist": include_watchlist,
+            "include_favorites": include_favorites,
+        }));
+        match res {
+            Ok(v) => {
+                let hm = v.get("history_movies_added").and_then(Value::as_i64).unwrap_or(0);
+                let he = v.get("history_episodes_added").and_then(Value::as_i64).unwrap_or(0);
+                let wm = v.get("watchlist_movies_added").and_then(Value::as_i64).unwrap_or(0);
+                let ws = v.get("watchlist_shows_added").and_then(Value::as_i64).unwrap_or(0);
+                let fa = v.get("favorites_added").and_then(Value::as_i64).unwrap_or(0);
+                let nf = v.get("history_not_found").and_then(Value::as_i64).unwrap_or(0)
+                    + v.get("watchlist_not_found").and_then(Value::as_i64).unwrap_or(0)
+                    + v.get("favorites_not_found").and_then(Value::as_i64).unwrap_or(0);
+                let mut parts = Vec::new();
+                if include_history {
+                    parts.push(format!("电影 {hm} / 剧集 {he}"));
+                }
+                if include_watchlist {
+                    parts.push(format!("待看 {}", wm + ws));
+                }
+                if include_favorites {
+                    parts.push(format!("收藏 {fa}"));
+                }
+                let mut summary = format!("迁移完成：{}", parts.join(" · "));
+                if nf > 0 {
+                    summary.push_str(&format!("（未匹配 {nf} 条）"));
+                }
+                ctx.toast(summary.clone(), false);
+                let ui_w = ctx.ui.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_w.upgrade() {
+                        ui.set_pref_ducklog_migrating(false);
+                        ui.set_pref_ducklog_migrate_result(summary.into());
+                    }
+                });
+            }
+            Err(e) => {
+                let msg = e.advice();
+                ctx.toast(msg.clone(), true);
+                let ui_w = ctx.ui.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_w.upgrade() {
+                        ui.set_pref_ducklog_migrating(false);
+                        ui.set_pref_ducklog_migrate_result(format!("迁移失败：{msg}").into());
+                    }
+                });
+            }
         }
     });
 }

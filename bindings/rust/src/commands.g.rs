@@ -266,6 +266,12 @@ pub const ALL_COMMANDS: &[&str] = &[
     "sync.traktPoll",
     "sync.traktLogout",
     "sync.traktCalendar",
+    "sync.ducklogAccount",
+    "sync.ducklogDeviceCode",
+    "sync.ducklogPoll",
+    "sync.ducklogLogout",
+    "sync.ducklogCalendar",
+    "sync.migrateTraktToDucklog",
     "sync.bangumiAccount",
     "sync.bangumiAuthorizeUrl",
     "sync.bangumiExchange",
@@ -311,6 +317,7 @@ pub const ALL_COMMANDS: &[&str] = &[
     "plugin.settingsSections",
     "sync.traktRequest",
     "sync.bangumiRequest",
+    "sync.ducklogRequest",
     "player.getSubtitleText",
     "plugin.setEnv",
     "plugin.shellResult",
@@ -1161,7 +1168,7 @@ pub trait LinPlayerCommands {
         self.call("companion.setNowPlaying", args)
     }
 
-    // ---- 同步账号与追剧日历 · sync.* (14 条) ----
+    // ---- 同步账号与追剧日历 · sync.* (20 条) ----
     fn sync_trakt_account(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("sync.traktAccount", args)
     }
@@ -1176,6 +1183,24 @@ pub trait LinPlayerCommands {
     }
     fn sync_trakt_calendar(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("sync.traktCalendar", args)
+    }
+    fn sync_ducklog_account(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("sync.ducklogAccount", args)
+    }
+    fn sync_ducklog_device_code(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("sync.ducklogDeviceCode", args)
+    }
+    fn sync_ducklog_poll(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("sync.ducklogPoll", args)
+    }
+    fn sync_ducklog_logout(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("sync.ducklogLogout", args)
+    }
+    fn sync_ducklog_calendar(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("sync.ducklogCalendar", args)
+    }
+    fn sync_migrate_trakt_to_ducklog(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("sync.migrateTraktToDucklog", args)
     }
     fn sync_bangumi_account(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("sync.bangumiAccount", args)
@@ -1205,7 +1230,7 @@ pub trait LinPlayerCommands {
         self.call("sync.calendarDue", args)
     }
 
-    // ---- 插件 · plugin.* (60 条) ----
+    // ---- 插件 · plugin.* (61 条) ----
     fn plugin_list(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("plugin.list", args)
     }
@@ -1313,6 +1338,9 @@ pub trait LinPlayerCommands {
     }
     fn sync_bangumi_request(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("sync.bangumiRequest", args)
+    }
+    fn sync_ducklog_request(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("sync.ducklogRequest", args)
     }
     fn player_get_subtitle_text(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("player.getSubtitleText", args)

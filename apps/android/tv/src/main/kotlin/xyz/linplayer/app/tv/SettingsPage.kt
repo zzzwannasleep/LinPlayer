@@ -54,6 +54,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.File
 import java.text.SimpleDateFormat
@@ -1159,13 +1160,18 @@ private fun SyncGroup(overlay: Overlay) {
     val t = tvType
     // null = 还没问到;不许画成「未连接」(否则每次进页闪一下)
     var trakt by remember { mutableStateOf<JsonElement?>(null) }
+    var ducklog by remember { mutableStateOf<JsonElement?>(null) }
     var bangumi by remember { mutableStateOf<JsonElement?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     var device by remember { mutableStateOf<JsonObject?>(null) }
+    var duckDevice by remember { mutableStateOf<JsonObject?>(null) }
+    var duckMigrating by remember { mutableStateOf(false) }
+    var duckMigrateResult by remember { mutableStateOf<String?>(null) }
     var bgmToken by remember { mutableStateOf("") }
     var bgmUrl by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(reload) {
         launch { trakt = runCatching { app.call("sync.traktAccount") }.getOrElse { JsonNull } }
+        launch { ducklog = runCatching { app.call("sync.ducklogAccount") }.getOrElse { JsonNull } }
         launch { bangumi = runCatching { app.call("sync.bangumiAccount") }.getOrElse { JsonNull } }
         launch { bgmUrl = runCatching { app.call("sync.bangumiAuthorizeUrl") }.getOrNull().let { (it as? JsonPrimitive)?.content ?: it.obj().str("url") } }
     }
@@ -1223,6 +1229,58 @@ private fun SyncGroup(overlay: Overlay) {
             }
         }
     }
+    LaunchedEffect(duckDevice) {
+        val d = duckDevice ?: return@LaunchedEffect
+        val code = d.str("device_code").orEmpty()
+        if (code.isBlank()) {
+            duckDevice = null
+            app.toast("Ducklog 设备码无效", ToastKind.Error)
+            return@LaunchedEffect
+        }
+        var interval = (d.long("interval") ?: 5L).coerceAtLeast(1L) * 1000L
+        val maxExpireSec = (d.long("expires_in") ?: 600L).coerceIn(10L, 600L)
+        val deadlineMs = System.currentTimeMillis() + maxExpireSec * 1000L
+        var networkRetries = 0
+        while (true) {
+            if (System.currentTimeMillis() >= deadlineMs) {
+                duckDevice = null
+                app.toast("Ducklog 授权已超时，请重新点击连接", ToastKind.Error)
+                return@LaunchedEffect
+            }
+            delay(interval)
+            if (System.currentTimeMillis() >= deadlineMs) {
+                duckDevice = null
+                app.toast("Ducklog 授权已超时，请重新点击连接", ToastKind.Error)
+                return@LaunchedEffect
+            }
+            val res = runCatching { app.call("sync.ducklogPoll", args("device_code" to code)) }
+            val r = res.getOrNull().obj()
+            if (res.isFailure || r == null) {
+                if (networkRetries < 1) {
+                    networkRetries++
+                    continue
+                }
+                val errMsg = res.exceptionOrNull()?.message?.takeIf { it.isNotBlank() } ?: "Ducklog 连接失败（网络异常）"
+                duckDevice = null
+                app.toast(errMsg, ToastKind.Error)
+                return@LaunchedEffect
+            }
+            networkRetries = 0
+            when (r.str("state")) {
+                "pending" -> Unit
+                "slowDown" -> interval = (interval + 5000L).coerceAtMost(30_000L)
+                "authorized" -> { duckDevice = null; reload++; app.toast("Ducklog 已连接", ToastKind.Ok); return@LaunchedEffect }
+                "expired" -> { duckDevice = null; app.toast("设备码过期了，再点一次连接", ToastKind.Error); return@LaunchedEffect }
+                "denied" -> { duckDevice = null; app.toast("在手机上被拒绝了", ToastKind.Error); return@LaunchedEffect }
+                else -> {
+                    val errMsg = r.str("error")?.takeIf { it.isNotBlank() } ?: "Ducklog 连接失败"
+                    duckDevice = null
+                    app.toast(errMsg, ToastKind.Error)
+                    return@LaunchedEffect
+                }
+            }
+        }
+    }
     fun logout(name: String, cmd: String) {
         overlay.open {
             TvConfirm("断开 $name?", "断开后不再同步观看记录。之后可以重新连接。", "断开", onCancel = { overlay.close() }, onConfirm = {
@@ -1263,6 +1321,162 @@ private fun SyncGroup(overlay: Overlay) {
                             device = null
                             app.toast("已取消 Trakt 授权轮询", ToastKind.Info)
                             mem.restore("set.trakt.in")
+                        })
+                    }
+                }
+            }
+        }
+        Group("Ducklog")
+        val dl = ducklog
+        val dlObj = dl as? JsonObject
+        val dlConnected = dlObj != null && dlObj.bool("connected")
+        when {
+            dl == null -> SkelRows(1)
+            dlConnected -> {
+                val reauth = dlObj.bool("needs_reauth")
+                PanelItem(
+                    "Ducklog",
+                    value = dlObj.str("username") ?: "已连接",
+                    sub = if (reauth) "授权已过期，请断开后重新连接" else null,
+                    enabled = false,
+                )
+                PanelItem(
+                    "从 Trakt 一键迁移到 Ducklog",
+                    sub = if (!trConnected) {
+                        "请先在上方连接 Trakt 账号，连接后即可一键迁移"
+                    } else {
+                        duckMigrateResult ?: "选择要迁移的记录并二次确认"
+                    },
+                    value = if (duckMigrating) "迁移中…" else if (!trConnected) "需先连 Trakt" else null,
+                    chevron = !duckMigrating,
+                    enabled = !duckMigrating,
+                    modifier = Modifier.memo("set.ducklog.migrate"),
+                    onClick = {
+                        if (!trConnected) {
+                            app.toast("请先在上方连接 Trakt 账号", ToastKind.Info)
+                            return@PanelItem
+                        }
+                        overlay.open {
+                                var selHistory by remember { mutableStateOf(true) }
+                                var selWatchlist by remember { mutableStateOf(true) }
+                                var selFavorites by remember { mutableStateOf(false) }
+                                val anySelected = selHistory || selWatchlist || selFavorites
+                                TvModalCard("确认从 Trakt 迁移记录到 Ducklog", { overlay.close() }, width = 640.dp) {
+                                    Column(
+                                        Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                                        verticalArrangement = Arrangement.spacedBy(TvSp.x12),
+                                    ) {
+                                        TvText(
+                                            "请勾选需要迁移的项目。重复记录会自动跳过，不会删除或修改 Trakt 原数据。",
+                                            20.sp,
+                                            TvC.fg,
+                                            weight = TvW.bold,
+                                            maxLines = 3,
+                                        )
+                                        PanelItem(
+                                            "观看历史（电影 + 剧集单集）",
+                                            sub = "保留原始观看时间，按 TMDB / IMDb 精确匹配",
+                                            switch = selHistory,
+                                            onClick = { selHistory = !selHistory },
+                                        )
+                                        PanelItem(
+                                            "待看列表（Watchlist）",
+                                            sub = "同步 Trakt 中的想看电影与追剧清单",
+                                            switch = selWatchlist,
+                                            onClick = { selWatchlist = !selWatchlist },
+                                        )
+                                        PanelItem(
+                                            "收藏列表（Favorites，可选）",
+                                            sub = "Ducklog 收藏上限 100 部，超出部分将自动跳过",
+                                            switch = selFavorites,
+                                            onClick = { selFavorites = !selFavorites },
+                                        )
+                                        TvText(
+                                            "已选：${listOfNotNull(
+                                                if (selHistory) "观看历史" else null,
+                                                if (selWatchlist) "待看列表" else null,
+                                                if (selFavorites) "收藏列表" else null,
+                                            ).joinToString(" + ").ifEmpty { "未选择任何项" }}",
+                                            18.sp,
+                                            TvC.acc,
+                                            weight = TvW.bold,
+                                            maxLines = 2,
+                                        )
+                                        Spacer(Modifier.height(TvSp.x4))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(TvSp.x12)) {
+                                            TvButton("取消", focused = true, onClick = { overlay.close() })
+                                            TvButton(
+                                                "确认开始迁移",
+                                                primary = true,
+                                                enabled = anySelected,
+                                                onClick = {
+                                                    val h = selHistory
+                                                    val w = selWatchlist
+                                                    val f = selFavorites
+                                                    overlay.close()
+                                                    duckMigrating = true
+                                                    duckMigrateResult = "正在从 Trakt 迁移到 Ducklog，请稍候…"
+                                                    scope.launch {
+                                                        runCatching {
+                                                            app.call(
+                                                                "sync.migrateTraktToDucklog",
+                                                                args(
+                                                                    "include_history" to h,
+                                                                    "include_watchlist" to w,
+                                                                    "include_favorites" to f,
+                                                                ),
+                                                            ).obj()
+                                                        }.onSuccess { res ->
+                                                            val hm = res.long("history_movies_added") ?: 0L
+                                                            val he = res.long("history_episodes_added") ?: 0L
+                                                            val wm = res.long("watchlist_movies_added") ?: 0L
+                                                            val ws = res.long("watchlist_shows_added") ?: 0L
+                                                            val fa = res.long("favorites_added") ?: 0L
+                                                            val nf = (res.long("history_not_found") ?: 0L) +
+                                                                (res.long("watchlist_not_found") ?: 0L) +
+                                                                (res.long("favorites_not_found") ?: 0L)
+                                                            val parts = buildList {
+                                                                if (h) add("电影 $hm / 剧集 $he")
+                                                                if (w) add("待看 ${wm + ws}")
+                                                                if (f) add("收藏 $fa")
+                                                            }
+                                                            val summary = "迁移完成：${parts.joinToString(" · ")}" +
+                                                                if (nf > 0L) "（未匹配 $nf 条）" else ""
+                                                            duckMigrateResult = summary
+                                                            duckMigrating = false
+                                                            app.toast(summary, ToastKind.Ok)
+                                                        }.onFailure { err ->
+                                                            duckMigrateResult = "迁移失败：${err.message ?: "请重试"}"
+                                                            duckMigrating = false
+                                                            app.report(err)
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                    )
+                PanelItem("断开 Ducklog", danger = true, modifier = Modifier.memo("set.ducklog.out"), onClick = { logout("Ducklog", "sync.ducklogLogout") })
+            }
+            else -> {
+                PanelItem("连接 Ducklog", sub = "兼容 Trakt · 电视上出码在手机上输入", chevron = true, modifier = Modifier.memo("set.ducklog.in"), onClick = {
+                    scope.launch {
+                        runCatching { app.call("sync.ducklogDeviceCode") }.onSuccess { duckDevice = it.obj() }.onFailure { app.report(it) }
+                    }
+                })
+                duckDevice?.let { d ->
+                    Column(Modifier.padding(start = TvSp.x16, top = TvSp.x8, bottom = TvSp.x8), verticalArrangement = Arrangement.spacedBy(TvSp.x6)) {
+                        TvText("在手机上打开 ${d.str("verification_url") ?: ""}", t.body, TvC.fg2, maxLines = 2)
+                        TvText((d.str("user_code") ?: "").toCharArray().joinToString(" "), t.numeral, TvC.acc, weight = TvW.bold)
+                        TvText("等待授权中…（最长 ${(d.long("expires_in") ?: 600L).coerceIn(10L, 600L)} 秒后自动超时）", t.meta, TvC.fg3)
+                        Spacer(Modifier.height(TvSp.x2))
+                        TvButton("取消授权", modifier = Modifier.memo("set.ducklog.cancel"), onClick = {
+                            duckDevice = null
+                            app.toast("已取消 Ducklog 授权轮询", ToastKind.Info)
+                            mem.restore("set.ducklog.in")
                         })
                     }
                 }
@@ -2017,6 +2231,7 @@ private fun BoxScope.WebDavChangePassphrasePanel(
 
 private val SecretLabels = mapOf(
     "trakt_token" to "Trakt 令牌",
+    "ducklog_token" to "Ducklog 令牌",
     "bangumi_token" to "Bangumi 令牌",
     "proxy_credentials" to "代理账密",
     "ai_api_key" to "AI API Key",

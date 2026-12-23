@@ -360,6 +360,12 @@
 | [x] | `sync.traktPoll` | `trakt_poll` | `device_code: String` | `Result<trakt::TraktPollResult, String>` | ✅ |
 | [x] | `sync.traktLogout` | `trakt_logout` | `—` | `()` | ✅ |
 | [x] | `sync.traktCalendar` | `trakt_calendar` | `only_mine: Option<bool>` | `Result<Vec<linplayer_core::sync::calendar::CalendarEntry>, String>` | ✅ |
+| [x] | `sync.ducklogAccount` | **新增** | `—` | `Option<PublicAccount>` | ✅ |
+| [x] | `sync.ducklogDeviceCode` | **新增** | `—` | `Result<TraktDeviceCode, String>` | ✅ |
+| [x] | `sync.ducklogPoll` | **新增** | `device_code: String` | `Result<TraktPollResult, String>` | ✅ |
+| [x] | `sync.ducklogLogout` | **新增** | `—` | `()` | ✅ |
+| [x] | `sync.ducklogCalendar` | **新增** | `—` | `Result<Vec<CalendarEntry>, String>` | ✅ |
+| [x] | `sync.migrateTraktToDucklog` | **新增** | `include_history?: bool, include_watchlist?: bool, include_favorites?: bool` | `MigrateTraktToDucklogResult` | ✅ |
 | [x] | `sync.bangumiAccount` | `bangumi_account` | `—` | `Option<linplayer_core::sync::SyncAccount>` | ✅ |
 | [x] | `sync.bangumiAuthorizeUrl` | `bangumi_authorize_url` | `redirect_uri: Option<String>` | `String` | ✅ |
 | [x] | `sync.bangumiExchange` | `bangumi_exchange` | `code: String, redirect_uri: Option<String>` | `Result<linplayer_core::sync::SyncAccount, String>` | ✅ |
@@ -410,6 +416,7 @@
 | [x] | `plugin.settingsSections` | **新增** | `anchor?` | `[{plugin_id,name,anchor,title,settings,block}]` | — | <!-- 官方设置页里的插件分节(D286 D289) -->
 | [x] | `sync.traktRequest` | **新增** | `method, path, body?` | `Json` | — | <!-- Trakt 代发(SPEC 17.3 18.2 D365):宿主带 token 发,插件拿不到 token -->
 | [x] | `sync.bangumiRequest` | **新增** | `method, path, body?` | `Json` | — | <!-- 同上,Bangumi -->
+| [x] | `sync.ducklogRequest` | **新增** | `method, path, body?` | `Json` | — | <!-- 同上,Ducklog -->
 | [x] | `player.getSubtitleText` | **新增** | `track_id?` | `{format,text}` | — | <!-- 字幕轨全文(SPEC 9.7 D487):宿主带 token 拉,插件拿不到地址 -->
 | [x] | `plugin.setEnv` | **新增** | `theme_mode, theme_tokens, reduced_motion` | `—` | ✅ |
 | [x] | `plugin.shellResult` | **新增** | `id, ok, data?, error?` | `—` | ✅ |

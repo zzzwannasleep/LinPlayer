@@ -16,6 +16,7 @@ var SDKSpec = map[string][]string{
 	"debug": {"logs", "plugins", "requests", "setStorage", "stats", "storage", "surfaces", "uiTree"},
 	"desktop": {"setTaskbarBadge", "setTaskbarProgress", "setWindowTitle"},
 	"download": {"enqueue"},
+	"ducklog": {"request"},
 	"emby": {"request"},
 	"events": {"on"},
 	"ext": {"ensure", "status"},

@@ -1,96 +1,64 @@
+<div align="center">
+
 # LinPlayer
 
-<p align="center">
-  <a href="https://github.com/zzzwannasleep/LinPlayer/stargazers"><img src="https://img.shields.io/github/stars/zzzwannasleep/LinPlayer?style=flat&logo=github&label=Stars" alt="Stars"></a>
-  <a href="https://github.com/zzzwannasleep/LinPlayer/releases"><img src="https://img.shields.io/github/v/release/zzzwannasleep/LinPlayer?label=stable&color=blue" alt="Stable"></a>
-  <a href="https://github.com/zzzwannasleep/LinPlayer/releases"><img src="https://img.shields.io/github/v/release/zzzwannasleep/LinPlayer?include_prereleases&label=pre-release&color=orange" alt="Pre-release"></a>
-  <a href="https://github.com/zzzwannasleep/LinPlayer/releases"><img src="https://img.shields.io/github/downloads/zzzwannasleep/LinPlayer/total?label=downloads&color=green&logo=github" alt="Downloads"></a>
+A cross-platform native **Emby** client for **Windows, Android Phone, and Android TV**.
+
+<p>
+  <a href="https://github.com/zzzwannasleep/LinPlayer/stargazers"><img src="https://img.shields.io/endpoint?url=https://291277.xyz/gh/stars&style=flat&logo=github&label=Stars" alt="Stars"></a>
+  <a href="https://github.com/zzzwannasleep/LinPlayer/releases"><img src="https://img.shields.io/endpoint?url=https://291277.xyz/gh/stable&label=stable" alt="Stable"></a>
+  <a href="https://github.com/zzzwannasleep/LinPlayer/releases"><img src="https://img.shields.io/endpoint?url=https://291277.xyz/gh/prerelease&label=pre-release" alt="Pre-release"></a>
+  <a href="https://github.com/zzzwannasleep/LinPlayer/releases"><img src="https://img.shields.io/endpoint?url=https://291277.xyz/gh/downloads&logo=github&label=downloads" alt="Downloads"></a>
   <img src="https://img.shields.io/endpoint?url=https://291277.xyz/sentry/users&label=Active%20User" alt="Active User">
-  <a href="https://github.com/zzzwannasleep/LinPlayer/blob/main/LICENSE"><img src="https://img.shields.io/github/license/zzzwannasleep/LinPlayer" alt="License"></a>
+  <a href="https://github.com/zzzwannasleep/LinPlayer/blob/main/LICENSE"><img src="https://img.shields.io/endpoint?url=https://291277.xyz/gh/license&label=license" alt="License"></a>
+</p>
+
+<p>
   <img src="https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white" alt="Go">
   <img src="https://img.shields.io/badge/Rust-Slint-DEA584?logo=rust&logoColor=white" alt="Rust + Slint">
-  <img src="https://img.shields.io/badge/Kotlin-Compose-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin">
+  <img src="https://img.shields.io/badge/Kotlin-Compose-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin + Compose">
   <a href="https://github.com/zzzwannasleep/LinPlayer/actions"><img src="https://img.shields.io/github/actions/workflow/status/zzzwannasleep/LinPlayer/build.yml?branch=main&label=build&logo=github" alt="Build"></a>
   <a href="https://t.me/MikudesuChannels"><img src="https://img.shields.io/badge/Telegram-MikudesuChannels-26A5E4?logo=telegram&logoColor=white" alt="Telegram"></a>
 </p>
 
-<p align="center">
+<p>
   <a href="../README.md">简体中文</a> ·
   <b>English</b> ·
   <a href="README.ja.md">日本語</a>
 </p>
 
-**LinPlayer** is a cross-platform third-party **Emby** client: one shared **Go core** (handling Emby protocol, libmpv playback control, danmaku, real-time frame interpolation, image enhancement, multi-threaded prefetching, downloads, and the plugin runtime) paired with a native UI on each platform.
-It supports **Windows / Android phone & tablet / Android TV**, with an extensible v2.0 plugin system.
+</div>
 
 ---
 
-## Platform Status
+## What It's Like to Use
 
-| Platform | UI Stack | Status |
-|:--|:--|:--|
-| **Windows** | Rust + Slint (`apps/windows-slint/`) | Native desktop app with zero external runtime dependency, GPU-rendered spring-smooth scrolling, embedded libmpv video surface, and a right-docked animated OSD drawer; portable zip with all data stored in `userdata/` next to the executable |
-| **Android phone / tablet** | Kotlin + Jetpack Compose (`apps/android/`) | Stable, with dual playback engines (**mpv / ExoPlayer**) switchable in Settings |
-| **Android TV** | Kotlin + Compose for TV (`apps/android/`) | Every page wired to the Go core, full remote-control focus navigation, and LAN phone web remote; ships a 32-bit build for TV boxes |
+The idea behind LinPlayer is straightforward: keep the heavy lifting — Emby protocol, playback control, danmaku, upscaling & frame interpolation, prefetching, and downloads — in one shared **Go core**, and build a proper native UI for Windows, Android phones, and Android TV.
 
----
-
-## Features
-
-Business logic lives in a single shared Go core (`lpcore` shared library) while each platform provides a native UI. A ⬜ below means **implemented in the core, not yet wired to that platform's UI**.
-
-| Feature | Notes | Windows | Phone / tablet | TV |
-|:--|:--|:--:|:--:|:--:|
-| **mpv full-format core** | Hardware decode; HDR / Dolby Vision software-decode fallback; PGS/SUP graphic subtitles; full libass effects; external player launch with resume position | ✅ | ✅ | ✅ |
-| **ExoPlayer second engine** | Android only, switchable in Settings | — | ✅ | ✅ |
-| **Frame interpolation** | Built-in mpv GPU temporal smoothing (zero extra downloads); Windows VapourSynth + DRBA / RIFE 2x–4x AI interpolation (DirectML / **NVIDIA TensorRT acceleration pack**); Android OpenCL optical flow | ✅ | ✅ | ✅ |
-| **Image enhancement** | Six official Anime4K presets (Mode A / B / C / A+A / B+B / C+A), usable on any resolution | ✅ | ✅ | ✅ |
-| **Danmaku** | DanDanPlay and multiple sources, smart episode matching, block words, speed, opacity and display-area controls | ✅ | ✅ | ✅ |
-| **Subtitles** | Embedded / external Emby subtitles, track switching, delay, styling; AI translation & Whisper transcription via official plugin | ✅ | ✅ | ✅ |
-| **Discover & Airing Calendar** | TMDB / Bangumi rankings; Bangumi / Bilibili weekly schedule with automatic matching against playable Emby items (open to all users) | ✅ | ✅ | ✅ |
-| **Cross-server resume & aggregation** | Emby progress reporting where the furthest position across servers wins; aggregated favorites, global watch history & multi-source search | ✅ | ✅ | ✅ |
-| **Multi-threaded prefetch & downloads** | Local concurrent Range prefetch proxy for fast startup/seeking; multi-threaded ranged & whole-season downloads | ✅ | ✅ | ✅ |
-| **Rate-limit protection & networking** | Per-origin Emby request throttling, HTTP 429 cooldown & paging cap; multi-line management and Cloudflare best-IP speed test | ✅ | ✅ | ✅ |
-| **Custom network proxy** | Configurable proxy rules | ✅ | ⬜ | ✅ |
-| **Plugin system v2.0** | Sandboxed goja JS runtime, plugin marketplace, crash safe-mode; supports sources, live TV, subtitle translation, sync & themes | ✅ | ✅ | ✅ |
-| **Local folder playback** | Pick any local directory to browse and play directly | ✅ | ✅ | ✅ |
-| **Bulk import & QR migration** | Paste multi-line server configs for one-pass import; LAN QR config transfer (credentials included, no cloud) | ✅ | ⬜ | ⬜ |
-| **Phone remote** | Scan the TV QR code to control, search, and add servers from a LAN web page | — | — | ✅ |
-| **Keyboard shortcuts** | Full player keyboard controls with an on-screen cheat sheet | ✅ | — | — |
-| **In-app updates** | Dual channels (stable / pre-release), picks the matching platform & ABI automatically | ✅ | ✅ | ✅ |
-
-<sub>✅ wired and usable · ⬜ in the core, UI not wired on this platform · — not applicable</sub>
-
----
-
-## Plugin Ecosystem
-
-The LinPlayer host focuses on **Emby + local folders**, while additional capabilities install on demand through the **v2.0 plugin system** (see [`plugin-system/SPEC.md`](plugin-system/SPEC.md), Chinese). Official plugins in `plugins/` (**none bundle any media sources**):
-
-| Plugin | Description |
-|:--|:--|
-| `linplayer/tvbox` | Import user-supplied TVBox subscriptions or drpy rules for browsing, aggregated search, and playback |
-| `linplayer/live` | M3U / TXT live streams, multi-source channel merging with failover, XMLTV EPG & catch-up |
-| `linplayer/subtitle-translate` | AI subtitle translation (OpenAI-compatible / Anthropic / Baidu) and local Whisper transcription with per-episode caching |
-| `linplayer/sync` | Trakt / Bangumi watch progress & collection sync |
-| `linplayer/uhd` | Traffic quota, media requests, and line speed test helper for UHD sites |
-| `linplayer/rule-editor` | Interactive drpy rule editor with an isolated test sandbox |
-| `linplayer/theme-midnight` | Official theme plugin examples |
-| `linplayer/devtools` | Plugin developer inspector (logs, network, UI tree, and storage) |
+- **Plays everything reliably**
+  Built around `libmpv` on every platform, with hardware decoding, HDR and Dolby Vision software fallback, PGS/SUP graphic subtitles, and full `libass` styling out of the box. Android also lets you switch to `ExoPlayer` anytime. Multi-threaded range prefetch keeps startup and seeking snappy, and you can cache single episodes or whole seasons locally.
+- **Upscaling & frame interpolation built in**
+  Includes all six official Anime4K presets plus FSR / CAS / NIS shaders ready to toggle. Built-in mpv GPU temporal interpolation works without extra downloads, and Windows additionally supports VapourSynth + DRBA / RIFE (DirectML / NVIDIA TensorRT) 2x–4x AI frame interpolation.
+- **Built for multi-server setups**
+  If you juggle multiple Emby servers, LinPlayer brings them together with an aggregated view, cross-server search, furthest-position resume across servers, multi-line switching, and Cloudflare best-IP testing. Per-origin request throttling and automatic HTTP 429 cooldown help keep your servers happy.
+- **Smooth watching & tracking**
+  Multi-source danmaku (including DanDanPlay) with automatic episode matching and customizable filters. TMDB / Bangumi rankings and a weekly airing calendar automatically highlight what is already playable in your library. Supports Trakt, Ducklog, and Bangumi sync — plus one-click migration from Trakt to Ducklog.
+- **Native feel on each screen**
+  - **Windows** (Rust + Slint): Fast native desktop app with full keyboard shortcuts. Portable zip with everything kept in `userdata/` next to the exe.
+  - **Android Phone** (Jetpack Compose): Immersive poster views and a clean landscape OSD built for touch.
+  - **Android TV** (Compose for TV): Full D-pad navigation, plus a QR code web remote so you can enter server URLs, search, and control playback from your phone instead of typing with a TV remote.
 
 ---
 
 ## Download
 
-Grab release builds from [**Releases**](https://github.com/zzzwannasleep/LinPlayer/releases):
+Grab the build for your platform from [**Releases**](https://github.com/zzzwannasleep/LinPlayer/releases):
 
-| Platform | File | Notes |
-|:--|:--|:--|
-| Windows | `LinPlayer-Windows-*.zip` | Portable zip, no registry writes; overwrite the same folder to upgrade while keeping `userdata/` |
-| Android phone / tablet | `app-arm64-v8a-release.apk` | arm64-v8a |
-| Android TV | `app-tv-armeabi-v7a-release.apk` | armeabi-v7a (32-bit); verify your TV box supports this ABI |
+- **Windows**: Download `LinPlayer-Windows-*.zip`, unzip, and run. No registry entries — accounts and settings stay in `userdata/` next to the executable, so upgrading is just extracting over the same folder.
+- **Android Phone**: Download `app-arm64-v8a-release.apk` (64-bit).
+- **Android TV**: Download `app-tv-armeabi-v7a-release.apk` (32-bit, compatible with most TV boxes).
 
-Two update channels: **stable** and **pre-release**. Use *Settings → Check for updates* to upgrade in place.
+Once installed, you can update in place via *Settings → Check for updates* and switch between `stable` and `pre-release` channels anytime.
 
 ---
 
@@ -98,170 +66,233 @@ Two update channels: **stable** and **pre-release**. Use *Settings → Check for
 
 ### Desktop (Windows)
 
-> Content shown courtesy of [**UHD MEDIA**](https://www.uhdnow.com).
+> Media shown in screenshots is from [**UHD MEDIA**](https://www.uhdnow.com).
 
 <table>
   <tr>
-    <td colspan="2"><img src="images/screenshots/pc-player.jpg" width="100%" alt="Player"><br><sub><b>Player</b> — danmaku, dual subtitles, image enhancement, and frame interpolation</sub></td>
+    <td colspan="2" align="center">
+      <img src="images/screenshots/pc-player.jpg" width="100%" alt="Windows Player"><br>
+      <sub><b>Player</b> — Danmaku, bilingual subtitles, upscaling, and real-time frame interpolation</sub>
+    </td>
   </tr>
   <tr>
-    <td width="50%"><img src="images/screenshots/pc-home.jpg" width="100%" alt="Home"><br><sub><b>Home</b></sub></td>
-    <td width="50%"><img src="images/screenshots/pc-library.jpg" width="100%" alt="Library"><br><sub><b>Library</b></sub></td>
+    <td width="50%" align="center">
+      <img src="images/screenshots/pc-home.jpg" width="100%" alt="Windows Home"><br>
+      <sub><b>Home</b></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="images/screenshots/pc-library.jpg" width="100%" alt="Windows Library"><br>
+      <sub><b>Library</b></sub>
+    </td>
   </tr>
   <tr>
-    <td><img src="images/screenshots/pc-series-detail.jpg" width="100%" alt="Series detail"><br><sub><b>Series Detail</b></sub></td>
-    <td><img src="images/screenshots/pc-movie-detail.jpg" width="100%" alt="Movie detail"><br><sub><b>Movie Detail</b></sub></td>
+    <td align="center">
+      <img src="images/screenshots/pc-series-detail.jpg" width="100%" alt="Windows Series Detail"><br>
+      <sub><b>Series Detail</b></sub>
+    </td>
+    <td align="center">
+      <img src="images/screenshots/pc-episode-detail.jpg" width="100%" alt="Windows Episode List"><br>
+      <sub><b>Episode List</b></sub>
+    </td>
   </tr>
   <tr>
-    <td><img src="images/screenshots/pc-episode-detail.jpg" width="100%" alt="Episode detail"><br><sub><b>Episode Detail</b></sub></td>
-    <td><img src="images/screenshots/pc-add-server.jpg" width="100%" alt="Add server"><br><sub><b>Add Server</b> — first-run login and bulk import</sub></td>
+    <td align="center">
+      <img src="images/screenshots/pc-discover.jpg" width="100%" alt="Windows Discover"><br>
+      <sub><b>Discover Rankings</b></sub>
+    </td>
+    <td align="center">
+      <img src="images/screenshots/pc-calendar.jpg" width="100%" alt="Windows Airing Calendar"><br>
+      <sub><b>Airing Calendar</b></sub>
+    </td>
   </tr>
 </table>
 
-### Tablet (Android)
+### TV (Android TV)
 
-> Content shown courtesy of [**稳健115**](https://shop.wenjian.de).
+> Media shown in screenshots is from [**稳健115**](https://shop.wenjian.de).
 
 <table>
   <tr>
-    <td width="33%"><img src="images/screenshots/tablet-home.jpg" width="100%" alt="Home"><br><sub><b>Home</b></sub></td>
-    <td width="33%"><img src="images/screenshots/tablet-series-detail.jpg" width="100%" alt="Series detail"><br><sub><b>Series Detail</b></sub></td>
-    <td width="33%"><img src="images/screenshots/tablet-episode-detail.jpg" width="100%" alt="Episode detail"><br><sub><b>Episode Detail</b></sub></td>
+    <td colspan="2" align="center">
+      <img src="images/screenshots/tv-player.jpg" width="100%" alt="TV Player"><br>
+      <sub><b>Player</b> — Press Down on the remote to open the version, episodes, season, and settings dock</sub>
+    </td>
   </tr>
   <tr>
-    <td><img src="images/screenshots/tablet-player.jpg" width="100%" alt="Player"><br><sub><b>Player</b></sub></td>
+    <td width="50%" align="center">
+      <img src="images/screenshots/tv-home.jpg" width="100%" alt="TV Home"><br>
+      <sub><b>Home</b></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="images/screenshots/tv-library.jpg" width="100%" alt="TV Library"><br>
+      <sub><b>Libraries</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="images/screenshots/tv-discover.jpg" width="100%" alt="TV Poster Wall"><br>
+      <sub><b>Poster Wall & Filters</b></sub>
+    </td>
+    <td align="center">
+      <img src="images/screenshots/tv-series-detail.jpg" width="100%" alt="TV Series Detail"><br>
+      <sub><b>Series Detail & Similar</b></sub>
+    </td>
   </tr>
 </table>
 
 ### Phone (Android)
 
-> Content shown courtesy of [**ME MEDIA**](https://shop.mebimmer.de).
+> Media shown in screenshots is from [**ME MEDIA**](https://shop.mebimmer.de).
 
 <table>
   <tr>
-    <td colspan="3"><img src="images/screenshots/phone-player.jpg" width="100%" alt="Player"><br><sub><b>Player</b> — landscape OSD with aspect ratio, version &amp; line, audio tracks, danmaku, and subtitle styling</sub></td>
+    <td colspan="2" align="center">
+      <img src="images/screenshots/phone-player.jpg" width="100%" alt="Phone Player"><br>
+      <sub><b>Player</b> — Landscape OSD with quick panels for aspect ratio, version/line, audio, danmaku, and subtitles</sub>
+    </td>
   </tr>
   <tr>
-    <td width="33%"><img src="images/screenshots/phone-home.jpg" width="100%" alt="Home"><br><sub><b>Home</b></sub></td>
-    <td width="33%"><img src="images/screenshots/phone-aggregate.jpg" width="100%" alt="Aggregate"><br><sub><b>Aggregate View</b> — favorites and downloads across servers</sub></td>
-    <td width="33%"><img src="images/screenshots/phone-series-detail.jpg" width="100%" alt="Series detail"><br><sub><b>Series Detail</b></sub></td>
+    <td width="50%" align="center">
+      <img src="images/screenshots/phone-home.jpg" width="100%" alt="Phone Home"><br>
+      <sub><b>Home</b></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="images/screenshots/phone-series-detail.jpg" width="100%" alt="Phone Detail"><br>
+      <sub><b>Detail</b></sub>
+    </td>
   </tr>
   <tr>
-    <td><img src="images/screenshots/phone-settings.jpg" width="100%" alt="Settings"><br><sub><b>Settings</b></sub></td>
+    <td align="center">
+      <img src="images/screenshots/phone-aggregate.jpg" width="100%" alt="Phone Aggregate View"><br>
+      <sub><b>Aggregate View</b></sub>
+    </td>
+    <td align="center">
+      <img src="images/screenshots/phone-settings.jpg" width="100%" alt="Phone Settings"><br>
+      <sub><b>Settings</b></sub>
+    </td>
   </tr>
 </table>
 
 ---
 
-## Development
+## Development & Repository Layout
 
-See the **[development docs](DEVELOPMENT.md)** (Chinese) for local builds, toolchains, and quality gates. Repository overview:
+See **[docs/DEVELOPMENT.md](DEVELOPMENT.md)** for environment setup, checks, and build instructions.
 
 ```text
-core/                Go core, compiled to the lpcore shared library via C ABI
-apps/
-  windows-slint/     Native Rust + Slint Windows client
-  android/           Kotlin + Compose client (phone, tablet & TV)
-bindings/            Generated Rust / Kotlin command bindings from docs/go-migration/COMMANDS.md
-plugins/             Official plugins (tvbox, live, subtitle-translate, sync, uhd, themes, etc.)
-scripts/             Build, packaging, and gate scripts (pack-win-slint.sh / pack-android.sh)
-docs/                Architecture specs, command contracts, plugin docs, and engineering notes
+LinPlayer/
+├── core/                  # Shared Go core compiled into lpcore via C ABI
+├── apps/
+│   ├── windows-slint/     # Rust + Slint native Windows frontend
+│   └── android/           # Kotlin + Compose (Android Phone / TV unified project)
+├── bindings/              # Generated command bindings from docs/go-migration/COMMANDS.md (Rust / Kotlin)
+├── scripts/               # Build, packaging, and gate check scripts (pack-win-slint.sh / pack-android.sh)
+└── docs/                  # Architecture docs, command contracts, and guides
 ```
 
 ---
 
-## Disclaimer
+## Disclaimer & Privacy
 
-### About Content & Media
+### Content & Media
 
-- LinPlayer is a **purely local player / third-party client**. It **does not provide, store, host, or distribute any video content**, and ships with no built-in content sources.
-- All media shown and played inside the app comes from **servers the user adds themselves (e.g. Emby) or sources the user configures themselves**. The origin, copyright, and legality of that content **are solely the user's responsibility**.
-- Please only play content you **lawfully own or are authorized to access**, and comply with the laws and regulations of your country/region. Any dispute, loss, or legal liability arising from improper use **is borne solely by the user** and is unrelated to this project or its developers.
-- This project is **free, open-source, and non-profit**; it makes no money from content distribution in any form. If a rights holder finds certain content inappropriate, the issue lies with the content's source — please contact the corresponding resource/server provider.
+- LinPlayer is a **local media player and third-party client**. It **does not provide, store, host, or distribute any media content**, nor does it bundle any content sources.
+- All media displayed and played originates from **servers (such as Emby) or local files configured by the user**. Users are solely responsible for the origin, copyright, and legality of their media.
+- Please use LinPlayer only for content you **legally own or are authorized to access**, and comply with local laws and regulations. Any disputes, losses, or legal liabilities resulting from misuse rest solely with the user.
+- This project is **free, open-source, and non-profit**. If any copyright holder has concerns regarding specific content, please contact the corresponding media server or source provider directly.
 
-### About Telemetry & Privacy
+### Telemetry & Privacy
 
-- **Releases (Windows / Android / Android TV) include anonymous crash reporting (Sentry)**: on a crash they send the stack trace, OS and app version, and a randomly generated anonymous install ID (used only to count active devices). Your home-folder path is replaced with `~` and tokens / api_keys in URLs are stripped before anything leaves the device; no performance tracing, no screen recording. Builds you compile yourself carry no reporting address and report nothing.
-- **After a crash, the next launch automatically sends the crash details and recent logs to the developer**; the feedback action on errors and Settings use the same path. Server addresses, accounts, tokens, and your username are stripped first.
-- We **never collect any information that can identify you personally**: no accounts, passwords, cookies, tokens, server addresses, library contents, watch history, or IP addresses. **No screen recording, no behavior tracking.**
-- Crash data **is never sold, shared, or used for advertising or any commercial purpose**, and is deleted per Sentry's retention policy (up to 90 days by default).
+- **Anonymous Crash Reporting (Sentry)**: Official release builds submit crash stack traces, OS/app version, and a randomly generated anonymous installation ID (used solely to count active installations). Local user paths are redacted to `~` and `token` / `api_key` parameters are stripped before transmission. Performance tracing and session replay are disabled. Self-built binaries contain no reporting endpoint and send nothing.
+- **Crash Logs & Feedback**: On the next launch after a crash, diagnostic logs are sent automatically; the in-app *Feedback* and *Send logs to developer* actions use the same channel. Server URLs, accounts, tokens, and usernames are scrubbed locally before upload.
+- **Zero Personal Data Collection**: We never collect accounts, passwords, cookies, tokens, server addresses, library contents, watch history, IP addresses, or behavioral analytics.
+- **Retention**: Crash reports are never sold, shared, or used for advertising, and are automatically deleted under Sentry's retention policy (up to 90 days).
+
+---
+
+## Acknowledgments
+
+LinPlayer stands on the shoulders of the following open-source projects, tools, services, and community partners:
+
+### Playback & Video Engines
+
+- [**mpv**](https://github.com/mpv-player/mpv) / **libmpv** — Full-format playback core
+- [**shinchiro mpv-winbuild-cmake**](https://github.com/shinchiro/mpv-winbuild-cmake) — Pre-built Windows libmpv binaries (including PGS/SUP decoders)
+- [**AndroidX Media3 / ExoPlayer**](https://github.com/androidx/media) — Alternate playback engine on Android
+- [**Anime4K**](https://github.com/bloc97/Anime4K) — Real-time anime upscaling GLSL shaders
+- [**VapourSynth**](https://github.com/vapoursynth/vapoursynth) / [**RIFE**](https://github.com/megvii-research/ECCV2022-RIFE) / [**DRBA**](https://github.com/routineLife1/DRBA) / [**NVIDIA TensorRT**](https://github.com/NVIDIA/TensorRT) — Windows AI real-time frame interpolation pipeline
+- [**mpv_PlayKit**](https://github.com/hooke007/mpv_PlayKit) — Quality preset shader ports and documentation
+- [**AMD FidelityFX (FSR / CAS)**](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) — Upscaling and sharpening shaders
+- [**NVIDIA Image Scaling**](https://github.com/NVIDIAGameWorks/NVIDIAImageScaling) — NVScaler / NVSharpen shaders
+
+### Languages, UI Frameworks & Core Libraries
+
+- [**Go**](https://go.dev) — Shared cross-platform business core
+- [**Rust**](https://www.rust-lang.org) / [**Slint**](https://github.com/slint-ui/slint) — Native Windows desktop UI framework
+- [**Kotlin**](https://kotlinlang.org) / [**Jetpack Compose**](https://developer.android.com/compose) / **Compose for TV** — Android phone and TV UI frameworks
+- [**Coil**](https://github.com/coil-kt/coil) — Asynchronous image loading and caching on Android
+- [**Haze**](https://github.com/chrisbanes/haze) — Glassmorphism blur effects for Jetpack Compose
+- [**goja**](https://github.com/dop251/goja) — Embedded JavaScript sandbox runtime
+- [**esbuild**](https://github.com/evanw/esbuild) — JavaScript bundler and build toolchain
+- [**mihomo (Clash Meta)**](https://github.com/MetaCubeX/mihomo) — Built-in custom network proxy core
+
+### Services, Sync & Data Sources
+
+- [**Emby**](https://emby.media/) — Media server platform and protocol ecosystem
+- [**Ducklog**](https://ducklog.feifeiduck.cn/?ref=LINPLAYER) — Trakt API-compatible watch-tracking service with direct sync and one-click Trakt migration in LinPlayer; signing up via the link or using referral code `LINPLAYER` helps support ongoing maintenance
+- [**Trakt**](https://trakt.tv/) — Watch progress and collection sync service
+- [**TMDB (The Movie Database)**](https://www.themoviedb.org/) — Metadata and Discover trending lists
+- [**Bangumi (bgm.tv)**](https://bgm.tv/) — Anime titles, rankings, airing calendar, and progress sync
+- [**DanDanPlay**](https://www.dandanplay.com/) — Danmaku data aggregation source
+- [**Sentry**](https://sentry.io/) — Anonymous crash reporting for release builds
+
+### Networking & Tools
+
+- [**CloudflareSpeedTest**](https://github.com/XIU2/CloudflareSpeedTest) — Inspiration and reference for Cloudflare best-IP speed testing
+- [**Whisper**](https://github.com/openai/whisper) — Local AI speech-to-text subtitle transcription support
+
+### Emby Server Partners
+
+Thanks to the following Emby servers for providing demo media for screenshots and ongoing support:
+
+- [**UHD MEDIA**](https://www.uhdnow.com) — Desktop screenshots
+- [**稳健115**](https://shop.wenjian.de) — TV screenshots
+- [**ME MEDIA**](https://shop.mebimmer.de) — Phone screenshots
+
+> <sub>All third-party data (such as DanDanPlay, TMDB, and Bangumi) remains the copyright of its respective owners; LinPlayer only aggregates and displays metadata without storing or distributing copyrighted media.</sub>
 
 ---
 
 ## License
 
-[LICENSE](../LICENSE)
+Released under the [**GNU Affero General Public License v3.0 (AGPL-3.0)**](../LICENSE).
 
 ---
 
-## Acknowledgements
+## Community & Sponsors
 
-LinPlayer stands on the shoulders of these open-source projects, media services, and engines:
+### Telegram Channel
 
-### Player & Video Engines
+[**@MikudesuChannels**](https://t.me/MikudesuChannels) — release announcements, previews, and discussion.
 
-- [mpv](https://github.com/mpv-player/mpv) / libmpv — full-format playback core
-- [shinchiro mpv-winbuild](https://github.com/shinchiro/mpv-winbuild-cmake) — full-featured libmpv prebuilds for Windows (with PGS/SUP decoders)
-- [AndroidX Media3 / ExoPlayer](https://github.com/androidx/media) — switchable second engine on Android
-- [Anime4K](https://github.com/bloc97/Anime4K) — real-time anime upscaling GLSL shaders
-- [VapourSynth](https://github.com/vapoursynth/vapoursynth) / [RIFE](https://github.com/megvii-research/ECCV2022-RIFE) / [DRBA](https://github.com/routineLife1/DRBA) / [NVIDIA TensorRT](https://github.com/NVIDIA/TensorRT) — Windows AI real-time frame interpolation pipeline
-- [mpv_PlayKit](https://github.com/hooke007/mpv_PlayKit) — quality-preset shader ports and documentation
-- [AMD FidelityFX (FSR / CAS)](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) — upscaling and sharpening shaders
-- [NVIDIA Image Scaling](https://github.com/NVIDIAGameWorks/NVIDIAImageScaling) — NVScaler / NVSharpen shaders
+### Sponsors
 
-### UI & Runtimes
-
-- [Go](https://go.dev) — shared business core across all platforms
-- [Rust](https://www.rust-lang.org) / [Slint](https://github.com/slint-ui/slint) — native Windows UI framework
-- [Kotlin](https://kotlinlang.org) / [Jetpack Compose](https://developer.android.com/compose) / Compose for TV — Android phone and TV apps
-- [goja](https://github.com/dop251/goja) — embedded JavaScript runtime for the plugin system
-
-### Services & Data Sources
-
-- [Emby](https://emby.media/) — media server
-- [DanDanPlay](https://www.dandanplay.com/) — danmaku data
-- [Bangumi (bgm.tv)](https://bgm.tv/) — anime metadata and airing calendar data
-
-### Emby Servers
-
-Thanks to the following Emby servers for providing UI demos and long-term support:
-
-- [UHD MEDIA](https://www.uhdnow.com) — desktop screenshots content
-- [稳健115](https://shop.wenjian.de) — tablet screenshots content
-- [ME MEDIA](https://shop.mebimmer.de) — phone screenshots content
-
-### Network & Tools
-
-- [CloudflareSpeedTest](https://github.com/XIU2/CloudflareSpeedTest) — inspiration for Cloudflare best-IP testing
-
-> Content from DanDanPlay remains the copyright of its respective owners; this project only aggregates and displays it, and does not store or distribute copyrighted media.
-
----
-
-## Star History
-
-<!-- 自建实时图(oauth-proxy/functions/star/history.svg.js)。
-     不用 star-history.com:它没命中缓存就现场去 GitHub 拉,超过自己 10 秒上限就回 500。 -->
-<a href="https://github.com/zzzwannasleep/LinPlayer/stargazers">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://291277.xyz/star/history.svg?theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://291277.xyz/star/history.svg" />
-   <img alt="Star History Chart" src="https://291277.xyz/star/history.svg" width="100%" />
- </picture>
-</a>
-
-## Project Activity
-
-![Alt](https://repobeats.axiom.co/api/embed/4858243f2148dfeaa4e82f119fa918f3ec581a11.svg "Repobeats analytics image")
-
-## Sponsors
-
-Thanks to everyone supporting LinPlayer on [Afdian](https://afdian.com/a/zzzwannasleep) (list updated in real time):
+Thanks to everyone supporting LinPlayer on [**Afdian**](https://afdian.com/a/zzzwannasleep) (updated live):
 
 <p align="center">
-  <a href="https://afdian.com/a/zzzwannasleep"><img src="https://291277.xyz/afdian/sponsors.svg" alt="Afdian sponsors"></a>
+  <a href="https://afdian.com/a/zzzwannasleep"><img src="https://291277.xyz/afdian/sponsors.svg" alt="Afdian Sponsors"></a>
 </p>
 
-## Join the Channel
+### Star History
 
-Telegram channel [**@MikudesuChannels**](https://t.me/MikudesuChannels) — releases, previews and discussion.
+<a href="https://github.com/zzzwannasleep/LinPlayer/stargazers">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://291277.xyz/star/history.svg?theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://291277.xyz/star/history.svg" />
+    <img alt="Star History Chart" src="https://291277.xyz/star/history.svg" width="100%" />
+  </picture>
+</a>
+
+### Repository Activity
+
+![Repobeats analytics](https://repobeats.axiom.co/api/embed/4858243f2148dfeaa4e82f119fa918f3ec581a11.svg "Repobeats analytics image")

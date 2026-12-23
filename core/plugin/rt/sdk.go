@@ -433,7 +433,7 @@ func (r *Runtime) writableStream(fh *os.File) goja.Value {
 // 宿主带 token 发,插件拿不到 token —— 这是 D11 在第三方账号上的同一条底线。
 func (r *Runtime) installSync(sdk *goja.Object) {
 	h := r.opt.Host
-	for _, svc := range []string{"trakt", "bangumi"} {
+	for _, svc := range []string{"trakt", "bangumi", "ducklog"} {
 		service := svc
 		o := r.vm.NewObject()
 		_ = sdk.Set(service, o)

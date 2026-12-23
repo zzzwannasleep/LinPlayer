@@ -1729,6 +1729,32 @@ fn main() -> Result<()> {
     }
     {
         let c = ctx.clone();
+        main_ui.on_start_ducklog_auth(move || settings::start_ducklog_auth(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_cancel_ducklog_auth(move || settings::cancel_ducklog_auth(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_copy_ducklog_code(move || settings::copy_ducklog_code(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_open_ducklog_auth_url(move || settings::open_ducklog_auth_url(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_logout_ducklog(move || settings::logout_ducklog(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_migrate_trakt_to_ducklog(move |h, w, f| {
+            settings::migrate_trakt_to_ducklog(&c, h, w, f)
+        });
+    }
+    {
+        let c = ctx.clone();
         main_ui.on_login_bangumi_token(move |t| settings::login_bangumi_token(&c, t.into()));
     }
     {

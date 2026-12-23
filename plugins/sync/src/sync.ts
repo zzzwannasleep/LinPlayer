@@ -5,10 +5,10 @@
  *   只会在网断的时候不停打断看片 —— 但不再静默吞掉:每一条都进 console，
  *   并记录最近状态到 `sync:lastStatus` / `sync:recentLogs` 供设置面板感知。
  */
-import { trakt, bangumi, player, storage, settings, servers } from '@linplayer/plugin-sdk'
+import { trakt, ducklog, bangumi, player, storage, settings, servers } from '@linplayer/plugin-sdk'
 
 export interface SyncStatusEntry {
-  service: 'trakt' | 'bangumi' | 'sync'
+  service: 'trakt' | 'ducklog' | 'bangumi' | 'sync'
   action: string
   itemTitle?: string
   ok: boolean
@@ -184,28 +184,37 @@ async function scrobble(action: 'start' | 'pause' | 'stop', np: any) {
   const body: any = { progress }
   if (m.kind === 'movie') body.movie = { ids: m.ids }
   else body.episode = { ids: m.ids }
-  try {
-    await trakt.request('POST', '/scrobble/' + action, body)
-    recordSyncStatus({
-      service: 'trakt',
-      action: 'scrobble/' + action,
-      itemTitle: item.title || item.seriesName,
-      ok: true,
-    })
-  } catch (e: any) {
-    const msg = errMsg(e)
-    // 409 是 Trakt 说「这条刚上报过」,不是错;其余记录最近状态供设置面板感知
-    console.log('scrobble ' + action + ' 没成功:' + msg)
-    if (!/\b409\b/.test(msg)) {
-      recordSyncStatus({
-        service: 'trakt',
-        action: 'scrobble/' + action,
-        itemTitle: item.title || item.seriesName,
-        ok: false,
-        error: msg,
-      })
-    }
-  }
+  const targets: Array<{ service: 'trakt' | 'ducklog'; client: { request: typeof trakt.request } }> = [
+    { service: 'trakt', client: trakt },
+    { service: 'ducklog', client: ducklog },
+  ]
+  await Promise.all(
+    targets.map(async ({ service, client }) => {
+      try {
+        await client.request('POST', '/scrobble/' + action, body)
+        recordSyncStatus({
+          service,
+          action: 'scrobble/' + action,
+          itemTitle: item.title || item.seriesName,
+          ok: true,
+        })
+      } catch (e: any) {
+        if (isNeedLogin(e)) return
+        const msg = errMsg(e)
+        // 409 是服务端说「这条刚上报过」,不是错;其余记录最近状态供设置面板感知
+        console.log(service + ' scrobble ' + action + ' 没成功:' + msg)
+        if (!/\b409\b/.test(msg)) {
+          recordSyncStatus({
+            service,
+            action: 'scrobble/' + action,
+            itemTitle: item.title || item.seriesName,
+            ok: false,
+            error: msg,
+          })
+        }
+      }
+    }),
+  )
 }
 
 export const scrobbleStart = (np: any) => scrobble('start', np)

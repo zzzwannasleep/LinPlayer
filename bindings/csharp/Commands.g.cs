@@ -296,6 +296,12 @@ public static class LinPlayerCommandNames
         "sync.traktPoll",
         "sync.traktLogout",
         "sync.traktCalendar",
+        "sync.ducklogAccount",
+        "sync.ducklogDeviceCode",
+        "sync.ducklogPoll",
+        "sync.ducklogLogout",
+        "sync.ducklogCalendar",
+        "sync.migrateTraktToDucklog",
         "sync.bangumiAccount",
         "sync.bangumiAuthorizeUrl",
         "sync.bangumiExchange",
@@ -341,6 +347,7 @@ public static class LinPlayerCommandNames
         "plugin.settingsSections",
         "sync.traktRequest",
         "sync.bangumiRequest",
+        "sync.ducklogRequest",
         "player.getSubtitleText",
         "plugin.setEnv",
         "plugin.shellResult",
@@ -932,7 +939,7 @@ public static class LinPlayerCommandsExtensions
     public static Task<JsonElement> CompanionSetNowPlaying(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("companion.setNowPlaying", args, ct);
 
-    // ---- 同步账号与追剧日历 · sync.* (14 条) ----
+    // ---- 同步账号与追剧日历 · sync.* (20 条) ----
     public static Task<JsonElement> SyncTraktAccount(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("sync.traktAccount", args, ct);
     public static Task<JsonElement> SyncTraktDeviceCode(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
@@ -943,6 +950,18 @@ public static class LinPlayerCommandsExtensions
         => c.CallAsync("sync.traktLogout", args, ct);
     public static Task<JsonElement> SyncTraktCalendar(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("sync.traktCalendar", args, ct);
+    public static Task<JsonElement> SyncDucklogAccount(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("sync.ducklogAccount", args, ct);
+    public static Task<JsonElement> SyncDucklogDeviceCode(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("sync.ducklogDeviceCode", args, ct);
+    public static Task<JsonElement> SyncDucklogPoll(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("sync.ducklogPoll", args, ct);
+    public static Task<JsonElement> SyncDucklogLogout(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("sync.ducklogLogout", args, ct);
+    public static Task<JsonElement> SyncDucklogCalendar(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("sync.ducklogCalendar", args, ct);
+    public static Task<JsonElement> SyncMigrateTraktToDucklog(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("sync.migrateTraktToDucklog", args, ct);
     public static Task<JsonElement> SyncBangumiAccount(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("sync.bangumiAccount", args, ct);
     public static Task<JsonElement> SyncBangumiAuthorizeUrl(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
@@ -962,7 +981,7 @@ public static class LinPlayerCommandsExtensions
     public static Task<JsonElement> SyncCalendarDue(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("sync.calendarDue", args, ct);
 
-    // ---- 插件 · plugin.* (60 条) ----
+    // ---- 插件 · plugin.* (61 条) ----
     public static Task<JsonElement> PluginList(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("plugin.list", args, ct);
     public static Task<JsonElement> PluginPendingRestart(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
@@ -1035,6 +1054,8 @@ public static class LinPlayerCommandsExtensions
         => c.CallAsync("sync.traktRequest", args, ct);
     public static Task<JsonElement> SyncBangumiRequest(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("sync.bangumiRequest", args, ct);
+    public static Task<JsonElement> SyncDucklogRequest(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("sync.ducklogRequest", args, ct);
     public static Task<JsonElement> PlayerGetSubtitleText(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("player.getSubtitleText", args, ct);
     public static Task<JsonElement> PluginSetEnv(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
