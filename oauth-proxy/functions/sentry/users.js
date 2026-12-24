@@ -9,17 +9,19 @@
 //   ![Active Users](https://img.shields.io/endpoint?url=https://linplayeroaproxy.pages.dev/sentry/users)
 
 const ORG = 'linplayer';
-const PROJECT_ID = '4511717262032896'; // 取自 DSN 末段（数字项目 ID）
+// 分别对应 linplayer-windows 与 linplayer-android（取自各自 DSN 末段）
+const PROJECT_IDS = ['4512651602231296', '4512651602624512'];
 const PERIOD = '30d';
 
 export async function onRequestGet({ env }) {
   const token = env.SENTRY_TOKEN;
   if (!token) return badge('未配置 SENTRY_TOKEN', 'lightgrey');
 
+  const projectParams = PROJECT_IDS.map((id) => `project=${id}`).join('&');
   const api =
     `https://sentry.io/api/0/organizations/${ORG}/sessions/` +
     `?field=count_unique(user)&statsPeriod=${PERIOD}` +
-    `&project=${PROJECT_ID}&interval=1d`;
+    `&${projectParams}&interval=1d`;
 
   try {
     const r = await fetch(api, { headers: { Authorization: `Bearer ${token}` } });
