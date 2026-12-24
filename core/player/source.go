@@ -75,6 +75,7 @@ func PlaySourceRecorded(url, title string, resumeSecs float64,
 	bus.Logf("info", "SOURCE PLAY %s resume=%.1f headers=%d subs=%d", title, resumeSecs, len(headers), len(subs))
 
 	if err := loadWith(url, resumeSecs, headers, ua); err != nil {
+		hwdecGuardDisarm()
 		return nil, bus.NewErr(bus.EInternal, "%v", err)
 	}
 

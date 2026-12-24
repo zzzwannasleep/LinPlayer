@@ -182,3 +182,29 @@ func Test坏档位_成功之后要解除(t *testing.T) {
 		t.Fatalf("成功之后还记着坏:%q", r)
 	}
 }
+
+// 复现 Sentry 现场：HTTP 404 之后 mpv 会继续吐出 transfer failed / Failed to open /
+// Subprocess failed / youtube-dl failed，不能让后者覆盖真实的根因错误。
+func TestLastMpvError_HTTP错误不被ytdl和子进程噪音覆盖(t *testing.T) {
+	ClearMpvError()
+	t.Cleanup(ClearMpvError)
+
+	noteLastError("HTTP error 404")
+	noteLastError("transfer failed: Failed writing received data to disk/application")
+	noteLastError("Failed to open http://127.0.0.1:33483/stream.")
+	noteLastError("Subprocess failed: init")
+	noteLastError("youtube-dl failed: not found or not enough permissions")
+
+	if got := LastMpvError(); got != "HTTP error 404" {
+		t.Fatalf("真实 HTTP 404 错误被噪音覆盖了，实得 %q", got)
+	}
+
+	// 即使没有 HTTP 错误，Failed to open 也不该被 Subprocess / youtube-dl 噪音覆盖
+	ClearMpvError()
+	noteLastError("Failed to open http://127.0.0.1:34705/stream.")
+	noteLastError("Subprocess failed: init")
+	noteLastError("youtube-dl failed: not found or not enough permissions")
+	if got := LastMpvError(); got != "Failed to open http://127.0.0.1:34705/stream." {
+		t.Fatalf("Failed to open 不应被子进程噪音覆盖，实得 %q", got)
+	}
+}

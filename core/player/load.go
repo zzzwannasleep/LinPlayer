@@ -37,6 +37,8 @@ import (
 // 别在 FILE_LOADED 之后自己 seek:那时画面已经从 0 开始解了,
 // 用户会看到「先闪一下开头再跳过去」。
 func loadWith(url string, startSec float64, headers map[string]string, ua string) error {
+	// 上一部片的报错不能算在这一部头上
+	ClearMpvError()
 	// ★★ 无条件重设,顺序无所谓但**一个都不能省**。
 	//    省掉哪一个,那一个就会带着上一片的值继续用。
 	setProp("http-header-fields", joinHeaders(headers))

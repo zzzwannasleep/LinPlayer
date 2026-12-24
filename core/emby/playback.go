@@ -9,10 +9,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+
+	"linplayer/core/bus"
 )
 
 // ExternalSub 一条外挂字幕的挂载信息。
@@ -178,12 +181,20 @@ func (c *Client) ResolveStream(ctx context.Context, s *Session, itemID, mediaSou
 		target.PlayMethod = "DirectStream"
 	default:
 		// 兜底:用真实 mediaSourceId + container 直拼
-		ext := ""
-		if ct := deref(ms.Container); ct != "" {
-			ext = "." + ct
+		ext := streamExt(deref(ms.Container))
+		rel := fmt.Sprintf("/Videos/%s/stream%s?static=true&mediaSourceId=%s&api_key=%s",
+			url.PathEscape(itemID), ext, url.QueryEscape(msID), url.QueryEscape(s.Token))
+		if !serverHasEmbySuffix(s.Server) {
+			rangePrefixMu.Lock()
+			cachedPre := rangePrefix[s.Server]
+			rangePrefixMu.Unlock()
+			if cachedPre == "/emby" {
+				if alt, ok := embyPrefixedForServer(s.Server, rel); ok {
+					rel = alt
+				}
+			}
 		}
-		target.URL = fmt.Sprintf("%s/Videos/%s/stream%s?static=true&mediaSourceId=%s&api_key=%s",
-			s.Server, url.PathEscape(itemID), ext, url.QueryEscape(msID), url.QueryEscape(s.Token))
+		target.URL = absURL(s, rel)
 		target.PlayMethod = "DirectStream"
 	}
 	return target, nil
@@ -349,9 +360,51 @@ func subtitlePath(itemID, mediaSourceID string, index int64, ext, token string) 
 		itemID, mediaSourceID, index, ext, token)
 }
 
+// streamExt 从 MediaSource.Container 提取单个干净的扩展名（如 ".mkv" / ".mp4"）。
+// ffprobe / 部分 Emby fork 会返回逗号分隔的格式族（如 "mov,mp4,m4a,3gp,3g2,mj2" 或 "matroska,webm"），
+// 直接拼进 URL 路径会被部分反代判成 404。
+func streamExt(container string) string {
+	ct := strings.TrimSpace(container)
+	if ct == "" {
+		return ""
+	}
+	if !strings.Contains(ct, ",") {
+		return "." + strings.TrimPrefix(ct, ".")
+	}
+	parts := strings.Split(ct, ",")
+	first := ""
+	fallback := ""
+	for _, p := range parts {
+		p = strings.TrimSpace(strings.TrimPrefix(p, "."))
+		if p == "" {
+			continue
+		}
+		if first == "" {
+			first = p
+		}
+		switch strings.ToLower(p) {
+		case "mp4":
+			return ".mp4"
+		case "mkv", "matroska":
+			return ".mkv"
+		case "ts", "webm", "flv", "avi", "mov":
+			if fallback == "" {
+				fallback = strings.ToLower(p)
+			}
+		}
+	}
+	if fallback != "" {
+		return "." + fallback
+	}
+	if first == "" {
+		return ""
+	}
+	return "." + first
+}
+
 // absURL 补全 server 前缀与 api_key。
-// 当 s.Server 带反代子路径(如 /emby 或 /media)且 path 已以该子路径开头时,
-// 只拼站点根 origin + path,避免出现 /emby/emby/... 或 /media/media/...。
+// 当 s.Server 带反代子路径(如 /emby、/media 或 /1111/emby)且 path 已以该子路径或尾部 /emby 开头时,
+// 自动去重避免出现 /emby/emby/...、/media/media/... 或 /1111/emby/emby/...。
 func absURL(s *Session, path string) string {
 	u := path
 	lpRaw := strings.ToLower(path)
@@ -368,13 +421,17 @@ func absURL(s *Session, path string) string {
 		}
 		lp := strings.ToLower(path)
 		lb := strings.ToLower(basePath)
-		if basePath != "" && (lp == lb || strings.HasPrefix(lp, lb+"/") || strings.HasPrefix(lp, lb+"?")) {
+		switch {
+		case basePath != "" && (lp == lb || strings.HasPrefix(lp, lb+"/") || strings.HasPrefix(lp, lb+"?")):
 			u = origin + path
-		} else {
+		case strings.HasSuffix(lb, "/emby") && (lp == "/emby" || strings.HasPrefix(lp, "/emby/") || strings.HasPrefix(lp, "/emby?")):
+			// 例: s.Server="https://h/1111/emby", path="/emby/videos/..." -> "https://h/1111/emby/videos/..."
+			u = base[:len(base)-len("/emby")] + path
+		default:
 			u = base + path
 		}
 	}
-	if !strings.Contains(u, "api_key=") {
+	if !strings.Contains(strings.ToLower(u), "api_key=") {
 		if strings.Contains(u, "?") {
 			u += "&"
 		} else {
@@ -430,13 +487,47 @@ func serverHasEmbySuffix(server string) bool {
 func embyPrefixed(path string) (string, bool) {
 	lp := strings.ToLower(path)
 	if strings.HasPrefix(lp, "http://") || strings.HasPrefix(lp, "https://") ||
-		strings.HasPrefix(lp, "/emby/") || lp == "/emby" {
+		strings.HasPrefix(lp, "/emby/") || lp == "/emby" || strings.HasPrefix(lp, "/emby?") {
 		return "", false
 	}
 	if strings.HasPrefix(path, "/") {
 		return "/emby" + path, true
 	}
 	return "/emby/" + path, true
+}
+
+// embyPrefixedForServer 在考虑 s.Server 反代子路径的前提下生成 `/emby` 候选路径。
+//
+// 例: s.Server="https://h/1111"
+//   - path="/1111/videos/1/original.mkv"      -> "/1111/emby/videos/1/original.mkv", true (避免拼出 /1111/emby/1111/...)
+//   - path="/1111/emby/videos/1/original.mkv" -> "", false (已经含 /emby)
+//   - path="/videos/1/original.mkv"           -> "/emby/videos/1/original.mkv", true
+func embyPrefixedForServer(server, path string) (string, bool) {
+	lpRaw := strings.ToLower(path)
+	if strings.HasPrefix(lpRaw, "http://") || strings.HasPrefix(lpRaw, "https://") {
+		return "", false
+	}
+	normPath := path
+	if !strings.HasPrefix(normPath, "/") {
+		normPath = "/" + normPath
+	}
+	basePath := ""
+	if parsed, err := url.Parse(strings.TrimRight(strings.TrimSpace(server), "/")); err == nil {
+		basePath = strings.TrimRight(parsed.Path, "/")
+	}
+	if basePath != "" {
+		lp := strings.ToLower(normPath)
+		lb := strings.ToLower(basePath)
+		if strings.HasPrefix(lp, lb+"/") {
+			rest := normPath[len(basePath):]
+			lr := strings.ToLower(rest)
+			if lr == "/emby" || strings.HasPrefix(lr, "/emby/") || strings.HasPrefix(lr, "/emby?") {
+				return "", false
+			}
+			return normPath[:len(basePath)] + "/emby" + rest, true
+		}
+	}
+	return embyPrefixed(path)
 }
 
 // choosePrefix 两次探测结果 -> 该用哪个前缀。
@@ -450,24 +541,68 @@ func choosePrefix(plainOK, embyOK bool) string {
 	return "/emby"
 }
 
-// supportsRange 这个地址收到 Range 会不会老老实实回 206。
-func (c *Client) supportsRange(ctx context.Context, u string) bool {
+// choosePrefixStatus 综合两次探测的 HTTP 状态码决定前缀与是否可缓存:
+//   - plain=206 -> "" (可缓存)
+//   - emby=206 -> "/emby" (可缓存)
+//   - plain 非 2xx(如 404)/网络错误 而 emby=2xx -> "/emby" (可缓存)
+//   - plain=2xx(如 200) 且 emby!=206 -> "" (可缓存)
+//   - 两者均失败或非 2xx -> "" (不缓存，避免单条坏片或瞬时抖动永久钉死缓存)
+func choosePrefixStatus(plainStatus int, plainErr error, embyStatus int, embyErr error) (prefix string, cacheable bool) {
+	plain2xx := plainErr == nil && plainStatus >= 200 && plainStatus < 300
+	emby2xx := embyErr == nil && embyStatus >= 200 && embyStatus < 300
+	if plainErr == nil && plainStatus == http.StatusPartialContent {
+		return "", true
+	}
+	if embyErr == nil && embyStatus == http.StatusPartialContent {
+		return "/emby", true
+	}
+	if !plain2xx && emby2xx {
+		return "/emby", true
+	}
+	if plain2xx {
+		return "", true
+	}
+	return "", false
+}
+
+// probeRangeStatus 对候选流地址发一次 `Range: bytes=0-0` 探测，返回 HTTP 状态码。
+func (c *Client) probeRangeStatus(ctx context.Context, u string) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return false
+		return 0, err
 	}
 	// bytes=0-0 = 只要一个字节,探测代价可以忽略
 	req.Header.Set("Range", "bytes=0-0")
 	req.Header.Set("User-Agent", c.UA)
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return false
+		return 0, err
 	}
 	defer resp.Body.Close()
-	return resp.StatusCode == http.StatusPartialContent
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	return resp.StatusCode, nil
 }
 
-// seekablePath 把相对播放路径换成「实测支持 Range」的那一条。
+// supportsRange 这个地址收到 Range 会不会老老实实回 206。
+func (c *Client) supportsRange(ctx context.Context, u string) bool {
+	status, err := c.probeRangeStatus(ctx, u)
+	return err == nil && status == http.StatusPartialContent
+}
+
+// redactStreamPathForLog 脱敏日志路径：仅保留 path 部分（去 host 与 query 参数，绝不泄露域名/token）。
+func redactStreamPathForLog(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "<invalid-path>"
+	}
+	p := u.Path
+	if p == "" {
+		return "/"
+	}
+	return p
+}
+
+// seekablePath 把相对播放路径换成「实测支持 Range / 可达」的那一条。
 //
 // ★ 失败一律回原样 —— 探测本身**绝不能挡住起播**
 // (网络抖一下就播不了,比跳转慢严重得多)。
@@ -476,7 +611,7 @@ func (c *Client) seekablePath(ctx context.Context, s *Session, path string) stri
 	if serverHasEmbySuffix(s.Server) {
 		return path
 	}
-	alt, ok := embyPrefixed(path)
+	alt, ok := embyPrefixedForServer(s.Server, path)
 	if !ok {
 		return path
 	}
@@ -487,20 +622,30 @@ func (c *Client) seekablePath(ctx context.Context, s *Session, path string) stri
 		if p == "" {
 			return path
 		}
-		if strings.HasPrefix(path, "/") {
-			return p + path
-		}
-		return p + "/" + path
+		return alt
 	}
 
-	plainOK := c.supportsRange(ctx, absURL(s, path))
-	// 原地址就没问题的话别白探第二次
-	embyOK := !plainOK && c.supportsRange(ctx, absURL(s, alt))
-	pre := choosePrefix(plainOK, embyOK)
+	plainStatus, plainErr := c.probeRangeStatus(ctx, absURL(s, path))
+	var embyStatus int
+	var embyErr error
+	// 原地址已明确返回 206 时别白探第二次
+	if !(plainErr == nil && plainStatus == http.StatusPartialContent) {
+		embyStatus, embyErr = c.probeRangeStatus(ctx, absURL(s, alt))
+	}
+	pre, cacheable := choosePrefixStatus(plainStatus, plainErr, embyStatus, embyErr)
 
-	rangePrefixMu.Lock()
-	rangePrefix[s.Server] = pre
-	rangePrefixMu.Unlock()
+	if cacheable {
+		rangePrefixMu.Lock()
+		rangePrefix[s.Server] = pre
+		rangePrefixMu.Unlock()
+		if pre == "/emby" {
+			bus.Logf("info", "直连流自动补全 /emby 前缀: plain=%d emby=%d path=%s",
+				plainStatus, embyStatus, redactStreamPathForLog(path))
+		}
+	} else {
+		bus.Logf("warn", "直连流探测均异常(保留原路径起播): plain=%d emby=%d path=%s",
+			plainStatus, embyStatus, redactStreamPathForLog(path))
+	}
 	if pre == "" {
 		return path
 	}

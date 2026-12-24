@@ -33,6 +33,17 @@ func Test基础选项_播放防息屏必须开启(t *testing.T) {
 	t.Fatalf("mpv 起手选项里没有 %v —— 播放时系统可能自动息屏/待机", want)
 }
 
+// 关闭内置 ytdl hook：所有流地址均由核心层解析直传，防止上游 404/403 触发 youtube-dl 子进程报错掩盖真实错误。
+func Test基础选项_ytdl必须关闭(t *testing.T) {
+	want := [2]string{"ytdl", "no"}
+	for _, kv := range baseOptions("auto", "", "") {
+		if kv == want {
+			return
+		}
+	}
+	t.Fatalf("mpv 起手选项里没有 %v —— 上游 HTTP 错误会被 youtube-dl failed 掩盖", want)
+}
+
 // 着色器缓存:给了目录就必须两项都设上。
 //
 // libmpv 没有配置目录,少给 `gpu-shader-cache-dir` 它就不落盘,

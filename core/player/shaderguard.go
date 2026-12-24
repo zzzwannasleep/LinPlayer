@@ -245,13 +245,41 @@ var (
 	lastMpvErr string
 )
 
+func mpvErrorPriority(s string) int {
+	t := strings.ToLower(s)
+	switch {
+	case strings.Contains(t, "youtube-dl failed"),
+		strings.Contains(t, "yt-dlp"),
+		strings.Contains(t, "subprocess failed"):
+		return 0
+	case strings.HasPrefix(t, "failed to open "),
+		strings.Contains(t, "transfer failed:"):
+		return 1
+	case strings.Contains(t, "http error "),
+		strings.Contains(t, "server returned "),
+		strings.Contains(t, "connection refused"),
+		strings.Contains(t, "timed out"),
+		strings.Contains(t, "could not resolve host"),
+		strings.Contains(t, "no route to host"),
+		strings.Contains(t, "network is unreachable"),
+		strings.Contains(t, "tls"),
+		strings.Contains(t, "ssl"),
+		strings.Contains(t, "certificate"):
+		return 3
+	default:
+		return 2
+	}
+}
+
 func noteLastError(text string) {
 	t := strings.TrimSpace(text)
 	if t == "" {
 		return
 	}
 	lastErrMu.Lock()
-	lastMpvErr = t
+	if lastMpvErr == "" || mpvErrorPriority(t) >= mpvErrorPriority(lastMpvErr) {
+		lastMpvErr = t
+	}
 	lastErrMu.Unlock()
 }
 

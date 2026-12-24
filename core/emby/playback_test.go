@@ -312,3 +312,149 @@ func Test只给转码地址也不走转码(t *testing.T) {
 		t.Fatalf("兜底地址没带上真实的 mediaSourceId:%s(会放成默认版本)", got.URL)
 	}
 }
+
+func TestAbsURL_NestedEmbySubpathDeduplication(t *testing.T) {
+	sNested := &Session{Server: "https://h/1111/emby", Token: "tok"}
+	if got := absURL(sNested, "/emby/videos/640681/original.mkv?Static=true"); got != "https://h/1111/emby/videos/640681/original.mkv?Static=true&api_key=tok" {
+		t.Errorf("嵌套子路径结尾 /emby + /emby/ 相对路径不应拼出 /emby/emby: %s", got)
+	}
+	if got := absURL(sNested, "/1111/emby/videos/640681/original.mkv"); got != "https://h/1111/emby/videos/640681/original.mkv?api_key=tok" {
+		t.Errorf("完整子路径前缀去重失败: %s", got)
+	}
+	sUpper := &Session{Server: "https://h/zdz/EMBY", Token: "tok"}
+	if got := absURL(sUpper, "/emby/Videos/1/Subtitles/2/0/Stream.srt"); got != "https://h/zdz/emby/Videos/1/Subtitles/2/0/Stream.srt?api_key=tok" {
+		t.Errorf("大小写不敏感尾部 /emby 去重失败: %s", got)
+	}
+	if got := absURL(sNested, "/videos/1/original.mkv?Api_Key=existing"); got != "https://h/1111/emby/videos/1/original.mkv?Api_Key=existing" {
+		t.Errorf("大小写不敏感 api_key 不应重复追加: %s", got)
+	}
+}
+
+func TestEmbyPrefixedForServer_Subpath(t *testing.T) {
+	if got, ok := embyPrefixedForServer("https://h/1111", "/1111/videos/640681/original.mkv"); !ok || got != "/1111/emby/videos/640681/original.mkv" {
+		t.Errorf("子路径下 /emby 应插在子路径之后, 实得 %q (ok=%v)", got, ok)
+	}
+	if got, ok := embyPrefixedForServer("https://h/1111", "/1111/emby/videos/640681/original.mkv"); ok {
+		t.Errorf("已含 /1111/emby/ 时不应再生成候选, 实得 %q", got)
+	}
+	if got, ok := embyPrefixedForServer("https://h/1111", "/videos/640681/original.mkv"); !ok || got != "/emby/videos/640681/original.mkv" {
+		t.Errorf("未带子路径前缀时应补 /emby, 实得 %q (ok=%v)", got, ok)
+	}
+	if got, ok := embyPrefixedForServer("https://h/1111", "/emby/videos/640681/original.mkv"); ok {
+		t.Errorf("已含 /emby/ 时不应再生成候选, 实得 %q", got)
+	}
+}
+
+func TestSeekablePath_SubpathDirectStreamIncludesBasePath(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/1111/Items/it1/PlaybackInfo":
+			_, _ = w.Write([]byte(`{"MediaSources":[{"Id":"ms1","Container":"mkv","DirectStreamUrl":"/1111/videos/it1/original.mkv"}]}`))
+		case "/1111/Items/it2/PlaybackInfo":
+			_, _ = w.Write([]byte(`{"MediaSources":[{"Id":"ms2","Container":"mkv","DirectStreamUrl":"/1111/videos/it2/original.mkv"}]}`))
+		case "/1111/emby/videos/it1/original.mkv", "/1111/emby/videos/it2/original.mkv":
+			w.WriteHeader(http.StatusPartialContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer up.Close()
+	ResetRangePrefixCache()
+
+	c := NewClient("test")
+	s := &Session{Server: up.URL + "/1111", Token: "t", UserID: "u", DeviceID: "d"}
+
+	got1, err := c.ResolveStream(context.Background(), s, "it1", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want1 := up.URL + "/1111/emby/videos/it1/original.mkv?api_key=t"
+	if got1.URL != want1 {
+		t.Fatalf("首次解析应得 %q, 实得 %q", want1, got1.URL)
+	}
+
+	// 第二次走 rangePrefix 缓存，同样不能拼出 /1111/emby/1111/...
+	got2, err := c.ResolveStream(context.Background(), s, "it2", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want2 := up.URL + "/1111/emby/videos/it2/original.mkv?api_key=t"
+	if got2.URL != want2 {
+		t.Fatalf("命中缓存后应得 %q, 实得 %q", want2, got2.URL)
+	}
+}
+
+func TestSeekablePath_Plain404Emby200SelectsEmby(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/1111/Items/it1/PlaybackInfo":
+			_, _ = w.Write([]byte(`{"MediaSources":[{"Id":"ms1","Container":"mkv","DirectStreamUrl":"/videos/it1/original.mkv"}]}`))
+		case "/1111/emby/videos/it1/original.mkv":
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer up.Close()
+	ResetRangePrefixCache()
+
+	c := NewClient("test")
+	s := &Session{Server: up.URL + "/1111", Token: "t", UserID: "u", DeviceID: "d"}
+	got, err := c.ResolveStream(context.Background(), s, "it1", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := up.URL + "/1111/emby/videos/it1/original.mkv?api_key=t"
+	if got.URL != want {
+		t.Fatalf("plain=404 而 emby=200 时应选用 /emby: got=%q want=%q", got.URL, want)
+	}
+}
+
+func TestSeekablePath_BothFailedNotCached(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/1111/Items/broken/PlaybackInfo":
+			_, _ = w.Write([]byte(`{"MediaSources":[{"Id":"ms1","Container":"mkv","DirectStreamUrl":"/videos/broken/original.mkv"}]}`))
+		case "/1111/Items/good/PlaybackInfo":
+			_, _ = w.Write([]byte(`{"MediaSources":[{"Id":"ms2","Container":"mkv","DirectStreamUrl":"/videos/good/original.mkv"}]}`))
+		case "/1111/emby/videos/good/original.mkv":
+			w.WriteHeader(http.StatusPartialContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer up.Close()
+	ResetRangePrefixCache()
+
+	c := NewClient("test")
+	s := &Session{Server: up.URL + "/1111", Token: "t", UserID: "u", DeviceID: "d"}
+
+	// 第一部坏片两个前缀都 404：不挡起播，且不把失败钉死在缓存里
+	if _, err := c.ResolveStream(context.Background(), s, "broken", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	// 第二部正常片应重新探测并命中 /emby
+	got, err := c.ResolveStream(context.Background(), s, "good", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := up.URL + "/1111/emby/videos/good/original.mkv?api_key=t"
+	if got.URL != want {
+		t.Fatalf("失败探测不应被永久缓存: got=%q want=%q", got.URL, want)
+	}
+}
+
+func TestStreamExt_CommaSeparatedContainer(t *testing.T) {
+	for _, tc := range []struct {
+		in, want string
+	}{
+		{"mkv", ".mkv"},
+		{"mov,mp4,m4a,3gp,3g2,mj2", ".mp4"},
+		{"matroska,webm", ".mkv"},
+		{"", ""},
+	} {
+		if got := streamExt(tc.in); got != tc.want {
+			t.Errorf("streamExt(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

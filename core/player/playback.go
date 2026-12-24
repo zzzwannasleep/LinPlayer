@@ -42,6 +42,7 @@ func Current() *emby.PlaybackTarget {
 
 // onFileLoaded 由事件线程调用。
 func onFileLoaded() {
+	hwdecGuardOnFileLoaded()
 	cancelActiveTranslation()
 	currentMu.Lock()
 	subs := pendingSubs

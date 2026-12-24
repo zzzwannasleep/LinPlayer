@@ -255,6 +255,9 @@ func baseOptions(hwdec, shaderCacheDir, confDir string) [][2]string {
 		[2]string{"vo", "libmpv"},
 		[2]string{"hwdec", hwdec},
 		[2]string{"terminal", "no"},
+		// 关闭内置 youtube-dl/yt-dlp hook：所有播放地址均由核心层解析直传，
+		// 开启时任意上游 HTTP 404/403 都会触发 ytdl 子进程拉起失败并掩盖真实错误。
+		[2]string{"ytdl", "no"},
 		[2]string{"keep-open", "yes"},
 		// 播放期间禁止触发系统屏保/息屏(配合宿主层 SetThreadExecutionState 双保险,解决笔记本播放中自动待机)
 		[2]string{"stop-screensaver", "yes"},
@@ -539,8 +542,11 @@ func pumpStatus() {
 			continue
 		}
 		f := statusFields(prop, propF, renderCalls.Load())
-		if pos, ok := f["position"].(float64); ok && pos > 0.5 && f["buffering"] != true {
-			hwdecGuardMarkHealthy()
+		if pos, ok := f["position"].(float64); ok {
+			paused, _ := f["paused"].(bool)
+			buffering, _ := f["buffering"].(bool)
+			eof, _ := f["eof"].(bool)
+			hwdecGuardObserveProgress(pos, paused, buffering, eof)
 		}
 		// item_id 让插件那边认得出「换集了」(SPEC 9.1 的 player.episodeChange)。
 		// 没在播时是空串 —— 空串和「有条目但 id 取不到」要分得开,所以不发 nil
