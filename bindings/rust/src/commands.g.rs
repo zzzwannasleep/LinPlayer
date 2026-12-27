@@ -284,6 +284,16 @@ pub const ALL_COMMANDS: &[&str] = &[
     "sync.bangumiCalendar",
     "sync.calendarLibrary",
     "sync.calendarDue",
+    "sync.webdavGetConfig",
+    "sync.webdavSetConfig",
+    "sync.webdavTest",
+    "sync.webdavResolveInitial",
+    "sync.webdavSyncNow",
+    "sync.webdavStatus",
+    "sync.webdavChangePassphrase",
+    "sync.webdavDisable",
+    "sync.webdavDisconnect",
+    "sync.webdavResetBackoff",
     "plugin.list",
     "plugin.pendingRestart",
     "plugin.inspect",
@@ -1203,7 +1213,7 @@ pub trait LinPlayerCommands {
         self.call("companion.setNowPlaying", args)
     }
 
-    // ---- 同步账号与追剧日历 · sync.* (20 条) ----
+    // ---- 同步账号与追剧日历 · sync.* (30 条) ----
     fn sync_trakt_account(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("sync.traktAccount", args)
     }
@@ -1263,6 +1273,36 @@ pub trait LinPlayerCommands {
     }
     fn sync_calendar_due(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("sync.calendarDue", args)
+    }
+    fn sync_webdav_get_config(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("sync.webdavGetConfig", args)
+    }
+    fn sync_webdav_set_config(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("sync.webdavSetConfig", args)
+    }
+    fn sync_webdav_test(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("sync.webdavTest", args)
+    }
+    fn sync_webdav_resolve_initial(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("sync.webdavResolveInitial", args)
+    }
+    fn sync_webdav_sync_now(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("sync.webdavSyncNow", args)
+    }
+    fn sync_webdav_status(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("sync.webdavStatus", args)
+    }
+    fn sync_webdav_change_passphrase(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("sync.webdavChangePassphrase", args)
+    }
+    fn sync_webdav_disable(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("sync.webdavDisable", args)
+    }
+    fn sync_webdav_disconnect(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("sync.webdavDisconnect", args)
+    }
+    fn sync_webdav_reset_backoff(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("sync.webdavResetBackoff", args)
     }
 
     // ---- 插件 · plugin.* (61 条) ----

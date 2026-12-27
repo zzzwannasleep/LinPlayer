@@ -378,6 +378,16 @@
 | [x] | `sync.bangumiCalendar` | `bangumi_calendar` | `only_mine: Option<bool>` | `Result<Vec<linplayer_core::sync::calendar::CalendarEntry>, String>` | ✅ |
 | [x] | `sync.calendarLibrary` | **新增** | `entries: [{key, title, tmdb_id?, season?, episode?}]` | `{key: LibraryHit}` | ✅ | <!-- 追剧日历「已入库 / 可播」(D366) -->
 | [x] | `sync.calendarDue` | **新增** | `—` | `Vec<CalendarEntry>` | ✅ | <!-- 开播提醒:新开播且没提醒过的(D366) -->
+| [x] | `sync.webdavGetConfig` | **新增** | `—` | `WebDAVConfigView` | ✅ | <!-- 获取 WebDAV 云同步配置视图 -->
+| [x] | `sync.webdavSetConfig` | **新增** | `enabled?, endpoint?, username?, password?, passphrase?, wifi_only?, scopes?` | `{config, enabled, endpoint, ..., remote_summary?}` | ✅ | <!-- 保存 WebDAV 云同步配置 -->
+| [x] | `sync.webdavTest` | **新增** | `endpoint, username, password?, passphrase?` | `WebDAVTestResult` | ✅ | <!-- 测试 WebDAV 连通性与加密口令 -->
+| [x] | `sync.webdavResolveInitial` | **新增** | `mode: String` | `WebDAVStatus` | ✅ | <!-- 解决首次同步远端已有数据冲突(merge/local/remote) -->
+| [x] | `sync.webdavSyncNow` | **新增** | `force_full?: bool` | `WebDAVStatus` | ✅ | <!-- 立即执行一次 WebDAV 同步 -->
+| [x] | `sync.webdavStatus` | **新增** | `—` | `WebDAVStatus` | ✅ | <!-- 查询 WebDAV 云同步当前状态 -->
+| [x] | `sync.webdavChangePassphrase` | **新增** | `old_passphrase: String, new_passphrase: String` | `{ok: bool}` | ✅ | <!-- 更换 WebDAV 端到端加密口令 -->
+| [x] | `sync.webdavDisable` | **新增** | `wipe_local_state?: bool` | `WebDAVStatus` | ✅ | <!-- 关闭 WebDAV 云同步 -->
+| [x] | `sync.webdavDisconnect` | **新增** | `wipe_local_state?: bool` | `WebDAVStatus` | ✅ | <!-- 断开 WebDAV 云同步（默认清除本地同步状态） -->
+| [x] | `sync.webdavResetBackoff` | **新增** | `—` | `WebDAVStatus` | ✅ | <!-- 重置 WebDAV 失败退避计数 -->
 
 ### 插件 · `plugin.*` — 32 条
 

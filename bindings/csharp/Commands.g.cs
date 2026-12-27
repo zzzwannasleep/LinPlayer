@@ -314,6 +314,16 @@ public static class LinPlayerCommandNames
         "sync.bangumiCalendar",
         "sync.calendarLibrary",
         "sync.calendarDue",
+        "sync.webdavGetConfig",
+        "sync.webdavSetConfig",
+        "sync.webdavTest",
+        "sync.webdavResolveInitial",
+        "sync.webdavSyncNow",
+        "sync.webdavStatus",
+        "sync.webdavChangePassphrase",
+        "sync.webdavDisable",
+        "sync.webdavDisconnect",
+        "sync.webdavResetBackoff",
         "plugin.list",
         "plugin.pendingRestart",
         "plugin.inspect",
@@ -971,7 +981,7 @@ public static class LinPlayerCommandsExtensions
     public static Task<JsonElement> CompanionSetNowPlaying(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("companion.setNowPlaying", args, ct);
 
-    // ---- 同步账号与追剧日历 · sync.* (20 条) ----
+    // ---- 同步账号与追剧日历 · sync.* (30 条) ----
     public static Task<JsonElement> SyncTraktAccount(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("sync.traktAccount", args, ct);
     public static Task<JsonElement> SyncTraktDeviceCode(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
@@ -1012,6 +1022,26 @@ public static class LinPlayerCommandsExtensions
         => c.CallAsync("sync.calendarLibrary", args, ct);
     public static Task<JsonElement> SyncCalendarDue(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("sync.calendarDue", args, ct);
+    public static Task<JsonElement> SyncWebdavGetConfig(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("sync.webdavGetConfig", args, ct);
+    public static Task<JsonElement> SyncWebdavSetConfig(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("sync.webdavSetConfig", args, ct);
+    public static Task<JsonElement> SyncWebdavTest(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("sync.webdavTest", args, ct);
+    public static Task<JsonElement> SyncWebdavResolveInitial(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("sync.webdavResolveInitial", args, ct);
+    public static Task<JsonElement> SyncWebdavSyncNow(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("sync.webdavSyncNow", args, ct);
+    public static Task<JsonElement> SyncWebdavStatus(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("sync.webdavStatus", args, ct);
+    public static Task<JsonElement> SyncWebdavChangePassphrase(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("sync.webdavChangePassphrase", args, ct);
+    public static Task<JsonElement> SyncWebdavDisable(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("sync.webdavDisable", args, ct);
+    public static Task<JsonElement> SyncWebdavDisconnect(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("sync.webdavDisconnect", args, ct);
+    public static Task<JsonElement> SyncWebdavResetBackoff(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("sync.webdavResetBackoff", args, ct);
 
     // ---- 插件 · plugin.* (61 条) ----
     public static Task<JsonElement> PluginList(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)

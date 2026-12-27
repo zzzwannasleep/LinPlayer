@@ -304,6 +304,16 @@ object LinPlayerCommandNames {
         "sync.bangumiCalendar",
         "sync.calendarLibrary",
         "sync.calendarDue",
+        "sync.webdavGetConfig",
+        "sync.webdavSetConfig",
+        "sync.webdavTest",
+        "sync.webdavResolveInitial",
+        "sync.webdavSyncNow",
+        "sync.webdavStatus",
+        "sync.webdavChangePassphrase",
+        "sync.webdavDisable",
+        "sync.webdavDisconnect",
+        "sync.webdavResetBackoff",
         "plugin.list",
         "plugin.pendingRestart",
         "plugin.inspect",
@@ -959,7 +969,7 @@ suspend fun LinPlayerCommands.companionSetEnabled(args: Map<String, Any?>? = nul
 suspend fun LinPlayerCommands.companionSetNowPlaying(args: Map<String, Any?>? = null): JsonElement =
     call("companion.setNowPlaying", args)
 
-// ---- 同步账号与追剧日历 · sync.* (20 条) ----
+// ---- 同步账号与追剧日历 · sync.* (30 条) ----
 suspend fun LinPlayerCommands.syncTraktAccount(args: Map<String, Any?>? = null): JsonElement =
     call("sync.traktAccount", args)
 suspend fun LinPlayerCommands.syncTraktDeviceCode(args: Map<String, Any?>? = null): JsonElement =
@@ -1000,6 +1010,26 @@ suspend fun LinPlayerCommands.syncCalendarLibrary(args: Map<String, Any?>? = nul
     call("sync.calendarLibrary", args)
 suspend fun LinPlayerCommands.syncCalendarDue(args: Map<String, Any?>? = null): JsonElement =
     call("sync.calendarDue", args)
+suspend fun LinPlayerCommands.syncWebdavGetConfig(args: Map<String, Any?>? = null): JsonElement =
+    call("sync.webdavGetConfig", args)
+suspend fun LinPlayerCommands.syncWebdavSetConfig(args: Map<String, Any?>? = null): JsonElement =
+    call("sync.webdavSetConfig", args)
+suspend fun LinPlayerCommands.syncWebdavTest(args: Map<String, Any?>? = null): JsonElement =
+    call("sync.webdavTest", args)
+suspend fun LinPlayerCommands.syncWebdavResolveInitial(args: Map<String, Any?>? = null): JsonElement =
+    call("sync.webdavResolveInitial", args)
+suspend fun LinPlayerCommands.syncWebdavSyncNow(args: Map<String, Any?>? = null): JsonElement =
+    call("sync.webdavSyncNow", args)
+suspend fun LinPlayerCommands.syncWebdavStatus(args: Map<String, Any?>? = null): JsonElement =
+    call("sync.webdavStatus", args)
+suspend fun LinPlayerCommands.syncWebdavChangePassphrase(args: Map<String, Any?>? = null): JsonElement =
+    call("sync.webdavChangePassphrase", args)
+suspend fun LinPlayerCommands.syncWebdavDisable(args: Map<String, Any?>? = null): JsonElement =
+    call("sync.webdavDisable", args)
+suspend fun LinPlayerCommands.syncWebdavDisconnect(args: Map<String, Any?>? = null): JsonElement =
+    call("sync.webdavDisconnect", args)
+suspend fun LinPlayerCommands.syncWebdavResetBackoff(args: Map<String, Any?>? = null): JsonElement =
+    call("sync.webdavResetBackoff", args)
 
 // ---- 插件 · plugin.* (61 条) ----
 suspend fun LinPlayerCommands.pluginList(args: Map<String, Any?>? = null): JsonElement =

@@ -242,14 +242,23 @@ func TestResolveAndDownloadASREngine_Live(t *testing.T) {
 
 	wCPU, err := resolveWhisperAssetURL(ctx, false)
 	if err != nil {
+		if os.Getenv("CI") != "" && strings.Contains(err.Error(), "HTTP 403") {
+			t.Skipf("CI 环境遇到 GitHub API 匿名限流 (HTTP 403)，跳过实时下载实测: %v", err)
+		}
 		t.Fatalf("resolveWhisperAssetURL(cpu) 失败: %v", err)
 	}
 	wGPU, err := resolveWhisperAssetURL(ctx, true)
 	if err != nil {
+		if os.Getenv("CI") != "" && strings.Contains(err.Error(), "HTTP 403") {
+			t.Skipf("CI 环境遇到 GitHub API 匿名限流 (HTTP 403)，跳过实时下载实测: %v", err)
+		}
 		t.Fatalf("resolveWhisperAssetURL(gpu) 失败: %v", err)
 	}
 	sCPU, err := resolveSherpaAssetURL(ctx, false)
 	if err != nil {
+		if os.Getenv("CI") != "" && strings.Contains(err.Error(), "HTTP 403") {
+			t.Skipf("CI 环境遇到 GitHub API 匿名限流 (HTTP 403)，跳过实时下载实测: %v", err)
+		}
 		t.Fatalf("resolveSherpaAssetURL(cpu) 失败: %v", err)
 	}
 	if strings.Contains(strings.ToLower(sCPU), "-lib.") || strings.Contains(strings.ToLower(sCPU), "debug") {
