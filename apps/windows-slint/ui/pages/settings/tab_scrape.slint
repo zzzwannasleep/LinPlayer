@@ -1,0 +1,141 @@
+import { Theme } from "../../tokens.slint";
+import { CinemaInput } from "../../components.slint";
+import { SettingChip, SettingActionBtn, SettingsPanel } from "widgets.slint";
+
+// ════════════════════════════════════════════════════════════════════════════════
+// Tab 9: 刮削与 AI（本地与网盘媒体库刮削）
+// ════════════════════════════════════════════════════════════════════════════════
+export component SettingsTabScrape inherits VerticalLayout {
+    in-out property <int> scraper-threads: 2;
+    in-out property <string> scraper-ai-mode: "fallback"; // off | fallback | always
+    in-out property <string> scraper-ai-model: "";
+    in-out property <string> scraper-rules-url: "";
+    in property <string> scraper-rules-version: "";
+
+    callback save-scraper-settings(int, string, string, string);
+    callback refresh-scraper-rules();
+
+    spacing: 16px;
+    alignment: start;
+
+    SettingsPanel {
+        title: "扫描并发与风控";
+        description: "默认 2 线程（可调 2~12），网盘源会自动叠加最小请求间隔与 429 熔断退避";
+        badge: root.scraper-threads + " 线程";
+
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: space-between;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Text { text: "扫描并发线程数（2 ~ 12）"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                Text { text: "115 等严风控网盘建议保持 2 线程；本地硬盘可按需调高"; color: Theme.text-muted; font-size: 12px; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: center;
+                SettingActionBtn {
+                    label: "−";
+                    btn-height: 32px;
+                    enabled: root.scraper-threads > 2;
+                    clicked => {
+                        root.scraper-threads = max(2, root.scraper-threads - 1);
+                        root.save-scraper-settings(root.scraper-threads, root.scraper-ai-mode, root.scraper-ai-model, root.scraper-rules-url);
+                    }
+                }
+                Text {
+                    text: root.scraper-threads + "";
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 700;
+                    width: 32px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                SettingActionBtn {
+                    label: "+";
+                    btn-height: 32px;
+                    enabled: root.scraper-threads < 12;
+                    clicked => {
+                        root.scraper-threads = min(12, root.scraper-threads + 1);
+                        root.save-scraper-settings(root.scraper-threads, root.scraper-ai-mode, root.scraper-ai-model, root.scraper-rules-url);
+                    }
+                }
+            }
+        }
+    }
+
+    SettingsPanel {
+        title: "AI 语义识别";
+        description: "复用「AI 字幕与听译」中已配置的 LLM 服务商与 API Key，仅负责理解非规范路径语义，元数据统一以 TMDB 为准";
+        badge: root.scraper-ai-mode == "off" ? "已关闭" : (root.scraper-ai-mode == "always" ? "始终启用" : "兜底推荐");
+
+        HorizontalLayout {
+            spacing: 8px;
+            SettingChip {
+                label: "关闭（仅规则 + TMDB）";
+                active: root.scraper-ai-mode == "off";
+                clicked => {
+                    root.scraper-ai-mode = "off";
+                    root.save-scraper-settings(root.scraper-threads, root.scraper-ai-mode, root.scraper-ai-model, root.scraper-rules-url);
+                }
+            }
+            SettingChip {
+                label: "兜底模式（推荐）";
+                active: root.scraper-ai-mode == "fallback";
+                clicked => {
+                    root.scraper-ai-mode = "fallback";
+                    root.save-scraper-settings(root.scraper-threads, root.scraper-ai-mode, root.scraper-ai-model, root.scraper-rules-url);
+                }
+            }
+            SettingChip {
+                label: "始终启用 AI";
+                active: root.scraper-ai-mode == "always";
+                clicked => {
+                    root.scraper-ai-mode = "always";
+                    root.save-scraper-settings(root.scraper-threads, root.scraper-ai-mode, root.scraper-ai-model, root.scraper-rules-url);
+                }
+            }
+        }
+
+        VerticalLayout {
+            spacing: 6px;
+            Text { text: "独立模型覆写（可选，留空复用 AI 字幕模型）"; color: Theme.text-secondary; font-size: 12.5px; }
+            CinemaInput {
+                text <=> root.scraper-ai-model;
+                placeholder: "例如 deepseek-chat / gpt-4o-mini / Qwen2.5-7B";
+            }
+        }
+    }
+
+    SettingsPanel {
+        title: "云端规则包热更新";
+        description: "免发版更新文件名清洗、季集提取与噪声词规则，校验失败自动回退内置基线";
+        badge: root.scraper-rules-version != "" ? root.scraper-rules-version : "内置基线";
+
+        VerticalLayout {
+            spacing: 6px;
+            Text { text: "云端规则包 URL（可选，留空使用默认源）"; color: Theme.text-secondary; font-size: 12.5px; }
+            CinemaInput {
+                text <=> root.scraper-rules-url;
+                placeholder: "https://.../scraper_rules.json";
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 10px;
+            SettingActionBtn {
+                label: "保存设置";
+                primary: true;
+                clicked => {
+                    root.save-scraper-settings(root.scraper-threads, root.scraper-ai-mode, root.scraper-ai-model, root.scraper-rules-url);
+                }
+            }
+            SettingActionBtn {
+                label: "检查更新规则包";
+                clicked => { root.refresh-scraper-rules(); }
+            }
+        }
+    }
+}

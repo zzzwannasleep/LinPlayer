@@ -56,6 +56,7 @@ import xyz.linplayer.app.ui.components.WatchPartySystemNotifier
 import xyz.linplayer.app.ui.components.lpGlass
 import xyz.linplayer.app.ui.components.lpHazeSource
 import xyz.linplayer.app.ui.components.rememberLpHazeState
+import xyz.linplayer.app.ui.pages.AddCloudDrivePage
 import xyz.linplayer.app.ui.pages.AggregatePage
 import xyz.linplayer.app.ui.pages.CalendarPage
 import xyz.linplayer.app.ui.pages.DetailPage
@@ -343,8 +344,10 @@ private fun MainShell() {
                                     onDone = { app.refreshSession(); nav.popBackStack() },
                                     embedded = true,
                                     onBrowseLocal = { nav.navigate(Route.Browse) },
+                                    onAddCloudDrive = { nav.navigate(Route.AddCloudDrive) },
                                 )
                             }
+                            lpScreen<Route.AddCloudDrive> { AddCloudDrivePage(nav) }
                             lpScreen<Route.AddUhdServer> {
                                 GatePage(
                                     onDone = { app.refreshSession(); nav.popBackStack() },

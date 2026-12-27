@@ -1,0 +1,311 @@
+import { Theme, NetworkLineRow, CfSpeedResultRow } from "../../tokens.slint";
+import { CinemaToggle, CinemaInput, SegmentedControl } from "../../components.slint";
+import { SettingActionBtn, SettingsPanel, SettingRow } from "widgets.slint";
+
+// ════════════════════════════════════════════════════════════════════════════════
+// Tab 4: 网络与加速（多线程按线路选择 + CF 优选按线路选择，格式「服务器名：线路名」）
+// ════════════════════════════════════════════════════════════════════════════════
+export component SettingsTabNetwork inherits VerticalLayout {
+    in property <bool> cf-testing: false;
+    in property <string> cf-status: "";
+    in-out property <string> cf-selected-line: "";
+    in property <[NetworkLineRow]> cf-lines;
+    in property <[CfSpeedResultRow]> cf-results;
+    in property <[NetworkLineRow]> prefetch-lines;
+    in property <int> prefetch-threads: 3;
+    in property <int> prefetch-cache-mb: 512;
+    in property <string> prefetch-summary: "";
+    in property <bool> preload-enabled: true;
+    in property <int> preload-head-mb: 32;
+    in-out property <string> proxy-type: "none";
+    in-out property <string> proxy-host: "";
+    in-out property <string> proxy-port: "";
+    in-out property <string> proxy-user: "";
+    in-out property <string> proxy-pass: "";
+
+    callback run-cf-test(string);
+    callback enable-cf-ip(string, string);
+    callback disable-cf-proxy(string);
+    callback save-prefetch(int, int);
+    callback toggle-prefetch-line(string, bool);
+    callback save-preload(bool, int);
+    callback save-proxy(string, string, string, string, string);
+
+    spacing: 16px;
+
+    HorizontalLayout {
+        spacing: 16px;
+        alignment: stretch;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: start;
+            SettingsPanel {
+                title: "全局网络代理";
+                description: "作用于 Emby API、图片、榜单与视频流，保存即生效";
+                badge: root.proxy-type == "none" ? "直连" : (root.proxy-type + " 已启用");
+
+                SettingRow {
+                    title: "代理协议";
+                    divider: root.proxy-type != "none";
+                    SegmentedControl {
+                        width: 224px;
+                        seg-height: 32px;
+                        options: ["直连", "HTTP", "SOCKS5"];
+                        active-index: root.proxy-type == "http" ? 1 : (root.proxy-type == "socks5" ? 2 : 0);
+                        selected(i) => {
+                            root.proxy-type = i == 1 ? "http" : (i == 2 ? "socks5" : "none");
+                            if i == 0 {
+                                root.save-proxy("none", "", "", "", "");
+                            }
+                        }
+                    }
+                }
+
+                if root.proxy-type != "none": VerticalLayout {
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        CinemaInput { text <=> root.proxy-host; placeholder: "主机 (127.0.0.1)"; horizontal-stretch: 2; input-height: 36px; }
+                        CinemaInput { text <=> root.proxy-port; placeholder: "端口 (7890)"; horizontal-stretch: 1; input-height: 36px; }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        CinemaInput { text <=> root.proxy-user; placeholder: "用户名(可选)"; horizontal-stretch: 1; input-height: 36px; }
+                        CinemaInput { text <=> root.proxy-pass; placeholder: "密码(可选)"; password: true; horizontal-stretch: 1; input-height: 36px; }
+                        SettingActionBtn {
+                            label: "应用代理";
+                            primary: true;
+                            clicked => { root.save-proxy(root.proxy-type, root.proxy-host, root.proxy-port, root.proxy-user, root.proxy-pass); }
+                        }
+                    }
+                }
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: start;
+            SettingsPanel {
+                title: "详情页静默预热";
+                description: "进入详情页自动预热片头与索引，点击播放更快起播";
+                badge: root.preload-enabled ? (root.preload-head-mb + " MB") : "已关闭";
+
+                SettingRow {
+                    title: "开启详情页预热";
+                    VerticalLayout {
+                        alignment: center;
+                        CinemaToggle {
+                            checked: root.preload-enabled;
+                            toggled(v) => { root.save-preload(v, root.preload-head-mb); }
+                        }
+                    }
+                }
+
+                SettingRow {
+                    title: "片头预热量";
+                    divider: false;
+                    SegmentedControl {
+                        width: 280px;
+                        seg-height: 32px;
+                        options: ["仅索引", "8M", "16M", "32M", "64M"];
+                        active-index: root.preload-head-mb == 0 ? 0
+                            : (root.preload-head-mb <= 10 ? 1
+                            : (root.preload-head-mb <= 20 ? 2
+                            : (root.preload-head-mb <= 48 ? 3 : 4)));
+                        selected(i) => {
+                            root.save-preload(root.preload-enabled, i == 0 ? 0 : (i == 1 ? 8 : (i == 2 ? 16 : (i == 3 ? 32 : 64))));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 16px;
+        alignment: stretch;
+
+        // 左：多线程预取（按具体线路独立勾选）
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: start;
+            SettingsPanel {
+                title: "多线程预取（按线路选择）";
+                description: "仅对勾选的线路生效，默认全部关闭；格式：服务器名：线路名";
+                badge: root.prefetch-summary;
+
+                SettingRow {
+                    title: "并发线程数";
+                    SegmentedControl {
+                        width: 210px;
+                        seg-height: 32px;
+                        options: ["2 线程", "3 线程", "4 线程"];
+                        active-index: root.prefetch-threads >= 4 ? 2 : (root.prefetch-threads == 3 ? 1 : 0);
+                        selected(i) => { root.save-prefetch(i + 2, root.prefetch-cache-mb); }
+                    }
+                }
+
+                SettingRow {
+                    title: "磁盘缓存上限";
+                    SegmentedControl {
+                        width: 284px;
+                        seg-height: 32px;
+                        options: ["128M", "256M", "512M", "1GB", "2GB"];
+                        active-index: root.prefetch-cache-mb >= 1800 ? 4
+                            : (root.prefetch-cache-mb >= 900 ? 3
+                            : (root.prefetch-cache-mb >= 400 ? 2
+                            : (root.prefetch-cache-mb >= 200 ? 1 : 0)));
+                        selected(i) => {
+                            root.save-prefetch(root.prefetch-threads, i == 0 ? 128 : (i == 1 ? 256 : (i == 2 ? 512 : (i == 3 ? 1024 : 2048))));
+                        }
+                    }
+                }
+
+                if root.prefetch-lines.length == 0: Text {
+                    text: "尚未添加 Emby 服务器线路";
+                    color: Theme.text-muted;
+                    font-size: 13.5px;
+                }
+
+                for ln[idx] in root.prefetch-lines: SettingRow {
+                    title: ln.active ? (ln.display-name + "  ·  当前使用") : ln.display-name;
+                    subtitle: ln.enabled ? "已开启多线程并发缓冲" : "标准单连接拉流";
+                    divider: idx + 1 < root.prefetch-lines.length;
+                    VerticalLayout {
+                        alignment: center;
+                        CinemaToggle {
+                            checked: ln.enabled;
+                            toggled(v) => { root.toggle-prefetch-line(ln.line-url, v); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 右：CF 优选加速（直接列出全部线路「服务器名：线路名」勾选目标线路测速并绑定）
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: start;
+            SettingsPanel {
+                title: "Cloudflare 优选加速（按线路选择）";
+                description: "点选下方要加速的线路后测速，直连校验真延迟与真实下载带宽";
+                badge: root.cf-testing ? "测速中" : "按线路绑定";
+
+                // 列出所有线路供选择
+                if root.cf-lines.length == 0: Text {
+                    text: "尚未添加 Emby 服务器线路";
+                    color: Theme.text-muted;
+                    font-size: 13.5px;
+                }
+
+                if root.cf-lines.length > 0: VerticalLayout {
+                    spacing: 6px;
+                    for ln in root.cf-lines: Rectangle {
+                        height: 46px;
+                        border-radius: 9px;
+                        background: root.cf-selected-line == ln.line-url
+                            ? Theme.surface-hover
+                            : (cfl-ta.has-hover ? Theme.surface-pill : Theme.surface);
+                        border-width: root.cf-selected-line == ln.line-url ? 1.5px : 1px;
+                        border-color: root.cf-selected-line == ln.line-url ? Theme.primary-bg : Theme.border-subtle;
+                        animate border-color { duration: Theme.dur-fast; }
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 10px;
+                            spacing: 10px;
+
+                            Rectangle {
+                                width: 8px; height: 8px; y: 19px; border-radius: 4px;
+                                background: ln.pinned-ip != "" ? Theme.success : (root.cf-selected-line == ln.line-url ? Theme.primary-bg : Theme.text-muted);
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 1px;
+                                Text {
+                                    text: ln.active ? (ln.display-name + "  ·  当前使用") : ln.display-name;
+                                    color: Theme.text;
+                                    font-size: 13.5px;
+                                    font-weight: root.cf-selected-line == ln.line-url ? 700 : 500;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: ln.pinned-ip != "" ? ("已优选钉定 IP：" + ln.pinned-ip) : "未开启优选（直连）";
+                                    color: ln.pinned-ip != "" ? Theme.success : Theme.text-muted;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                }
+                            }
+
+                            if ln.pinned-ip != "": VerticalLayout {
+                                alignment: center;
+                                SettingActionBtn {
+                                    label: "停用";
+                                    danger: true;
+                                    btn-height: 28px;
+                                    clicked => { root.disable-cf-proxy(ln.line-url); }
+                                }
+                            }
+                        }
+
+                        cfl-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.cf-selected-line = ln.line-url; }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: 10px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.cf-status != "" ? root.cf-status : "选择上方一条线路后点击「开始优选测速」";
+                        color: Theme.text-secondary;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    SettingActionBtn {
+                        label: root.cf-testing ? "测速中..." : "优选测速";
+                        primary: true;
+                        enabled: !root.cf-testing && root.cf-selected-line != "";
+                        clicked => { root.run-cf-test(root.cf-selected-line); }
+                    }
+                }
+
+                if root.cf-results.length > 0: VerticalLayout {
+                    spacing: 6px;
+                    for r in root.cf-results: Rectangle {
+                        height: 40px;
+                        border-radius: 8px;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 8px;
+                            spacing: 10px;
+                            Text { text: r.ip; color: Theme.text; font-size: 13.5px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                            if r.colo != "": Text { text: r.colo; color: Theme.text-muted; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                            Text { text: r.latency-ms + " ms"; color: Theme.success; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
+                            Text { text: r.speed-text; color: Theme.gold; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
+                            VerticalLayout {
+                                alignment: center;
+                                SettingActionBtn {
+                                    label: "应用";
+                                    primary: true;
+                                    btn-height: 28px;
+                                    clicked => { root.enable-cf-ip(root.cf-selected-line, r.ip); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

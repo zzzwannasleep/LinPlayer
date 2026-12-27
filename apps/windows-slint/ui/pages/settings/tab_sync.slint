@@ -1,0 +1,621 @@
+import { Theme, WatchHistoryRow, BlockedItemRow } from "../../tokens.slint";
+import { CinemaToggle, CinemaInput, SegmentedControl } from "../../components.slint";
+import {
+    WritebackTaskRow, RestoreCandidateRow,
+    SettingCheckRow, SettingActionBtn, SettingsPanel, SettingRow
+} from "widgets.slint";
+
+// ════════════════════════════════════════════════════════════════════════════════
+// Tab 5: 同步与记录
+// ════════════════════════════════════════════════════════════════════════════════
+export component SettingsTabSync inherits VerticalLayout {
+    in property <bool> cross-server-resume: false;
+    in property <bool> writeback-enabled: false;
+    in property <string> writeback-range: "all";
+    in property <bool> writeback-progress: true;
+    in property <string> wb-status-summary: "";
+    in property <int> wb-pending: 0;
+    in property <int> wb-running: 0;
+    in property <int> wb-succeeded: 0;
+    in property <int> wb-failed: 0;
+    in property <string> wb-last-error: "";
+    in property <[WritebackTaskRow]> wb-tasks;
+    in property <bool> trakt-connected: false;
+    in property <bool> trakt-needs-reauth: false;
+    in property <bool> trakt-auth-pending: false;
+    in property <string> trakt-user: "";
+    in property <string> trakt-code-hint: "";
+    in property <bool> ducklog-connected: false;
+    in property <bool> ducklog-needs-reauth: false;
+    in property <bool> ducklog-auth-pending: false;
+    in property <string> ducklog-user: "";
+    in property <string> ducklog-code-hint: "";
+    in property <bool> ducklog-migrating: false;
+    in property <string> ducklog-migrate-result: "";
+    in-out property <bool> ducklog-migrate-dialog-open: false;
+    in property <bool> bangumi-connected: false;
+    in property <bool> bangumi-needs-reauth: false;
+    in property <string> bangumi-user: "";
+    in-out property <string> bangumi-token-input: "";
+    in property <[WatchHistoryRow]> watch-history;
+    in property <bool> restore-report-visible: false;
+    in property <int> restore-scanned: 0;
+    in property <int> restore-total: 0;
+    in property <int> restore-auto-restored: 0;
+    in property <int> restore-updated: 0;
+    in property <bool> restore-truncated: false;
+    in property <int> restore-next-offset: 0;
+    in property <string> restore-errors-text: "";
+    in property <[RestoreCandidateRow]> restore-candidates;
+    in property <[BlockedItemRow]> blocked-items;
+
+    // WebDAV 云端自动同步
+    in property <bool> webdav-enabled: false;
+    in-out property <string> webdav-endpoint: "";
+    in-out property <string> webdav-username: "";
+    in-out property <string> webdav-password-input: "";
+    in-out property <string> webdav-passphrase-input: "";
+    in property <bool> webdav-has-password: false;
+    in property <bool> webdav-has-passphrase: false;
+    in property <bool> webdav-etag-supported: true;
+    in property <string> webdav-state-label: "未启用";
+    in property <string> webdav-last-sync-at: "";
+    in property <string> webdav-last-error: "";
+    in property <string> webdav-pending-plugins: "";
+    in-out property <bool> webdav-scope-accounts: false;
+    in-out property <bool> webdav-scope-prefs: true;
+    in-out property <bool> webdav-scope-history: true;
+    in-out property <bool> webdav-scope-favorites: true;
+    in-out property <bool> webdav-scope-hidden-resume: true;
+    in-out property <bool> webdav-scope-credentials: false;
+    in property <string> webdav-test-hint: "";
+
+    callback toggle-cross-server-resume(bool);
+    callback save-writeback(bool, string, bool);
+    callback refresh-writeback-status();
+    callback retry-writeback(string);
+    callback clear-finished-writeback();
+    callback start-trakt-auth();
+    callback cancel-trakt-auth();
+    callback logout-trakt();
+    callback start-ducklog-auth();
+    callback cancel-ducklog-auth();
+    callback logout-ducklog();
+    callback login-bangumi-token(string);
+    callback logout-bangumi();
+    callback delete-watch-history(string);
+    callback clear-watch-history();
+    callback scan-restore-history();
+    callback scan-restore-next(int);
+    callback restore-candidate(int);
+    callback dismiss-restore-report();
+    callback webdav-save-config(string, string, string, string, bool, bool, bool, bool, bool, bool);
+    callback webdav-test-connection(string, string, string);
+    callback webdav-sync-now();
+    callback webdav-disable();
+    callback unblock-item(string, string);
+
+    spacing: 16px;
+    alignment: start;
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: start;
+        spacing: 16px;
+
+        SettingsPanel {
+            title: "跨服续播与进度回传";
+
+            SettingRow {
+                title: "跨服自动续播";
+                subtitle: "切换服务器自动接续最新进度";
+                VerticalLayout { alignment: center; CinemaToggle { checked: root.cross-server-resume; toggled(v) => { root.toggle-cross-server-resume(v); } } }
+            }
+
+            SettingRow {
+                title: "跨服进度回传";
+                subtitle: "看完后同步写回其它服务器";
+                divider: root.writeback-enabled;
+                VerticalLayout { alignment: center; CinemaToggle { checked: root.writeback-enabled; toggled(v) => { root.save-writeback(v, root.writeback-range, root.writeback-progress); } } }
+            }
+
+            if root.writeback-enabled: SettingRow {
+                title: "回传范围";
+                SegmentedControl {
+                    width: 220px;
+                    seg-height: 32px;
+                    options: ["全部服", "仅首台", "最近服"];
+                    active-index: root.writeback-range == "first" ? 1 : (root.writeback-range == "latest" ? 2 : 0);
+                    selected(i) => {
+                        root.save-writeback(true, i == 1 ? "first" : (i == 2 ? "latest" : "all"), root.writeback-progress);
+                    }
+                }
+            }
+
+            if root.writeback-enabled: SettingRow {
+                title: "同步精确播放进度";
+                divider: true;
+                VerticalLayout { alignment: center; CinemaToggle { checked: root.writeback-progress; toggled(v) => { root.save-writeback(true, root.writeback-range, v); } } }
+            }
+
+            // 回传队列状态面板 (S-3)
+            VerticalLayout {
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: space-between;
+                    Text {
+                        text: root.wb-status-summary != "" ? ("回传队列：" + root.wb-status-summary) : "回传队列：暂无任务";
+                        color: root.wb-failed > 0 ? Theme.danger : Theme.text-muted;
+                        font-size: 12.5px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        SettingActionBtn { label: "刷新"; btn-height: 28px; clicked => { root.refresh-writeback-status(); } }
+                        if root.wb-failed > 0: SettingActionBtn { label: "重试失败"; primary: true; btn-height: 28px; clicked => { root.retry-writeback(""); } }
+                        SettingActionBtn { label: "清理已完成"; btn-height: 28px; clicked => { root.clear-finished-writeback(); } }
+                    }
+                }
+
+                if root.wb-last-error != "": Rectangle {
+                    height: wb-err-t.preferred-height + 14px;
+                    border-radius: 7px;
+                    background: Theme.danger-soft;
+                    border-width: 1px;
+                    border-color: Theme.danger;
+                    wb-err-t := Text {
+                        x: 10px; y: 7px;
+                        width: parent.width - 20px;
+                        text: "最近错误：" + root.wb-last-error;
+                        color: Theme.danger;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+
+                for t in root.wb-tasks: Rectangle {
+                    height: t.last-error != "" ? 58px : 44px;
+                    border-radius: 7px;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: t.state == "failed" ? Theme.danger : Theme.border-subtle;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: t.title + " → " + t.target-server;
+                                color: Theme.text;
+                                font-size: 12.5px;
+                                font-weight: 600;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: t.state-label + " · " + t.progress-text + (t.attempts > 0 ? (" · 重试 " + t.attempts + " 次") : "");
+                                color: t.state == "failed" ? Theme.danger : Theme.text-muted;
+                                font-size: 11.5px;
+                                overflow: elide;
+                            }
+                            if t.last-error != "": Text {
+                                text: t.last-error;
+                                color: Theme.danger;
+                                font-size: 11px;
+                                overflow: elide;
+                            }
+                        }
+                        if t.state == "failed": VerticalLayout {
+                            alignment: center;
+                            SettingActionBtn { label: "重试"; primary: true; btn-height: 26px; clicked => { root.retry-writeback(t.task-id); } }
+                        }
+                    }
+                }
+            }
+        }
+
+        SettingsPanel {
+            title: "外部追剧账号";
+
+            SettingRow {
+                title: "Trakt";
+                subtitle: root.trakt-connected
+                    ? ((root.trakt-user != "" ? ("已连接：" + root.trakt-user) : "已连接") + (root.trakt-needs-reauth ? "（需重新授权）" : ""))
+                    : (root.trakt-code-hint != "" ? root.trakt-code-hint : "未连接");
+                HorizontalLayout {
+                    spacing: 8px;
+                    if !root.trakt-connected && !root.trakt-auth-pending: SettingActionBtn { label: "设备码授权"; primary: true; clicked => { root.start-trakt-auth(); } }
+                    if !root.trakt-connected && root.trakt-auth-pending: SettingActionBtn { label: "取消授权"; danger: true; clicked => { root.cancel-trakt-auth(); } }
+                    if root.trakt-connected && root.trakt-needs-reauth: SettingActionBtn { label: "重新授权"; primary: true; clicked => { root.start-trakt-auth(); } }
+                    if root.trakt-connected: SettingActionBtn { label: "断开"; danger: true; clicked => { root.logout-trakt(); } }
+                }
+            }
+
+            SettingRow {
+                title: "Ducklog";
+                subtitle: root.ducklog-connected
+                    ? ((root.ducklog-user != "" ? ("已连接：" + root.ducklog-user) : "已连接") + (root.ducklog-needs-reauth ? "（需重新授权）" : ""))
+                    : (root.ducklog-code-hint != "" ? root.ducklog-code-hint : "未连接（兼容 Trakt，直连免代理）");
+                HorizontalLayout {
+                    spacing: 8px;
+                    if !root.ducklog-connected && !root.ducklog-auth-pending: SettingActionBtn { label: "设备码授权"; primary: true; clicked => { root.start-ducklog-auth(); } }
+                    if !root.ducklog-connected && root.ducklog-auth-pending: SettingActionBtn { label: "取消授权"; danger: true; clicked => { root.cancel-ducklog-auth(); } }
+                    if root.ducklog-connected && root.ducklog-needs-reauth: SettingActionBtn { label: "重新授权"; primary: true; clicked => { root.start-ducklog-auth(); } }
+                    if root.ducklog-connected: SettingActionBtn { label: "断开"; danger: true; clicked => { root.logout-ducklog(); } }
+                }
+            }
+
+            if root.ducklog-connected: SettingRow {
+                title: "从 Trakt 一键迁移到 Ducklog";
+                subtitle: !root.trakt-connected
+                    ? "请先在上方连接 Trakt 账号，连接后可一键迁移观看历史、待看与收藏"
+                    : (root.ducklog-migrate-result != ""
+                        ? root.ducklog-migrate-result
+                        : "将 Trakt 观看历史、待看列表与收藏无缝迁移到 Ducklog（重复项自动跳过）");
+                SettingActionBtn {
+                    label: !root.trakt-connected ? "先连接 Trakt" : (root.ducklog-migrating ? "迁移中…" : "一键迁移");
+                    primary: true;
+                    clicked => {
+                        if !root.trakt-connected {
+                            root.start-trakt-auth();
+                        } else if !root.ducklog-migrating {
+                            root.ducklog-migrate-dialog-open = true;
+                        }
+                    }
+                }
+            }
+
+            SettingRow {
+                title: "Bangumi 番组计划";
+                subtitle: root.bangumi-connected
+                    ? ((root.bangumi-user != "" ? ("已连接：" + root.bangumi-user) : "已连接") + (root.bangumi-needs-reauth ? "（需重新授权）" : ""))
+                    : "输入 Access Token 连接";
+                divider: false;
+                if root.bangumi-connected: SettingActionBtn { label: "断开"; danger: true; clicked => { root.logout-bangumi(); } }
+                if !root.bangumi-connected: HorizontalLayout {
+                    spacing: 8px;
+                    CinemaInput { text <=> root.bangumi-token-input; placeholder: "粘贴 Token"; password: true; width: 180px; input-height: 36px; }
+                    SettingActionBtn {
+                        label: "连接";
+                        primary: true;
+                        clicked => {
+                            root.login-bangumi-token(root.bangumi-token-input);
+                            root.bangumi-token-input = "";
+                        }
+                    }
+                }
+            }
+        }
+
+        // WebDAV 云端自动同步 (P3-3 / SPEC §4.7)
+        SettingsPanel {
+            title: "WebDAV 云同步";
+            description: "零知识端到端加密 · 跨设备自动同步配置与记录";
+            badge: root.webdav-state-label;
+
+            VerticalLayout {
+                spacing: 8px;
+                CinemaInput { text <=> root.webdav-endpoint; placeholder: "WebDAV 地址（如 https://dav.example.com/linplayer/）"; input-height: 36px; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    CinemaInput { text <=> root.webdav-username; placeholder: "用户名"; horizontal-stretch: 1; input-height: 36px; }
+                    CinemaInput {
+                        text <=> root.webdav-password-input;
+                        placeholder: root.webdav-has-password ? "密码（已保存，留空不修改）" : "密码";
+                        password: true;
+                        horizontal-stretch: 1;
+                        input-height: 36px;
+                    }
+                }
+                CinemaInput {
+                    text <=> root.webdav-passphrase-input;
+                    placeholder: root.webdav-has-passphrase ? "端到端加密口令（已保存，留空不修改）" : "端到端加密口令（必填，不会上传云端）";
+                    password: true;
+                    input-height: 36px;
+                }
+
+                Text {
+                    text: "同步范围（服务器账号与凭据默认关闭，开启后仅以加密形式同步）：";
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        SettingCheckRow { label: "服务器账号"; checked: root.webdav-scope-accounts; toggled(v) => { root.webdav-scope-accounts = v; } }
+                        SettingCheckRow { label: "全局偏好设置"; checked: root.webdav-scope-prefs; toggled(v) => { root.webdav-scope-prefs = v; } }
+                        SettingCheckRow { label: "观看历史"; checked: root.webdav-scope-history; toggled(v) => { root.webdav-scope-history = v; } }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        SettingCheckRow { label: "收藏与换源链路"; checked: root.webdav-scope-favorites; toggled(v) => { root.webdav-scope-favorites = v; } }
+                        SettingCheckRow { label: "隐藏续播"; checked: root.webdav-scope-hidden-resume; toggled(v) => { root.webdav-scope-hidden-resume = v; } }
+                        SettingCheckRow { label: "代理与第三方凭据"; checked: root.webdav-scope-credentials; toggled(v) => { root.webdav-scope-credentials = v; } }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    SettingActionBtn {
+                        label: root.webdav-enabled ? "保存配置" : "保存并启用";
+                        primary: true;
+                        clicked => {
+                            root.webdav-save-config(
+                                root.webdav-endpoint,
+                                root.webdav-username,
+                                root.webdav-password-input,
+                                root.webdav-passphrase-input,
+                                root.webdav-scope-accounts,
+                                root.webdav-scope-prefs,
+                                root.webdav-scope-history,
+                                root.webdav-scope-favorites,
+                                root.webdav-scope-hidden-resume,
+                                root.webdav-scope-credentials,
+                            );
+                            root.webdav-password-input = "";
+                            root.webdav-passphrase-input = "";
+                        }
+                    }
+                    SettingActionBtn {
+                        label: "测试连接";
+                        clicked => {
+                            root.webdav-test-connection(
+                                root.webdav-endpoint,
+                                root.webdav-username,
+                                root.webdav-password-input,
+                            );
+                        }
+                    }
+                    SettingActionBtn {
+                        label: "立即同步";
+                        enabled: root.webdav-enabled;
+                        clicked => { root.webdav-sync-now(); }
+                    }
+                    if root.webdav-enabled: SettingActionBtn {
+                        label: "断开连接";
+                        danger: true;
+                        clicked => { root.webdav-disable(); }
+                    }
+                }
+
+                if root.webdav-last-sync-at != "" || !root.webdav-etag-supported: Text {
+                    text: (root.webdav-last-sync-at != "" ? ("上次同步：" + root.webdav-last-sync-at) : "")
+                        + (!root.webdav-etag-supported ? "  ·  服务器不支持 ETag 乐观锁，已降级校验" : "");
+                    color: !root.webdav-etag-supported ? Theme.danger : Theme.text-muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+
+                if root.webdav-test-hint != "": Text {
+                    text: root.webdav-test-hint;
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+
+                if root.webdav-pending-plugins != "": Text {
+                    text: "云端插件建议：" + root.webdav-pending-plugins;
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+
+                if root.webdav-last-error != "": Rectangle {
+                    height: wd-err-t.preferred-height + 14px;
+                    border-radius: 7px;
+                    background: Theme.danger-soft;
+                    border-width: 1px;
+                    border-color: Theme.danger;
+                    wd-err-t := Text {
+                        x: 10px; y: 7px;
+                        width: parent.width - 20px;
+                        text: root.webdav-last-error;
+                        color: Theme.danger;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+
+        SettingsPanel {
+            title: "已屏蔽内容";
+            badge: root.blocked-items.length + " 项";
+
+            if root.blocked-items.length == 0: Text {
+                text: "暂无已屏蔽的媒体库或影片";
+                color: Theme.text-muted;
+                font-size: 13.5px;
+            }
+
+            for b in root.blocked-items: Rectangle {
+                height: 44px;
+                border-radius: 8px;
+                background: Theme.surface;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 10px;
+                    spacing: 8px;
+                    Text { text: b.name != "" ? b.name : b.id; color: Theme.text; font-size: 13.5px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                    VerticalLayout {
+                        alignment: center;
+                        SettingActionBtn { label: "解除屏蔽"; primary: true; btn-height: 28px; clicked => { root.unblock-item(b.id, b.name); } }
+                    }
+                }
+            }
+        }
+    }
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: start;
+        SettingsPanel {
+            title: "本地观看记录";
+            badge: root.watch-history.length + " 条";
+
+            HorizontalLayout {
+                spacing: 8px;
+                SettingActionBtn { label: "扫描跨服恢复"; primary: true; clicked => { root.scan-restore-history(); } }
+                SettingActionBtn { label: "清空记录"; danger: true; clicked => { root.clear-watch-history(); } }
+            }
+
+            // 跨服恢复扫描报告与人工确认候选 (S-6)
+            if root.restore-report-visible: Rectangle {
+                border-radius: 9px;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: space-between;
+                        Text {
+                            text: "扫描结果：已扫描 " + root.restore-scanned + " / " + root.restore-total
+                                + " 条 · 自动恢复 " + root.restore-auto-restored
+                                + " 条 · 更新 " + root.restore-updated
+                                + " 条 · 待确认 " + root.restore-candidates.length + " 条";
+                            color: Theme.text;
+                            font-size: 12.5px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            wrap: word-wrap;
+                        }
+                        SettingActionBtn { label: "关闭"; btn-height: 26px; clicked => { root.dismiss-restore-report(); } }
+                    }
+
+                    if root.restore-truncated: HorizontalLayout {
+                        spacing: 8px;
+                        alignment: space-between;
+                        Text {
+                            text: "本批已截断，还有更多记录待扫描（下一页偏移：" + root.restore-next-offset + "）";
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        SettingActionBtn {
+                            label: "下一页";
+                            primary: true;
+                            btn-height: 28px;
+                            clicked => { root.scan-restore-next(root.restore-next-offset); }
+                        }
+                    }
+
+                    if root.restore-errors-text != "": Rectangle {
+                        height: rr-err-t.preferred-height + 12px;
+                        border-radius: 6px;
+                        background: Theme.danger-soft;
+                        rr-err-t := Text {
+                            x: 8px; y: 6px;
+                            width: parent.width - 16px;
+                            text: "扫描警告：" + root.restore-errors-text;
+                            color: Theme.danger;
+                            font-size: 11.5px;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    for cand in root.restore-candidates: Rectangle {
+                        height: 62px;
+                        border-radius: 7px;
+                        background: Theme.surface-card;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 8px;
+                            spacing: 8px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: cand.source-title + " → " + cand.matched-title;
+                                    color: Theme.text;
+                                    font-size: 12.5px;
+                                    font-weight: 600;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: cand.confidence-label + " · " + cand.progress-text + " · " + cand.reason;
+                                    color: Theme.text-muted;
+                                    font-size: 11.5px;
+                                    overflow: elide;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                SettingActionBtn {
+                                    label: "确认恢复";
+                                    primary: true;
+                                    btn-height: 28px;
+                                    clicked => { root.restore-candidate(cand.index); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.watch-history.length == 0: Rectangle {
+                height: 120px;
+                border-radius: 9px;
+                background: Theme.surface;
+                Text {
+                    text: "暂无本地观看记录";
+                    color: Theme.text-muted;
+                    font-size: 13.5px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            VerticalLayout {
+                spacing: 6px;
+                for h in root.watch-history: Rectangle {
+                    height: 48px;
+                    border-radius: 8px;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 10px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: h.title; color: Theme.text; font-size: 13.5px; font-weight: 600; overflow: elide; }
+                            Text {
+                                text: (h.subtitle != "" ? (h.subtitle + " · ") : "")
+                                    + h.server-name + " · " + h.progress-text
+                                    + (h.watched-at != "" ? (" · " + h.watched-at) : "");
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                overflow: elide;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            SettingActionBtn { label: "删除"; danger: true; btn-height: 28px; clicked => { root.delete-watch-history(h.id); } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

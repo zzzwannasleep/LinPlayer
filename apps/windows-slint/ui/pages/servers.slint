@@ -1,4 +1,7 @@
-import { Theme, ServerItemData, ServerLineItem, BatchPreviewItem } from "../tokens.slint";
+import {
+    Theme, ServerItemData, ServerLineItem, BatchPreviewItem,
+    CloudDriverItem, CloudSpaceItem
+} from "../tokens.slint";
 import {
     CinemaInput, AccentButton, GlassButton, SegmentedControl, CinemaToggle, CircleIconButton, SmoothScroll
 } from "../components.slint";
@@ -22,7 +25,47 @@ export component ServersPage inherits Rectangle {
     // 表单可受控清空的路径输入（反代子路径）
     in-out property <string> form-path: "";
 
-    private property <int> source-tab: 0; // 0 = Emby, 1 = UHD, 2 = 本地文件夹
+    // 本地文件夹注册与刮削配置状态
+    in-out property <string> local-add-folder-path: "";
+    private property <string> local-add-name: "";
+    private property <bool> local-add-scrape: true;
+    private property <string> local-add-roots: "";
+
+    in-out property <bool> scrape-cfg-modal-open: false;
+    in property <string> scrape-cfg-server-id: "";
+    in property <string> scrape-cfg-server-name: "";
+    in-out property <bool> scrape-cfg-enabled: false;
+    in-out property <string> scrape-cfg-roots: "";
+    in-out property <string> scrape-cfg-default-view: "library";
+
+    // 网盘驱动、扫码/账密/短信/Cookie/Token 登录与多空间状态
+    in property <[CloudDriverItem]> cloud-drivers;
+    in-out property <int> cloud-driver-idx: 0;
+    in-out property <string> cloud-login-mode: "password"; // qr | password | sms | cookie | token
+    private property <string> cloud-qr-client: "web"; // web | android | tv | alipaymini
+    in property <image> cloud-qr-image;
+    in property <bool> cloud-qr-has-image: false;
+    in property <string> cloud-qr-status: "";
+    in property <string> cloud-qr-tip: "";
+
+    private property <string> cloud-base-url: "";
+    private property <string> cloud-user: "";
+    private property <string> cloud-pass: "";
+    private property <string> cloud-phone: "";
+    private property <string> cloud-sms-code: "";
+    in-out property <string> cloud-sms-session-id: "";
+    in-out property <string> cloud-cookie-input: "";
+    private property <string> cloud-cookie-name: "";
+    private property <string> cloud-token-input: "";
+    private property <string> cloud-auth-proxy: "https://api.oplist.org";
+    private property <string> cloud-token-name: "";
+
+    in-out property <bool> spaces-modal-open: false;
+    in property <string> spaces-modal-server-id: "";
+    in property <string> spaces-modal-server-name: "";
+    in property <[CloudSpaceItem]> spaces-modal-items;
+
+    private property <int> source-tab: 0; // 0 = Emby, 1 = UHD, 2 = 本地文件夹, 3 = 网盘
     private property <string> form-name: "";
     private property <string> form-url: "";
     private property <string> form-user: "";
@@ -80,6 +123,22 @@ export component ServersPage inherits Rectangle {
     callback commit-batch(string, string, string);
 
     callback open-local-folder();
+    callback pick-local-source-folder();
+    callback add-local-source(string, string, bool, string);
+    callback open-scrape-config(string, string);
+    callback save-scrape-config(string, bool, string, string);
+
+    callback start-cloud-qr(string, string);
+    callback cancel-cloud-qr();
+    callback login-cloud-password(string, string, string, string);
+    callback send-cloud-sms(string, string);
+    callback login-cloud-sms(string, string, string, string);
+    callback login-cloud-cookie(string, string, string);
+    callback open-cloud-web-login(string);
+    callback paste-cloud-cookie();
+    callback login-cloud-token(string, string, string, string);
+    callback open-cloud-spaces(string, string);
+    callback set-cloud-space(string, string);
 
     background: Theme.bg;
 
@@ -109,7 +168,7 @@ export component ServersPage inherits Rectangle {
                         font-weight: 700;
                     }
                     Text {
-                        text: "支持多 Emby 账号、UHD 原生模式、多线路测速切换、批量导入与本机文件夹";
+                        text: "支持多 Emby 账号、UHD 原生模式、多线路测速切换、批量导入、网盘与本机文件夹";
                         color: Theme.text-muted;
                         font-size: 12.5px;
                     }
@@ -147,9 +206,14 @@ export component ServersPage inherits Rectangle {
                     spacing: 16px;
 
                     SegmentedControl {
-                        options: ["Emby 服务器", "UHD", "本地文件夹"];
+                        options: ["Emby 服务器", "UHD", "本地文件夹", "网盘"];
                         active-index: root.source-tab;
-                        selected(i) => { root.source-tab = i; }
+                        selected(i) => {
+                            if root.source-tab == 3 && i != 3 {
+                                root.cancel-cloud-qr();
+                            }
+                            root.source-tab = i;
+                        }
                     }
 
                     if root.source-tab == 0: VerticalLayout {
@@ -416,17 +480,383 @@ export component ServersPage inherits Rectangle {
 
                     if root.source-tab == 2: VerticalLayout {
                         alignment: start;
-                        spacing: 14px;
+                        spacing: 12px;
                         Text {
-                            text: "直接浏览并播放本机硬盘中的视频目录，无需部署媒体服务器；也可直接把视频文件拖入窗口立即播放。";
+                            text: "将本机目录添加为媒体库源，可开启「刮削为媒体库」自动生成海报墙，或随时切回文件夹直连浏览。";
                             color: Theme.text-secondary;
-                            font-size: 13px;
+                            font-size: 12.5px;
                             wrap: word-wrap;
                         }
-                        AccentButton {
-                            label: "选择本地文件夹";
-                            btn-height: 38px;
-                            clicked => { root.open-local-folder(); }
+                        VerticalLayout {
+                            spacing: 6px;
+                            Text { text: "文件夹路径"; color: Theme.text-secondary; font-size: 12px; font-weight: 500; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                CinemaInput {
+                                    text <=> root.local-add-folder-path;
+                                    placeholder: "例如 D:\\Movies";
+                                    horizontal-stretch: 1;
+                                }
+                                GlassButton {
+                                    label: "浏览...";
+                                    btn-height: 36px;
+                                    clicked => { root.pick-local-source-folder(); }
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            spacing: 6px;
+                            Text { text: "显示名称（可选）"; color: Theme.text-secondary; font-size: 12px; font-weight: 500; }
+                            CinemaInput { text <=> root.local-add-name; placeholder: "留空自动使用目录名"; }
+                        }
+                        HorizontalLayout {
+                            alignment: space-between;
+                            height: 34px;
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 2px;
+                                Text { text: "开启刮削为媒体库"; color: Theme.text; font-size: 13px; font-weight: 600; }
+                                Text { text: "自动匹配 TMDB 海报墙与剧集元信息（对本地目录严格只读）"; color: Theme.text-muted; font-size: 11px; }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                CinemaToggle {
+                                    checked: root.local-add-scrape;
+                                    toggled(v) => { root.local-add-scrape = v; }
+                                }
+                            }
+                        }
+                        if root.local-add-scrape: VerticalLayout {
+                            spacing: 6px;
+                            Text { text: "扫描子目录（可选，逗号分隔，留空扫整个根目录）"; color: Theme.text-secondary; font-size: 12px; font-weight: 500; }
+                            CinemaInput { text <=> root.local-add-roots; placeholder: "例如 Movies, TV, Anime"; }
+                        }
+                        if root.status-text != "": Text {
+                            text: root.status-text;
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            AccentButton {
+                                label: root.busy ? "正在添加..." : "添加本地源";
+                                enabled: !root.busy && root.local-add-folder-path != "";
+                                horizontal-stretch: 1;
+                                btn-height: 38px;
+                                clicked => {
+                                    root.add-local-source(root.local-add-folder-path, root.local-add-name, root.local-add-scrape, root.local-add-roots);
+                                }
+                            }
+                            GlassButton {
+                                label: "仅临时浏览文件夹";
+                                btn-height: 38px;
+                                clicked => { root.open-local-folder(); }
+                            }
+                        }
+                    }
+
+                    if root.source-tab == 3: VerticalLayout {
+                        alignment: start;
+                        spacing: 14px;
+
+                        Text {
+                            text: "选择网盘并登录（支持扫码、账密、短信、Cookie 与 api.oplist.org Token；对网盘严格只读）";
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+
+                        // 网盘驱动选择器（规整 4 列绝对定位网格，绝不溢出）
+                        if root.cloud-drivers.length > 0: Rectangle {
+                            private property <int> cols: 4;
+                            private property <length> gap: 8px;
+                            private property <length> cell-w: (self.width - 3 * self.gap) / 4;
+                            private property <length> cell-h: 34px;
+                            private property <int> rows: Math.ceil(root.cloud-drivers.length / 4);
+                            height: self.rows * self.cell-h + max(0, self.rows - 1) * self.gap;
+                            background: transparent;
+
+                            for drv[di] in root.cloud-drivers: Rectangle {
+                                x: Math.mod(di, 4) * (parent.cell-w + parent.gap);
+                                y: Math.floor(di / 4) * (parent.cell-h + parent.gap);
+                                width: parent.cell-w;
+                                height: parent.cell-h;
+                                border-radius: Theme.radius-sm;
+                                background: root.cloud-driver-idx == di ? Theme.primary-bg : (dta.has-hover ? Theme.surface-hover : Theme.surface);
+                                border-width: 1px;
+                                border-color: root.cloud-driver-idx == di ? Theme.primary-bg : Theme.border;
+                                animate background { duration: Theme.dur-fast; }
+                                Text {
+                                    x: 8px;
+                                    width: parent.width - 16px;
+                                    height: parent.height;
+                                    text: drv.name;
+                                    color: root.cloud-driver-idx == di ? Theme.primary-text : Theme.text;
+                                    font-size: 12px;
+                                    font-weight: root.cloud-driver-idx == di ? 700 : 500;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                dta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.cancel-cloud-qr();
+                                        root.cloud-driver-idx = di;
+                                        if drv.supports-qr { root.cloud-login-mode = "qr"; }
+                                        else if drv.supports-password { root.cloud-login-mode = "password"; }
+                                        else if drv.supports-cookie { root.cloud-login-mode = "cookie"; }
+                                        else if drv.supports-token { root.cloud-login-mode = "token"; }
+                                        else if drv.supports-sms { root.cloud-login-mode = "sms"; }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 分隔线
+                        if root.cloud-drivers.length > 0: Rectangle {
+                            height: 1px;
+                            background: Theme.border;
+                        }
+
+                        // 登录方式切换条（按所选驱动动态显示）
+                        if root.cloud-drivers.length > 0: HorizontalLayout {
+                            alignment: start;
+                            spacing: 8px;
+                            if root.cloud-drivers[root.cloud-driver-idx].supports-qr: GlassButton {
+                                label: "扫码登录";
+                                active: root.cloud-login-mode == "qr";
+                                btn-height: 32px;
+                                clicked => { root.cloud-login-mode = "qr"; }
+                            }
+                            if root.cloud-drivers[root.cloud-driver-idx].supports-password: GlassButton {
+                                label: "账号密码";
+                                active: root.cloud-login-mode == "password";
+                                btn-height: 32px;
+                                clicked => { root.cancel-cloud-qr(); root.cloud-login-mode = "password"; }
+                            }
+                            if root.cloud-drivers[root.cloud-driver-idx].supports-sms: GlassButton {
+                                label: "短信验证码";
+                                active: root.cloud-login-mode == "sms";
+                                btn-height: 32px;
+                                clicked => { root.cancel-cloud-qr(); root.cloud-login-mode = "sms"; }
+                            }
+                            if root.cloud-drivers[root.cloud-driver-idx].supports-cookie: GlassButton {
+                                label: "Cookie";
+                                active: root.cloud-login-mode == "cookie";
+                                btn-height: 32px;
+                                clicked => { root.cancel-cloud-qr(); root.cloud-login-mode = "cookie"; }
+                            }
+                            if root.cloud-drivers[root.cloud-driver-idx].supports-token: GlassButton {
+                                label: "Token / 授权站";
+                                active: root.cloud-login-mode == "token";
+                                btn-height: 32px;
+                                clicked => { root.cancel-cloud-qr(); root.cloud-login-mode = "token"; }
+                            }
+                        }
+
+                        // ── 扫码登录 ──
+                        if root.cloud-drivers.length > 0 && root.cloud-login-mode == "qr": VerticalLayout {
+                            spacing: 10px;
+                            if root.cloud-drivers[root.cloud-driver-idx].has-qr-clients: HorizontalLayout {
+                                alignment: start;
+                                spacing: 6px;
+                                Text { text: "登录端型（防互踢）："; color: Theme.text-secondary; font-size: 12px; vertical-alignment: center; }
+                                for cli in ["web", "android", "tv", "alipaymini"]: GlassButton {
+                                    label: cli;
+                                    active: root.cloud-qr-client == cli;
+                                    btn-height: 26px;
+                                    clicked => { root.cloud-qr-client = cli; }
+                                }
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: 10px;
+                                AccentButton {
+                                    label: root.cloud-qr-has-image ? "刷新二维码" : "获取二维码";
+                                    btn-height: 36px;
+                                    clicked => {
+                                        root.start-cloud-qr(
+                                            root.cloud-drivers[root.cloud-driver-idx].kind,
+                                            root.cloud-drivers[root.cloud-driver-idx].has-qr-clients ? root.cloud-qr-client : ""
+                                        );
+                                    }
+                                }
+                                if root.cloud-qr-status == "waiting" || root.cloud-qr-status == "scanned": GlassButton {
+                                    label: "取消扫码";
+                                    btn-height: 36px;
+                                    clicked => { root.cancel-cloud-qr(); }
+                                }
+                            }
+                            if root.cloud-qr-has-image: HorizontalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 196px;
+                                    height: 196px;
+                                    border-radius: Theme.radius-md;
+                                    background: #FFFFFF;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+                                    Image {
+                                        source: root.cloud-qr-image;
+                                        x: 8px;
+                                        y: 8px;
+                                        width: 180px;
+                                        height: 180px;
+                                        image-fit: contain;
+                                    }
+                                }
+                            }
+                            if root.cloud-qr-tip != "": Text {
+                                text: root.cloud-qr-tip;
+                                color: root.cloud-qr-status == "error" || root.cloud-qr-status == "expired" ? Theme.danger : Theme.text-secondary;
+                                font-size: 12.5px;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        // ── 账密登录 ──
+                        if root.cloud-drivers.length > 0 && root.cloud-login-mode == "password": VerticalLayout {
+                            spacing: 10px;
+                            if root.cloud-drivers[root.cloud-driver-idx].kind == "openlist": VerticalLayout {
+                                spacing: 6px;
+                                Text { text: "OpenList / AList 地址"; color: Theme.text-secondary; font-size: 12px; }
+                                CinemaInput { text <=> root.cloud-base-url; placeholder: "https://alist.example.com"; }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 6px;
+                                    Text { text: "用户名 / 手机号"; color: Theme.text-secondary; font-size: 12px; }
+                                    CinemaInput { text <=> root.cloud-user; placeholder: "账号"; }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 6px;
+                                    Text { text: "密码"; color: Theme.text-secondary; font-size: 12px; }
+                                    CinemaInput { text <=> root.cloud-pass; password: true; placeholder: "密码"; }
+                                }
+                            }
+                            AccentButton {
+                                label: root.busy ? "正在登录..." : "登录网盘";
+                                enabled: !root.busy;
+                                btn-height: 36px;
+                                clicked => {
+                                    root.login-cloud-password(
+                                        root.cloud-drivers[root.cloud-driver-idx].kind,
+                                        root.cloud-base-url,
+                                        root.cloud-user,
+                                        root.cloud-pass
+                                    );
+                                }
+                            }
+                        }
+
+                        // ── 短信验证码登录 ──
+                        if root.cloud-drivers.length > 0 && root.cloud-login-mode == "sms": VerticalLayout {
+                            spacing: 10px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                CinemaInput { text <=> root.cloud-phone; placeholder: "输入手机号"; horizontal-stretch: 1; }
+                                GlassButton {
+                                    label: "发送验证码";
+                                    enabled: !root.busy && root.cloud-phone != "";
+                                    btn-height: 36px;
+                                    clicked => {
+                                        root.send-cloud-sms(root.cloud-drivers[root.cloud-driver-idx].kind, root.cloud-phone);
+                                    }
+                                }
+                            }
+                            CinemaInput { text <=> root.cloud-sms-code; placeholder: "输入短信验证码"; }
+                            AccentButton {
+                                label: root.busy ? "正在验证..." : "验证码登录";
+                                enabled: !root.busy && root.cloud-phone != "" && root.cloud-sms-code != "";
+                                btn-height: 36px;
+                                clicked => {
+                                    root.login-cloud-sms(
+                                        root.cloud-drivers[root.cloud-driver-idx].kind,
+                                        root.cloud-sms-session-id,
+                                        root.cloud-phone,
+                                        root.cloud-sms-code
+                                    );
+                                }
+                            }
+                        }
+
+                        // ── Cookie 登录 ──
+                        if root.cloud-drivers.length > 0 && root.cloud-login-mode == "cookie": VerticalLayout {
+                            spacing: 10px;
+                            Text {
+                                text: "点击「网页登录」在浏览器登录对应网盘并复制 Cookie（如 115 的 UID/CID/SEID、百度的 BDUSS、夸克的 __puus），再点一键粘贴。";
+                                color: Theme.text-muted;
+                                font-size: 11.5px;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: 8px;
+                                GlassButton {
+                                    label: "网页登录";
+                                    btn-height: 32px;
+                                    clicked => { root.open-cloud-web-login(root.cloud-drivers[root.cloud-driver-idx].kind); }
+                                }
+                                GlassButton {
+                                    label: "从剪贴板粘贴";
+                                    btn-height: 32px;
+                                    clicked => { root.paste-cloud-cookie(); }
+                                }
+                            }
+                            CinemaInput { text <=> root.cloud-cookie-input; placeholder: "粘贴完整 Cookie 字符串..."; }
+                            CinemaInput { text <=> root.cloud-cookie-name; placeholder: "自定义名称（可选）"; }
+                            AccentButton {
+                                label: root.busy ? "正在校验 Cookie..." : "Cookie 登录";
+                                enabled: !root.busy && root.cloud-cookie-input != "";
+                                btn-height: 36px;
+                                clicked => {
+                                    root.login-cloud-cookie(
+                                        root.cloud-drivers[root.cloud-driver-idx].kind,
+                                        root.cloud-cookie-input,
+                                        root.cloud-cookie-name
+                                    );
+                                }
+                            }
+                        }
+
+                        // ── Token / api.oplist.org 授权登录 ──
+                        if root.cloud-drivers.length > 0 && root.cloud-login-mode == "token": VerticalLayout {
+                            spacing: 10px;
+                            Text {
+                                text: "粘贴 Refresh Token（可通过 OpenList 认证站点获取），支持自定义中转认证站点地址。";
+                                color: Theme.text-muted;
+                                font-size: 11.5px;
+                                wrap: word-wrap;
+                            }
+                            CinemaInput { text <=> root.cloud-token-input; placeholder: "Refresh Token"; }
+                            CinemaInput { text <=> root.cloud-auth-proxy; placeholder: "认证站点地址（默认 https://api.oplist.org）"; }
+                            CinemaInput { text <=> root.cloud-token-name; placeholder: "自定义名称（可选）"; }
+                            AccentButton {
+                                label: root.busy ? "正在授权..." : "Token 登录";
+                                enabled: !root.busy && root.cloud-token-input != "";
+                                btn-height: 36px;
+                                clicked => {
+                                    root.login-cloud-token(
+                                        root.cloud-drivers[root.cloud-driver-idx].kind,
+                                        root.cloud-token-input,
+                                        root.cloud-auth-proxy,
+                                        root.cloud-token-name
+                                    );
+                                }
+                            }
+                        }
+
+                        if root.status-text != "": Text {
+                            text: root.status-text;
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            wrap: word-wrap;
                         }
                     }
                 }
@@ -500,6 +930,26 @@ export component ServersPage inherits Rectangle {
                                         }
                                     }
                                 }
+                                if srv.source-kind != "emby" && srv.source-kind != "uhd" && srv.source-kind != "": Rectangle {
+                                    height: 19px;
+                                    y: 1px;
+                                    width: self.preferred-width;
+                                    border-radius: 5px;
+                                    background: Theme.surface-pill;
+                                    border-width: 1px;
+                                    border-color: Theme.border-strong;
+                                    HorizontalLayout {
+                                        padding-left: 6px;
+                                        padding-right: 6px;
+                                        Text {
+                                            text: srv.source-kind == "local" ? "本地" : srv.source-kind;
+                                            color: Theme.text-secondary;
+                                            font-size: 10px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
                                 if srv.active: Rectangle {
                                     height: 19px;
                                     y: 1px;
@@ -547,12 +997,30 @@ export component ServersPage inherits Rectangle {
                                 }
                             }
 
-                            VerticalLayout {
+                            if srv.source-kind == "emby" || srv.source-kind == "uhd" || srv.source-kind == "": VerticalLayout {
                                 alignment: center;
                                 GlassButton {
                                     label: "线路";
                                     btn-height: 30px;
                                     clicked => { root.open-lines(srv.id); }
+                                }
+                            }
+
+                            if srv.source-kind != "emby" && srv.source-kind != "uhd" && srv.source-kind != "": VerticalLayout {
+                                alignment: center;
+                                GlassButton {
+                                    label: "刮削";
+                                    btn-height: 30px;
+                                    clicked => { root.open-scrape-config(srv.id, srv.name); }
+                                }
+                            }
+
+                            if srv.source-kind == "aliyun" || srv.source-kind == "cloud189" || srv.source-kind == "cloud139": VerticalLayout {
+                                alignment: center;
+                                GlassButton {
+                                    label: "空间";
+                                    btn-height: 30px;
+                                    clicked => { root.open-cloud-spaces(srv.id, srv.name); }
                                 }
                             }
 
@@ -929,6 +1397,172 @@ export component ServersPage inherits Rectangle {
                         clicked => {
                             root.commit-batch(root.batch-text, root.batch-fallback-user, root.batch-fallback-pass);
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // 弹窗 4: 源刮削配置（开启刮削为媒体库 / 默认视图 / 扫描子目录）
+    // ═══════════════════════════════════════════════════════════════
+    if root.scrape-cfg-modal-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000088;
+        TouchArea { clicked => { root.scrape-cfg-modal-open = false; } }
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 480px;
+            height: sc-col.preferred-height + 44px;
+            border-radius: Theme.radius-lg;
+            background: Theme.surface-card;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            TouchArea { width: 100%; height: 100%; }
+
+            sc-col := VerticalLayout {
+                x: 24px;
+                y: 22px;
+                width: parent.width - 48px;
+                height: parent.height - 44px;
+                spacing: 14px;
+
+                Text {
+                    text: "刮削配置 · " + root.scrape-cfg-server-name;
+                    color: Theme.text;
+                    font-size: 17px;
+                    font-weight: 700;
+                }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    height: 34px;
+                    Text { text: "开启刮削为媒体库"; color: Theme.text; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                    VerticalLayout {
+                        alignment: center;
+                        CinemaToggle {
+                            checked: root.scrape-cfg-enabled;
+                            toggled(v) => { root.scrape-cfg-enabled = v; }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    height: 34px;
+                    Text { text: "默认浏览视图"; color: Theme.text-secondary; font-size: 12.5px; vertical-alignment: center; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        GlassButton {
+                            label: "海报墙视图";
+                            active: root.scrape-cfg-default-view != "folder";
+                            btn-height: 28px;
+                            clicked => { root.scrape-cfg-default-view = "library"; }
+                        }
+                        GlassButton {
+                            label: "文件夹视图";
+                            active: root.scrape-cfg-default-view == "folder";
+                            btn-height: 28px;
+                            clicked => { root.scrape-cfg-default-view = "folder"; }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "扫描根目录 / 子目录（逗号分隔，留空扫描全部）"; color: Theme.text-secondary; font-size: 12px; }
+                    CinemaInput { text <=> root.scrape-cfg-roots; placeholder: "例如 Movies, TV"; }
+                }
+
+                HorizontalLayout {
+                    padding-top: 6px;
+                    spacing: 10px;
+                    alignment: end;
+                    GlassButton {
+                        label: "取消";
+                        btn-height: 34px;
+                        clicked => { root.scrape-cfg-modal-open = false; }
+                    }
+                    AccentButton {
+                        label: "保存配置";
+                        btn-height: 34px;
+                        clicked => {
+                            root.save-scrape-config(root.scrape-cfg-server-id, root.scrape-cfg-enabled, root.scrape-cfg-roots, root.scrape-cfg-default-view);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // 弹窗 5: 网盘多空间切换（资源盘/备份盘、个人云/家庭云）
+    // ═══════════════════════════════════════════════════════════════
+    if root.spaces-modal-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000088;
+        TouchArea { clicked => { root.spaces-modal-open = false; } }
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 440px;
+            height: min(root.height - 96px, sp-col.preferred-height + 44px);
+            border-radius: Theme.radius-lg;
+            background: Theme.surface-card;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            TouchArea { width: 100%; height: 100%; }
+
+            sp-col := VerticalLayout {
+                x: 24px;
+                y: 22px;
+                width: parent.width - 48px;
+                height: parent.height - 44px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "切换网盘空间 · " + root.spaces-modal-server-name;
+                        color: Theme.text;
+                        font-size: 16px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    GlassButton {
+                        label: "关闭";
+                        btn-height: 28px;
+                        clicked => { root.spaces-modal-open = false; }
+                    }
+                }
+
+                if root.spaces-modal-items.length == 0: Text {
+                    text: "该网盘暂无可切换空间";
+                    color: Theme.text-muted;
+                    font-size: 12.5px;
+                }
+
+                for sp in root.spaces-modal-items: Rectangle {
+                    height: 44px;
+                    border-radius: Theme.radius-sm;
+                    background: spta.has-hover ? Theme.surface-hover : Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        alignment: space-between;
+                        Text { text: sp.name; color: Theme.text; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                        Text { text: sp.space-type; color: Theme.text-muted; font-size: 11.5px; vertical-alignment: center; }
+                    }
+                    spta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.set-cloud-space(root.spaces-modal-server-id, sp.id); }
                     }
                 }
             }

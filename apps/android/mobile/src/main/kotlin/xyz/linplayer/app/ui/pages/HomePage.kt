@@ -40,6 +40,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -97,6 +98,7 @@ import xyz.linplayer.app.data.arr
 import xyz.linplayer.app.data.block
 import xyz.linplayer.app.data.bool
 import xyz.linplayer.app.data.keepState
+import xyz.linplayer.app.data.long
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
 import xyz.linplayer.app.ui.Route
@@ -108,7 +110,9 @@ import xyz.linplayer.app.ui.components.LocalChromeVisible
 import xyz.linplayer.app.ui.components.LocalLpHazeState
 import xyz.linplayer.app.ui.components.LocalTabClearance
 import xyz.linplayer.app.ui.components.LocalTabReselect
+import xyz.linplayer.app.ui.components.LpPill
 import xyz.linplayer.app.ui.components.LpRow
+import xyz.linplayer.app.ui.components.LpPill
 import xyz.linplayer.app.ui.components.LpRowSkeleton
 import xyz.linplayer.app.ui.components.SectionTitle
 import xyz.linplayer.app.ui.components.Skeleton
@@ -173,6 +177,24 @@ fun HomePage(nav: NavController) {
 
     var pickServer by remember { mutableStateOf(false) }
     val wp by app.watchParty.collectAsStateWithLifecycle()
+    val activeAccount = accounts.firstOrNull { it.isActive }
+    val isLocalOrCloud = isLocalOrCloudKind(activeAccount?.kind)
+    val activeServerId = activeAccount?.id.orEmpty()
+    var unmatchedCount by remember(activeServerId) { mutableStateOf(0) }
+    var showUnmatched by remember { mutableStateOf(false) }
+    var rematchEntry by remember { mutableStateOf<UnmatchedEntry?>(null) }
+    var showScrapeConfig by remember { mutableStateOf(false) }
+
+    LaunchedEffect(activeServerId, isLocalOrCloud, reload) {
+        if (!isLocalOrCloud || activeServerId.isBlank()) {
+            unmatchedCount = 0
+            return@LaunchedEffect
+        }
+        val res = runCatching {
+            app.call("localmedia.unmatched", args("server_id" to activeServerId, "start" to 0, "limit" to 1)).obj()
+        }.getOrNull()
+        unmatchedCount = (res.long("total") ?: 0L).toInt()
+    }
 
     // 每一块自己一个 launch:一块回来就画一块,谁也不等谁。
     LaunchedEffect(reload) {
@@ -341,6 +363,58 @@ fun HomePage(nav: NavController) {
                             }
                         }
 
+                        if (isLocalOrCloud && activeServerId.isNotBlank()) {
+                            item("scraper-banner") {
+                                ScanProgressBanner(
+                                    serverId = activeServerId,
+                                    onFinished = { reload++ },
+                                )
+                            }
+                            item("scraper-actions") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(horizontal = Sp.x16, vertical = Sp.x8),
+                                    horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    LpPill(
+                                        text = "扫描刷新",
+                                        selected = false,
+                                        icon = LpIcons.refresh,
+                                        onClick = {
+                                            scope.launch {
+                                                runCatching {
+                                                    app.call("localmedia.scan", args("server_id" to activeServerId))
+                                                }.onSuccess {
+                                                    app.toast("已开始后台扫描", ToastKind.Info)
+                                                }.onFailure { app.report(it) }
+                                            }
+                                        },
+                                    )
+                                    LpPill(
+                                        text = "文件夹视图",
+                                        selected = false,
+                                        icon = LpIcons.folder,
+                                        onClick = { nav.navigate(Route.Browse) },
+                                    )
+                                    LpPill(
+                                        text = if (unmatchedCount > 0) "未识别 ($unmatchedCount)" else "未识别",
+                                        selected = unmatchedCount > 0,
+                                        icon = LpIcons.info,
+                                        onClick = { showUnmatched = true },
+                                    )
+                                    LpPill(
+                                        text = "刮削配置",
+                                        selected = false,
+                                        icon = LpIcons.sparkle,
+                                        onClick = { showScrapeConfig = true },
+                                    )
+                                }
+                            }
+                        }
+
                         // 继续观看（已合并接下来看，16:9 横版卡 + 进度条）
                         item("resume") {
                             RowBlock("继续观看", continueWatching, thumb = true, app = app, open = open, menu = resumeMenu)
@@ -384,7 +458,6 @@ fun HomePage(nav: NavController) {
                 }
             }
 
-            val activeAccount = accounts.firstOrNull { it.isActive }
             // 悬浮顶栏：仅浮动按钮（无全宽遮罩/底线）；下滑渐隐、上滑渐显
             HomeFloatingTopBar(
                 visible = chromeVisible || pickServer,
@@ -407,6 +480,34 @@ fun HomePage(nav: NavController) {
                 onPick = { a -> pickServer = false; switchServer(a) },
                 onManage = { pickServer = false; nav.navigate(Route.Servers) },
             )
+
+            if (showUnmatched && activeServerId.isNotBlank()) {
+                UnmatchedSheet(
+                    serverId = activeServerId,
+                    onDismiss = { showUnmatched = false },
+                    onPickForRematch = { entry ->
+                        showUnmatched = false
+                        rematchEntry = entry
+                    },
+                )
+            }
+            rematchEntry?.let { entry ->
+                RematchSheet(
+                    serverId = activeServerId,
+                    fileIds = listOf(entry.fileId),
+                    initialQuery = entry.fileName,
+                    onDismiss = { rematchEntry = null },
+                    onApplied = { reload++ },
+                )
+            }
+            if (showScrapeConfig && activeServerId.isNotBlank()) {
+                SourceScrapeConfigSheet(
+                    serverId = activeServerId,
+                    serverName = activeAccount?.name ?: "媒体源",
+                    onDismiss = { showScrapeConfig = false },
+                    onSaved = { reload++ },
+                )
+            }
         }
     }
 }

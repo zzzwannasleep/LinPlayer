@@ -22,7 +22,7 @@ use windows::Win32::System::Com::{
     CoUninitialize,
 };
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
@@ -1274,6 +1274,37 @@ pub fn copy_to_clipboard(text: &str) -> bool {
         let ok = SetClipboardData(13, HANDLE(hmem.0)).is_ok();
         let _ = CloseClipboard();
         ok
+    }
+}
+
+/// 从 Windows 系统剪贴板读取 UTF-8 文本(CF_UNICODETEXT = 13)。
+pub fn read_clipboard() -> Option<String> {
+    use windows::Win32::Foundation::HGLOBAL;
+    unsafe {
+        if OpenClipboard(HWND::default()).is_err() {
+            return None;
+        }
+        let result = (|| -> Option<String> {
+            let handle = GetClipboardData(13).ok()?;
+            let hglobal = HGLOBAL(handle.0);
+            let ptr = GlobalLock(hglobal) as *const u16;
+            if ptr.is_null() {
+                return None;
+            }
+            let mut len = 0usize;
+            while *ptr.add(len) != 0 {
+                len += 1;
+                if len > 1_048_576 {
+                    break;
+                }
+            }
+            let slice = std::slice::from_raw_parts(ptr, len);
+            let text = String::from_utf16_lossy(slice);
+            let _ = GlobalUnlock(hglobal);
+            Some(text)
+        })();
+        let _ = CloseClipboard();
+        result
     }
 }
 

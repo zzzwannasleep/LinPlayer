@@ -22,7 +22,8 @@ use crate::core::images;
 use crate::player::{DanmakuLayout, VideoSurfaceHost};
 use crate::{
     ChapterMarkData, DanmakuEpisodeHit, DanmakuLineData, DanmakuSearchHit, EpisodeItemData,
-    InterpLevelData, PlayerHostWindow, PlayerOverlayWindow, ServerLineItem, StreamChoiceData,
+    InterpLevelData, PlayerHostWindow, PlayerOverlayWindow, ServerLineItem, ShaderLevelData,
+    StreamChoiceData,
     TrackItemData, win_chrome,
 };
 
@@ -330,6 +331,8 @@ pub struct PlayerController {
     last_tracks: Arc<RwLock<Vec<TrackRecord>>>,
     season_tracks: Arc<RwLock<HashMap<String, SeasonTrackPref>>>,
     overlay_drop_installed: Mutex<bool>,
+    /// 播放期真实元信息回填（每部影片加载后仅异步上报一次，绝不阻塞播放）
+    media_info_reported: Arc<AtomicBool>,
     /// 退出软件前先在 UI 线程瞬时隐藏所有窗口并暂存待上报位置，由事件循环结束后的 stop_for_exit 同步落盘
     pending_exit_stop_pos: Mutex<Option<f64>>,
 }
@@ -419,6 +422,7 @@ impl PlayerController {
             last_tracks: Arc::new(RwLock::new(Vec::new())),
             season_tracks: Arc::new(RwLock::new(HashMap::new())),
             overlay_drop_installed: Mutex::new(false),
+            media_info_reported: Arc::new(AtomicBool::new(false)),
             pending_exit_stop_pos: Mutex::new(None),
         });
 
@@ -1083,6 +1087,7 @@ impl PlayerController {
         }
         {
             let ctx = ctx.clone();
+            let ctrl_c = Arc::clone(&ctrl);
             let ov_weak = ctrl.overlay.clone();
             overlay.on_select_shader(move |lvl| {
                 let l = lvl.to_string();
@@ -1090,6 +1095,7 @@ impl PlayerController {
                     ov.set_active_shader(l.clone().into());
                 }
                 let c = ctx.clone();
+                let ctrl_done = Arc::clone(&ctrl_c);
                 let ov_w = ov_weak.clone();
                 std::thread::spawn(move || {
                     match c.core.player_set_shader_level(json!({ "level": l })) {
@@ -1109,10 +1115,13 @@ impl PlayerController {
                                 };
                                 c.toast(msg, true);
                             } else if l == "off" {
-                                c.toast("已关闭 Anime4K 画面增强", false);
+                                c.toast("已关闭画面增强", false);
+                            } else if !l.starts_with("ak_") {
+                                c.toast("已启用神经网络超分", false);
                             } else {
                                 c.toast("已启用 Anime4K 画面增强", false);
                             }
+                            ctrl_done.refresh_shader_level(&c);
                         }
                         Err(e) => {
                             let _ = slint::invoke_from_event_loop(move || {
@@ -1121,6 +1130,7 @@ impl PlayerController {
                                 }
                             });
                             c.toast(e.advice(), true);
+                            ctrl_done.refresh_shader_level(&c);
                         }
                     }
                 });
@@ -1916,6 +1926,35 @@ impl PlayerController {
                     });
                 }
 
+                // SPEC §7 / §10.1: 播放期真实元信息回填（仅 local / 网盘刮削库，每片起播异步上报一次）
+                if dur > 1.0
+                    && !cur_item_id.is_empty()
+                    && !ctrl_c.media_info_reported.swap(true, Ordering::AcqRel)
+                {
+                    if let Some(sess_rep) = ctx_sub.current_session() {
+                        if sess_rep.is_scrapable() {
+                            let c_rep = ctx_sub.clone();
+                            let sid_rep = sess_rep.canonical_server().to_string();
+                            let iid_rep = cur_item_id.clone();
+                            let file_id_rep = c_rep
+                                .selected_media_source_id
+                                .read()
+                                .map(|s| s.clone())
+                                .unwrap_or_default();
+                            let dur_rep = dur;
+                            std::thread::spawn(move || {
+                                report_mpv_media_info_async(
+                                    &c_rep,
+                                    &sid_rep,
+                                    &iid_rep,
+                                    &file_id_rep,
+                                    dur_rep,
+                                );
+                            });
+                        }
+                    }
+                }
+
                 if let Some(act) = auto_action {
                     ctrl_c.perform_skip_action(&ctx_sub, act, true);
                 }
@@ -2187,6 +2226,7 @@ impl PlayerController {
         };
         let ctx_bg = ctx.clone();
         let ctrl_bg = Arc::clone(self);
+        self.media_info_reported.store(false, Ordering::Release);
 
         std::thread::spawn(move || {
             {
@@ -2432,6 +2472,7 @@ impl PlayerController {
         };
         let ctx_bg = ctx.clone();
         let ctrl_bg = Arc::clone(self);
+        self.media_info_reported.store(false, Ordering::Release);
         std::thread::spawn(move || {
             if let Err(e) = ctx_bg.core.player_play_local(json!({
                 "id": download_id,
@@ -2554,6 +2595,7 @@ impl PlayerController {
         });
         let ctx_bg = ctx.clone();
         let ctrl_bg = Arc::clone(self);
+        self.media_info_reported.store(false, Ordering::Release);
         std::thread::spawn(move || {
             if let Err(e) = ctx_bg.core.player_play_url(json!({
                 "url": path,
@@ -3728,25 +3770,40 @@ impl PlayerController {
         });
     }
 
-    fn refresh_shader_level(&self, ctx: &AppCtx) {
+    pub fn refresh_shader_level(&self, ctx: &AppCtx) {
         let c = ctx.clone();
         let ov_weak = self.overlay.clone();
         std::thread::spawn(move || {
             let Ok(v) = c.core.player_shader_levels(json!({})) else {
                 return;
             };
-            let active = v
-                .as_array()
-                .and_then(|arr| {
-                    arr.iter()
-                        .find(|it| it.get("selected").and_then(Value::as_bool).unwrap_or(false))
-                        .map(|it| str_field(it, "id"))
-                })
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "off".to_string());
+            let mut active = "off".to_string();
+            let mut arnet_rows = Vec::new();
+            if let Some(arr) = v.as_array() {
+                for it in arr {
+                    let id = str_field(it, "id");
+                    let name = str_field(it, "name");
+                    let group = str_field(it, "group");
+                    let selected = it.get("selected").and_then(Value::as_bool).unwrap_or(false);
+                    if selected && !id.is_empty() {
+                        active = id.clone();
+                    }
+                    if id != "off" && group != "Anime4K" && !id.starts_with("ak_") {
+                        let subtitle = super::settings::shader_subtitle_for(&id).to_string();
+                        arnet_rows.push(ShaderLevelData {
+                            id: SharedString::from(id),
+                            name: SharedString::from(name),
+                            subtitle: SharedString::from(subtitle),
+                            group: SharedString::from(group),
+                            selected,
+                        });
+                    }
+                }
+            }
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ov) = ov_weak.upgrade() {
                     ov.set_active_shader(active.into());
+                    ov.set_drawer_arnet_levels(ModelRc::from(Rc::new(VecModel::from(arnet_rows))));
                 }
             });
         });
@@ -4898,4 +4955,105 @@ fn compute_effective_buffer(
     } else {
         (best.max(pos.clamp(0.0, dur)), false)
     }
+}
+
+fn mpv_get_val(ctx: &AppCtx, prop: &str) -> Option<Value> {
+    let v = ctx.core.player_mpv_get(json!({ "name": prop })).ok()?;
+    v.get("value").cloned().or(Some(v))
+}
+
+fn mpv_get_i64(ctx: &AppCtx, prop: &str) -> i64 {
+    let Some(v) = mpv_get_val(ctx, prop) else {
+        return 0;
+    };
+    v.as_i64()
+        .or_else(|| v.as_f64().map(|f| f.round() as i64))
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()).map(|f| f.round() as i64))
+        .unwrap_or(0)
+}
+
+fn mpv_get_str(ctx: &AppCtx, prop: &str) -> String {
+    let Some(v) = mpv_get_val(ctx, prop) else {
+        return String::new();
+    };
+    v.as_str().map(str::trim).unwrap_or("").to_string()
+}
+
+/// 异步从 libmpv 读取真实分辨率/编码/HDR/码率/容器/轨道并调用 `localmedia.reportMediaInfo` 回填。
+fn report_mpv_media_info_async(
+    ctx: &AppCtx,
+    server_id: &str,
+    item_id: &str,
+    file_id: &str,
+    duration_secs: f64,
+) {
+    // 等待 mpv 首帧解码和轨道列表稳定，不阻塞播放器主线程
+    std::thread::sleep(Duration::from_millis(450));
+
+    let video_width = mpv_get_i64(ctx, "video-params/w");
+    let video_height = mpv_get_i64(ctx, "video-params/h");
+    let video_codec = mpv_get_str(ctx, "video-codec");
+    let gamma = mpv_get_str(ctx, "video-params/gamma").to_ascii_lowercase();
+    let colormatrix = mpv_get_str(ctx, "video-params/colormatrix").to_ascii_lowercase();
+    let primaries = mpv_get_str(ctx, "video-params/primaries").to_ascii_lowercase();
+    let video_range = if colormatrix.contains("dolbyvision") || gamma.contains("dolby") {
+        "DV"
+    } else if gamma.contains("hlg") || gamma.contains("arib-std-b67") {
+        "HLG"
+    } else if gamma.contains("pq") || gamma.contains("smpte2084") || primaries.contains("bt.2020") {
+        "HDR10"
+    } else {
+        "SDR"
+    };
+    let bitrate = mpv_get_i64(ctx, "video-bitrate");
+    let container = mpv_get_str(ctx, "file-format");
+
+    let mut audio_tracks = Vec::new();
+    let mut sub_tracks = Vec::new();
+    if let Ok(tr) = ctx.core.player_tracks(json!({})) {
+        if let Some(arr) = tr
+            .as_array()
+            .or_else(|| tr.get("tracks").and_then(Value::as_array))
+        {
+            for t in arr {
+                let kind = str_field(t, "type");
+                let idx = t.get("id").and_then(Value::as_i64).unwrap_or(0);
+                let codec = str_field(t, "codec");
+                let lang = str_field(t, "lang");
+                let title = str_field(t, "title");
+                let channels = t.get("demux-channel-count").and_then(Value::as_i64).unwrap_or(0);
+                if kind == "audio" {
+                    audio_tracks.push(json!({
+                        "index": idx,
+                        "codec": codec,
+                        "language": lang,
+                        "title": title,
+                        "channels": channels,
+                    }));
+                } else if kind == "sub" {
+                    sub_tracks.push(json!({
+                        "index": idx,
+                        "codec": codec,
+                        "language": lang,
+                        "title": title,
+                    }));
+                }
+            }
+        }
+    }
+
+    let _ = ctx.core.localmedia_report_media_info(json!({
+        "server_id": server_id,
+        "item_id": item_id,
+        "file_id": file_id,
+        "duration_secs": duration_secs,
+        "video_width": video_width,
+        "video_height": video_height,
+        "video_codec": video_codec,
+        "video_range": video_range,
+        "bitrate": bitrate,
+        "container": container,
+        "audio_tracks": audio_tracks,
+        "sub_tracks": sub_tracks,
+    }));
 }

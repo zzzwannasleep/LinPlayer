@@ -61,6 +61,7 @@ func ImageCache() string    { return sub("cache", "img") }
 func MetaCache() string     { return sub("cache", "meta") }
 func PrefetchCache() string { return sub("cache", "prefetch") }
 func ShadersDir() string    { return sub("shaders") }
+func ArnetDir() string      { return sub("shaders", "arnet") }
 
 // ShaderCacheDir 是 mpv 编译好的着色器**二进制**缓存。
 //
@@ -98,7 +99,7 @@ func TempDir() string { return sub("temp") }
 func EnsureDirs() error {
 	for _, d := range []string{
 		LogsDir(), ImageCache(), MetaCache(), PrefetchCache(), ShadersDir(),
-		ShaderCacheDir(), ShaderSourceDir(), UpdateDir(),
+		ArnetDir(), ShaderCacheDir(), ShaderSourceDir(), UpdateDir(),
 	} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return err

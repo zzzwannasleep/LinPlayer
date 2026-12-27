@@ -499,6 +499,7 @@ func isGitHubOfficialURL(raw string) bool {
 		"https://api.github.com/",
 		"https://github.com/",
 		"https://objects.githubusercontent.com/",
+		"https://raw.githubusercontent.com/",
 	} {
 		if strings.HasPrefix(raw, h) {
 			return true
@@ -564,6 +565,22 @@ func shouldFallbackProxy(candidate string, status int, err error) bool {
 		return true
 	}
 	return false
+}
+
+// GitHubDownloadCandidates 返回 GitHub 官方地址的代理候选链（复用设置中的 UpdateProxy 与内置镜像）。
+// 空串元素表示直连；非 GitHub 官方域仅返回 [""]。
+func GitHubDownloadCandidates(targetURL string) []string {
+	return proxyCandidates(targetURL, config.Current().PrefsOf().UpdateProxy)
+}
+
+// ApplyGitHubProxy 为 GitHub 官方地址套用镜像代理前缀；proxyBase 为空或非官方域时原样返回。
+func ApplyGitHubProxy(proxyBase, rawURL string) string {
+	return applyProxy(proxyBase, rawURL)
+}
+
+// ShouldFallbackGitHubProxy 判断当前代理候选失败时是否应尝试下一候选。
+func ShouldFallbackGitHubProxy(candidate string, status int, err error) bool {
+	return shouldFallbackProxy(candidate, status, err)
 }
 
 // cancelOnClose 在响应体关闭时释放 Header 超时定时器创建的 context。

@@ -153,6 +153,9 @@ public static class LinPlayerCommandNames
         "player.setTrackRegexes",
         "player.setVolume",
         "player.shaderLevels",
+        "player.arnetState",
+        "player.arnetPrepare",
+        "player.arnetRemove",
         "player.status",
         "player.stopPlayback",
         "player.takePending",
@@ -412,6 +415,29 @@ public static class LinPlayerCommandNames
         "mihomo.stop",
         "mihomo.status",
         "mihomo.logs",
+        "localmedia.getSettings",
+        "localmedia.setSettings",
+        "localmedia.getSourceConfig",
+        "localmedia.setSourceConfig",
+        "localmedia.scan",
+        "localmedia.cancelScan",
+        "localmedia.scanStatus",
+        "localmedia.unmatched",
+        "localmedia.searchMatch",
+        "localmedia.applyMatch",
+        "localmedia.reportMediaInfo",
+        "localmedia.refreshRules",
+        "clouddrive.listDrivers",
+        "clouddrive.startQR",
+        "clouddrive.pollQR",
+        "clouddrive.cancelQR",
+        "clouddrive.loginPassword",
+        "clouddrive.sendSMS",
+        "clouddrive.loginSMS",
+        "clouddrive.loginCookie",
+        "clouddrive.loginToken",
+        "clouddrive.listSpaces",
+        "clouddrive.setSpace",
     ];
 }
 
@@ -559,7 +585,7 @@ public static class LinPlayerCommandsExtensions
     public static Task<JsonElement> AccountUpdateAccount(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("account.updateAccount", args, ct);
 
-    // ---- 播放器 · player.* (63 条) ----
+    // ---- 播放器 · player.* (66 条) ----
     public static Task<JsonElement> PlayerAddSubtitle(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("player.addSubtitle", args, ct);
     public static Task<JsonElement> PlayerChapterInfo(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
@@ -650,6 +676,12 @@ public static class LinPlayerCommandsExtensions
         => c.CallAsync("player.setVolume", args, ct);
     public static Task<JsonElement> PlayerShaderLevels(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("player.shaderLevels", args, ct);
+    public static Task<JsonElement> PlayerArnetState(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("player.arnetState", args, ct);
+    public static Task<JsonElement> PlayerArnetPrepare(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("player.arnetPrepare", args, ct);
+    public static Task<JsonElement> PlayerArnetRemove(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("player.arnetRemove", args, ct);
     public static Task<JsonElement> PlayerStatus(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("player.status", args, ct);
     public static Task<JsonElement> PlayerStopPlayback(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
@@ -1188,4 +1220,54 @@ public static class LinPlayerCommandsExtensions
         => c.CallAsync("mihomo.status", args, ct);
     public static Task<JsonElement> MihomoLogs(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("mihomo.logs", args, ct);
+
+    // ---- 本地与网盘刮削 · localmedia.* (12 条) ----
+    public static Task<JsonElement> LocalmediaGetSettings(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("localmedia.getSettings", args, ct);
+    public static Task<JsonElement> LocalmediaSetSettings(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("localmedia.setSettings", args, ct);
+    public static Task<JsonElement> LocalmediaGetSourceConfig(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("localmedia.getSourceConfig", args, ct);
+    public static Task<JsonElement> LocalmediaSetSourceConfig(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("localmedia.setSourceConfig", args, ct);
+    public static Task<JsonElement> LocalmediaScan(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("localmedia.scan", args, ct);
+    public static Task<JsonElement> LocalmediaCancelScan(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("localmedia.cancelScan", args, ct);
+    public static Task<JsonElement> LocalmediaScanStatus(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("localmedia.scanStatus", args, ct);
+    public static Task<JsonElement> LocalmediaUnmatched(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("localmedia.unmatched", args, ct);
+    public static Task<JsonElement> LocalmediaSearchMatch(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("localmedia.searchMatch", args, ct);
+    public static Task<JsonElement> LocalmediaApplyMatch(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("localmedia.applyMatch", args, ct);
+    public static Task<JsonElement> LocalmediaReportMediaInfo(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("localmedia.reportMediaInfo", args, ct);
+    public static Task<JsonElement> LocalmediaRefreshRules(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("localmedia.refreshRules", args, ct);
+
+    // ---- 网盘接入 · clouddrive.* (11 条) ----
+    public static Task<JsonElement> ClouddriveListDrivers(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("clouddrive.listDrivers", args, ct);
+    public static Task<JsonElement> ClouddriveStartQR(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("clouddrive.startQR", args, ct);
+    public static Task<JsonElement> ClouddrivePollQR(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("clouddrive.pollQR", args, ct);
+    public static Task<JsonElement> ClouddriveCancelQR(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("clouddrive.cancelQR", args, ct);
+    public static Task<JsonElement> ClouddriveLoginPassword(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("clouddrive.loginPassword", args, ct);
+    public static Task<JsonElement> ClouddriveSendSMS(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("clouddrive.sendSMS", args, ct);
+    public static Task<JsonElement> ClouddriveLoginSMS(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("clouddrive.loginSMS", args, ct);
+    public static Task<JsonElement> ClouddriveLoginCookie(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("clouddrive.loginCookie", args, ct);
+    public static Task<JsonElement> ClouddriveLoginToken(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("clouddrive.loginToken", args, ct);
+    public static Task<JsonElement> ClouddriveListSpaces(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("clouddrive.listSpaces", args, ct);
+    public static Task<JsonElement> ClouddriveSetSpace(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("clouddrive.setSpace", args, ct);
 }

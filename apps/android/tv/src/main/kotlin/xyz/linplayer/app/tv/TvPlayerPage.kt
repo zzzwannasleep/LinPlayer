@@ -489,6 +489,131 @@ fun TvPlayerPage(r: TvRoute.Player) {
             }
         }
     }
+    // 播放期真实元信息回填（LOCAL-SCRAPER-SPEC.md §7）：每个加载文件异步上报一次，绝不阻塞播放
+    val scrapeSource = LocalSourceScrapeState.current
+    var reportedMediaInfo by remember(target, attempt) { mutableStateOf(false) }
+    LaunchedEffect(target, attempt, exo, ui.duration > 0, ui.tracks.size, ui.exoTrackTick, scrapeSource?.serverId) {
+        if (reportedMediaInfo || scrapeSource == null || target.download || target.src != null || ui.duration <= 0) {
+            return@LaunchedEffect
+        }
+        val sid = scrapeSource.serverId
+        val itemId = if (target.localEntry) "" else target.itemId
+        val fileId = if (target.localEntry) target.itemId else (ui.mediaSourceId ?: "")
+        if (exo == null) {
+            if (ui.tracks.isEmpty()) return@LaunchedEffect
+            reportedMediaInfo = true
+            val tracksSnap = ui.tracks
+            val durationSnap = ui.duration
+            app.bg.launch {
+                runCatching {
+                    val opts = runCatching { app.call("player.opts") }.getOrNull().obj()
+                    val vTrack = tracksSnap.firstOrNull { it.str("type") == "video" && it.bool("selected") }
+                        ?: tracksSnap.firstOrNull { it.str("type") == "video" }
+                    val w = opts.str("dwidth")?.toLongOrNull() ?: vTrack.long("demux-w") ?: 0L
+                    val h = opts.str("dheight")?.toLongOrNull() ?: vTrack.long("demux-h") ?: 0L
+                    val vCodec = opts.str("video-codec")?.takeIf { it.isNotBlank() } ?: vTrack.str("codec").orEmpty()
+                    val gamma = opts.str("video-params/gamma")?.lowercase().orEmpty()
+                    val vRange = when {
+                        vCodec.lowercase().contains("dvhe") || vCodec.lowercase().contains("dovi") -> "DV"
+                        gamma.contains("pq") || gamma.contains("st2084") -> "HDR10"
+                        gamma.contains("hlg") -> "HLG"
+                        else -> "SDR"
+                    }
+                    val bitrate = opts.str("video-bitrate")?.toDoubleOrNull()?.toLong() ?: 0L
+                    val container = opts.str("file-format").orEmpty()
+                    val audioArr = kotlinx.serialization.json.JsonArray(
+                        tracksSnap.filter { it.str("type") == "audio" }.mapIndexed { idx, tr ->
+                            JsonObject(buildMap {
+                                put("index", kotlinx.serialization.json.JsonPrimitive((tr.long("id") ?: (idx + 1).toLong()).toInt()))
+                                put("codec", kotlinx.serialization.json.JsonPrimitive(tr.str("codec").orEmpty()))
+                                tr.str("lang")?.takeIf { it.isNotBlank() }?.let { put("language", kotlinx.serialization.json.JsonPrimitive(it)) }
+                                tr.str("title")?.takeIf { it.isNotBlank() }?.let { put("title", kotlinx.serialization.json.JsonPrimitive(it)) }
+                                tr.long("demux-channel-count")?.takeIf { it > 0 }?.let { put("channels", kotlinx.serialization.json.JsonPrimitive(it.toInt())) }
+                            })
+                        },
+                    )
+                    val subArr = kotlinx.serialization.json.JsonArray(
+                        tracksSnap.filter { it.str("type") == "sub" }.mapIndexed { idx, tr ->
+                            JsonObject(buildMap {
+                                put("index", kotlinx.serialization.json.JsonPrimitive((tr.long("id") ?: (idx + 1).toLong()).toInt()))
+                                put("codec", kotlinx.serialization.json.JsonPrimitive(tr.str("codec").orEmpty()))
+                                tr.str("lang")?.takeIf { it.isNotBlank() }?.let { put("language", kotlinx.serialization.json.JsonPrimitive(it)) }
+                                tr.str("title")?.takeIf { it.isNotBlank() }?.let { put("title", kotlinx.serialization.json.JsonPrimitive(it)) }
+                            })
+                        },
+                    )
+                    val payload = JsonObject(mapOf(
+                        "server_id" to kotlinx.serialization.json.JsonPrimitive(sid),
+                        "item_id" to kotlinx.serialization.json.JsonPrimitive(itemId),
+                        "file_id" to kotlinx.serialization.json.JsonPrimitive(fileId),
+                        "duration_secs" to kotlinx.serialization.json.JsonPrimitive(durationSnap),
+                        "video_width" to kotlinx.serialization.json.JsonPrimitive(w),
+                        "video_height" to kotlinx.serialization.json.JsonPrimitive(h),
+                        "video_codec" to kotlinx.serialization.json.JsonPrimitive(vCodec),
+                        "video_range" to kotlinx.serialization.json.JsonPrimitive(vRange),
+                        "bitrate" to kotlinx.serialization.json.JsonPrimitive(bitrate),
+                        "container" to kotlinx.serialization.json.JsonPrimitive(container),
+                        "audio_tracks" to audioArr,
+                        "sub_tracks" to subArr,
+                    ))
+                    app.call("localmedia.reportMediaInfo", payload)
+                }
+            }
+        } else {
+            val vf = exo.videoFormat
+            val groups = exo.currentTracks.groups
+            if (vf == null && groups.isEmpty()) return@LaunchedEffect
+            reportedMediaInfo = true
+            val durationSnap = ui.duration
+            val w = (vf?.width ?: 0).coerceAtLeast(0).toLong()
+            val h = (vf?.height ?: 0).coerceAtLeast(0).toLong()
+            val vCodec = vf?.codecs?.takeIf { it.isNotBlank() } ?: vf?.sampleMimeType.orEmpty()
+            val vRange = when (vf?.colorInfo?.colorTransfer) {
+                androidx.media3.common.C.COLOR_TRANSFER_ST2084 -> "HDR10"
+                androidx.media3.common.C.COLOR_TRANSFER_HLG -> "HLG"
+                else -> if (vCodec.lowercase().contains("dvhe") || vCodec.lowercase().contains("dvh1")) "DV" else "SDR"
+            }
+            val bitrate = (vf?.bitrate ?: 0).coerceAtLeast(0).toLong()
+            val container = vf?.containerMimeType.orEmpty()
+            val audioList = mutableListOf<JsonObject>()
+            val subList = mutableListOf<JsonObject>()
+            groups.forEach { g ->
+                for (i in 0 until g.length) {
+                    val f = g.getTrackFormat(i)
+                    when (g.type) {
+                        androidx.media3.common.C.TRACK_TYPE_AUDIO -> audioList += JsonObject(buildMap {
+                            put("index", kotlinx.serialization.json.JsonPrimitive(audioList.size + 1))
+                            put("codec", kotlinx.serialization.json.JsonPrimitive(f.codecs ?: f.sampleMimeType.orEmpty()))
+                            f.language?.takeIf { it.isNotBlank() }?.let { put("language", kotlinx.serialization.json.JsonPrimitive(it)) }
+                            f.label?.takeIf { it.isNotBlank() }?.let { put("title", kotlinx.serialization.json.JsonPrimitive(it)) }
+                            if (f.channelCount > 0) put("channels", kotlinx.serialization.json.JsonPrimitive(f.channelCount))
+                        })
+                        androidx.media3.common.C.TRACK_TYPE_TEXT -> subList += JsonObject(buildMap {
+                            put("index", kotlinx.serialization.json.JsonPrimitive(subList.size + 1))
+                            put("codec", kotlinx.serialization.json.JsonPrimitive(f.codecs ?: f.sampleMimeType.orEmpty()))
+                            f.language?.takeIf { it.isNotBlank() }?.let { put("language", kotlinx.serialization.json.JsonPrimitive(it)) }
+                            f.label?.takeIf { it.isNotBlank() }?.let { put("title", kotlinx.serialization.json.JsonPrimitive(it)) }
+                        })
+                    }
+                }
+            }
+            val payload = JsonObject(mapOf(
+                "server_id" to kotlinx.serialization.json.JsonPrimitive(sid),
+                "item_id" to kotlinx.serialization.json.JsonPrimitive(itemId),
+                "file_id" to kotlinx.serialization.json.JsonPrimitive(fileId),
+                "duration_secs" to kotlinx.serialization.json.JsonPrimitive(durationSnap),
+                "video_width" to kotlinx.serialization.json.JsonPrimitive(w),
+                "video_height" to kotlinx.serialization.json.JsonPrimitive(h),
+                "video_codec" to kotlinx.serialization.json.JsonPrimitive(vCodec),
+                "video_range" to kotlinx.serialization.json.JsonPrimitive(vRange),
+                "bitrate" to kotlinx.serialization.json.JsonPrimitive(bitrate),
+                "container" to kotlinx.serialization.json.JsonPrimitive(container),
+                "audio_tracks" to kotlinx.serialization.json.JsonArray(audioList),
+                "sub_tracks" to kotlinx.serialization.json.JsonArray(subList),
+            ))
+            app.bg.launch { runCatching { app.call("localmedia.reportMediaInfo", payload) } }
+        }
+    }
     // 进度上报:播放中每 10s 一次
     LaunchedEffect(target) {
         if (target.localEntry || target.download) return@LaunchedEffect

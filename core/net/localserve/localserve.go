@@ -157,6 +157,7 @@ func Start() (*Server, error) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/img", s.handleImg)
+	mux.HandleFunc("/local-img", s.handleLocalImg)
 	mux.HandleFunc("/p/", s.handlePluginAsset)
 	s.http = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() {

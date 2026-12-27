@@ -189,8 +189,13 @@ jobs:
 
       # 使用 --release 与下方 pack-win-slint.sh 复用同一套 target/release 依赖编译产物，
       # 避免 Slint 等 300+ crate 在 debug 和 release 下重复编译两遍（冷构建立省 ~5 分钟）。
+      # ★ 必须与下方 Pack 步传入完全一致的 LP_VERSION / SENTRY_DSN：
+      #   build.rs 声明了 rerun-if-env-changed，环境变量不一致会触发 60MB Slint 代码重编两遍！
       - name: Windows-Slint unit tests (release profile)
         shell: bash
+        env:
+          LP_VERSION: ${{ needs.version.outputs.version }}
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN_WIN }}
         run: cd apps/windows-slint && cargo test --release
 
       # 编译期凭据全表见 docs/go-migration/BUILD-SECRETS.md；由 scripts/check-workflows.sh 守门。

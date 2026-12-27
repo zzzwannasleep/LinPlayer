@@ -1,6 +1,6 @@
 import {
     Theme, TrackItemData, DanmakuLineData, ChapterMarkData, EpisodeItemData,
-    StreamChoiceData, ServerLineItem, InterpLevelData, DanmakuSearchHit, DanmakuEpisodeHit
+    StreamChoiceData, ServerLineItem, InterpLevelData, ShaderLevelData, DanmakuSearchHit, DanmakuEpisodeHit
 } from "../tokens.slint";
 import { SmoothScroll } from "../components.slint";
 
@@ -1023,6 +1023,7 @@ export component PlayerOverlayWindow inherits Window {
     in-out property <[StreamChoiceData]> version-choices;
     in-out property <[ServerLineItem]> drawer-lines;
     in-out property <[InterpLevelData]> drawer-interp-levels;
+    in-out property <[ShaderLevelData]> drawer-arnet-levels;
     in-out property <[DanmakuSearchHit]> dm-search-hits;
     in-out property <[DanmakuEpisodeHit]> dm-episode-hits;
 
@@ -2728,7 +2729,7 @@ export component PlayerOverlayWindow inherits Window {
                         VerticalLayout {
                             spacing: 6px;
                             OsdSectionHead {
-                                title: "Anime4K 实时超分";
+                                title: "画面增强（内置 Anime4K）";
                                 meta: root.active-shader == "off" ? "已关闭" : "已启用";
                                 meta-color: root.active-shader == "off" ? #8E95A5 : #7CC4FF;
                             }
@@ -2759,6 +2760,35 @@ export component PlayerOverlayWindow inherits Window {
                                         OsdChipBtn { label: "A+A 深度"; btn-height: 30px; horizontal-stretch: 1; active: root.active-shader == "ak_aa"; active-accent: #7CC4FF; clicked => { root.select-shader("ak_aa"); } hovered-move => { root.pointer-activity(); } }
                                         OsdChipBtn { label: "B+B 深度"; btn-height: 30px; horizontal-stretch: 1; active: root.active-shader == "ak_bb"; active-accent: #7CC4FF; clicked => { root.select-shader("ak_bb"); } hovered-move => { root.pointer-activity(); } }
                                         OsdChipBtn { label: "C+A 极致"; btn-height: 30px; horizontal-stretch: 1; active: root.active-shader == "ak_ca"; active-accent: #7CC4FF; clicked => { root.select-shader("ak_ca"); } hovered-move => { root.pointer-activity(); } }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.drawer-arnet-levels.length > 0: VerticalLayout {
+                            spacing: 6px;
+                            OsdSectionHead {
+                                title: "ARNet 超分";
+                                meta: root.drawer-arnet-levels.length + " 档已就绪";
+                                meta-color: #7CC4FF;
+                            }
+                            Rectangle {
+                                border-radius: 10px;
+                                background: #FFFFFF08;
+                                border-width: 1px;
+                                border-color: #FFFFFF10;
+                                VerticalLayout {
+                                    padding: 4px;
+                                    spacing: 2px;
+                                    for lv in root.drawer-arnet-levels: DrawerListRow {
+                                        label: lv.name;
+                                        badge: lv.group != "" ? lv.group : "ARNet";
+                                        badge-pill: true;
+                                        badge-color: #A8AEBC;
+                                        active: root.active-shader == lv.id || lv.selected;
+                                        active-accent: #7CC4FF;
+                                        clicked => { root.select-shader(lv.id); }
+                                        hovered-move => { root.pointer-activity(); }
                                     }
                                 }
                             }

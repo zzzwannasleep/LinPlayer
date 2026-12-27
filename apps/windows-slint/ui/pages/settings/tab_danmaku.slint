@@ -1,0 +1,258 @@
+import { Theme, DanmakuSourceRow } from "../../tokens.slint";
+import { CinemaToggle, CinemaInput } from "../../components.slint";
+import { SettingActionBtn, SettingsPanel, SettingRow, SliderNumberRow } from "widgets.slint";
+
+// ════════════════════════════════════════════════════════════════════════════════
+// Tab 3: 弹幕（全量滑条 + 手动数字输入 + 弹弹Play 屏蔽词导入 + 自适应刷新率）
+// ════════════════════════════════════════════════════════════════════════════════
+export component SettingsTabDanmaku inherits VerticalLayout {
+    in property <int> interp-display-hz: 60;
+    in property <bool> danmaku-enabled: false;
+    in property <float> danmaku-opacity: 100;
+    in property <float> danmaku-area: 1.0;
+    in property <float> danmaku-scale: 1.0;
+    in property <float> danmaku-speed: 1.0;
+    in property <int> danmaku-top-lines: 10;
+    in property <int> danmaku-bottom-lines: 10;
+    in property <bool> danmaku-merge: false;
+    in property <bool> danmaku-bold: false;
+    in property <bool> danmaku-heatmap: false;
+    in property <string> danmaku-official-note: "";
+    in property <[DanmakuSourceRow]> danmaku-sources;
+    in-out property <string> danmaku-blockwords: "";
+    in property <string> danmaku-cache-size: "0 KB";
+    in-out property <string> new-dm-name: "";
+    in-out property <string> new-dm-url: "";
+
+    callback toggle-danmaku(bool);
+    callback update-danmaku-num(string, float);
+    callback update-danmaku-int(string, int);
+    callback update-danmaku-bool(string, bool);
+    callback add-danmaku-source(string, string);
+    callback remove-danmaku-source(string);
+    callback save-danmaku-blockwords(string);
+    callback import-danmaku-blocklist();
+    callback clear-danmaku-cache();
+
+    spacing: 16px;
+    alignment: start;
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: start;
+        SettingsPanel {
+            title: "弹幕排版与显示";
+            description: "自适应显示器刷新率流畅渲染 · 全部数值支持滑条拖动与输入数字精调";
+            badge: root.danmaku-enabled ? "起播自动开启" : "默认关闭";
+
+            // 实时预览条
+            Rectangle {
+                height: 80px;
+                border-radius: 10px;
+                background: #0C0C0E;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+                clip: true;
+
+                Rectangle {
+                    x: 0; y: 0;
+                    width: parent.width;
+                    height: parent.height * clamp(root.danmaku-area, 0.1, 1.0);
+                    background: #FFFFFF0A;
+                }
+
+                Text {
+                    x: 18px; y: 12px;
+                    text: "前方高能名场面！！  ×3";
+                    color: #FFFFFF;
+                    opacity: clamp(root.danmaku-opacity / 100.0, 0.1, 1.0);
+                    font-size: clamp(14px * root.danmaku-scale, 11px, 22px);
+                    font-weight: root.danmaku-bold ? 700 : 400;
+                }
+                Text {
+                    x: parent.width * 0.42; y: 42px;
+                    text: "自适应高刷弹幕丝般顺滑";
+                    color: #E5BC6E;
+                    opacity: clamp(root.danmaku-opacity / 100.0, 0.1, 1.0);
+                    font-size: clamp(13.5px * root.danmaku-scale, 10.5px, 20px);
+                    font-weight: root.danmaku-bold ? 700 : 400;
+                }
+            }
+
+            SettingRow {
+                title: "起播自动加载弹幕";
+                subtitle: "帧率自动跟随显示器刷新率 (" + root.interp-display-hz + "Hz)";
+                VerticalLayout {
+                    alignment: center;
+                    CinemaToggle { checked: root.danmaku-enabled; toggled(v) => { root.toggle-danmaku(v); } }
+                }
+            }
+
+            SliderNumberRow {
+                title: "不透明度";
+                subtitle: "10% ~ 100%";
+                unit: "%";
+                slider-max: 100;
+                slider-value: root.danmaku-opacity;
+                num-text: round(root.danmaku-opacity);
+                slider-changed(v) => { root.update-danmaku-num("opacity", max(10, v) / 100.0); }
+                text-submitted(s) => { root.update-danmaku-num("opacity_text:" + s, 0); }
+            }
+
+            SliderNumberRow {
+                title: "滚动显示区域";
+                subtitle: "10% ~ 100% 屏幕高度";
+                unit: "%";
+                slider-max: 100;
+                slider-value: root.danmaku-area * 100;
+                num-text: round(root.danmaku-area * 100);
+                slider-changed(v) => { root.update-danmaku-num("area", clamp(v, 10, 100) / 100.0); }
+                text-submitted(s) => { root.update-danmaku-num("area_text:" + s, 0); }
+            }
+
+            SliderNumberRow {
+                title: "弹幕字号缩放";
+                subtitle: "0.2× ~ 4.0×（行高自动联动）";
+                unit: "×";
+                slider-max: 380;
+                slider-value: clamp((root.danmaku-scale - 0.2) * 100, 0, 380);
+                num-text: round(root.danmaku-scale * 100) / 100;
+                slider-changed(v) => { root.update-danmaku-num("scale", (20 + round(v / 5) * 5) / 100.0); }
+                text-submitted(s) => { root.update-danmaku-num("scale_text:" + s, 0); }
+            }
+
+            SliderNumberRow {
+                title: "弹幕滚动速度";
+                subtitle: "0.2× ~ 4.0×（1.0× 为标准 8 秒横穿）";
+                unit: "×";
+                slider-max: 380;
+                slider-value: clamp((root.danmaku-speed - 0.2) * 100, 0, 380);
+                num-text: round(root.danmaku-speed * 100) / 100;
+                slider-changed(v) => { root.update-danmaku-num("speed", (20 + round(v / 5) * 5) / 100.0); }
+                text-submitted(s) => { root.update-danmaku-num("speed_text:" + s, 0); }
+            }
+
+            SliderNumberRow {
+                title: "顶部固定行数上限";
+                subtitle: "0 = 屏蔽顶部；可输入更大数值不限行数";
+                unit: "行";
+                slider-max: 30;
+                slider-value: min(root.danmaku-top-lines, 30);
+                num-text: root.danmaku-top-lines;
+                slider-changed(v) => { root.update-danmaku-int("top_lines", round(v)); }
+                text-submitted(s) => { root.update-danmaku-num("top_lines_text:" + s, 0); }
+            }
+
+            SliderNumberRow {
+                title: "底部固定行数上限";
+                subtitle: "0 = 屏蔽底部；可输入更大数值不限行数";
+                unit: "行";
+                slider-max: 30;
+                slider-value: min(root.danmaku-bottom-lines, 30);
+                num-text: root.danmaku-bottom-lines;
+                slider-changed(v) => { root.update-danmaku-int("bottom_lines", round(v)); }
+                text-submitted(s) => { root.update-danmaku-num("bottom_lines_text:" + s, 0); }
+            }
+
+            SettingRow {
+                title: "显示增强";
+                divider: false;
+                HorizontalLayout {
+                    spacing: 14px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text { text: "合并"; color: Theme.text-secondary; font-size: 13px; vertical-alignment: center; }
+                        VerticalLayout { alignment: center; CinemaToggle { checked: root.danmaku-merge; toggled(v) => { root.update-danmaku-bool("merge", v); } } }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text { text: "加粗"; color: Theme.text-secondary; font-size: 13px; vertical-alignment: center; }
+                        VerticalLayout { alignment: center; CinemaToggle { checked: root.danmaku-bold; toggled(v) => { root.update-danmaku-bool("bold", v); } } }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text { text: "热力图"; color: Theme.text-secondary; font-size: 13px; vertical-alignment: center; }
+                        VerticalLayout { alignment: center; CinemaToggle { checked: root.danmaku-heatmap; toggled(v) => { root.update-danmaku-bool("heatmap", v); } } }
+                    }
+                }
+            }
+        }
+    }
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: start;
+        spacing: 16px;
+
+        SettingsPanel {
+            title: "弹幕源管理";
+            description: root.danmaku-official-note != "" ? root.danmaku-official-note : "支持添加弹弹Play 兼容 API";
+            badge: root.danmaku-sources.length + " 个源";
+
+            if root.danmaku-sources.length > 0: VerticalLayout {
+                spacing: 8px;
+                for ds in root.danmaku-sources: Rectangle {
+                    height: 44px;
+                    border-radius: 8px;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 10px;
+                        spacing: 10px;
+                        Text { text: ds.name; color: Theme.text; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
+                        Text { text: ds.url; color: Theme.text-muted; font-size: 12.5px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                        if ds.official: Text { text: "官方"; color: Theme.success; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                        if !ds.official: VerticalLayout {
+                            alignment: center;
+                            SettingActionBtn { label: "移除"; danger: true; btn-height: 28px; clicked => { root.remove-danmaku-source(ds.id); } }
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                CinemaInput { text <=> root.new-dm-name; placeholder: "源名称"; width: 120px; input-height: 36px; }
+                CinemaInput { text <=> root.new-dm-url; placeholder: "https://弹幕API地址"; horizontal-stretch: 1; input-height: 36px; }
+                SettingActionBtn {
+                    label: "添加";
+                    primary: true;
+                    clicked => {
+                        root.add-danmaku-source(root.new-dm-name, root.new-dm-url);
+                        root.new-dm-name = "";
+                        root.new-dm-url = "";
+                    }
+                }
+            }
+        }
+
+        SettingsPanel {
+            title: "屏蔽词与弹弹Play 导入";
+            description: "逗号分隔关键词，支持直接导入弹弹Play XML 屏蔽列表并自动合并去重";
+
+            HorizontalLayout {
+                spacing: 8px;
+                CinemaInput { text <=> root.danmaku-blockwords; placeholder: "例如：剧透,刷屏,引战"; horizontal-stretch: 1; input-height: 36px; }
+                SettingActionBtn { label: "保存"; primary: true; clicked => { root.save-danmaku-blockwords(root.danmaku-blockwords); } }
+            }
+
+            SettingRow {
+                title: "导入弹弹Play 屏蔽词文件 (.xml)";
+                subtitle: "兼容官方导出的关键词与用户 ID 屏蔽规则";
+                SettingActionBtn {
+                    label: "导入 XML";
+                    clicked => { root.import-danmaku-blocklist(); }
+                }
+            }
+
+            SettingRow {
+                title: "本地弹幕缓存";
+                subtitle: "已占用：" + root.danmaku-cache-size;
+                divider: false;
+                SettingActionBtn { label: "清空缓存"; danger: true; clicked => { root.clear-danmaku-cache(); } }
+            }
+        }
+    }
+}

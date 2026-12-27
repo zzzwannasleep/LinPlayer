@@ -73,11 +73,35 @@ fun HomePage() {
     val overlay = rememberOverlay()
     val setTopBarElevated = LocalSetTopBarElevated.current
 
+    val scrape = LocalSourceScrapeState.current
+    val refreshScrape = LocalRefreshSourceScrape.current
     if (LocalIsLocalSource.current) {
         LaunchedEffect(Unit) { setTopBarElevated(false) }
+        val srcLabel = cloudDriveDisplayName(scrape?.sourceKind).ifBlank { "本机文件夹" }
         Box(Modifier.contentArea()) {
-            FullState(LpIcons.folder, "本机文件夹没有首页推荐", buttons = listOf("打开文件夹"),
-                onButton = { nav.rail(TvRoute.Library()) })
+            FullState(
+                if (scrape?.isCloudDrive == true) LpIcons.cloud else LpIcons.folder,
+                "「$srcLabel」当前处于文件夹浏览模式",
+                sub = "开启本地刮削海报墙后，这里将展示最近入库与继续观看",
+                buttons = listOf("打开文件夹", "切换为海报墙"),
+                onButton = { idx ->
+                    if (idx == 0) {
+                        nav.rail(TvRoute.Library())
+                    } else if (scrape != null) {
+                        scope.launch {
+                            runCatching {
+                                app.call(
+                                    "localmedia.setSourceConfig",
+                                    args("server_id" to scrape.serverId, "enabled" to true, "default_view" to "library"),
+                                )
+                            }.onSuccess {
+                                runCatching { app.call("localmedia.scan", args("server_id" to scrape.serverId)) }
+                                refreshScrape()
+                            }.onFailure { app.report(it) }
+                        }
+                    }
+                },
+            )
         }
         return
     }

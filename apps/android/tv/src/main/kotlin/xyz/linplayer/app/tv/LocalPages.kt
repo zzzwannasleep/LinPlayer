@@ -111,6 +111,7 @@ fun LocalPickerPage(onDone: (() -> Unit)? = null) {
     }
     LaunchedEffect(Unit) { if (!ok) { (ctx as? MainActivity)?.askStoragePermission(); asked = true } }
     var stack by remember { mutableStateOf<List<String>>(emptyList()) }
+    var enableScrape by remember { mutableStateOf(true) }
     if (stack.isNotEmpty()) BackHandler { stack = stack.dropLast(1) }
 
     Column(Modifier.contentArea()) {
@@ -138,20 +139,44 @@ fun LocalPickerPage(onDone: (() -> Unit)? = null) {
                 val subs = remember(dir) {
                     java.io.File(dir).listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }?.sortedBy { it.name.lowercase() }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvSp.x12)) {
                     TvButton("选择这个文件夹", LpIcons.check, primary = true, modifier = Modifier.memo("pick.choose.$dir", initial = true), onClick = {
                         scope.launch {
                             runCatching { app.call("source.login", args("kind" to "local", "base_url" to dir)) }
-                                .onSuccess {
-                                    app.toast("已添加「${folderName(dir)}」", ToastKind.Ok)
+                                .onSuccess { res ->
+                                    val sid = res.obj().str("server_id") ?: res.obj().str("server") ?: dir
+                                    runCatching {
+                                        app.call(
+                                            "localmedia.setSourceConfig",
+                                            args(
+                                                "server_id" to sid,
+                                                "enabled" to enableScrape,
+                                                "default_view" to if (enableScrape) "library" else "folder",
+                                            ),
+                                        )
+                                    }
+                                    if (enableScrape) {
+                                        runCatching { app.call("localmedia.scan", args("server_id" to sid)) }
+                                    }
+                                    app.toast(
+                                        if (enableScrape) "已添加「${folderName(dir)}」并开始刮削"
+                                        else "已添加「${folderName(dir)}」",
+                                        ToastKind.Ok,
+                                    )
                                     app.refreshSession()
                                     if (onDone != null) onDone() else nav?.rail(TvRoute.Servers)
                                 }.onFailure { app.report(it) }
                         }
                     })
-                    Spacer(Modifier.width(TvSp.x16))
-                    RowText(dir, t.meta, .6f, mono = true)
+                    TvButton(
+                        label = if (enableScrape) "开启刮削为媒体库：开" else "开启刮削为媒体库：关",
+                        icon = if (enableScrape) LpIcons.grid else LpIcons.folder,
+                        modifier = Modifier.memo("pick.scrape.$dir"),
+                        onClick = { enableScrape = !enableScrape },
+                    )
                 }
+                Spacer(Modifier.height(TvSp.x6))
+                RowText(dir, t.meta, .6f, mono = true)
                 Spacer(Modifier.height(TvSp.x12))
                 when {
                     subs == null -> FullState(LpIcons.folder, "找不到这个文件夹", sub = "U 盘可能被拔掉了", buttons = listOf("返回上一层"),
@@ -207,6 +232,10 @@ fun LocalBrowsePage(r: TvRoute.LocalDir?) {
     val trail: List<Pair<String?, String>> = r?.trail ?: listOf(null to rootName)
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.contentArea()) {
+            if (LocalSourceScrapeState.current != null) {
+                LocalScraperTopBar(inFolderView = true, overlay = overlay, onScanFinished = { reload++ })
+                Spacer(Modifier.height(TvSp.x12))
+            }
             // 面包屑每段可聚焦,OK 跳到那一层
             LazyRow(horizontalArrangement = Arrangement.spacedBy(TvSp.x6), verticalAlignment = Alignment.CenterVertically,
                 contentPadding = PaddingValues(vertical = TvSp.x4)) {
@@ -222,7 +251,8 @@ fun LocalBrowsePage(r: TvRoute.LocalDir?) {
             Spacer(Modifier.height(TvSp.x12))
             when (val b = block) {
                 is Block.Loading -> Column(verticalArrangement = Arrangement.spacedBy(TvSp.x6)) { repeat(5) { Skel(Modifier.fillMaxWidth().height(56.dp)) } }
-                is Block.Fail -> FullState(LpIcons.folder, "找不到这个文件夹", sub = "U 盘可能被拔掉了", detail = b.message,
+                is Block.Fail -> FullState(LpIcons.folder, "目录当前离线或不可访问",
+                    sub = "U 盘或外接存储可能已拔出，已完整保留既有媒体库数据与观影记录，重新接入后可继续浏览与播放", detail = b.message,
                     buttons = listOf("重试"), onButton = { reload++ })
                 is Block.Ok -> if (b.value.isEmpty()) FullState(LpIcons.folder, "这个文件夹是空的", sub = "里面没有影片,也没有子文件夹",
                     buttons = listOf("返回"), onButton = { if (!nav.pop()) nav.rail(TvRoute.Servers) })

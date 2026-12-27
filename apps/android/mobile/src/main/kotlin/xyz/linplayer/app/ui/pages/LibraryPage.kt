@@ -47,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
 import androidx.navigation.toRoute
@@ -56,8 +57,10 @@ import xyz.linplayer.app.data.Block
 import xyz.linplayer.app.data.Item
 import xyz.linplayer.app.data.LocalApp
 import xyz.linplayer.app.data.Page
+import xyz.linplayer.app.data.ToastKind
 import xyz.linplayer.app.data.block
 import xyz.linplayer.app.data.keepState
+import xyz.linplayer.app.data.long
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.strList
 import xyz.linplayer.app.ui.Route
@@ -140,6 +143,25 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
     var showFilter by remember { mutableStateOf(false) }
     var filters by remember { mutableStateOf<Block<List<String>>>(Block.Loading) }
 
+    val session by app.session.collectAsStateWithLifecycle()
+    val isLocalOrCloud = isLocalOrCloudKind(session?.sourceKind)
+    val serverId = session?.server.orEmpty()
+    var unmatchedCount by remember(serverId) { mutableStateOf(0) }
+    var showUnmatched by remember { mutableStateOf(false) }
+    var rematchEntry by remember { mutableStateOf<UnmatchedEntry?>(null) }
+    var scanReload by remember { mutableStateOf(0) }
+
+    LaunchedEffect(serverId, isLocalOrCloud, scanReload) {
+        if (!isLocalOrCloud || serverId.isBlank()) {
+            unmatchedCount = 0
+            return@LaunchedEffect
+        }
+        val res = runCatching {
+            app.call("localmedia.unmatched", args("server_id" to serverId, "start" to 0, "limit" to 1)).obj()
+        }.getOrNull()
+        unmatchedCount = (res.long("total") ?: 0L).toInt()
+    }
+
     val advancedFilterCount = (if (genre != null) 1 else 0) + (if (minRating.second > 0) 1 else 0)
     val hasAdvancedFilter = advancedFilterCount > 0
     val hasAnyFilter = hasAdvancedFilter || playedFilter != null
@@ -218,6 +240,16 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
         onBack = { nav.popBackStack() },
         scrolled = collapsed,
         actions = {
+            if (isLocalOrCloud && serverId.isNotBlank()) {
+                LpIconButton(LpIcons.refresh, "扫描刷新") {
+                    scope.launch {
+                        runCatching { app.call("localmedia.scan", args("server_id" to serverId)) }
+                            .onSuccess { app.toast("已开始后台扫描", ToastKind.Info) }
+                            .onFailure { app.report(it) }
+                    }
+                }
+                LpIconButton(LpIcons.folder, "文件夹视图") { nav.navigate(Route.Browse) }
+            }
             LpIconButton(LpIcons.search, "在这个库里搜") { nav.navigate(Route.Search(route.viewId)) }
         },
     ) { pad ->
@@ -233,6 +265,17 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
             horizontalArrangement = Arrangement.spacedBy(Sp.x10),
             verticalArrangement = Arrangement.spacedBy(Sp.x12),
         ) {
+            if (isLocalOrCloud && serverId.isNotBlank()) {
+                item("scan-banner", span = { GridItemSpan(maxLineSpan) }) {
+                    ScanProgressBanner(
+                        serverId = serverId,
+                        onFinished = {
+                            scanReload++
+                            scope.launch { fetch(0) }
+                        },
+                    )
+                }
+            }
             // 1. 极简折叠大标题（Display + 等宽数字计数）
             item("head", span = { GridItemSpan(maxLineSpan) }) {
                 Column(
@@ -320,6 +363,14 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
                         onClick = { showFilter = true },
                         icon = LpIcons.filter,
                     )
+                    if (isLocalOrCloud && serverId.isNotBlank()) {
+                        LpPill(
+                            text = if (unmatchedCount > 0) "未识别 ($unmatchedCount)" else "未识别",
+                            selected = unmatchedCount > 0,
+                            onClick = { showUnmatched = true },
+                            icon = LpIcons.info,
+                        )
+                    }
                 }
             }
 
@@ -460,6 +511,29 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
                 Spacer(Modifier.height(Sp.x8))
             }
         }
+    }
+
+    if (showUnmatched && serverId.isNotBlank()) {
+        UnmatchedSheet(
+            serverId = serverId,
+            onDismiss = { showUnmatched = false },
+            onPickForRematch = { entry ->
+                showUnmatched = false
+                rematchEntry = entry
+            },
+        )
+    }
+    rematchEntry?.let { entry ->
+        RematchSheet(
+            serverId = serverId,
+            fileIds = listOf(entry.fileId),
+            initialQuery = entry.fileName,
+            onDismiss = { rematchEntry = null },
+            onApplied = {
+                scanReload++
+                scope.launch { fetch(0) }
+            },
+        )
     }
 }
 

@@ -8,6 +8,7 @@ package player
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,8 +18,8 @@ import (
 	"linplayer/core/config"
 	"linplayer/core/emby"
 	"linplayer/core/media"
-	"linplayer/core/segments"
 	"linplayer/core/paths"
+	"linplayer/core/segments"
 	"linplayer/core/shaders"
 )
 
@@ -159,7 +160,12 @@ func applySavedShader(level string) {
 	if level == "" || level == "off" {
 		return
 	}
-	list, err := shaders.PathsUnrestricted(paths.ShaderSourceDir(), level)
+	list, err := shaders.ResolvePaths(paths.ShaderSourceDir(), paths.ArnetDir(), level)
+	if errors.Is(err, shaders.ErrArnetNotReady) {
+		bus.Logf("warn", "记住的 ARNet 档位 %s 尚未就绪,本次起播回落关闭(保留已同步偏好)", level)
+		curShader.Store("off")
+		return
+	}
 	if err != nil || len(list) == 0 {
 		return
 	}
@@ -190,6 +196,7 @@ func registerPrefsCommands(version string) {
 	prefsClient = emby.NewClient(version)
 	registerSkip()
 	registerInterp()
+	registerArnetCommands()
 
 	/* shaderLevels 档位表。
 
@@ -204,9 +211,12 @@ func registerPrefsCommands(version string) {
 	     猜一个 false 会让「还没起播时打开抽屉」看到一张空表。 */
 	bus.Register("player.shaderLevels", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
 		cur := currentShaderLevel()
-		out := make([]ShaderLevel, 0, len(shaders.Levels()))
+		base := shaders.Levels()
+		arnetDir := paths.ArnetDir()
+		arnetSpecs := shaders.ArnetSpecs()
+		out := make([]ShaderLevel, 0, len(base)+len(arnetSpecs))
 		yes := true
-		for _, l := range shaders.Levels() {
+		for _, l := range base {
 			one := ShaderLevel{ID: l.ID, Name: l.Name, Group: l.Group, Selected: l.ID == cur}
 			if l.ID != "off" {
 				// 桌面端无分辨率限制：全部 Anime4K 档位均在任意片源/窗口尺寸生效（含超采样抗锯齿）。
@@ -214,14 +224,28 @@ func registerPrefsCommands(version string) {
 			}
 			out = append(out, one)
 		}
+		for _, sp := range arnetSpecs {
+			if !shaders.IsArnetReady(arnetDir, sp.ID) {
+				continue
+			}
+			out = append(out, ShaderLevel{
+				ID:       sp.ID,
+				Name:     sp.Name,
+				Group:    "ARNet",
+				Selected: sp.ID == cur,
+				WillRun:  &yes,
+			})
+		}
 		return out, nil
 	})
 
 	// setShaderLevel 应用一个画质档位(不限片源与窗口分辨率)。
 	bus.Register("player.setShaderLevel", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
 		level, _ := a["level"].(string)
-		dir := paths.ShaderSourceDir()
-		list, err := shaders.PathsUnrestricted(dir, level)
+		list, err := shaders.ResolvePaths(paths.ShaderSourceDir(), paths.ArnetDir(), level)
+		if errors.Is(err, shaders.ErrArnetNotReady) {
+			return nil, bus.NewErr(bus.EInvalid, "请先在「画质与补帧」页下载并编译该档位")
+		}
 		if err != nil {
 			return nil, bus.NewErr(bus.EInternal, "%v", err)
 		}

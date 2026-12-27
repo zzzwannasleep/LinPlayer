@@ -84,6 +84,7 @@ fun OnboardingPage(embedded: Boolean) {
     var busy by remember { mutableStateOf(false) }
     var hint by remember { mutableStateOf<String?>(null) }
     var picking by remember { mutableStateOf(false) }
+    var pickingCloud by remember { mutableStateOf<CloudDriverInfo?>(null) }
     val nav = if (embedded) LocalNav.current else null
     // 插件提供的服务器类型(D131 D423):装了数据源插件才出现在类型片里
     var pluginForms by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
@@ -123,6 +124,18 @@ fun OnboardingPage(embedded: Boolean) {
         // 首次启动页不在返回栈里,挑文件夹就地换内容;返回键回表单
         BackHandler { picking = false }
         LocalPickerPage(onDone = { picking = false })
+        return
+    }
+    val cloudDriver = pickingCloud
+    if (cloudDriver != null) {
+        CloudDriveLoginPage(
+            driver = cloudDriver,
+            onDone = {
+                pickingCloud = null
+                nav?.pop()
+            },
+            onBack = { pickingCloud = null },
+        )
         return
     }
 
@@ -198,7 +211,7 @@ fun OnboardingPage(embedded: Boolean) {
             TvText(if (embedded) "添加服务器" else "欢迎使用 LinPlayer", t.display, TvC.fg, weight = TvW.bold)
             TvText("推荐用手机扫右边的码,不用在电视上打字", t.body, TvC.fg2)
             Spacer(Modifier.height(TvSp.x16))
-            ScopeChips(listOf("Emby", "UHD", "本机文件夹") + pluginForms.map { it.str("label") ?: "" }, kind,
+            ScopeChips(listOf("Emby", "UHD", "网盘", "本机文件夹") + pluginForms.map { it.str("label") ?: "" }, kind,
                 itemModifier = { i -> Modifier.memo("gate.kind.$i") }, onSelect = { kind = it; hint = null; pluginValues.clear() })
             Spacer(Modifier.height(TvSp.x16))
             if (kind == 0) {
@@ -250,8 +263,10 @@ fun OnboardingPage(embedded: Boolean) {
                 Spacer(Modifier.height(TvSp.x12))
                 TvButton(if (busy) "登录中…" else "连接 UHD", LpIcons.check, primary = true,
                     modifier = Modifier.memo("gate.uhd.connect"), onClick = { connectUhd() })
-            } else if (kind >= 3) {
-                val f = pluginForms[kind - 3]
+            } else if (kind == 2) {
+                CloudDrivePickerSection(onPick = { pickingCloud = it })
+            } else if (kind >= 4) {
+                val f = pluginForms[kind - 4]
                 TvText("由插件「${f.str("plugin_name") ?: ""}」提供。长文本用手机扫右边的码填更快", t.body, TvC.fg2, maxLines = 2)
                 Spacer(Modifier.height(TvSp.x8))
                 f["fields"].arr().mapNotNull { it.obj() }.forEach { fd ->

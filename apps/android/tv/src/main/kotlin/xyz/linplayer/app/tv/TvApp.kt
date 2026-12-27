@@ -240,10 +240,36 @@ fun TvShell(nav: TvNav, booting: Boolean = false) {
 
     val session by app.session.collectAsStateWithLifecycle()
     val activeSource by app.activeSource.collectAsStateWithLifecycle()
-    var isLocal by remember { mutableStateOf(false) }
-    LaunchedEffect(session) {
-        isLocal = runCatching { app.call("source.currentSource") }.getOrNull().obj().str("source_kind") == "local"
+    var scrapeState by remember { mutableStateOf<TvSourceScrapeState?>(null) }
+    var scrapeTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(session, scrapeTick) {
+        val cur = runCatching { app.call("source.currentSource") }.getOrNull().obj()
+        val kind = cur.str("source_kind") ?: ""
+        val sid = cur.str("server_id") ?: session?.server ?: ""
+        if (isScrapableSourceKind(kind) && sid.isNotBlank()) {
+            val cfg = runCatching {
+                app.call("localmedia.getSourceConfig", args("server_id" to sid))
+            }.getOrNull().obj()
+            val enabled = cfg?.bool("enabled") ?: false
+            val defaultView = cfg.str("default_view")?.takeIf { it == "library" || it == "folder" }
+                ?: if (enabled) "library" else "folder"
+            val roots = cfg?.get("scan_roots")?.let { el ->
+                (el as? kotlinx.serialization.json.JsonArray)?.mapNotNull {
+                    (it as? kotlinx.serialization.json.JsonPrimitive)?.content
+                }
+            } ?: emptyList()
+            scrapeState = TvSourceScrapeState(
+                serverId = sid,
+                sourceKind = kind,
+                enabled = enabled,
+                defaultView = defaultView,
+                scanRoots = roots,
+            )
+        } else {
+            scrapeState = null
+        }
     }
+    val isLocal = scrapeState != null && !scrapeState!!.isLibraryMode
     // 切换服务器或插件数据源后清空首页焦点记忆，避免旧 key 失效导致首页失焦
     LaunchedEffect(session?.server, isLocal, activeSource?.id) {
         nav.stack.firstOrNull()?.memory?.let {
@@ -275,6 +301,8 @@ fun TvShell(nav: TvNav, booting: Boolean = false) {
                     LocalFocusMemory provides top.memory,
                     LocalNav provides nav,
                     LocalIsLocalSource provides isLocal,
+                    LocalSourceScrapeState provides scrapeState,
+                    LocalRefreshSourceScrape provides { scrapeTick++ },
                     LocalRailFocus provides navReq.takeIf { rail >= 0 },
                     LocalSetTopBarElevated provides { topBarElevated = it },
                 ) {
@@ -341,6 +369,7 @@ private fun TvPage(r: TvRoute) {
         TvRoute.AddServer -> OnboardingPage(embedded = true)
         TvRoute.LocalPicker -> LocalPickerPage()
         is TvRoute.LocalDir -> LocalBrowsePage(r)
+        is TvRoute.Unmatched -> UnmatchedFilesPage(r)
         is TvRoute.Detail -> DetailPage(r)
         is TvRoute.Person -> PersonPage(r)
         is TvRoute.Episode -> EpisodePage(r)
@@ -434,6 +463,10 @@ private fun CompanionBridge(nav: TvNav) {
                 // ☠ 手机上加 / 删 / 切服务器:电视要立刻换屏。旧版漏发这个广播,电视停在「添加服务器」那一屏
                 "account.status" -> app.refreshSession()
                 "companion.open" -> openFromPhone(app, nav, d)
+                "companion.text" -> TvCompanionTextBus.emit(
+                    text = d.str("text") ?: "",
+                    submit = d.bool("submit"),
+                )
             }
         }
     }

@@ -878,6 +878,7 @@ export component DetailPage inherits Rectangle {
     in property <[DownloadPickEpisodeData]> dl-episodes;
     in property <int> dl-selected-count: 0;
     in property <bool> is-uhd: false;
+    in property <bool> is-scrapable-source: false;
     in property <bool> external-player-default: false;
     in property <string> external-player-path: "";
     in property <string> external-player-name: "";
@@ -939,6 +940,7 @@ export component DetailPage inherits Rectangle {
     callback start-watch-party();
     callback block-item();
     callback refresh-metadata();
+    callback rematch-item();
     callback open-person(string, string);
     callback context-requested(string, string, string, length, length, bool);
 
@@ -1349,6 +1351,18 @@ export component DetailPage inherits Rectangle {
                                 on-dark: root.hero-on-dark;
                                 btn-height: 40px;
                                 clicked => { root.start-watch-party(); }
+                            }
+                        }
+
+                        if root.is-scrapable-source: VerticalLayout {
+                            alignment: center;
+                            RectActionButton {
+                                label: "重新识别";
+                                icon: @image-url("../icons/search.svg");
+                                has-icon: true;
+                                on-dark: root.hero-on-dark;
+                                btn-height: 40px;
+                                clicked => { root.rematch-item(); }
                             }
                         }
 

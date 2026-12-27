@@ -61,6 +61,19 @@ func TestMain(m *testing.M) {
 	})
 	fake("account.removeAccount", true)
 	fake("player.seek", false)
+	fake("localmedia.scan", false)
+	fake("clouddrive.loginCookie", false)
+	bus.Register("clouddrive.pollQR", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
+		st, _ := a["mock_status"].(string)
+		if st == "" {
+			st = "waiting"
+		}
+		res := map[string]any{"status": st}
+		if st == "confirmed" {
+			res["account"] = map[string]any{"name": "115网盘"}
+		}
+		return res, nil
+	})
 	fake("system.exportDiagnostics", false) // 真实存在但不在白名单里
 	RegisterCommands()
 	code := m.Run()
@@ -247,7 +260,7 @@ func Test页面接口与白名单一致(t *testing.T) {
 		used[m[1]] = true
 	}
 	for name := range used {
-		if name != "key" && name != "open" && name != "state" && !allowed[name] {
+		if name != "key" && name != "open" && name != "state" && name != "text" && !allowed[name] {
 			t.Errorf("页面调了白名单外的 %s", name)
 		}
 	}
@@ -255,5 +268,96 @@ func Test页面接口与白名单一致(t *testing.T) {
 		if !used[name] {
 			t.Errorf("白名单里的 %s 页面没用到", name)
 		}
+	}
+}
+
+func Test图标路由与缓存头(t *testing.T) {
+	s := reopen(t)
+	url := s["url"].(string) + "/icon.png"
+
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatalf("GET icon.png: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("icon.png 应当 200,实际 %d", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "image/png" {
+		t.Fatalf("Content-Type 应当 image/png,实际 %q", ct)
+	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "public, max-age=86400" {
+		t.Fatalf("Cache-Control 应当 public, max-age=86400,实际 %q", cc)
+	}
+	if len(body) < 8 || string(body[:4]) != "\x89PNG" {
+		t.Fatalf("icon.png 不是有效 PNG (len=%d)", len(body))
+	}
+	if code, _ := do(t, "POST", url, ""); code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST icon.png 应当 405,实际 %d", code)
+	}
+	wrong := s["url"].(string)[:strings.LastIndex(s["url"].(string), "/c/")] + "/c/000000000000/icon.png"
+	if code, _ := do(t, "GET", wrong, ""); code != http.StatusNotFound {
+		t.Fatalf("错误 token 的 icon.png 应当 404,实际 %d", code)
+	}
+}
+
+func Test文本推送接口与长度限制(t *testing.T) {
+	s := reopen(t)
+	apiURL := s["url"].(string) + "/api/text"
+	drain()
+
+	code, j := do(t, "POST", apiURL, `{"text":"  三体 2023  ","submit":true}`)
+	if code != http.StatusOK || j["ok"] != true {
+		t.Fatalf("合法文本推送失败: %d %v", code, j)
+	}
+	ev := waitEvent("companion.text", 2*time.Second)
+	if ev == nil || ev["text"] != "三体 2023" || ev["submit"] != true {
+		t.Fatalf("未收到预期的 companion.text 事件: %v", ev)
+	}
+
+	if code, _ := do(t, "POST", apiURL, `{"text":"   "}`); code != http.StatusBadRequest {
+		t.Fatalf("空白文本应当 400,实际 %d", code)
+	}
+	tooLong, _ := json.Marshal(map[string]any{"text": strings.Repeat("a", maxTextBytes+1)})
+	if code, _ := do(t, "POST", apiURL, string(tooLong)); code != http.StatusBadRequest {
+		t.Fatalf("超过 4KB 文本应当 400,实际 %d", code)
+	}
+}
+
+func Test新增白名单命令路由与网盘账号事件(t *testing.T) {
+	s := reopen(t)
+	base := s["url"].(string)
+
+	// localmedia.scan 放行并路由到 bus
+	if code, j := do(t, "POST", base+"/api/localmedia.scan", `{"server_id":"srv1"}`); code != 200 || j["error"] != nil {
+		t.Fatalf("localmedia.scan 失败: %d %v", code, j)
+	}
+	if a, ok := called("localmedia.scan"); !ok || a["server_id"] != "srv1" {
+		t.Fatalf("localmedia.scan 未传参到 bus: %v", a)
+	}
+
+	// clouddrive.loginCookie 成功后广播 account.status
+	drain()
+	if code, j := do(t, "POST", base+"/api/clouddrive.loginCookie", `{"kind":"115","cookie":"UID=1;CID=2;SEID=3"}`); code != 200 || j["error"] != nil {
+		t.Fatalf("clouddrive.loginCookie 失败: %d %v", code, j)
+	}
+	if ev := waitEvent("account.status", 2*time.Second); ev == nil {
+		t.Fatal("clouddrive.loginCookie 成功后未广播 account.status")
+	}
+
+	// clouddrive.pollQR: waiting 不广播，confirmed 广播 account.status
+	drain()
+	if code, j := do(t, "POST", base+"/api/clouddrive.pollQR", `{"session_id":"s1","mock_status":"waiting"}`); code != 200 || j["error"] != nil {
+		t.Fatalf("clouddrive.pollQR(waiting) 失败: %d %v", code, j)
+	}
+	if ev := waitEvent("account.status", 250*time.Millisecond); ev != nil {
+		t.Fatal("clouddrive.pollQR(waiting) 不应广播 account.status")
+	}
+	if code, j := do(t, "POST", base+"/api/clouddrive.pollQR", `{"session_id":"s1","mock_status":"confirmed"}`); code != 200 || j["error"] != nil {
+		t.Fatalf("clouddrive.pollQR(confirmed) 失败: %d %v", code, j)
+	}
+	if ev := waitEvent("account.status", 2*time.Second); ev == nil {
+		t.Fatal("clouddrive.pollQR(confirmed) 成功后未广播 account.status")
 	}
 }

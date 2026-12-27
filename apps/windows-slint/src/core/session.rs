@@ -23,6 +23,37 @@ impl Session {
         self.source_kind == "uhd"
     }
 
+    pub fn is_local(&self) -> bool {
+        self.source_kind == "local"
+    }
+
+    pub fn is_cloud_kind(kind: &str) -> bool {
+        matches!(
+            kind,
+            "openlist"
+                | "115"
+                | "quark"
+                | "uc"
+                | "aliyun"
+                | "baidu"
+                | "123pan"
+                | "cloud189"
+                | "cloud139"
+                | "thunder"
+                | "pikpak"
+                | "onedrive"
+                | "gdrive"
+        )
+    }
+
+    pub fn is_cloud_drive(&self) -> bool {
+        Self::is_cloud_kind(&self.source_kind)
+    }
+
+    pub fn is_scrapable(&self) -> bool {
+        self.is_local() || self.is_cloud_drive()
+    }
+
     /// 返回稳定的账号主地址（切换线路时不变），用于跨线路复用封面与元数据缓存。
     pub fn canonical_server(&self) -> &str {
         if !self.account_server.is_empty() {

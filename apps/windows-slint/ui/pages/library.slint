@@ -30,6 +30,19 @@ export component LibraryPage inherits Rectangle {
     in property <[LocalFileEntry]> local-entries;
     in-out property <length> scroll-y: 0px;
 
+    // 本地/网盘刮削双模式视图、扫描进度与未识别入口
+    in property <bool> is-scrapable-source: false;
+    in property <string> view-mode: "library"; // "library" | "folder"
+    in property <string> source-dir-path: "根目录";
+    in property <[LocalFileEntry]> source-dir-entries;
+    in property <bool> scan-active: false;
+    in property <string> scan-phase-text: "";
+    in property <int> scan-scanned: 0;
+    in property <int> scan-total: 0;
+    in property <string> scan-current-name: "";
+    in property <float> scan-progress-frac: 0.0;
+    in property <int> scan-unmatched-count: 0;
+
     private property <bool> sort-menu-open: false;
     private property <bool> filter-panel-open: false;
     private property <int> active-filter-count:
@@ -58,6 +71,15 @@ export component LibraryPage inherits Rectangle {
     callback reset-local-progress(string);
     callback search-in-library(string, string);
     callback context-requested(string, string, string, length, length, bool);
+
+    // 本地/网盘刮削与文件夹视图回调
+    callback set-view-mode(string);
+    callback start-scan();
+    callback cancel-scan();
+    callback open-unmatched();
+    callback open-source-dir(string, string);
+    callback source-dir-up();
+    callback play-source-entry(string, string);
 
     background: transparent;
 
@@ -225,9 +247,199 @@ export component LibraryPage inherits Rectangle {
     }
 
     // ═══════════════════════════════════════════════════════════════
+    // 视图 A2: 可刮削源（本地/网盘）文件夹视图（source.listDir 双模式）
+    // ═══════════════════════════════════════════════════════════════
+    if root.local-dir == "" && root.is-scrapable-source && root.view-mode == "folder": SmoothScroll {
+        width: 100%;
+        height: 100%;
+        content-width: root.width;
+        content-height: src-folder-wrap.preferred-height + 80px;
+
+        src-folder-wrap := VerticalLayout {
+            x: 0px;
+            width: root.width;
+            padding-top: Theme.topbar-h + 24px;
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-bottom: 48px;
+            spacing: 16px;
+
+            HorizontalLayout {
+                height: 44px;
+                alignment: space-between;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: "文件夹视图";
+                        color: Theme.text;
+                        font-size: 22px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: root.source-dir-path;
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    GlassButton {
+                        label: "海报墙视图";
+                        btn-height: 34px;
+                        clicked => { root.set-view-mode("library"); }
+                    }
+                    GlassButton {
+                        label: "文件夹视图";
+                        active: true;
+                        btn-height: 34px;
+                        clicked => { root.set-view-mode("folder"); }
+                    }
+                    GlassButton {
+                        label: root.scan-active ? "扫描中..." : "扫描刷新";
+                        icon: @image-url("../icons/refresh.svg");
+                        has-icon: true;
+                        btn-height: 34px;
+                        clicked => { root.start-scan(); }
+                    }
+                    GlassButton {
+                        label: "未识别 (" + root.scan-unmatched-count + ")";
+                        btn-height: 34px;
+                        clicked => { root.open-unmatched(); }
+                    }
+                    GlassButton {
+                        label: "上一级";
+                        btn-height: 34px;
+                        clicked => { root.source-dir-up(); }
+                    }
+                }
+            }
+
+            // 轻量扫描进度条
+            if root.scan-active: Rectangle {
+                height: 54px;
+                border-radius: Theme.radius-md;
+                background: Theme.surface-card;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+                VerticalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    spacing: 6px;
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: root.scan-phase-text + " · " + root.scan-scanned + " / " + root.scan-total
+                                + (root.scan-current-name != "" ? (" · " + root.scan-current-name) : "");
+                            color: Theme.text;
+                            font-size: 12px;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        GlassButton {
+                            label: "取消";
+                            danger: true;
+                            btn-height: 24px;
+                            clicked => { root.cancel-scan(); }
+                        }
+                    }
+                    Rectangle {
+                        height: 4px;
+                        border-radius: 2px;
+                        background: Theme.progress-track;
+                        Rectangle {
+                            x: 0;
+                            y: 0;
+                            height: 100%;
+                            width: parent.width * root.scan-progress-frac;
+                            border-radius: 2px;
+                            background: Theme.progress-fill;
+                        }
+                    }
+                }
+            }
+
+            if root.source-dir-entries.length == 0 && !root.loading: Rectangle {
+                height: 180px;
+                border-radius: Theme.radius-md;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                Text {
+                    text: "该目录下暂无子目录或视频文件";
+                    color: Theme.text-muted;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            if root.source-dir-entries.length > 0: Rectangle {
+                border-radius: Theme.radius-md;
+                background: Theme.surface-card;
+                border-width: 1px;
+                border-color: Theme.border;
+
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 4px;
+                    for entry in root.source-dir-entries: Rectangle {
+                        height: 46px;
+                        border-radius: Theme.radius-sm;
+                        background: sfa.has-hover ? Theme.surface-hover : transparent;
+                        sfa := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if entry.is-dir {
+                                    root.open-source-dir(entry.id, entry.name);
+                                } else {
+                                    root.play-source-entry(entry.id, entry.name);
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            spacing: 12px;
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    source: entry.is-dir ? @image-url("../icons/folder.svg") : @image-url("../icons/play.svg");
+                                    width: 16px;
+                                    height: 16px;
+                                    colorize: entry.is-dir ? Theme.gold : Theme.text;
+                                }
+                            }
+                            Text {
+                                text: entry.name;
+                                color: Theme.text;
+                                font-size: 13.5px;
+                                font-weight: entry.is-dir ? 600 : 500;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: entry.size-text;
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════════
     // 视图 B: 媒体库总览(含已屏蔽的库, 支持右键屏蔽/解除屏蔽/扫描)
     // ═══════════════════════════════════════════════════════════════
-    if root.local-dir == "" && root.active-view-id == "": ov-scroll := SmoothScroll {
+    if root.local-dir == "" && !(root.is-scrapable-source && root.view-mode == "folder") && root.active-view-id == "": ov-scroll := SmoothScroll {
         width: 100%;
         height: 100%;
         content-width: root.width;
@@ -261,13 +473,86 @@ export component LibraryPage inherits Rectangle {
                     }
                 }
 
-                GlassButton {
-                    label: "打开本地目录";
-                    icon: @image-url("../icons/folder.svg");
-                    has-icon: true;
-                    pill: true;
-                    btn-height: 36px;
-                    clicked => { root.open-local-folder(); }
+                HorizontalLayout {
+                    spacing: 8px;
+                    if root.is-scrapable-source: GlassButton {
+                        label: "海报墙视图";
+                        active: root.view-mode != "folder";
+                        btn-height: 36px;
+                        clicked => { root.set-view-mode("library"); }
+                    }
+                    if root.is-scrapable-source: GlassButton {
+                        label: "文件夹视图";
+                        active: root.view-mode == "folder";
+                        btn-height: 36px;
+                        clicked => { root.set-view-mode("folder"); }
+                    }
+                    if root.is-scrapable-source: GlassButton {
+                        label: root.scan-active ? "扫描中..." : "扫描刷新";
+                        icon: @image-url("../icons/refresh.svg");
+                        has-icon: true;
+                        btn-height: 36px;
+                        clicked => { root.start-scan(); }
+                    }
+                    if root.is-scrapable-source: GlassButton {
+                        label: "未识别 (" + root.scan-unmatched-count + ")";
+                        btn-height: 36px;
+                        clicked => { root.open-unmatched(); }
+                    }
+                    GlassButton {
+                        label: "打开本地目录";
+                        icon: @image-url("../icons/folder.svg");
+                        has-icon: true;
+                        pill: true;
+                        btn-height: 36px;
+                        clicked => { root.open-local-folder(); }
+                    }
+                }
+            }
+
+            if root.is-scrapable-source && root.scan-active: Rectangle {
+                height: 54px;
+                border-radius: Theme.radius-md;
+                background: Theme.surface-card;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+                VerticalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    spacing: 6px;
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: root.scan-phase-text + " · " + root.scan-scanned + " / " + root.scan-total
+                                + (root.scan-current-name != "" ? (" · " + root.scan-current-name) : "");
+                            color: Theme.text;
+                            font-size: 12px;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        GlassButton {
+                            label: "取消";
+                            danger: true;
+                            btn-height: 24px;
+                            clicked => { root.cancel-scan(); }
+                        }
+                    }
+                    Rectangle {
+                        height: 4px;
+                        border-radius: 2px;
+                        background: Theme.progress-track;
+                        Rectangle {
+                            x: 0;
+                            y: 0;
+                            height: 100%;
+                            width: parent.width * root.scan-progress-frac;
+                            border-radius: 2px;
+                            background: Theme.progress-fill;
+                        }
+                    }
                 }
             }
 
@@ -314,7 +599,7 @@ export component LibraryPage inherits Rectangle {
     // ═══════════════════════════════════════════════════════════════
     // 视图 C: 媒体库详情(Emby 风格单行工具栏 + 排序下拉 + 全分面筛选浮层)
     // ═══════════════════════════════════════════════════════════════
-    if root.local-dir == "" && root.active-view-id != "": Rectangle {
+    if root.local-dir == "" && !(root.is-scrapable-source && root.view-mode == "folder") && root.active-view-id != "": Rectangle {
         width: 100%;
         height: 100%;
         background: transparent;

@@ -105,9 +105,28 @@ fun TvTextField(
     var focused by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
     val latest by rememberUpdatedState(value)
+    val onChange by rememberUpdatedState(onValueChange)
     val submit by rememberUpdatedState(onSubmit)
     val blurSubmit by rememberUpdatedState(submitOnBlur)
-    DisposableEffect(Unit) { onDispose { if (focused && blurSubmit) submit(latest) } }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (focused) {
+                TvCompanionTextBus.onFieldFocusChanged(false)
+                if (blurSubmit) submit(latest)
+            }
+        }
+    }
+    LaunchedEffect(focused) {
+        if (!focused) return@LaunchedEffect
+        TvCompanionTextBus.events.collect { ev ->
+            onChange(ev.text)
+            if (ev.submit) {
+                editing = false
+                kb?.hide()
+                submit(ev.text)
+            }
+        }
+    }
     BackHandler(enabled = focused && editing) {
         editing = false
         kb?.hide()
@@ -116,6 +135,9 @@ fun TvTextField(
         value = value, onValueChange = onValueChange, singleLine = true,
         modifier = modifier.width(width).height(t.controlH)
             .onFocusChanged { f ->
+                if (f.isFocused != focused) {
+                    TvCompanionTextBus.onFieldFocusChanged(f.isFocused)
+                }
                 if (!f.isFocused && focused) {
                     editing = false
                     kb?.hide()

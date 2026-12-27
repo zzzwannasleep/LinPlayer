@@ -31,6 +31,11 @@ import (
 //go:embed page.html
 var page []byte
 
+//go:embed icon.png
+var iconPNG []byte
+
+const maxTextBytes = 4096
+
 // allowed 手机页能调的命令。白名单而不是黑名单:
 // 新加一条命令不该自动对局域网里任何拿到二维码的人开放。
 var allowed = map[string]bool{
@@ -44,23 +49,66 @@ var allowed = map[string]bool{
 	"player.setPause":         true,
 	"player.seek":             true,
 	"player.stopPlayback":     true,
+	"player.tracks":           true,
+	"player.setTrack":         true,
+	"player.getPlaybackPrefs": true,
+	"player.setPlaybackPrefs": true,
+	"player.setTrackRegexes":  true,
+	"player.getSubStyle":      true,
+	"player.setSubStyle":      true,
+	"player.getDanmakuStyle":  true,
+	"player.setDanmakuStyle":  true,
 	"prefs.getPrefs":          true,
 	"prefs.setPrefs":          true,
 	"prefs.getProxy":          true,
 	"prefs.setProxy":          true,
+	"prefs.getPrefetchSettings": true,
+	"prefs.setPrefetchSettings": true,
+	"prefs.getAiTranslate":    true,
+	"prefs.setAiTranslate":    true,
 	"system.cacheSize":        true,
 	"system.clearCache":       true,
 	"danmaku.getBlockwords":   true,
 	"danmaku.setBlockwords":   true,
+	"mihomo.status":           true,
+	"mihomo.start":            true,
+	"mihomo.stop":             true,
+	"sync.webdavGetConfig":    true,
+	"sync.webdavSetConfig":    true,
+	"sync.webdavSyncNow":      true,
+	"sync.webdavTest":         true,
+	"sync.webdavDisable":      true,
+	"localmedia.getSettings":  true,
+	"localmedia.setSettings":  true,
+	"localmedia.scan":         true,
+	"localmedia.cancelScan":   true,
+	"localmedia.scanStatus":   true,
+	"localmedia.refreshRules": true,
+	"clouddrive.listDrivers":  true,
+	"clouddrive.startQR":      true,
+	"clouddrive.pollQR":       true,
+	"clouddrive.cancelQR":     true,
+	"clouddrive.loginPassword": true,
+	"clouddrive.sendSMS":      true,
+	"clouddrive.loginSMS":     true,
+	"clouddrive.loginCookie":  true,
+	"clouddrive.loginToken":   true,
+	"clouddrive.listSpaces":   true,
+	"clouddrive.setSpace":     true,
 }
 
 // changesAccounts 成功后要广播 account.status 的命令。
 // 电视端靠这个事件换屏;旧版漏发,手机上登录成功电视还停在「添加服务器」。
 var changesAccounts = map[string]bool{
-	"emby.login":              true,
-	"account.removeAccount":   true,
-	"account.setActiveServer": true,
-	"account.batchAddServers": true,
+	"emby.login":               true,
+	"account.removeAccount":    true,
+	"account.setActiveServer":  true,
+	"account.batchAddServers":  true,
+	"clouddrive.loginPassword": true,
+	"clouddrive.loginSMS":      true,
+	"clouddrive.loginCookie":   true,
+	"clouddrive.loginToken":    true,
+	"clouddrive.setSpace":      true,
 }
 
 var keys = map[string]bool{
@@ -215,6 +263,16 @@ func handler(tok string) http.Handler {
 			_, _ = w.Write(page)
 			return
 		}
+		if p == base+"/icon.png" {
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("Cache-Control", "public, max-age=86400")
+			_, _ = w.Write(iconPNG)
+			return
+		}
 		name, ok := strings.CutPrefix(p, base+"/api/")
 		if !ok || name == "" {
 			w.WriteHeader(http.StatusNotFound) // 不带正文:token 不对时什么都不透露
@@ -267,6 +325,21 @@ func serveAPI(w http.ResponseWriter, r *http.Request, name string) {
 		bus.Emit("companion.open", map[string]any{"item_id": id, "type": typ, "server_id": sid}, "")
 		reply(w, http.StatusOK, map[string]any{"data": true})
 		return
+	case "text":
+		raw, _ := args["text"].(string)
+		txt := strings.TrimSpace(raw)
+		if txt == "" {
+			reply(w, http.StatusBadRequest, map[string]any{"error": "请输入要发送的文字"})
+			return
+		}
+		if len(txt) > maxTextBytes {
+			reply(w, http.StatusBadRequest, map[string]any{"error": "文字长度不能超过 4KB"})
+			return
+		}
+		submit, _ := args["submit"].(bool)
+		bus.Emit("companion.text", map[string]any{"text": txt, "submit": submit}, "")
+		reply(w, http.StatusOK, map[string]any{"ok": true})
+		return
 	case "state":
 		// 片名只有电视端报得出来(播放器状态里没有),所以这条要拼一下
 		ps, _ := bus.Invoke(r.Context(), "player.status", nil) // 播放器没起时手机页照样要能开
@@ -293,10 +366,34 @@ func serveAPI(w http.ResponseWriter, r *http.Request, name string) {
 		reply(w, http.StatusOK, map[string]any{"error": msg})
 		return
 	}
-	if changesAccounts[name] {
+	if changesAccounts[name] || (name == "clouddrive.pollQR" && isQRConfirmed(out)) {
 		bus.Emit("account.status", map[string]any{}, "")
 	}
 	reply(w, http.StatusOK, map[string]any{"data": out})
+}
+
+func isQRConfirmed(out any) bool {
+	if out == nil {
+		return false
+	}
+	if m, ok := out.(map[string]any); ok {
+		if st, _ := m["status"].(string); st == "confirmed" {
+			return true
+		}
+		return m["account"] != nil
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return false
+	}
+	var m map[string]any
+	if json.Unmarshal(b, &m) != nil {
+		return false
+	}
+	if st, _ := m["status"].(string); st == "confirmed" {
+		return true
+	}
+	return m["account"] != nil
 }
 
 // mergeSession 给 emby/player 命令补上当前会话四件套。调用方显式传了的键不动。

@@ -140,6 +140,33 @@ fun FakeCore.player(failPlay: Boolean = false, noVideo: Boolean = false): FakeCo
         version("eb", "1080p", 1080, "h264", 8_100_000, 3_200_000_000, null, "aac", listOf("chi"), false),
     ))
     ret("player.shaderLevels", arr(buildJsonObject { put("id", "off"); put("name", "关"); put("selected", true) }))
+    ret("player.arnetState", buildJsonObject {
+        put("gpu", "")
+        put("busy", false)
+        put("active_level", "off")
+        put("levels", arr(
+            buildJsonObject {
+                put("id", "arnet_b8")
+                put("name", "ARNet Lite · 轻量超分")
+                put("subtitle", "9.8K 参数 · 1× 算力 · 手机/TV/核显适用")
+                put("category", "default")
+                put("bytes", 171068L)
+                put("status", "not_installed")
+                put("selected", false)
+                put("error", "")
+            },
+            buildJsonObject {
+                put("id", "arnet_b8_box")
+                put("name", "老番线条修复 · 轻量")
+                put("subtitle", "Box 退化线条还原 + 轻降噪 · 1× 算力")
+                put("category", "advanced")
+                put("bytes", 171021L)
+                put("status", "not_installed")
+                put("selected", false)
+                put("error", "")
+            },
+        ))
+    })
     ret("player.thumbnail", buildJsonObject { put("available", true); put("jpeg", FakeImages.base64("thumb", android.graphics.Bitmap.CompressFormat.JPEG)) })
     on("player.play") { if (failPlay) throw CoreException("E_NETWORK", "服务端返回 500 · 转码进程未启动", true) else buildJsonObject { put("media_source_id", "ea"); put("resume_secs", 2172) } }
     ret("player.chapterInfo", buildJsonObject {
@@ -182,6 +209,33 @@ fun FakeCore.settings(): FakeCore {
         put("hwdec", "auto-safe"); put("dolby_auto_sw", true); put("default_speed", 1.0); put("skip_intro", true); put("skip_outro", false)
     })
     ret("player.shaderLevels", arr(buildJsonObject { put("id", "off"); put("name", "关"); put("selected", true) }))
+    ret("player.arnetState", buildJsonObject {
+        put("gpu", "")
+        put("busy", false)
+        put("active_level", "off")
+        put("levels", arr(
+            buildJsonObject {
+                put("id", "arnet_b8")
+                put("name", "ARNet Lite · 轻量超分")
+                put("subtitle", "9.8K 参数 · 1× 算力 · 手机/TV/核显适用")
+                put("category", "default")
+                put("bytes", 171068L)
+                put("status", "not_installed")
+                put("selected", false)
+                put("error", "")
+            },
+            buildJsonObject {
+                put("id", "arnet_b8_box")
+                put("name", "老番线条修复 · 轻量")
+                put("subtitle", "Box 退化线条还原 + 轻降噪 · 1× 算力")
+                put("category", "advanced")
+                put("bytes", 171021L)
+                put("status", "not_installed")
+                put("selected", false)
+                put("error", "")
+            },
+        ))
+    })
     ret("account.getCrossServerResume", JsonPrimitive(false))
     return this
 }

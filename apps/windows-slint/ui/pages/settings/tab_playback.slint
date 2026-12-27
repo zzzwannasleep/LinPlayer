@@ -1,0 +1,352 @@
+import { Theme } from "../../tokens.slint";
+import { CinemaToggle, CinemaSlider, CinemaInput, SegmentedControl } from "../../components.slint";
+import { SettingActionBtn, SettingsPanel, SettingRow, MultilineCodeBox } from "widgets.slint";
+
+// ════════════════════════════════════════════════════════════════════════════════
+// Tab 1: 播放与字幕
+// ════════════════════════════════════════════════════════════════════════════════
+export component SettingsTabPlayback inherits VerticalLayout {
+    in property <string> hwdec-mode: "auto-safe";
+    in property <string> default-speed: "1.0";
+    in property <int> watched-threshold: 90;
+    in property <bool> skip-intro: false;
+    in property <bool> skip-outro: false;
+    in property <bool> skip-auto: false;
+    in property <bool> skip-use-online: true;
+    in property <bool> preview-thumbs: true;
+    in property <bool> dolby-auto-sw: true;
+    in-out property <string> external-player: "";
+    in-out property <bool> external-player-default: false;
+    in property <bool> sub-enabled: true;
+    in-out property <string> audio-lang: "";
+    in-out property <string> sub-lang: "";
+    in-out property <string> version-regex: "";
+    in-out property <string> audio-regex: "";
+    in-out property <string> sub-regex: "";
+    in property <float> sub-scale: 1.0;
+    in property <float> sub-position: 100.0;
+    in property <float> sub-border-size: 2.0;
+    in property <bool> sub-bold: false;
+    in property <bool> sub-scale-by-window: true;
+    in property <bool> sub-background: false;
+    in property <string> screenshot-dir: "";
+    in-out property <string> mpv-conf: "";
+
+    callback select-hwdec(string);
+    callback select-default-speed(string);
+    callback set-watched-threshold(int);
+    callback update-playback-bool(string, bool);
+    callback save-lang-prefs(bool, string, string);
+    callback update-sub-style(float, float, float, bool, bool, bool);
+    callback save-track-regexes(string, string, string);
+    callback pick-screenshot-dir();
+    callback pick-external-player();
+    callback set-external-player(string);
+    callback set-external-player-default(bool);
+    callback save-mpv-conf(string);
+
+    spacing: 16px;
+    alignment: start;
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: start;
+        spacing: 16px;
+
+        SettingsPanel {
+            title: "解码与起播行为";
+            badge: root.hwdec-mode == "no" ? "CPU 软解" : "GPU 硬解";
+
+            SettingRow {
+                title: "视频解码方式";
+                subtitle: "默认 D3D11 零拷贝硬解";
+                SegmentedControl {
+                    width: 224px;
+                    seg-height: 32px;
+                    options: ["硬解 (推荐)", "纯软解"];
+                    active-index: root.hwdec-mode == "no" ? 1 : 0;
+                    selected(i) => { root.select-hwdec(i == 0 ? "auto-safe" : "no"); }
+                }
+            }
+
+            SettingRow {
+                title: "杜比视界自动软解";
+                subtitle: "避免部分显卡硬解 DV 发绿发紫";
+                VerticalLayout {
+                    alignment: center;
+                    CinemaToggle {
+                        checked: root.dolby-auto-sw;
+                        toggled(v) => { root.update-playback-bool("dolby_auto_sw", v); }
+                    }
+                }
+            }
+
+            SettingRow {
+                title: "默认起播倍速";
+                SegmentedControl {
+                    width: 268px;
+                    seg-height: 32px;
+                    options: ["0.75×", "1.0×", "1.25×", "1.5×", "2.0×"];
+                    active-index: root.default-speed == "0.75" ? 0
+                        : (root.default-speed == "1.0" ? 1
+                        : (root.default-speed == "1.25" ? 2
+                        : (root.default-speed == "1.5" ? 3 : 4)));
+                    selected(i) => {
+                        root.select-default-speed(i == 0 ? "0.75" : (i == 1 ? "1.0" : (i == 2 ? "1.25" : (i == 3 ? "1.5" : "2.0"))));
+                    }
+                }
+            }
+
+            SettingRow {
+                title: "已观看判定阈值 (" + root.watched-threshold + "%)";
+                subtitle: "超过阈值自动标记已看，下次从头播放";
+                divider: false;
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        CinemaSlider {
+                            width: 170px;
+                            max-value: 50;
+                            value: clamp(root.watched-threshold - 50, 0, 50);
+                            changed(v) => { root.set-watched-threshold(50 + round(v)); }
+                        }
+                    }
+                }
+            }
+        }
+
+        SettingsPanel {
+            title: "章节与跳过片头片尾";
+
+            SettingRow {
+                title: "识别跳过片头";
+                subtitle: "支持片头起止双端点，自动保留片头前的开头剧情";
+                VerticalLayout { alignment: center; CinemaToggle { checked: root.skip-intro; toggled(v) => { root.update-playback-bool("skip_intro", v); } } }
+            }
+            SettingRow {
+                title: "识别跳过片尾";
+                subtitle: "支持片尾起止双端点，自动保留片尾后的结尾预告";
+                VerticalLayout { alignment: center; CinemaToggle { checked: root.skip-outro; toggled(v) => { root.update-playback-bool("skip_outro", v); } } }
+            }
+            SettingRow {
+                title: "跳过行为";
+                subtitle: root.skip-auto
+                    ? "进入片头/片尾区间时自动跳过（单集仅触发一次，拖回重看不再强跳）"
+                    : "进入区间时弹出提示条，点击按钮或按 Enter 键确认跳过";
+                SegmentedControl {
+                    options: ["手动确认跳过", "自动跳过"];
+                    active-index: root.skip-auto ? 1 : 0;
+                    width: 244px;
+                    selected(i) => { root.update-playback-bool("skip_auto", i == 1); }
+                }
+            }
+            SettingRow {
+                title: "在线片头片尾数据源";
+                subtitle: "服务端无章节时自动查询 IntroDB / TheIntroDB / AniSkip";
+                VerticalLayout { alignment: center; CinemaToggle { checked: root.skip-use-online; toggled(v) => { root.update-playback-bool("skip_use_online", v); } } }
+            }
+            SettingRow {
+                title: "进度条悬停预览图";
+                divider: false;
+                VerticalLayout { alignment: center; CinemaToggle { checked: root.preview-thumbs; toggled(v) => { root.update-playback-bool("preview_thumbs", v); } } }
+            }
+        }
+
+        SettingsPanel {
+            title: "截图与外部播放器";
+
+            SettingRow {
+                title: "截图保存目录";
+                subtitle: root.screenshot-dir != "" ? root.screenshot-dir : "系统图片目录 / LinPlayer";
+                SettingActionBtn { label: "选择目录"; clicked => { root.pick-screenshot-dir(); } }
+            }
+
+            SettingRow {
+                title: "默认播放方式";
+                subtitle: "默认使用内置播放器；也可在详情页播放键右侧下拉临时切换";
+                SegmentedControl {
+                    options: ["内置播放器", "外部播放器"];
+                    active-index: root.external-player-default ? 1 : 0;
+                    width: 210px;
+                    selected(i) => { root.set-external-player-default(i == 1); }
+                }
+            }
+
+            SettingRow {
+                title: "外部播放器程序";
+                subtitle: "PotPlayer / mpv / VLC 等可执行文件路径";
+                divider: false;
+                HorizontalLayout {
+                    spacing: 8px;
+                    CinemaInput { text <=> root.external-player; placeholder: "例如 PotPlayerMini64.exe"; width: 200px; input-height: 36px; }
+                    SettingActionBtn { label: "浏览"; clicked => { root.pick-external-player(); } }
+                    SettingActionBtn { label: "保存"; primary: true; clicked => { root.set-external-player(root.external-player); } }
+                    if root.external-player != "": SettingActionBtn { label: "清空"; danger: true; clicked => { root.set-external-player(""); } }
+                }
+            }
+        }
+    }
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: start;
+        spacing: 16px;
+
+        SettingsPanel {
+            title: "默认语言与选轨正则";
+            description: "优先级：手动选择 > 正则命中 > 语言偏好";
+
+            SettingRow {
+                title: "默认开启字幕";
+                VerticalLayout {
+                    alignment: center;
+                    CinemaToggle {
+                        checked: root.sub-enabled;
+                        toggled(v) => { root.save-lang-prefs(v, root.audio-lang, root.sub-lang); }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 5px;
+                    Text { text: "优先音轨语言 (jpn / chi / eng)"; color: Theme.text-secondary; font-size: 12.5px; }
+                    CinemaInput { text <=> root.audio-lang; placeholder: "留空不限"; input-height: 36px; }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 5px;
+                    Text { text: "优先字幕语言 (chi / chs / zho)"; color: Theme.text-secondary; font-size: 12.5px; }
+                    CinemaInput { text <=> root.sub-lang; placeholder: "留空不限"; input-height: 36px; }
+                }
+                VerticalLayout {
+                    alignment: end;
+                    SettingActionBtn {
+                        label: "保存语言";
+                        clicked => { root.save-lang-prefs(root.sub-enabled, root.audio-lang, root.sub-lang); }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.border-subtle; }
+
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 5px;
+                    Text { text: "版本正则"; color: Theme.text-secondary; font-size: 12.5px; }
+                    CinemaInput { text <=> root.version-regex; placeholder: "4K|REMUX|HEVC"; input-height: 36px; }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 5px;
+                    Text { text: "音轨正则"; color: Theme.text-secondary; font-size: 12.5px; }
+                    CinemaInput { text <=> root.audio-regex; placeholder: "日语|jpn|国语"; input-height: 36px; }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 5px;
+                    Text { text: "字幕正则"; color: Theme.text-secondary; font-size: 12.5px; }
+                    CinemaInput { text <=> root.sub-regex; placeholder: "简|chs|双语"; input-height: 36px; }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                SettingActionBtn {
+                    label: "校验并保存正则";
+                    primary: true;
+                    clicked => { root.save-track-regexes(root.version-regex, root.audio-regex, root.sub-regex); }
+                }
+            }
+        }
+
+        SettingsPanel {
+            title: "字幕渲染样式";
+
+            SettingRow {
+                title: "字幕缩放 (" + round(root.sub-scale * 100) + "%)";
+                CinemaSlider {
+                    width: 210px;
+                    max-value: 150;
+                    value: clamp((root.sub-scale - 0.5) * 100, 0, 150);
+                    changed(v) => {
+                        root.update-sub-style(0.5 + round(v / 5) * 0.05, root.sub-position, root.sub-border-size, root.sub-bold, root.sub-scale-by-window, root.sub-background);
+                    }
+                }
+            }
+
+            SettingRow {
+                title: "竖直位置 (" + round(root.sub-position) + ")";
+                subtitle: "101~150 可压入下方黑边";
+                CinemaSlider {
+                    width: 210px;
+                    max-value: 150;
+                    value: clamp(root.sub-position, 0, 150);
+                    changed(v) => {
+                        root.update-sub-style(root.sub-scale, round(v), root.sub-border-size, root.sub-bold, root.sub-scale-by-window, root.sub-background);
+                    }
+                }
+            }
+
+            SettingRow {
+                title: "描边粗细 (" + round(root.sub-border-size * 10) / 10 + " px)";
+                CinemaSlider {
+                    width: 210px;
+                    max-value: 60;
+                    value: clamp(root.sub-border-size * 10, 0, 60);
+                    changed(v) => {
+                        root.update-sub-style(root.sub-scale, root.sub-position, round(v) / 10.0, root.sub-bold, root.sub-scale-by-window, root.sub-background);
+                    }
+                }
+            }
+
+            SettingRow {
+                title: "随窗缩放 · 粗体 · 底框";
+                divider: false;
+                HorizontalLayout {
+                    spacing: 14px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text { text: "随窗"; color: Theme.text-secondary; font-size: 13px; vertical-alignment: center; }
+                        VerticalLayout { alignment: center; CinemaToggle { checked: root.sub-scale-by-window; toggled(v) => { root.update-sub-style(root.sub-scale, root.sub-position, root.sub-border-size, root.sub-bold, v, root.sub-background); } } }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text { text: "粗体"; color: Theme.text-secondary; font-size: 13px; vertical-alignment: center; }
+                        VerticalLayout { alignment: center; CinemaToggle { checked: root.sub-bold; toggled(v) => { root.update-sub-style(root.sub-scale, root.sub-position, root.sub-border-size, v, root.sub-scale-by-window, root.sub-background); } } }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text { text: "底框"; color: Theme.text-secondary; font-size: 13px; vertical-alignment: center; }
+                        VerticalLayout { alignment: center; CinemaToggle { checked: root.sub-background; toggled(v) => { root.update-sub-style(root.sub-scale, root.sub-position, root.sub-border-size, root.sub-bold, root.sub-scale-by-window, v); } } }
+                    }
+                }
+            }
+        }
+
+        SettingsPanel {
+            title: "自定义 mpv.conf";
+            description: "高级附加参数，下次起播生效";
+
+            MultilineCodeBox {
+                text <=> root.mpv-conf;
+                placeholder: "# 例如：\ntarget-peak=auto\ntone-mapping=bt.2446a";
+                box-height: 108px;
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                SettingActionBtn {
+                    label: "保存 mpv.conf";
+                    primary: true;
+                    clicked => { root.save-mpv-conf(root.mpv-conf); }
+                }
+            }
+        }
+    }
+}

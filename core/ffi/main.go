@@ -135,7 +135,6 @@ func lp_init(configJSON *C.char) (ret C.int32_t) {
 
 		// ★ 全部命令走**唯一入口**(见 core/commands 的包注释:两处手写清单会静默漂移)
 		commands.RegisterAll(system.Version)
-		cloudsync.RegisterCommands()
 
 		// ★ 起本地 HTTP 数据通道(SPEC §6)。地址和 token 通过**首个事件**告知宿主 ——
 		//   三端的图片加载器要拿它拼 `/img?src=`,拿不到就是「一张图都没有」。

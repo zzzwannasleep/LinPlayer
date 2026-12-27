@@ -16,12 +16,15 @@ package commands
 import (
 	"linplayer/core/account"
 	"linplayer/core/aggregate"
+	"linplayer/core/clouddrive"
+	"linplayer/core/cloudsync"
 	"linplayer/core/companion"
 	"linplayer/core/danmaku"
 	"linplayer/core/datasource"
 	"linplayer/core/download"
 	"linplayer/core/emby"
 	"linplayer/core/history"
+	"linplayer/core/localmedia"
 	"linplayer/core/mihomo"
 	"linplayer/core/player"
 	"linplayer/core/plugin"
@@ -49,10 +52,15 @@ func RegisterAll(version string) {
 	sourcecmd.RegisterCommands()
 	download.RegisterCommands()
 	lpsync.RegisterCommands(version)
+	cloudsync.RegisterCommands()
 	danmaku.RegisterCommands()
 	companion.RegisterCommands()
 	plugin.RegisterCommands()
 	datasource.RegisterCommands(version)
 	uhd.RegisterCommands()
 	mihomo.RegisterCommands()
+	localmedia.RegisterCommands()
+	clouddrive.RegisterCommands()
+	registerCloudMediaBridges()
+	registerLocalImageRoots()
 }

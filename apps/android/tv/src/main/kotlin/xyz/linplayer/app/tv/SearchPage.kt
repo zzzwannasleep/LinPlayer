@@ -102,6 +102,25 @@ fun SearchPage() {
     LaunchedEffect(Unit) {
         launch { history = runCatching { app.call("prefs.getPrefs") }.getOrNull().obj().strList("search_history") }
         launch { servers = Account.list(runCatching { app.call("account.listAccounts") }.getOrNull()).count { (it.kind ?: "emby") == "emby" } }
+        // 若焦点不在搜索框上（例如停在筛选或历史行），仍接收手机伴侣页推送的文字
+        launch {
+            TvCompanionTextBus.events.collect { ev ->
+                if (!TvCompanionTextBus.hasFocusedField) {
+                    q = ev.text
+                    if (ev.submit) {
+                        val w = ev.text.trim()
+                        if (w.isNotEmpty()) {
+                            aggQ = w
+                            scope.launch {
+                                history = runCatching { app.call("prefs.pushSearch", args("query" to w)) }
+                                    .getOrNull().obj().strList("items")
+                                    .ifEmpty { (listOf(w) + history).distinct() }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     LaunchedEffect(Unit) {
         snapshotFlow { listOf(q.trim(), aggregate, withEps, retry) }.distinctUntilChanged().debounce(400).collect { (typed, agg, eps, _) ->

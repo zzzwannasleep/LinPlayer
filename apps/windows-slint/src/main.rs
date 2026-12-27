@@ -27,7 +27,7 @@ use slint::{ComponentHandle, LogicalSize};
 use crate::core::CoreClient;
 use crate::pages::{
     AppCtx, ContextTarget, UpdateRuntimeState, detail, downloads, favorites, home, library,
-    player::PlayerController, plugins, search, servers, settings, uhd,
+    localmedia, player::PlayerController, plugins, search, servers, settings, uhd,
 };
 use crate::shortcuts::ShortcutRegistry;
 
@@ -132,6 +132,12 @@ fn run_player_window_mode(core: CoreClient, data_dir: PathBuf, spec_path: PathBu
                 let stage = ev.data.get("stage").and_then(Value::as_str).unwrap_or("");
                 if stage == "done" {
                     ctrl_ev.refresh_interp_levels(&c);
+                }
+            }
+            "player.arnetProgress" => {
+                let stage = ev.data.get("stage").and_then(Value::as_str).unwrap_or("");
+                if stage == "ready" {
+                    ctrl_ev.refresh_shader_level(&c);
                 }
             }
             _ => {}
@@ -345,6 +351,12 @@ fn main() -> Result<()> {
             "cloudsync.status" => {
                 settings::apply_cloudsync_event(&c, &ev.data);
             }
+            "localmedia.scanProgress" => {
+                localmedia::handle_scan_progress_event(&c, &ev.data);
+            }
+            "localmedia.scanFinished" => {
+                localmedia::handle_scan_finished_event(&c, &ev.data);
+            }
             "download.progress" => {
                 let ui_weak = c.ui.clone();
                 let c2 = c.clone();
@@ -423,6 +435,64 @@ fn main() -> Result<()> {
                     settings::refresh_interp(&c);
                 }
             }
+            "player.arnetProgress" => {
+                let stage = ev.data.get("stage").and_then(Value::as_str).unwrap_or("");
+                let raw_msg = ev
+                    .data
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let done = ev.data.get("done").and_then(Value::as_i64).unwrap_or(0);
+                let total = ev.data.get("total").and_then(Value::as_i64).unwrap_or(0);
+                let display_msg = if !raw_msg.is_empty() {
+                    raw_msg.clone()
+                } else {
+                    match stage {
+                        "downloading" => {
+                            if total > 0 {
+                                let pct = (done * 100 / total).clamp(0, 100);
+                                format!("正在下载 {pct}%")
+                            } else {
+                                "正在下载 ARNet 模型…".to_string()
+                            }
+                        }
+                        "compiling" => "正在编译着色器，请稍候…".to_string(),
+                        _ => String::new(),
+                    }
+                };
+                let is_terminal = stage == "ready" || stage == "failed";
+                let ui_weak = c.ui.clone();
+                let progress_ui = if is_terminal { String::new() } else { display_msg };
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_pref_arnet_busy(!is_terminal);
+                        ui.set_pref_arnet_progress(progress_ui.into());
+                    }
+                });
+                match stage {
+                    "compiling" => {
+                        settings::refresh_arnet(&c);
+                    }
+                    "ready" => {
+                        settings::refresh_arnet(&c);
+                        settings::refresh_shaders(&c);
+                        ctrl_ev.refresh_shader_level(&c);
+                        c.toast("ARNet 档位下载并预编译完成，可立即启用", false);
+                    }
+                    "failed" => {
+                        settings::refresh_arnet(&c);
+                        settings::refresh_shaders(&c);
+                        let err_toast = if raw_msg.is_empty() {
+                            "ARNet 下载或编译失败".to_string()
+                        } else {
+                            format!("ARNet 准备失败：{raw_msg}")
+                        };
+                        c.toast(err_toast, true);
+                    }
+                    _ => {}
+                }
+            }
             _ => {}
         });
     }
@@ -490,14 +560,20 @@ fn main() -> Result<()> {
                 .unwrap_or_else(|| "home".into());
             match route.as_str() {
                 "home" => home::load_force(c),
-                "library" => library::open_overview(c),
+                "library" => {
+                    library::open_overview(c);
+                    localmedia::sync_active_source_state(c);
+                }
                 "discover" => favorites::load_rankings(c, true),
                 "favorites" => favorites::load_favorites(c),
                 "calendar" => favorites::load_calendar(c),
                 "aggregate" => favorites::load_aggregate(c),
                 "downloads" => downloads::refresh(c),
                 "plugins" => plugins::refresh(c),
-                "servers" => servers::refresh_accounts(c),
+                "servers" => {
+                    servers::refresh_accounts(c);
+                    localmedia::load_cloud_drivers(c);
+                }
                 "uhd" => uhd::load_account_panel(c),
                 "settings" => settings::load(c, LP_VERSION),
                 _ => {}
@@ -648,7 +724,10 @@ fn main() -> Result<()> {
                     }
                     match r_run.as_str() {
                         "home" => home::ensure_loaded(&c_run),
-                        "library" => library::open_overview(&c_run),
+                        "library" => {
+                            library::open_overview(&c_run);
+                            localmedia::sync_active_source_state(&c_run);
+                        }
                         "discover" => favorites::load_rankings(&c_run, false),
                         "favorites" => favorites::load_favorites(&c_run),
                         "calendar" => favorites::load_calendar(&c_run),
@@ -668,7 +747,10 @@ fn main() -> Result<()> {
                                 _ => uhd::refresh_watch_party(&c_run),
                             }
                         }
-                        "servers" => servers::refresh_accounts_silent(&c_run),
+                        "servers" => {
+                            servers::refresh_accounts_silent(&c_run);
+                            localmedia::load_cloud_drivers(&c_run);
+                        }
                         "settings" => settings::load(&c_run, LP_VERSION),
                         _ => {}
                     }
@@ -923,6 +1005,163 @@ fn main() -> Result<()> {
         main_ui.on_commit_batch_servers(move |t, u, p| {
             servers::commit_batch_add(&c, t.into(), u.into(), p.into());
         });
+    }
+
+    // 本地刮削、网盘登录、多空间切换、未识别与 TMDB 重识别
+    {
+        let c = ctx.clone();
+        main_ui.on_pick_local_source_folder(move || localmedia::pick_local_source_folder(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_add_local_source(move |p, n, sc, r| {
+            localmedia::add_local_source(&c, p.into(), n.into(), sc, r.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_open_scrape_config(move |sid, sn| {
+            localmedia::open_source_scrape_modal(&c, sid.into(), sn.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_save_scrape_config(move |sid, en, r, dv| {
+            localmedia::save_source_scrape_config(&c, sid.into(), en, r.into(), dv.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_start_cloud_qr(move |k, cli| {
+            localmedia::start_cloud_qr(&c, k.into(), cli.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_cancel_cloud_qr(move || localmedia::cancel_cloud_qr(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_login_cloud_password(move |k, bu, u, p| {
+            localmedia::login_cloud_password(&c, k.into(), bu.into(), u.into(), p.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_send_cloud_sms(move |k, ph| {
+            localmedia::send_cloud_sms(&c, k.into(), ph.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_login_cloud_sms(move |k, sid, ph, code| {
+            localmedia::login_cloud_sms(&c, k.into(), sid.into(), ph.into(), code.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_login_cloud_cookie(move |k, ck, n| {
+            localmedia::login_cloud_cookie(&c, k.into(), ck.into(), n.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_open_cloud_web_login(move |k| localmedia::open_cloud_web_login(&c, k.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_paste_cloud_cookie(move || localmedia::paste_clipboard_to_cookie(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_login_cloud_token(move |k, rt, ap, n| {
+            localmedia::login_cloud_token(&c, k.into(), rt.into(), ap.into(), n.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_open_cloud_spaces(move |sid, sn| {
+            localmedia::open_spaces_modal(&c, sid.into(), sn.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_set_cloud_space(move |sid, sp| {
+            localmedia::set_cloud_space(&c, sid.into(), sp.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_set_library_view_mode(move |m| localmedia::set_library_view_mode(&c, m.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_start_localmedia_scan(move || localmedia::start_scan(&c, false));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_cancel_localmedia_scan(move || localmedia::cancel_scan(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_open_unmatched_panel(move || localmedia::open_unmatched_panel(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_open_source_dir(move |id, n| {
+            localmedia::load_source_dir(&c, id.into(), n.into(), false);
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_source_dir_up(move || localmedia::source_dir_up(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_play_source_entry(move |id, n| {
+            localmedia::play_source_entry(&c, id.into(), n.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_open_rematch_for_unmatched(move |fid, fname| {
+            localmedia::open_rematch_modal(&c, String::new(), fid.into(), fname.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        let ui_w = main_ui.as_weak();
+        main_ui.on_open_rematch_for_detail(move || {
+            if let Some(ui) = ui_w.upgrade() {
+                let id = ui.get_detail_item_id().to_string();
+                let title = ui.get_detail_title().to_string();
+                if !id.is_empty() {
+                    localmedia::open_rematch_modal(&c, id, String::new(), title);
+                }
+            }
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_search_tmdb_match(move |q, mt, y| {
+            localmedia::search_tmdb_match(&c, q.into(), mt.into(), y.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_apply_tmdb_match(move |tid, mt, s, ep| {
+            localmedia::apply_tmdb_match(&c, tid, mt.into(), s.into(), ep.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_save_scraper_settings(move |th, am, mo, ru| {
+            localmedia::save_scraper_settings(&c, th, am.into(), mo.into(), ru.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_refresh_scraper_rules(move || localmedia::refresh_scraper_rules(&c));
     }
 
     // 媒体库(总览 / 7 档排序持久化记忆 / 全分面筛选 / 分页 / 本地目录浏览)
@@ -1492,6 +1731,18 @@ fn main() -> Result<()> {
     {
         let c = ctx.clone();
         main_ui.on_select_shader_pref(move |p| settings::set_shader_level(&c, p.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_prepare_arnet(move |lv| settings::prepare_arnet(&c, lv.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_remove_arnet(move |lv| settings::remove_arnet(&c, lv.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_refresh_arnet(move || settings::refresh_arnet(&c));
     }
     {
         let c = ctx.clone();

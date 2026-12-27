@@ -1,203 +1,810 @@
 <!doctype html>
-<html lang="zh">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
-<meta name="theme-color" content="#0f1216">
-<title>LinPlayer 遥控</title>
+<meta name="theme-color" id="meta-theme" content="#09090b">
+<title>LinPlayer TV</title>
 <style>
-/* 不引任何外部资源:局域网里可能没有外网,CDN 一挂这页就是白的 */
+/* 纯内联样式，零外部 CDN 依赖：局域网断外网秒开 */
+:root{
+  --bg:#09090b;--card:#09090b;--elevated:#111113;--muted:#18181b;
+  --muted-fg:#a1a1aa;--fg:#fafafa;--border:#27272a;--input:#27272a;
+  --primary:#fafafa;--primary-fg:#09090b;--secondary:#27272a;--secondary-fg:#fafafa;
+  --ring:#d4d4d8;--dot:rgba(255,255,255,.08);--danger:#ef4444;--danger-bg:rgba(239,68,68,.12);
+  --ok:#22c55e;
+}
+html.light{
+  --bg:#ffffff;--card:#ffffff;--elevated:#fafafa;--muted:#f4f4f5;
+  --muted-fg:#71717a;--fg:#09090b;--border:#e4e4e7;--input:#e4e4e7;
+  --primary:#18181b;--primary-fg:#fafafa;--secondary:#f4f4f5;--secondary-fg:#18181b;
+  --ring:#18181b;--dot:rgba(0,0,0,.08);--danger:#dc2626;--danger-bg:rgba(220,38,38,.09);
+  --ok:#16a34a;
+}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;height:100%}
-body{background:#0f1216;color:#e8eaed;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
-  display:flex;flex-direction:column;overscroll-behavior:none;
-  padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)}
-header{padding:14px 18px 10px;display:flex;align-items:center;gap:10px}
-header .t{font-size:17px;font-weight:650}
-header .s{margin-left:auto;font-size:13px;color:#7d8792}
-main{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:0 18px 26px}
-.pane{display:none}.pane.on{display:block}
-h2{font-size:14px;color:#8b949e;font-weight:600;margin:26px 0 10px}
-h2:first-child{margin-top:6px}
-nav{display:flex;background:#141920;border-top:1px solid #232a33;padding-bottom:env(safe-area-inset-bottom)}
-nav button{flex:1;background:none;border:0;color:#7d8792;font:inherit;font-size:12px;padding:10px 0 6px;
-  display:flex;flex-direction:column;align-items:center;gap:2px}
-nav button.on{color:#5b9dff}
-svg{stroke:currentColor;fill:none;stroke-linecap:round;stroke-linejoin:round}
-nav svg{width:22px;height:22px;stroke-width:1.8}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg)}
+body{
+  font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;
+  -webkit-font-smoothing:antialiased;overscroll-behavior:none;
+  display:flex;justify-content:center;
+}
+.shell{
+  width:100%;max-width:480px;height:100dvh;min-height:100%;
+  display:flex;flex-direction:column;background:var(--bg);position:relative;
+  padding-top:env(safe-area-inset-top);
+}
+@media(min-width:520px){
+  body{background:var(--elevated)}
+  .shell{border-left:1px solid var(--border);border-right:1px solid var(--border)}
+}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+.hidden{display:none!important}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.tabular{font-variant-numeric:tabular-nums}
+.truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.min0{min-width:0}
+.muted-fg{color:var(--muted-fg)}
+.ico{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.ico-lg{width:20px;height:20px}
+.ico-sm{width:14px;height:14px}
+
+/* 顶栏 */
+header{
+  padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:8px;
+  border-bottom:1px solid var(--border);flex:none;background:var(--bg);
+}
+.brand{display:flex;align-items:center;gap:10px;min-width:0}
+.brand img{width:28px;height:28px;object-fit:contain;flex:none;border-radius:6px}
+.brand-title{font-size:14px;font-weight:600;line-height:1.2}
+.brand-sub{font-size:11px;color:var(--muted-fg);display:flex;align-items:center;gap:6px;margin-top:2px}
+.conn-dot{width:6px;height:6px;border-radius:999px;background:var(--muted-fg);flex:none}
+.conn-dot.on{background:var(--fg)}
+.hdr-actions{display:flex;align-items:center;gap:6px;flex:none}
+
+/* 按钮体系 */
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  height:36px;padding:0 12px;border-radius:8px;font-size:12px;font-weight:500;
+  border:1px solid var(--border);background:var(--bg);color:var(--fg);
+  transition:background .14s,opacity .14s,transform .08s;user-select:none;-webkit-user-select:none;
+}
+.btn:hover{background:var(--muted)}
+.btn:active{transform:scale(.97)}
+.btn:disabled{opacity:.48;pointer-events:none}
+.btn-pri{background:var(--primary);color:var(--primary-fg);border-color:var(--primary)}
+.btn-pri:hover{background:var(--primary);opacity:.9}
+.btn-sm{height:32px;padding:0 10px;border-radius:6px}
+.btn-icon{width:34px;height:34px;padding:0}
+.btn-danger{color:var(--danger);border-color:var(--border);background:var(--bg)}
+.btn-danger:hover{background:var(--danger-bg)}
+.btn-full{width:100%}
+
+/* 主滚动区 */
+main{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:14px 14px 20px}
+main::-webkit-scrollbar{display:none}
+.pane{display:none;flex-direction:column;gap:12px}
+.pane.on{display:flex}
+
+/* 卡片与表单 */
+.card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:10px}
+.card-title{font-size:13px;font-weight:600;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.field{display:flex;flex-direction:column;gap:5px}
+.field label{font-size:11px;color:var(--muted-fg);display:flex;justify-content:space-between;align-items:center}
+.input,select.input,textarea.input{
+  width:100%;height:38px;padding:0 11px;border-radius:7px;border:1px solid var(--input);
+  background:var(--bg);color:var(--fg);font-size:13px;outline:none;transition:border-color .14s;
+}
+textarea.input{height:auto;min-height:84px;padding:9px 11px;resize:vertical;line-height:1.45}
+.input::placeholder{color:var(--muted-fg)}
+.input:focus{border-color:var(--ring)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.grid5{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
+.row-flex{display:flex;align-items:center;gap:8px}
+.row-between{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.sep{border-top:1px solid var(--border);padding-top:10px}
+.badge{
+  font-size:11px;padding:2px 7px;border-radius:5px;border:1px solid var(--border);
+  background:var(--muted);color:var(--fg);font-weight:500;flex:none;
+}
+.badge-muted{color:var(--muted-fg)}
+.hint{font-size:12px;color:var(--muted-fg);line-height:1.45}
+.err{font-size:12px;color:var(--danger);line-height:1.4}
+.ok-txt{font-size:12px;color:var(--ok);line-height:1.4}
+
+/* 分段器 */
+.seg{display:grid;padding:3px;border-radius:9px;background:var(--muted);border:1px solid var(--border);gap:3px}
+.seg button{
+  height:30px;border:0;border-radius:6px;background:transparent;color:var(--muted-fg);
+  font-size:12px;font-weight:500;display:flex;align-items:center;justify-content:center;gap:5px;
+  transition:background .14s,color .14s;
+}
+.seg button.on{background:var(--primary);color:var(--primary-fg)}
+
+/* Switch */
+.sw{
+  width:38px;height:22px;border-radius:999px;background:var(--secondary);border:1px solid var(--border);
+  position:relative;flex:none;padding:0;transition:background .15s,border-color .15s;
+}
+.sw::after{
+  content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:999px;
+  background:var(--muted-fg);transition:transform .15s,background .15s;
+}
+.sw.on{background:var(--primary);border-color:var(--primary)}
+.sw.on::after{transform:translateX(16px);background:var(--primary-fg)}
+
+/* Slider */
+input[type="range"].slider{
+  -webkit-appearance:none;appearance:none;width:100%;height:4px;border-radius:999px;
+  background:var(--secondary);outline:none;margin:6px 0;
+}
+input[type="range"].slider::-webkit-slider-thumb{
+  -webkit-appearance:none;width:16px;height:16px;border-radius:999px;
+  background:var(--primary);border:2px solid var(--bg);box-shadow:0 0 0 1px var(--border);cursor:pointer;
+}
+
 /* 遥控盘 */
-.dpad{width:min(78vw,300px);aspect-ratio:1;margin:10px auto 0;position:relative;border-radius:999px;
-  background:#171d25;border:1px solid #262e39;touch-action:none}
-.dpad button{position:absolute;background:none;border:0;color:#c7ced6;padding:0;display:flex;
-  align-items:center;justify-content:center;touch-action:none;user-select:none;-webkit-user-select:none}
-.dpad .u,.dpad .d{left:28%;width:44%;height:30%}.dpad .u{top:0}.dpad .d{bottom:0}
-.dpad .l,.dpad .r{top:28%;height:44%;width:30%}.dpad .l{left:0}.dpad .r{right:0}
-.dpad .ok{left:29%;top:29%;width:42%;height:42%;border-radius:999px;background:#5b9dff;color:#fff;font-size:19px;font-weight:650}
-.dpad button:active{opacity:.55}
-.dpad svg{width:30px;height:30px;stroke-width:2.2}
-.rowbtn{display:flex;gap:10px;margin-top:18px}
-.rowbtn button{flex:1;height:52px;border-radius:10px;border:1px solid #2b333d;background:#171d25;color:#e8eaed;
-  font:inherit;font-size:15px;touch-action:none;user-select:none;-webkit-user-select:none}
-.rowbtn button:active{background:#20272f}
-/* 通用控件 */
-label{display:block;margin:0 0 6px;color:#8b949e;font-size:13px}
-input,select{width:100%;height:46px;padding:0 14px;margin:0 0 14px;border-radius:6px;border:1px solid #2b333d;
-  background:#171d25;color:#e8eaed;font:inherit;font-size:16px}
-textarea{width:100%;min-height:120px;padding:10px 14px;margin:0 0 14px;border-radius:6px;resize:vertical;
-  border:1px solid #2b333d;background:#171d25;color:#e8eaed;font:inherit;font-size:15px;line-height:1.5}
-input:focus,select:focus,textarea:focus{outline:none;border-color:#5b9dff}
-button.pri{width:100%;height:50px;border:0;border-radius:10px;background:#5b9dff;color:#fff;font:inherit;font-size:16px;font-weight:600}
-button.pri:disabled{opacity:.5}
-.card{background:#171d25;border:1px solid #232a33;border-radius:10px;padding:14px;margin-bottom:10px}
-.row{display:flex;align-items:center;gap:10px;padding:14px;background:#171d25;border:1px solid #232a33;
-  border-radius:10px;margin-bottom:10px}
-.row .g{flex:1;min-width:0}
-.row .n{font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.row .m{font-size:12px;color:#7d8792;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.row button{border:0;background:#242c36;color:#c7ced6;font:inherit;font-size:13px;padding:6px 14px;border-radius:6px;flex:none}
-.row button.danger{background:#3a2226;color:#ff8b8b}
-.tag{font-size:11px;padding:2px 6px;border-radius:6px;background:#1d3557;color:#8bb8ff;margin-left:6px}
-.grp{font-size:13px;color:#8b949e;margin:18px 0 6px}
-.hint{color:#7d8792;font-size:13px;margin:10px 0 14px}
-.err{color:#ff8b8b;font-size:14px;margin:10px 0}
-#toast{position:fixed;left:50%;bottom:84px;transform:translateX(-50%);background:#242c36;color:#e8eaed;
-  padding:10px 18px;border-radius:10px;font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none;
-  max-width:88vw;text-align:center;z-index:9}
+.dpad-wrap{display:flex;justify-content:center;padding:4px 0}
+.dpad-ring{
+  width:236px;height:236px;border-radius:999px;background:var(--elevated);
+  border:1px solid var(--border);position:relative;user-select:none;touch-action:none;
+}
+.dpad-dir{
+  position:absolute;display:flex;align-items:center;justify-content:center;
+  color:var(--muted-fg);background:transparent;border:0;padding:0;touch-action:none;
+  transition:background .1s,color .1s;
+}
+.dpad-dir:hover{color:var(--fg)}
+.dpad-dir.pressed,.dpad-dir:active{background:var(--secondary);color:var(--fg)}
+.dpad-u{top:6px;left:50%;transform:translateX(-50%);width:104px;height:60px;border-radius:999px 999px 22px 22px}
+.dpad-d{bottom:6px;left:50%;transform:translateX(-50%);width:104px;height:60px;border-radius:22px 22px 999px 999px}
+.dpad-l{left:6px;top:50%;transform:translateY(-50%);width:60px;height:104px;border-radius:999px 22px 22px 999px}
+.dpad-r{right:6px;top:50%;transform:translateY(-50%);width:60px;height:104px;border-radius:22px 999px 999px 22px}
+.dpad-ok{
+  position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  width:84px;height:84px;border-radius:999px;background:var(--primary);color:var(--primary-fg);
+  font-weight:600;font-size:14px;letter-spacing:.06em;border:4px solid var(--bg);
+  touch-action:none;transition:transform .08s,opacity .12s;
+}
+.dpad-ok:active{transform:translate(-50%,-50%) scale(.94);opacity:.9}
+
+/* 触控板 */
+.touchpad{
+  width:100%;height:236px;border-radius:12px;background-color:var(--elevated);
+  background-image:radial-gradient(var(--dot) 1px,transparent 1px);background-size:16px 16px;
+  border:1px solid var(--border);position:relative;overflow:hidden;
+  touch-action:none;user-select:none;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;text-align:center;padding:16px;
+}
+.tp-dot{
+  position:absolute;width:36px;height:36px;border-radius:999px;
+  border:1.5px solid var(--fg);background:var(--secondary);
+  transform:translate(-50%,-50%) scale(.4);opacity:0;pointer-events:none;
+  transition:opacity .14s,transform .14s;
+}
+.tp-dot.show{opacity:.85;transform:translate(-50%,-50%) scale(1)}
+
+/* 功能键 */
+.fn-btn{
+  height:52px;border-radius:9px;border:1px solid var(--border);background:var(--bg);color:var(--fg);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;
+  touch-action:none;user-select:none;-webkit-user-select:none;
+}
+.fn-btn:active{background:var(--muted)}
+.fn-btn span{font-size:11px;color:var(--muted-fg)}
+
+/* 列表项 */
+.item-row{
+  background:var(--card);border:1px solid var(--border);border-radius:9px;padding:11px 12px;
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+}
+.item-title{font-size:13px;font-weight:500;display:flex;align-items:center;gap:6px}
+.item-meta{font-size:11px;color:var(--muted-fg);margin-top:2px}
+.item-acts{display:flex;align-items:center;gap:6px;flex:none}
+.grp-hdr{font-size:12px;font-weight:600;color:var(--muted-fg);margin:4px 0 2px}
+
+/* 设置 3x3 全览网格 */
+.cat-grid{
+  display:grid;grid-template-columns:repeat(3,1fr);gap:5px;
+  padding:4px;border-radius:10px;background:var(--muted);border:1px solid var(--border);
+}
+.cat-btn{
+  height:34px;padding:0 4px;border-radius:7px;border:1px solid var(--border);
+  background:var(--bg);color:var(--fg);font-size:12px;font-weight:500;
+  text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.cat-btn.on{background:var(--primary);color:var(--primary-fg);border-color:var(--primary)}
+
+/* 网盘按钮网格 */
+.drv-btn{
+  height:38px;padding:0 4px;border-radius:7px;border:1px solid var(--border);
+  background:var(--bg);color:var(--fg);font-size:12px;font-weight:500;
+  text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.drv-btn.on{background:var(--primary);color:var(--primary-fg);border-color:var(--primary)}
+.qr-box{
+  display:flex;flex-direction:column;align-items:center;gap:8px;padding:14px;
+  border:1px solid var(--border);border-radius:9px;background:var(--elevated);
+}
+.qr-box img{width:184px;height:184px;background:#fff;padding:8px;border-radius:8px;object-fit:contain}
+
+/* 底部 4 格导航 */
+nav{
+  flex:none;display:grid;grid-template-columns:repeat(4,1fr);
+  border-top:1px solid var(--border);background:var(--bg);
+  padding:6px 6px calc(6px + env(safe-area-inset-bottom));
+}
+nav button{
+  background:none;border:0;color:var(--muted-fg);padding:6px 0;
+  display:flex;flex-direction:column;align-items:center;gap:3px;font-size:11px;font-weight:500;
+}
+nav button.on{color:var(--fg)}
+
+/* 底部弹层 Modal */
+.modal{
+  position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:flex-end;justify-content:center;
+  padding:12px 12px calc(12px + env(safe-area-inset-bottom));z-index:40;
+}
+.modal-card{
+  width:100%;max-width:456px;background:var(--bg);border:1px solid var(--border);
+  border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:12px;
+  max-height:78dvh;overflow-y:auto;
+}
+
+/* Toast */
+#toast{
+  position:fixed;left:50%;bottom:calc(74px + env(safe-area-inset-bottom));transform:translateX(-50%);
+  background:var(--primary);color:var(--primary-fg);border:1px solid var(--border);
+  padding:8px 14px;border-radius:8px;font-size:12px;font-weight:500;
+  opacity:0;pointer-events:none;transition:opacity .18s;max-width:88vw;text-align:center;z-index:50;
+}
 #toast.on{opacity:1}
-/* 正在播放 */
-.np .ti{font-size:18px;font-weight:650;margin-bottom:2px}
-.np .su{font-size:13px;color:#8b949e}
-.bar{height:6px;border-radius:999px;background:#2b333d;margin:14px 0 6px;overflow:hidden}
-.bar i{display:block;height:100%;background:#5b9dff;width:0}
-.tm{display:flex;justify-content:space-between;font-size:12px;color:#7d8792;font-variant-numeric:tabular-nums}
-.pc{display:flex;gap:6px;margin-top:14px}
-.pc button{flex:1;height:56px;border-radius:10px;border:1px solid #2b333d;background:#171d25;color:#e8eaed;
-  font:inherit;font-size:13px;padding:0}
-.pc button.main{background:#5b9dff;border-color:#5b9dff;color:#fff;font-size:15px;font-weight:600}
-.pc button:active{opacity:.6}
 </style>
 </head>
 <body>
-<header>
-  <div class="t">LinPlayer 遥控</div>
-  <div class="s" id="conn">连接中…</div>
-</header>
-
-<main>
-  <!-- 遥控 -->
-  <section class="pane on" id="p-remote">
-    <div class="dpad">
-      <button class="u" data-k="up"><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>
-      <button class="l" data-k="left"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
-      <button class="ok" data-k="ok">OK</button>
-      <button class="r" data-k="right"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
-      <button class="d" data-k="down"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+<div class="shell">
+  <!-- 顶栏 -->
+  <header>
+    <div class="brand">
+      <img id="app-logo" alt="LinPlayer">
+      <div class="min0">
+        <div class="brand-title truncate">LinPlayer TV</div>
+        <div class="brand-sub">
+          <span class="conn-dot" id="conn-dot"></span>
+          <span id="conn" class="truncate">连接中…</span>
+        </div>
+      </div>
     </div>
-    <div class="rowbtn">
-      <button data-k="back">返回</button>
-      <button data-k="home">首页</button>
-      <button data-k="menu">菜单</button>
+    <div class="hdr-actions">
+      <button id="btn-theme" class="btn btn-icon" aria-label="切换深浅色" title="切换深浅色">
+        <svg id="theme-ico" class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      </button>
+      <button id="btn-text-modal" class="btn btn-sm">
+        <svg class="ico ico-sm" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10"/></svg>
+        <span>输文字</span>
+      </button>
     </div>
-    <div class="hint">按住方向键会连按。电视上在放东西时,去「播放」页控制进度。</div>
-  </section>
+  </header>
 
-  <!-- 播放 -->
-  <section class="pane" id="p-play">
-    <div class="np card">
-      <div class="ti" id="np-title">现在没有在播放</div>
-      <div class="su" id="np-sub">在电视上或用「搜索」挑一部片</div>
-      <div class="bar"><i id="np-bar"></i></div>
-      <div class="tm"><span id="np-pos">0:00</span><span id="np-dur">0:00</span></div>
+  <!-- 主内容 -->
+  <main>
+    <!-- ================= TAB 1: 遥控 ================= -->
+    <section class="pane on" id="p-remote">
+      <!-- 正在播放卡片 -->
+      <div class="card" id="np-card">
+        <div class="row-between">
+          <div class="min0">
+            <div class="row-flex">
+              <span class="badge badge-muted" id="np-badge">空闲</span>
+              <span class="truncate" style="font-size:13px;font-weight:500" id="np-title">当前未在播放</span>
+            </div>
+            <div class="item-meta truncate" id="np-sub">用遥控器或「搜索」挑一部片</div>
+          </div>
+          <button id="np-expand-btn" class="btn btn-sm hidden">
+            <span>更多</span>
+            <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+        </div>
+        <div id="np-controls" class="hidden" style="display:flex;flex-direction:column;gap:8px">
+          <div>
+            <input id="np-slider" type="range" min="0" max="100" value="0" class="slider">
+            <div class="row-between tabular" style="font-size:11px;color:var(--muted-fg)">
+              <span id="np-pos">0:00</span><span id="np-dur">0:00</span>
+            </div>
+          </div>
+          <div class="grid5">
+            <button class="btn btn-sm" data-seek="-600">-10m</button>
+            <button class="btn btn-sm" data-seek="-15">-15s</button>
+            <button class="btn btn-sm btn-pri" id="btn-pause">
+              <svg id="pp-ico" class="ico ico-sm" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+              <span id="pp-txt">暂停</span>
+            </button>
+            <button class="btn btn-sm" data-seek="15">+15s</button>
+            <button class="btn btn-sm" data-seek="600">+10m</button>
+          </div>
+          <div id="np-extra" class="hidden sep grid3">
+            <button id="btn-sub-tracks" class="btn btn-sm">
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 12h4M14 12h4M6 16h8M17 16h1"/></svg>
+              <span>字幕</span>
+            </button>
+            <button id="btn-aud-tracks" class="btn btn-sm">
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+              <span>音轨</span>
+            </button>
+            <button id="btn-stop" class="btn btn-sm btn-danger">
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg>
+              <span>停止</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 方向盘 / 触控板 切换 -->
+      <div class="seg grid2">
+        <button id="mode-dpad" class="on">
+          <svg class="ico ico-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg>
+          <span>方向盘</span>
+        </button>
+        <button id="mode-pad">
+          <svg class="ico ico-sm" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 15h18M12 15v5"/></svg>
+          <span>触控板</span>
+        </button>
+      </div>
+
+      <div id="view-dpad" class="dpad-wrap">
+        <div class="dpad-ring">
+          <button class="dpad-dir dpad-u" data-k="up" aria-label="上"><svg class="ico ico-lg" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>
+          <button class="dpad-dir dpad-l" data-k="left" aria-label="左"><svg class="ico ico-lg" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
+          <button class="dpad-ok" data-k="ok">OK</button>
+          <button class="dpad-dir dpad-r" data-k="right" aria-label="右"><svg class="ico ico-lg" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
+          <button class="dpad-dir dpad-d" data-k="down" aria-label="下"><svg class="ico ico-lg" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+        </div>
+      </div>
+
+      <div id="view-pad" class="hidden">
+        <div id="touchpad" class="touchpad">
+          <div id="tp-dot" class="tp-dot"></div>
+          <div style="font-size:12px;font-weight:500">单指轻滑移焦 · 轻点确认</div>
+          <div id="tp-hint" class="hint" style="margin-top:4px">在此区域滑动或点击</div>
+        </div>
+      </div>
+
+      <!-- 功能键 -->
+      <div class="grid4">
+        <button class="fn-btn" data-k="back">
+          <svg class="ico" viewBox="0 0 24 24"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+          <span>返回</span>
+        </button>
+        <button class="fn-btn" data-k="home">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/></svg>
+          <span>首页</span>
+        </button>
+        <button class="fn-btn" data-k="menu">
+          <svg class="ico" viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
+          <span>菜单</span>
+        </button>
+        <button class="fn-btn" data-k="playpause">
+          <svg class="ico" viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+          <span>播/停</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- ================= TAB 2: 搜索 ================= -->
+    <section class="pane" id="p-search">
+      <div class="row-flex">
+        <input id="q" class="input" placeholder="搜索全部服务器 / 本地刮削 / 网盘…" autocapitalize="off" autocomplete="off" enterkeyhint="search">
+        <button id="q-go" class="btn btn-pri" style="flex:none">搜索</button>
+      </div>
+      <div class="hint">点击「打开」直接在电视进入影片详情</div>
+      <div id="sres" style="display:flex;flex-direction:column;gap:8px"></div>
+    </section>
+
+    <!-- ================= TAB 3: 媒体源 ================= -->
+    <section class="pane" id="p-sources">
+      <div class="seg grid3">
+        <button class="src-sub on" data-sub="list" id="src-sub-list">已添加</button>
+        <button class="src-sub" data-sub="cloud">添加网盘</button>
+        <button class="src-sub" data-sub="emby">Emby / 批量</button>
+      </div>
+
+      <!-- 子页1: 已添加 -->
+      <div id="src-list" style="display:flex;flex-direction:column;gap:8px"></div>
+
+      <!-- 子页2: 添加网盘 -->
+      <div id="src-cloud" class="hidden" style="display:flex;flex-direction:column;gap:10px">
+        <div id="drive-grid" class="grid4"></div>
+        <div class="card" id="drv-panel">
+          <div class="card-title">
+            <span id="drv-title">115 网盘</span>
+            <span class="badge badge-muted" id="drv-badge">扫码 / Cookie</span>
+          </div>
+          <div id="drv-mode-tabs" class="seg"></div>
+          <div id="drv-tip" class="hint"></div>
+
+          <!-- 扫码表单 -->
+          <div id="drv-form-qr" class="hidden" style="display:flex;flex-direction:column;gap:8px">
+            <div id="drv-qr-client-wrap" class="field hidden">
+              <label>登录端型（防互踢）</label>
+              <select id="drv-qr-client" class="input">
+                <option value="tv">TV 端</option>
+                <option value="android">Android 端</option>
+                <option value="web">Web 端</option>
+                <option value="alipaymini">支付宝小程序</option>
+              </select>
+            </div>
+            <div id="drv-qr-box" class="qr-box hidden">
+              <img id="drv-qr-img" alt="扫码登录二维码">
+              <div id="drv-qr-status" class="hint" style="text-align:center">等待扫码…</div>
+            </div>
+            <div class="row-flex">
+              <button id="drv-qr-start" class="btn btn-pri" style="flex:1">获取二维码</button>
+              <button id="drv-qr-cancel" class="btn hidden">取消</button>
+            </div>
+          </div>
+
+          <!-- Cookie 表单 -->
+          <div id="drv-form-cookie" class="hidden" style="display:flex;flex-direction:column;gap:8px">
+            <textarea id="drv-cookie" class="input mono" rows="3" placeholder="粘贴 Cookie 或 Authorization…" autocapitalize="off" spellcheck="false"></textarea>
+            <div id="drv-cookie-check" class="hint">等待输入凭据</div>
+            <input id="drv-cookie-name" class="input" placeholder="自定义名称（可选）" autocomplete="off">
+            <div class="row-flex">
+              <button id="drv-paste" class="btn" style="flex:none">
+                <svg class="ico ico-sm" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
+                <span>粘贴</span>
+              </button>
+              <button id="drv-cookie-go" class="btn btn-pri" style="flex:1">推送到电视并登录</button>
+            </div>
+          </div>
+
+          <!-- 账密表单 -->
+          <div id="drv-form-password" class="hidden" style="display:flex;flex-direction:column;gap:8px">
+            <input id="drv-pw-url" class="input hidden" placeholder="服务地址 https://alist.example.com" inputmode="url" autocapitalize="off" spellcheck="false">
+            <div class="grid2">
+              <input id="drv-pw-user" class="input" placeholder="账号 / 手机号" autocapitalize="off" autocomplete="off">
+              <input id="drv-pw-pass" class="input" type="password" placeholder="密码" autocomplete="off">
+            </div>
+            <button id="drv-pw-go" class="btn btn-pri btn-full">登录并添加到电视</button>
+          </div>
+
+          <!-- 短信验证码表单 -->
+          <div id="drv-form-sms" class="hidden" style="display:flex;flex-direction:column;gap:8px">
+            <div class="row-flex">
+              <input id="drv-sms-phone" class="input" placeholder="手机号" inputmode="tel" autocomplete="off">
+              <button id="drv-sms-send" class="btn" style="flex:none">发验证码</button>
+            </div>
+            <input id="drv-sms-code" class="input" placeholder="短信验证码" inputmode="numeric" autocomplete="off">
+            <button id="drv-sms-go" class="btn btn-pri btn-full">验证码登录</button>
+          </div>
+
+          <!-- Token / api.oplist.org 表单 -->
+          <div id="drv-form-token" class="hidden" style="display:flex;flex-direction:column;gap:8px">
+            <div class="hint">可通过 <span class="mono">https://api.oplist.org</span> 获取 refresh_token 后粘贴至下方。</div>
+            <textarea id="drv-token" class="input mono" rows="2" placeholder="粘贴 refresh_token…" autocapitalize="off" spellcheck="false"></textarea>
+            <input id="drv-token-proxy" class="input mono" value="https://api.oplist.org" placeholder="认证中转站点地址" autocapitalize="off" spellcheck="false">
+            <input id="drv-token-name" class="input" placeholder="自定义名称（可选）" autocomplete="off">
+            <button id="drv-token-go" class="btn btn-pri btn-full">推送 Token 并登录</button>
+          </div>
+
+          <div id="drv-err" class="err hidden"></div>
+        </div>
+      </div>
+
+      <!-- 子页3: Emby / 批量 -->
+      <div id="src-emby" class="hidden" style="display:flex;flex-direction:column;gap:10px">
+        <div class="card">
+          <div class="card-title">添加单台 Emby 服务器</div>
+          <input id="a-server" class="input" placeholder="服务器地址 https://example.com" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false">
+          <input id="a-path" class="input" placeholder="反代子路径（可选，如 /emby）" autocapitalize="off" autocomplete="off" spellcheck="false">
+          <div class="grid2">
+            <input id="a-user" class="input" placeholder="用户名" autocapitalize="off" autocomplete="off">
+            <input id="a-pass" class="input" type="password" placeholder="密码" autocomplete="off">
+          </div>
+          <button class="btn btn-pri btn-full" id="a-go">添加并登录</button>
+          <div class="err hidden" id="a-err"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">批量添加（粘贴分享文本）</div>
+          <textarea id="b-text" class="input" rows="3" placeholder="把含多台服务器、多条线路的分享文本整段粘进来…" autocapitalize="off" spellcheck="false"></textarea>
+          <div class="grid2">
+            <input id="b-user" class="input" placeholder="默认用户名（可选）" autocapitalize="off" autocomplete="off">
+            <input id="b-pass" class="input" type="password" placeholder="默认密码（可选）" autocomplete="off">
+          </div>
+          <button class="btn btn-full" id="b-parse">解析预览</button>
+          <div id="b-preview" style="display:flex;flex-direction:column;gap:8px"></div>
+          <div class="err hidden" id="b-err"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= TAB 4: 设置 (3x3 全览网格) ================= -->
+    <section class="pane" id="p-settings">
+      <div class="cat-grid" id="set-cats">
+        <button class="cat-btn on" data-cat="playback">播放</button>
+        <button class="cat-btn" data-cat="skip">跳过片头尾</button>
+        <button class="cat-btn" data-cat="sub">字幕与音轨</button>
+        <button class="cat-btn" data-cat="danmaku">弹幕</button>
+        <button class="cat-btn" data-cat="network">网络代理</button>
+        <button class="cat-btn" data-cat="mihomo">Mihomo</button>
+        <button class="cat-btn" data-cat="scraper">刮削与 AI</button>
+        <button class="cat-btn" data-cat="sync">云同步</button>
+        <button class="cat-btn" data-cat="storage">存储</button>
+      </div>
+
+      <!-- 1. 播放 -->
+      <div id="cat-playback" class="cat-pane card">
+        <div class="card-title">播放设置</div>
+        <div class="row-between">
+          <div><div style="font-size:12px;font-weight:500">硬件解码（HWDec）</div><div class="hint">开启可大幅降低电视盒子发热</div></div>
+          <button id="s-hwdec" class="sw on" role="switch"></button>
+        </div>
+        <div class="row-between sep">
+          <div><div style="font-size:12px;font-weight:500">杜比视界自动切软解</div><div class="hint">避免部分电视色彩异常或绿屏</div></div>
+          <button id="s-dolby" class="sw" role="switch"></button>
+        </div>
+        <div class="row-between sep">
+          <div><div style="font-size:12px;font-weight:500">进度条预览缩略图</div><div class="hint">拖动进度条时显示画面预览</div></div>
+          <button id="s-thumbs" class="sw" role="switch"></button>
+        </div>
+        <div class="grid2 sep">
+          <div class="field">
+            <label>默认倍速</label>
+            <select id="s-speed" class="input">
+              <option value="1">1.0×</option><option value="1.25">1.25×</option>
+              <option value="1.5">1.5×</option><option value="2">2.0×</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>预取线程（2~4）</label>
+            <select id="s-prefetch-th" class="input">
+              <option value="2">2 线程</option><option value="3">3 线程</option><option value="4">4 线程</option>
+            </select>
+          </div>
+        </div>
+        <div class="field sep">
+          <label>多版本优先匹配正则</label>
+          <input id="s-ver-regex" class="input mono" placeholder="(?i)(2160p|4k|dv|remux)" autocapitalize="off" spellcheck="false">
+        </div>
+        <button id="s-save-playback" class="btn btn-pri btn-full">保存到电视</button>
+      </div>
+
+      <!-- 2. 跳过片头尾 -->
+      <div id="cat-skip" class="cat-pane card hidden">
+        <div class="card-title">跳过片头片尾</div>
+        <div class="row-between">
+          <div><div style="font-size:12px;font-weight:500">跳过片头</div><div class="hint">进入片头区间时提示或自动跳过</div></div>
+          <button id="s-skip-intro" class="sw" role="switch"></button>
+        </div>
+        <div class="row-between sep">
+          <div><div style="font-size:12px;font-weight:500">跳过片尾</div><div class="hint">到达片尾时自动衔接下一集</div></div>
+          <button id="s-skip-outro" class="sw" role="switch"></button>
+        </div>
+        <div class="row-between sep">
+          <div><div style="font-size:12px;font-weight:500">自动跳过（免确认）</div><div class="hint">无需按遥控器确认直接跳过</div></div>
+          <button id="s-skip-auto" class="sw" role="switch"></button>
+        </div>
+        <div class="row-between sep">
+          <div><div style="font-size:12px;font-weight:500">查询在线片头片尾标记</div><div class="hint">服务端无章节标记时联网补齐</div></div>
+          <button id="s-skip-online" class="sw" role="switch"></button>
+        </div>
+        <button id="s-save-skip" class="btn btn-pri btn-full">保存跳过设置</button>
+      </div>
+
+      <!-- 3. 字幕与音轨 -->
+      <div id="cat-sub" class="cat-pane card hidden">
+        <div class="card-title">字幕与音轨偏好</div>
+        <div class="grid2">
+          <div class="field"><label>首选音轨语言</label><select id="s-alang" class="input"></select></div>
+          <div class="field"><label>首选字幕语言</label><select id="s-slang" class="input"></select></div>
+        </div>
+        <div class="row-between sep">
+          <span style="font-size:12px;font-weight:500">默认开启字幕</span>
+          <button id="s-sub-en" class="sw on" role="switch"></button>
+        </div>
+        <div class="field sep">
+          <label><span>字幕字号缩放</span><span id="s-sub-scale-v" class="tabular">100%</span></label>
+          <input id="s-sub-scale" type="range" min="60" max="160" value="100" class="slider">
+        </div>
+        <button id="s-save-prefs" class="btn btn-pri btn-full">保存字幕与音轨</button>
+      </div>
+
+      <!-- 4. 弹幕 -->
+      <div id="cat-danmaku" class="cat-pane card hidden">
+        <div class="card-title">弹幕设置</div>
+        <div class="row-between">
+          <span style="font-size:12px;font-weight:500">开启弹幕</span>
+          <button id="s-dm-en" class="sw" role="switch"></button>
+        </div>
+        <div class="field sep">
+          <label><span>弹幕不透明度</span><span id="s-dm-op-v" class="tabular">80%</span></label>
+          <input id="s-dm-op" type="range" min="20" max="100" value="80" class="slider">
+        </div>
+        <div class="field sep">
+          <label>弹幕屏蔽词（一行一个）</label>
+          <textarea id="s-words" class="input" rows="4" placeholder="剧透&#10;刷屏词…" autocapitalize="off" spellcheck="false"></textarea>
+        </div>
+        <button id="s-save-danmaku" class="btn btn-pri btn-full">保存弹幕与屏蔽词</button>
+      </div>
+
+      <!-- 5. 网络代理 -->
+      <div id="cat-network" class="cat-pane card hidden">
+        <div class="card-title">网络代理</div>
+        <div class="field">
+          <label>代理类型</label>
+          <select id="s-ptype" class="input">
+            <option value="none">不使用</option><option value="http">HTTP</option>
+            <option value="https">HTTPS</option><option value="socks5">SOCKS5</option><option value="socks4">SOCKS4</option>
+          </select>
+        </div>
+        <div class="grid3">
+          <div class="field" style="grid-column:span 2"><label>主机</label><input id="s-phost" class="input mono" placeholder="127.0.0.1" autocapitalize="off" spellcheck="false"></div>
+          <div class="field"><label>端口</label><input id="s-pport" class="input mono" inputmode="numeric" placeholder="7890"></div>
+        </div>
+        <button id="s-save-proxy" class="btn btn-pri btn-full">保存代理</button>
+      </div>
+
+      <!-- 6. Mihomo -->
+      <div id="cat-mihomo" class="cat-pane card hidden">
+        <div class="card-title">
+          <span>内置 Mihomo 代理</span>
+          <span id="s-mh-badge" class="badge badge-muted">检查中…</span>
+        </div>
+        <div id="s-mh-meta" class="hint">状态加载中…</div>
+        <div class="field">
+          <label>Mihomo 配置 YAML（启动时写入）</label>
+          <textarea id="s-mh-yaml" class="input mono" rows="4" placeholder="粘贴 Mihomo / Clash YAML 配置…" autocapitalize="off" spellcheck="false"></textarea>
+        </div>
+        <div class="row-flex">
+          <button id="s-mh-start" class="btn btn-pri" style="flex:1">启动 Mihomo</button>
+          <button id="s-mh-stop" class="btn">停止</button>
+        </div>
+      </div>
+
+      <!-- 7. 刮削与 AI -->
+      <div id="cat-scraper" class="cat-pane card hidden">
+        <div class="card-title">
+          <span>刮削与 AI</span>
+          <span id="s-rules-ver" class="badge badge-muted">规则 --</span>
+        </div>
+        <div class="field">
+          <label><span>扫描并发线程（防网盘风控）</span><span id="s-sc-th-v" class="tabular">2 线程</span></label>
+          <input id="s-sc-th" type="range" min="2" max="12" value="2" class="slider">
+          <div id="s-sc-th-warn" class="err hidden">超过 4 线程可能触发 115 等网盘限流风控</div>
+        </div>
+        <div class="field sep">
+          <label>AI 识别模式</label>
+          <select id="s-sc-aimode" class="input">
+            <option value="fallback">智能兜底（推荐）</option>
+            <option value="always">全量 AI 识别</option>
+            <option value="off">关闭（仅云端规则 + TMDB）</option>
+          </select>
+        </div>
+        <div class="grid2 sep">
+          <div class="field">
+            <label>AI 服务商</label>
+            <select id="s-ai-prov" class="input">
+              <option value="deepseek">DeepSeek</option><option value="openai">OpenAI</option>
+              <option value="siliconflow">硅基流动</option><option value="ollama">Ollama</option><option value="custom">自定义</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>模型名</label>
+            <input id="s-ai-model" class="input mono" placeholder="deepseek-chat" autocapitalize="off" spellcheck="false">
+          </div>
+        </div>
+        <div class="field">
+          <label>AI API Key（与字幕翻译共用）</label>
+          <input id="s-ai-key" class="input mono" type="password" placeholder="sk-..." autocomplete="off">
+        </div>
+        <div class="row-flex">
+          <button id="s-sc-rules" class="btn">更新规则包</button>
+          <button id="s-save-scraper" class="btn btn-pri" style="flex:1">保存设置</button>
+        </div>
+      </div>
+
+      <!-- 8. 云同步 -->
+      <div id="cat-sync" class="cat-pane card hidden">
+        <div class="card-title">
+          <span>WebDAV 配置云同步</span>
+          <span id="s-wd-badge" class="badge badge-muted">未配置</span>
+        </div>
+        <div class="field">
+          <label>WebDAV 地址</label>
+          <input id="s-wd-url" class="input mono" placeholder="https://dav.example.com/linplayer" inputmode="url" autocapitalize="off" spellcheck="false">
+        </div>
+        <div class="grid2">
+          <div class="field"><label>账号</label><input id="s-wd-user" class="input" autocapitalize="off" autocomplete="off"></div>
+          <div class="field"><label>应用密码</label><input id="s-wd-pass" class="input" type="password" placeholder="留空不改" autocomplete="off"></div>
+        </div>
+        <div class="field">
+          <label>加密口令（用于加密同步配置）</label>
+          <input id="s-wd-phrase" class="input" type="password" placeholder="留空不改" autocomplete="off">
+        </div>
+        <div class="row-flex">
+          <button id="s-wd-test" class="btn" style="flex:1">测试连接</button>
+          <button id="s-wd-save" class="btn btn-pri" style="flex:1">保存配置</button>
+        </div>
+        <div class="row-flex">
+          <button id="s-wd-now" class="btn" style="flex:1">立即同步</button>
+          <button id="s-wd-disable" class="btn btn-danger">停用</button>
+        </div>
+      </div>
+
+      <!-- 9. 存储 -->
+      <div id="cat-storage" class="cat-pane card hidden">
+        <div class="card-title">电视存储与缓存</div>
+        <div class="row-between">
+          <div>
+            <div style="font-size:13px;font-weight:500">图片与视频缓存</div>
+            <div class="item-meta" id="s-cache">统计中…</div>
+          </div>
+          <button id="s-clear" class="btn btn-sm">清空缓存</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 底部 4 格导航 -->
+  <nav>
+    <button class="on" data-p="remote">
+      <svg class="ico" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="3"/><circle cx="12" cy="8" r="1.5"/><path d="M10 14h4M10 17h4"/></svg>
+      <span>遥控</span>
+    </button>
+    <button data-p="search">
+      <svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      <span>搜索</span>
+    </button>
+    <button data-p="sources">
+      <svg class="ico" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>
+      <span>媒体源</span>
+    </button>
+    <button data-p="settings">
+      <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      <span>设置</span>
+    </button>
+  </nav>
+</div>
+
+<!-- 输文字 Sheet -->
+<div id="text-modal" class="modal hidden">
+  <div class="modal-card">
+    <div class="row-between">
+      <div style="font-size:14px;font-weight:600">向电视输入文字</div>
+      <button id="close-text" class="btn btn-icon" aria-label="关闭">
+        <svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
     </div>
-    <div class="pc">
-      <button data-seek="-600">-10分</button>
-      <button data-seek="-30">-30秒</button>
-      <button class="main" id="btn-pause">暂停</button>
-      <button data-seek="30">+30秒</button>
-      <button data-seek="600">+10分</button>
+    <input id="tv-text-input" class="input" placeholder="输入片名、网址或搜索词…" enterkeyhint="send">
+    <div class="row-flex">
+      <button id="send-tv-text" class="btn" style="flex:1">仅填入</button>
+      <button id="send-tv-submit" class="btn btn-pri" style="flex:1">填入并确认</button>
     </div>
-    <div class="rowbtn"><button id="btn-stop">停止播放</button></div>
-  </section>
+  </div>
+</div>
 
-  <!-- 搜索 -->
-  <section class="pane" id="p-search">
-    <label>搜全部服务器,点「打开」电视直接进详情</label>
-    <input id="q" placeholder="片名" autocapitalize="off" autocomplete="off" enterkeyhint="search">
-    <div id="sres"></div>
-  </section>
-
-  <!-- 服务器 -->
-  <section class="pane" id="p-servers">
-    <h2>已添加</h2>
-    <div id="accs"></div>
-
-    <h2>添加 Emby 服务器</h2>
-    <label>服务器地址</label>
-    <input id="a-server" placeholder="https://example.com 或 https://example.com/emby" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false">
-    <label>路径（可选，反代子路径，如 /emby）</label>
-    <input id="a-path" placeholder="/emby" autocapitalize="off" autocomplete="off" spellcheck="false">
-    <label>用户名</label>
-    <input id="a-user" autocapitalize="off" autocomplete="off">
-    <label>密码</label>
-    <input id="a-pass" type="password" autocomplete="off">
-    <button class="pri" id="a-go">添加并登录</button>
-    <div class="err" id="a-err"></div>
-
-    <h2>批量添加</h2>
-    <label>把分享文本整段粘进来(可以带多台、多条线路)</label>
-    <textarea id="b-text" autocapitalize="off" spellcheck="false"></textarea>
-    <label>文本里没写用户名时用这个(可留空)</label>
-    <input id="b-user" autocapitalize="off" autocomplete="off">
-    <label>文本里没写密码时用这个(可留空)</label>
-    <input id="b-pass" type="password" autocomplete="off">
-    <button class="pri" id="b-parse">解析</button>
-    <div id="b-preview"></div>
-    <div class="err" id="b-err"></div>
-  </section>
-
-  <!-- 设置 -->
-  <section class="pane" id="p-settings">
-    <h2>字幕与音轨</h2>
-    <label>音轨语言</label><select id="s-alang"></select>
-    <label>字幕语言</label><select id="s-slang"></select>
-    <label>默认开字幕</label>
-    <select id="s-sub"><option value="1">开</option><option value="0">关</option></select>
-    <button class="pri" id="s-save-prefs">保存</button>
-
-    <h2>网络代理</h2>
-    <label>类型</label>
-    <select id="s-ptype">
-      <option value="none">不使用</option><option value="http">HTTP</option><option value="https">HTTPS</option>
-      <option value="socks5">SOCKS5</option><option value="socks4">SOCKS4</option>
-    </select>
-    <label>主机</label><input id="s-phost" autocapitalize="off" autocomplete="off" spellcheck="false">
-    <label>端口</label><input id="s-pport" inputmode="numeric">
-    <button class="pri" id="s-save-proxy">保存代理</button>
-
-    <h2>存储</h2>
-    <div class="row"><div class="g"><div class="n">缓存占用</div><div class="m" id="s-cache">统计中…</div></div>
-      <button id="s-clear">清空</button></div>
-
-    <h2>弹幕屏蔽词</h2>
-    <label>一行一个</label>
-    <textarea id="s-words" autocapitalize="off" spellcheck="false"></textarea>
-    <button class="pri" id="s-save-words">保存屏蔽词</button>
-  </section>
-</main>
-
-<nav>
-  <button class="on" data-p="remote"><svg viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="3"/><circle cx="12" cy="8" r="1.6"/><path d="M10 14h4M10 17.5h4"/></svg>遥控</button>
-  <button data-p="play"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg>播放</button>
-  <button data-p="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>搜索</button>
-  <button data-p="servers"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/></svg>服务器</button>
-  <button data-p="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>设置</button>
-</nav>
+<!-- 通用选择器 Sheet（字幕/音轨/网盘空间） -->
+<div id="picker-modal" class="modal hidden">
+  <div class="modal-card">
+    <div class="row-between">
+      <div id="picker-title" style="font-size:14px;font-weight:600">选择</div>
+      <button id="close-picker" class="btn btn-icon" aria-label="关闭">
+        <svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div id="picker-list" style="display:flex;flex-direction:column;gap:6px"></div>
+  </div>
+</div>
 
 <div id="toast"></div>
 
 <script>
-/* 接口一律 POST <本页地址>/api/<名字>。地址取自 location.pathname:里面带着一次性 token */
 const BASE = location.pathname.replace(/\/$/, "");
+const $ = (id) => document.getElementById(id);
+$("app-logo").src = BASE + "/icon.png";
+
 async function api(name, body) {
   const r = await fetch(BASE + "/api/" + name, { method: "POST", body: JSON.stringify(body || {}) });
   let j;
@@ -205,7 +812,7 @@ async function api(name, body) {
   if (j.error) throw new Error(j.error);
   return j.data;
 }
-const $ = (id) => document.getElementById(id);
+
 let toastTimer;
 function toast(m) {
   const t = $("toast");
@@ -213,109 +820,272 @@ function toast(m) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove("on"), 2200);
 }
-const fail = (e) => toast(String(e.message || e));
+const fail = (e) => toast(String(e && e.message || e));
 const fmt = (s) => {
   s = Math.max(0, Math.floor(s || 0));
   const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60, p = (n) => String(n).padStart(2, "0");
   return h ? `${h}:${p(m)}:${p(x)}` : `${m}:${p(x)}`;
 };
-/* 用 textContent 拼行,不用 innerHTML 塞服务器给的片名 —— 片名里带尖括号就会被当成标签 */
-function row(name, meta, buttons) {
-  const d = document.createElement("div");
-  d.className = "row";
-  const g = document.createElement("div"); g.className = "g";
-  const n = document.createElement("div"); n.className = "n"; n.textContent = name;
-  const m = document.createElement("div"); m.className = "m"; m.textContent = meta;
-  g.append(n, m); d.append(g);
+const human = (n) => n >= 1 << 30 ? (n / (1 << 30)).toFixed(1) + " GB" : (n / (1 << 20)).toFixed(1) + " MB";
+
+async function busy(btn, label, fn) {
+  const old = btn.textContent;
+  btn.disabled = true; btn.textContent = label;
+  try { await fn(); } finally { btn.disabled = false; btn.textContent = old; }
+}
+
+function makeItemRow(title, meta, buttons, badgeText) {
+  const d = document.createElement("div"); d.className = "item-row";
+  const left = document.createElement("div"); left.className = "min0";
+  const t = document.createElement("div"); t.className = "item-title";
+  const tn = document.createElement("span"); tn.className = "truncate"; tn.textContent = title;
+  t.append(tn);
+  if (badgeText) {
+    const b = document.createElement("span"); b.className = "badge"; b.textContent = badgeText;
+    t.append(b);
+  }
+  const m = document.createElement("div"); m.className = "item-meta truncate"; m.textContent = meta || "";
+  left.append(t, m); d.append(left);
+  const acts = document.createElement("div"); acts.className = "item-acts";
   for (const [label, fn, cls] of buttons) {
     const b = document.createElement("button");
-    b.textContent = label; if (cls) b.className = cls; b.onclick = fn;
-    d.append(b);
+    b.className = "btn btn-sm" + (cls ? " " + cls : "");
+    b.textContent = label; b.onclick = fn;
+    acts.append(b);
   }
+  d.append(acts);
   return d;
 }
+
 function note(box, cls, text) {
   const d = document.createElement("div"); d.className = cls; d.textContent = text;
   box.append(d);
 }
 
-/* ---------- 标签 ---------- */
+/* ---------- 主题切换 ---------- */
+function applyTheme(light) {
+  document.documentElement.classList.toggle("light", light);
+  $("meta-theme").content = light ? "#ffffff" : "#09090b";
+  $("theme-ico").innerHTML = light
+    ? '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>'
+    : '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>';
+}
+const savedTheme = localStorage.getItem("lp_theme");
+let isLight = savedTheme ? savedTheme === "light" : window.matchMedia("(prefers-color-scheme: light)").matches;
+applyTheme(isLight);
+$("btn-theme").onclick = () => {
+  isLight = !isLight;
+  localStorage.setItem("lp_theme", isLight ? "light" : "dark");
+  applyTheme(isLight);
+};
+
+/* ---------- 底部 4 格导航 ---------- */
 let pane = "remote";
 document.querySelectorAll("nav button").forEach((b) => {
   b.onclick = () => {
     pane = b.dataset.p;
     document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("on", x === b));
     document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("on", p.id === "p-" + pane));
-    if (pane === "servers") loadAccounts();
+    if (pane === "sources") { loadAccounts(); loadDrivers(); }
     if (pane === "settings") loadSettings();
     schedule();
   };
 });
 
-/* ---------- 遥控 ----------
-   按下即发不等松手;方向键按住每 220ms 连发,比电视端移焦节奏稍慢,免得冲过头 */
+/* ---------- 输文字弹窗 ---------- */
+const openTextModal = () => { $("text-modal").classList.remove("hidden"); setTimeout(() => $("tv-text-input").focus(), 40); };
+const closeTextModal = () => $("text-modal").classList.add("hidden");
+$("btn-text-modal").onclick = openTextModal;
+$("close-text").onclick = closeTextModal;
+$("text-modal").onclick = (e) => { if (e.target === $("text-modal")) closeTextModal(); };
+async function pushText(submit) {
+  const txt = $("tv-text-input").value.trim();
+  if (!txt) return toast("请输入文字");
+  try {
+    await api("text", { text: txt, submit: !!submit });
+    $("tv-text-input").value = "";
+    closeTextModal();
+    toast(submit ? "已发送并确认" : "已发送到电视");
+  } catch (e) { fail(e); }
+}
+$("send-tv-text").onclick = () => pushText(false);
+$("send-tv-submit").onclick = () => pushText(true);
+$("tv-text-input").addEventListener("keydown", (e) => { if (e.key === "Enter") pushText(true); });
+
+/* ---------- 通用 Picker 弹窗 ---------- */
+function openPicker(title, items) {
+  $("picker-title").textContent = title;
+  const box = $("picker-list"); box.textContent = "";
+  if (!items.length) note(box, "hint", "没有可选项");
+  for (const it of items) {
+    const b = document.createElement("button");
+    b.className = "btn btn-full" + (it.active ? " btn-pri" : "");
+    b.style.justifyContent = "space-between";
+    const s1 = document.createElement("span"); s1.className = "truncate"; s1.textContent = it.label;
+    const s2 = document.createElement("span"); s2.style.fontSize = "11px"; s2.style.opacity = ".75"; s2.textContent = it.meta || "";
+    b.append(s1, s2);
+    b.onclick = async () => { $("picker-modal").classList.add("hidden"); await it.onPick(); };
+    box.append(b);
+  }
+  $("picker-modal").classList.remove("hidden");
+}
+$("close-picker").onclick = () => $("picker-modal").classList.add("hidden");
+$("picker-modal").onclick = (e) => { if (e.target === $("picker-modal")) $("picker-modal").classList.add("hidden"); };
+
+/* ---------- 遥控按键 + 触控板 ---------- */
 const REPEAT = new Set(["up", "down", "left", "right"]);
 let repeatTimer;
 const sendKey = (k) => api("key", { key: k }).catch(fail);
 document.querySelectorAll("[data-k]").forEach((b) => {
   const k = b.dataset.k;
-  const stopRepeat = () => clearInterval(repeatTimer);
+  const stopRepeat = () => { clearInterval(repeatTimer); b.classList.remove("pressed"); };
   b.addEventListener("pointerdown", (e) => {
     e.preventDefault();
+    b.classList.add("pressed");
     sendKey(k);
     if (navigator.vibrate) navigator.vibrate(8);
-    stopRepeat();
+    clearInterval(repeatTimer);
     if (REPEAT.has(k)) repeatTimer = setInterval(() => sendKey(k), 220);
   });
   for (const ev of ["pointerup", "pointercancel", "pointerleave"]) b.addEventListener(ev, stopRepeat);
   b.addEventListener("contextmenu", (e) => e.preventDefault());
 });
 
-/* ---------- 播放 ---------- */
-let np = null; // 最近一次的播放状态;null = 没在播
-const playing = (p) => !!p && (!!p.item_id || p.duration > 0);
-function renderPlaying(title, p) {
-  np = playing(p) ? p : null;
-  $("np-title").textContent = np ? (title || "正在播放") : "现在没有在播放";
-  $("np-sub").textContent = np ? (np.paused ? "已暂停" : "播放中") : "在电视上或用「搜索」挑一部片";
-  $("np-bar").style.width = np && np.duration > 0 ? Math.min(100, (np.position / np.duration) * 100) + "%" : "0";
-  $("np-pos").textContent = fmt(np ? np.position : 0);
-  $("np-dur").textContent = fmt(np ? np.duration : 0);
-  $("btn-pause").textContent = np && np.paused ? "继续" : "暂停";
+$("mode-dpad").onclick = () => {
+  $("mode-dpad").classList.add("on"); $("mode-pad").classList.remove("on");
+  $("view-dpad").classList.remove("hidden"); $("view-pad").classList.add("hidden");
+};
+$("mode-pad").onclick = () => {
+  $("mode-pad").classList.add("on"); $("mode-dpad").classList.remove("on");
+  $("view-pad").classList.remove("hidden"); $("view-dpad").classList.add("hidden");
+};
+
+const pad = $("touchpad"), tpDot = $("tp-dot"), tpHint = $("tp-hint");
+let tpStart = null, tpMoved = false;
+pad.addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  const r = pad.getBoundingClientRect();
+  tpStart = { x: e.clientX, y: e.clientY }; tpMoved = false;
+  tpDot.style.left = (e.clientX - r.left) + "px"; tpDot.style.top = (e.clientY - r.top) + "px";
+  tpDot.classList.add("show");
+});
+pad.addEventListener("pointermove", (e) => {
+  if (!tpStart) return;
+  const r = pad.getBoundingClientRect();
+  tpDot.style.left = (e.clientX - r.left) + "px"; tpDot.style.top = (e.clientY - r.top) + "px";
+  const dx = e.clientX - tpStart.x, dy = e.clientY - tpStart.y;
+  if (Math.hypot(dx, dy) >= 34) {
+    tpMoved = true;
+    const dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "right" : "left") : (dy > 0 ? "down" : "up");
+    sendKey(dir);
+    if (navigator.vibrate) navigator.vibrate(8);
+    tpHint.textContent = "已发送：" + ({ up: "上", down: "下", left: "左", right: "右" }[dir]);
+    tpStart = { x: e.clientX, y: e.clientY };
+  }
+});
+function endTouchpad() {
+  if (!tpStart) return;
+  if (!tpMoved) {
+    sendKey("ok");
+    if (navigator.vibrate) navigator.vibrate(10);
+    tpHint.textContent = "已发送：确认 (OK)";
+  }
+  tpStart = null; tpDot.classList.remove("show");
 }
+for (const ev of ["pointerup", "pointercancel"]) pad.addEventListener(ev, endTouchpad);
+
+/* ---------- 正在播放 ---------- */
+let np = null, seeking = false;
+const isPlaying = (p) => !!p && (!!p.item_id || p.duration > 0);
+function renderPlaying(title, p) {
+  np = isPlaying(p) ? p : null;
+  $("np-controls").classList.toggle("hidden", !np);
+  $("np-expand-btn").classList.toggle("hidden", !np);
+  $("np-badge").textContent = !np ? "空闲" : (np.paused ? "已暂停" : "播放中");
+  $("np-badge").classList.toggle("badge-muted", !np);
+  $("np-title").textContent = np ? (title || "正在播放") : "当前未在播放";
+  $("np-sub").textContent = np ? (np.paused ? "已暂停 · 拖动进度条可精准定位" : "播放中 · 拖动进度条可精准定位") : "用遥控器或「搜索」挑一部片";
+  if (np && !seeking) {
+    const dur = Math.max(1, Math.floor(np.duration || 0));
+    $("np-slider").max = dur;
+    $("np-slider").value = Math.min(dur, Math.floor(np.position || 0));
+    $("np-pos").textContent = fmt(np.position);
+    $("np-dur").textContent = fmt(np.duration);
+  }
+  $("pp-txt").textContent = np && np.paused ? "继续" : "暂停";
+  $("pp-ico").innerHTML = np && np.paused
+    ? '<polygon points="6 4 20 12 6 20 6 4"/>'
+    : '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>';
+}
+$("np-expand-btn").onclick = () => $("np-extra").classList.toggle("hidden");
+$("np-slider").addEventListener("input", () => {
+  seeking = true;
+  $("np-pos").textContent = fmt(Number($("np-slider").value));
+});
+$("np-slider").addEventListener("change", () => {
+  const pos = Number($("np-slider").value);
+  seeking = false;
+  if (!np) return;
+  api("player.seek", { pos }).then(poll).catch(fail);
+});
 $("btn-pause").onclick = () => {
-  if (!np) return toast("现在没有在播放");
+  if (!np) return toast("当前未在播放");
   api("player.setPause", { paused: !np.paused }).then(poll).catch(fail);
 };
 document.querySelectorAll("[data-seek]").forEach((b) => {
   b.onclick = () => {
-    if (!np) return toast("现在没有在播放");
-    let pos = Math.max(0, np.position + Number(b.dataset.seek));
+    if (!np) return toast("当前未在播放");
+    let pos = Math.max(0, (np.position || 0) + Number(b.dataset.seek));
     if (np.duration > 0) pos = Math.min(pos, np.duration - 1);
     api("player.seek", { pos }).then(poll).catch(fail);
   };
 });
 $("btn-stop").onclick = () => {
-  if (!np) return toast("现在没有在播放");
-  api("player.stopPlayback", { pos: np.position }).then(() => { toast("已停止"); poll(); }).catch(fail);
+  if (!np) return toast("当前未在播放");
+  api("player.stopPlayback", { pos: np.position || 0 }).then(() => { toast("已停止播放"); poll(); }).catch(fail);
 };
+async function openTrackPicker(kind, title) {
+  try {
+    const tracks = (await api("player.tracks", {})) || [];
+    const list = tracks.filter((t) => t.kind === kind);
+    const items = [];
+    if (kind === "sub") {
+      items.push({
+        label: "关闭字幕", meta: "", active: !list.some((t) => t.selected),
+        onPick: () => api("player.setTrack", { kind: "sub", id: "" }).then(() => toast("已关闭字幕")).catch(fail),
+      });
+    }
+    for (const t of list) {
+      items.push({
+        label: t.title || t.lang || ("轨道 #" + t.id),
+        meta: [t.lang, t.codec].filter(Boolean).join(" · "),
+        active: !!t.selected,
+        onPick: () => api("player.setTrack", { kind, id: String(t.id) }).then(() => toast("已切换" + title)).catch(fail),
+      });
+    }
+    openPicker("选择" + title, items);
+  } catch (e) { fail(e); }
+}
+$("btn-sub-tracks").onclick = () => openTrackPicker("sub", "字幕");
+$("btn-aud-tracks").onclick = () => openTrackPicker("audio", "音轨");
 
-/* ---------- 轮询 ----------
-   只在页面可见时轮,切到后台即停;播放页 1 秒(要走进度条),其它页 4 秒 */
+/* ---------- 轮询 ---------- */
 let pollTimer;
 async function poll() {
   try {
     const s = await api("state", {});
-    $("conn").textContent = "已连接";
+    $("conn").textContent = "已连接 · " + location.hostname;
+    $("conn-dot").classList.add("on");
     renderPlaying(s.title, s.player);
   } catch {
     $("conn").textContent = "电视没响应";
+    $("conn-dot").classList.remove("on");
   }
 }
 function schedule() {
   clearInterval(pollTimer);
   if (document.hidden) return;
-  pollTimer = setInterval(poll, pane === "play" ? 1000 : 4000);
+  pollTimer = setInterval(poll, pane === "remote" && np ? 1000 : 3500);
   poll();
 }
 document.addEventListener("visibilitychange", schedule);
@@ -323,106 +1093,390 @@ document.addEventListener("visibilitychange", schedule);
 /* ---------- 搜索 ---------- */
 const TYPE = { Movie: "电影", Series: "剧集", Episode: "单集" };
 let sTimer, sSeq = 0;
-$("q").addEventListener("input", () => {
-  clearTimeout(sTimer);
+async function doSearch() {
   const q = $("q").value.trim();
   const box = $("sres");
   if (!q) { box.textContent = ""; return; }
-  sTimer = setTimeout(async () => {
-    const my = ++sSeq; // 慢的旧请求晚回来时不许盖掉新结果
+  const my = ++sSeq;
+  box.textContent = ""; note(box, "hint", "搜索中…");
+  try {
+    const groups = await api("emby.aggregateSearch", { query: q });
+    if (my !== sSeq) return;
     box.textContent = "";
-    note(box, "hint", "搜索中…");
-    try {
-      const groups = await api("emby.aggregateSearch", { query: q });
-      if (my !== sSeq) return;
-      box.textContent = "";
-      if (!groups || !groups.length) return note(box, "hint", "没有找到");
-      for (const g of groups) {
-        note(box, "grp", g.server_name || g.server_id);
-        if (g.error) { note(box, "err", "这台没搜成:" + g.error); continue; }
-        for (const it of g.items || []) {
-          const meta = [TYPE[it.type_] || it.type_, it.year, it.series_name].filter(Boolean).join(" · ");
-          box.append(row(it.name, meta, [["打开", () =>
-            api("open", { item_id: it.id, type: it.type_, server_id: g.server_id })
-              .then(() => toast("已在电视上打开")).catch(fail)]]));
-        }
+    if (!groups || !groups.length) return note(box, "hint", "没有找到相关影片");
+    for (const g of groups) {
+      note(box, "grp-hdr", g.server_name || g.server_id);
+      if (g.error) { note(box, "err", "搜索失败：" + g.error); continue; }
+      for (const it of g.items || []) {
+        const meta = [TYPE[it.type_] || it.type_, it.year, it.series_name].filter(Boolean).join(" · ");
+        box.append(makeItemRow(it.name, meta, [["打开", () =>
+          api("open", { item_id: it.id, type: it.type_, server_id: g.server_id })
+            .then(() => toast("已在电视上打开")).catch(fail)]]));
       }
-    } catch (e) {
-      if (my !== sSeq) return;
-      box.textContent = "";
-      note(box, "err", String(e.message));
     }
-  }, 400);
+  } catch (e) {
+    if (my !== sSeq) return;
+    box.textContent = ""; note(box, "err", String(e.message));
+  }
+}
+$("q").addEventListener("input", () => { clearTimeout(sTimer); sTimer = setTimeout(doSearch, 400); });
+$("q").addEventListener("keydown", (e) => { if (e.key === "Enter") { clearTimeout(sTimer); doSearch(); } });
+$("q-go").onclick = () => { clearTimeout(sTimer); doSearch(); };
+
+/* ---------- 媒体源子页切换 ---------- */
+document.querySelectorAll(".src-sub").forEach((b) => {
+  b.onclick = () => {
+    const sub = b.dataset.sub;
+    document.querySelectorAll(".src-sub").forEach((x) => x.classList.toggle("on", x === b));
+    for (const id of ["list", "cloud", "emby"]) $("src-" + id).classList.toggle("hidden", id !== sub);
+    if (sub === "list") loadAccounts();
+    if (sub === "cloud") loadDrivers();
+    if (sub !== "cloud") stopQRPoll();
+  };
 });
 
-/* ---------- 服务器 ---------- */
+/* ---------- 已添加媒体源 ---------- */
+const CLOUD_KINDS = new Set(["115", "quark", "uc", "aliyun", "baidu", "123pan", "cloud189", "cloud139", "openlist", "thunder", "pikpak", "onedrive", "gdrive"]);
+const SPACE_KINDS = new Set(["aliyun", "cloud189", "cloud139"]);
+let scanTimers = {};
+
 async function loadAccounts() {
-  const box = $("accs");
+  const box = $("src-list");
   try {
-    const list = await api("account.listAccounts", {});
+    const list = (await api("account.listAccounts", {})) || [];
+    $("src-sub-list").textContent = `已添加 (${list.length})`;
     box.textContent = "";
-    if (!list || !list.length) return note(box, "hint", "还没有服务器,在下面添加一台。");
+    if (!list.length) return note(box, "hint", "还没有媒体源，切到「添加网盘」或「Emby / 批量」添加。");
     for (const a of list) {
+      const kind = (a.source_kind || a.kind || "").toLowerCase();
+      const isScrapeable = kind === "local" || CLOUD_KINDS.has(kind);
       const btns = [];
-      if (!a.active) btns.push(["切换", () => api("account.setActiveServer", { server_id: a.server })
-        .then(() => { toast("已切换"); loadAccounts(); }).catch(fail)]);
+      if (!a.active) {
+        btns.push(["切换", () => api("account.setActiveServer", { server_id: a.server })
+          .then(() => { toast("已切换当前源"); loadAccounts(); }).catch(fail)]);
+      }
+      if (isScrapeable) {
+        btns.push(["扫描", () => triggerScan(a.server, a.name)]);
+      }
+      if (SPACE_KINDS.has(kind)) {
+        btns.push(["空间", () => pickCloudSpace(a.server, a.name)]);
+      }
       btns.push(["删除", () => {
         if (!confirm(`删除「${a.name}」?`)) return;
         api("account.removeAccount", { server_id: a.server })
           .then(() => { toast("已删除"); loadAccounts(); }).catch(fail);
-      }, "danger"]);
-      const r = row(a.name, a.remark || a.line_url || a.server, btns);
-      if (a.active) {
-        const t = document.createElement("span"); t.className = "tag"; t.textContent = "当前";
-        r.querySelector(".n").append(t);
-      }
-      box.append(r);
+      }, "btn-danger"]);
+      const meta = [kind ? kind.toUpperCase() : "Emby", a.remark || a.line_url || a.server].filter(Boolean).join(" · ");
+      box.append(makeItemRow(a.name, meta, btns, a.active ? "当前" : ""));
     }
   } catch (e) {
-    box.textContent = "";
-    note(box, "err", "读不到服务器列表:" + e.message);
+    box.textContent = ""; note(box, "err", "读取媒体源失败：" + e.message);
   }
 }
-async function busy(btn, label, fn) {
-  const old = btn.textContent;
-  btn.disabled = true; btn.textContent = label;
-  try { await fn(); } finally { btn.disabled = false; btn.textContent = old; }
-}
-$("a-go").onclick = () => busy($("a-go"), "连接中…", async () => {
-  $("a-err").textContent = "";
+
+async function triggerScan(serverId, name) {
   try {
-    const payload = {
-      server: $("a-server").value.trim(),
-      username: $("a-user").value.trim(),
-      password: $("a-pass").value,
-    };
+    const st = await api("localmedia.scanStatus", { server_id: serverId }).catch(() => null);
+    if (st && st.state === "running") {
+      if (confirm(`「${name}」正在扫描 (${st.scanned_files || 0}/${st.total_discovered || 0})，要取消吗？`)) {
+        await api("localmedia.cancelScan", { server_id: serverId });
+        toast("已取消扫描");
+      }
+      return;
+    }
+    await api("localmedia.scan", { server_id: serverId });
+    toast(`已开始扫描「${name}」`);
+    clearInterval(scanTimers[serverId]);
+    scanTimers[serverId] = setInterval(async () => {
+      try {
+        const s = await api("localmedia.scanStatus", { server_id: serverId });
+        if (!s || s.state !== "running") {
+          clearInterval(scanTimers[serverId]);
+          if (s && s.state === "done") toast(`「${name}」扫描完成：匹配 ${s.matched || 0} 部`);
+        }
+      } catch { clearInterval(scanTimers[serverId]); }
+    }, 3000);
+  } catch (e) { fail(e); }
+}
+
+async function pickCloudSpace(serverId, name) {
+  try {
+    const res = await api("clouddrive.listSpaces", { server_id: serverId });
+    const spaces = (res && res.spaces) || [];
+    openPicker(`${name} · 选择空间`, spaces.map((sp) => ({
+      label: sp.name || sp.id,
+      meta: sp.type || "",
+      active: !!sp.active,
+      onPick: () => api("clouddrive.setSpace", { server_id: serverId, space_id: sp.id })
+        .then(() => { toast("已切换空间"); loadAccounts(); }).catch(fail),
+    })));
+  } catch (e) { fail(e); }
+}
+
+/* ---------- 添加网盘 ---------- */
+const FALLBACK_DRIVERS = [
+  { kind: "115", name: "115 网盘", login_modes: ["qr", "cookie", "token"] },
+  { kind: "quark", name: "夸克网盘", login_modes: ["qr", "cookie"] },
+  { kind: "uc", name: "UC 网盘", login_modes: ["qr", "cookie"] },
+  { kind: "aliyun", name: "阿里云盘", login_modes: ["qr", "token"] },
+  { kind: "baidu", name: "百度网盘", login_modes: ["cookie", "qr", "token"] },
+  { kind: "123pan", name: "123 云盘", login_modes: ["password", "qr", "cookie"] },
+  { kind: "cloud189", name: "天翼 189", login_modes: ["qr", "password", "cookie"] },
+  { kind: "cloud139", name: "移动 139", login_modes: ["qr", "sms", "password", "cookie"] },
+  { kind: "openlist", name: "OpenList", login_modes: ["password", "token"] },
+];
+const MODE_LABEL = { qr: "扫码", cookie: "Cookie", password: "账密", sms: "短信", token: "Token" };
+const DRV_TIPS = {
+  "115": "推荐用 115 App 扫码（可选端型防互踢），或粘贴包含 UID / CID / SEID 的 Cookie。",
+  quark: "用夸克 App 扫码，或粘贴包含 __puus / __pus 的 Cookie。",
+  uc: "用 UC App 扫码，或粘贴包含 __puus 的 Cookie。",
+  aliyun: "推荐 TV 端扫码（超会免三方权益包不限速），或经 api.oplist.org 获取 refresh_token。",
+  baidu: "粘贴包含 BDUSS 与 STOKEN 的 Cookie，或使用网页扫码登录。",
+  "123pan": "支持手机号/邮箱密码登录，或扫码与 Token 登录。",
+  cloud189: "支持天翼云盘扫码、账密或 SSON Cookie 登录，支持切换个人云/家庭云。",
+  cloud139: "支持扫码、短信验证码、账密或 Authorization 登录，支持切换个人云/家庭云。",
+  openlist: "填入 OpenList / AList 服务器地址与账密（或 Token）。",
+};
+
+let drivers = [], curDrv = null, curMode = "qr", qrSessionId = "", qrTimer = null, smsSessionId = "";
+
+async function loadDrivers() {
+  if (drivers.length) return;
+  try {
+    const res = await api("clouddrive.listDrivers", {});
+    drivers = (res && res.drivers && res.drivers.length) ? res.drivers : FALLBACK_DRIVERS;
+  } catch {
+    drivers = FALLBACK_DRIVERS;
+  }
+  const grid = $("drive-grid"); grid.textContent = "";
+  for (const d of drivers) {
+    const b = document.createElement("button");
+    b.className = "drv-btn"; b.dataset.kind = d.kind;
+    b.textContent = d.name.replace(/网盘|云盘/, "").trim() || d.name;
+    b.onclick = () => selectDriver(d);
+    grid.append(b);
+  }
+  if (drivers.length) selectDriver(drivers[0]);
+}
+
+function selectDriver(d) {
+  stopQRPoll();
+  curDrv = d;
+  document.querySelectorAll(".drv-btn").forEach((b) => b.classList.toggle("on", b.dataset.kind === d.kind));
+  $("drv-title").textContent = d.name;
+  const modes = (d.login_modes && d.login_modes.length) ? d.login_modes : ["cookie"];
+  $("drv-badge").textContent = modes.map((m) => MODE_LABEL[m] || m).join(" / ");
+  $("drv-tip").textContent = DRV_TIPS[d.kind] || "选择下方登录方式推送凭据到电视。";
+  $("drv-err").classList.add("hidden");
+
+  const tabs = $("drv-mode-tabs"); tabs.textContent = "";
+  tabs.style.gridTemplateColumns = `repeat(${modes.length}, 1fr)`;
+  for (const m of modes) {
+    const b = document.createElement("button");
+    b.textContent = MODE_LABEL[m] || m;
+    b.dataset.mode = m;
+    b.onclick = () => selectLoginMode(m);
+    tabs.append(b);
+  }
+  selectLoginMode(modes[0]);
+}
+
+function selectLoginMode(m) {
+  stopQRPoll();
+  curMode = m;
+  document.querySelectorAll("#drv-mode-tabs button").forEach((b) => b.classList.toggle("on", b.dataset.mode === m));
+  for (const k of ["qr", "cookie", "password", "sms", "token"]) {
+    $("drv-form-" + k).classList.toggle("hidden", k !== m);
+  }
+  $("drv-qr-client-wrap").classList.toggle("hidden", !(curDrv && curDrv.kind === "115"));
+  $("drv-pw-url").classList.toggle("hidden", !(curDrv && curDrv.kind === "openlist"));
+  $("drv-err").classList.add("hidden");
+  validateCookieInput();
+}
+
+function showDrvErr(msg) {
+  const el = $("drv-err");
+  el.textContent = msg || "";
+  el.classList.toggle("hidden", !msg);
+}
+
+function stopQRPoll() {
+  clearInterval(qrTimer); qrTimer = null;
+  if (qrSessionId) {
+    const sid = qrSessionId; qrSessionId = "";
+    api("clouddrive.cancelQR", { session_id: sid }).catch(() => {});
+  }
+  $("drv-qr-box").classList.add("hidden");
+  $("drv-qr-cancel").classList.add("hidden");
+}
+
+$("drv-qr-start").onclick = () => busy($("drv-qr-start"), "生成中…", async () => {
+  if (!curDrv) return;
+  showDrvErr(""); stopQRPoll();
+  try {
+    const payload = { kind: curDrv.kind };
+    if (curDrv.kind === "115") payload.qr_client = $("drv-qr-client").value;
+    const res = await api("clouddrive.startQR", payload);
+    qrSessionId = res.session_id || "";
+    if (res.qr_png_base64) {
+      $("drv-qr-img").src = res.qr_png_base64.startsWith("data:") ? res.qr_png_base64 : "data:image/png;base64," + res.qr_png_base64;
+      $("drv-qr-img").classList.remove("hidden");
+    } else {
+      $("drv-qr-img").classList.add("hidden");
+    }
+    $("drv-qr-status").textContent = res.tip || "请使用对应网盘 App 扫描二维码";
+    $("drv-qr-box").classList.remove("hidden");
+    $("drv-qr-cancel").classList.remove("hidden");
+    if (qrSessionId) {
+      qrTimer = setInterval(async () => {
+        if (!qrSessionId) return;
+        try {
+          const p = await api("clouddrive.pollQR", { session_id: qrSessionId });
+          if (p.status === "scanned") $("drv-qr-status").textContent = "已扫码，请在手机 App 上确认登录…";
+          else if (p.status === "confirmed") {
+            clearInterval(qrTimer); qrTimer = null; qrSessionId = "";
+            $("drv-qr-box").classList.add("hidden"); $("drv-qr-cancel").classList.add("hidden");
+            toast(curDrv.name + " 登录成功");
+            loadAccounts();
+          } else if (p.status === "expired" || p.status === "error") {
+            clearInterval(qrTimer); qrTimer = null; qrSessionId = "";
+            $("drv-qr-status").textContent = p.message || "二维码已过期，请重新获取";
+          }
+        } catch (e) {
+          clearInterval(qrTimer); qrTimer = null; qrSessionId = "";
+          showDrvErr(e.message);
+        }
+      }, 2000);
+    }
+  } catch (e) { showDrvErr(e.message); }
+});
+$("drv-qr-cancel").onclick = () => { stopQRPoll(); toast("已取消扫码"); };
+
+function validateCookieInput() {
+  const v = $("drv-cookie").value.trim();
+  const el = $("drv-cookie-check");
+  if (!v) { el.className = "hint"; el.textContent = "等待输入凭据"; return; }
+  const kind = curDrv ? curDrv.kind : "";
+  if (kind === "115") {
+    const miss = ["UID", "CID", "SEID"].filter((k) => !new RegExp(`(^|[;\\s])${k}=`, "i").test(v));
+    if (miss.length) { el.className = "err"; el.textContent = "缺少关键字段：" + miss.join(" / "); }
+    else { el.className = "ok-txt"; el.textContent = "校验通过：已包含 UID / CID / SEID"; }
+  } else if (kind === "baidu") {
+    if (!/(^|[;\s])BDUSS=/i.test(v)) { el.className = "err"; el.textContent = "缺少关键字段：BDUSS"; }
+    else { el.className = "ok-txt"; el.textContent = "校验通过：已包含 BDUSS"; }
+  } else if (kind === "quark" || kind === "uc") {
+    if (!/(^|[;\s])__puus=/i.test(v) && !/(^|[;\s])__pus=/i.test(v)) { el.className = "err"; el.textContent = "建议包含 __puus 或 __pus"; }
+    else { el.className = "ok-txt"; el.textContent = "校验通过：已包含夸克/UC 会话键"; }
+  } else if (kind === "cloud189") {
+    if (!/(^|[;\s])SSON=/i.test(v)) { el.className = "err"; el.textContent = "缺少关键字段：SSON"; }
+    else { el.className = "ok-txt"; el.textContent = "校验通过：已包含 SSON"; }
+  } else {
+    el.className = "ok-txt"; el.textContent = "已输入凭据 (" + v.length + " 字符)";
+  }
+}
+$("drv-cookie").addEventListener("input", validateCookieInput);
+$("drv-paste").onclick = async () => {
+  try {
+    const t = await navigator.clipboard.readText();
+    if (!t) return toast("剪贴板为空");
+    $("drv-cookie").value = t;
+    validateCookieInput();
+    toast("已粘贴");
+  } catch { toast("浏览器未授权读取剪贴板，请手动长按粘贴"); }
+};
+$("drv-cookie-go").onclick = () => busy($("drv-cookie-go"), "登录中…", async () => {
+  if (!curDrv) return;
+  showDrvErr("");
+  const cookie = $("drv-cookie").value.trim();
+  if (!cookie) return showDrvErr("请先粘贴 Cookie");
+  try {
+    await api("clouddrive.loginCookie", { kind: curDrv.kind, cookie, name: $("drv-cookie-name").value.trim() });
+    $("drv-cookie").value = ""; $("drv-cookie-name").value = ""; validateCookieInput();
+    toast(curDrv.name + " 添加成功"); loadAccounts();
+  } catch (e) { showDrvErr(e.message); }
+});
+
+$("drv-pw-go").onclick = () => busy($("drv-pw-go"), "登录中…", async () => {
+  if (!curDrv) return;
+  showDrvErr("");
+  const payload = { kind: curDrv.kind, username: $("drv-pw-user").value.trim(), password: $("drv-pw-pass").value };
+  if (curDrv.kind === "openlist") payload.base_url = $("drv-pw-url").value.trim();
+  try {
+    await api("clouddrive.loginPassword", payload);
+    $("drv-pw-pass").value = "";
+    toast(curDrv.name + " 登录成功"); loadAccounts();
+  } catch (e) { showDrvErr(e.message); }
+});
+
+$("drv-sms-send").onclick = () => busy($("drv-sms-send"), "发送中…", async () => {
+  if (!curDrv) return;
+  showDrvErr("");
+  const phone = $("drv-sms-phone").value.trim();
+  if (!phone) return showDrvErr("请输入手机号");
+  try {
+    const res = await api("clouddrive.sendSMS", { kind: curDrv.kind, phone });
+    smsSessionId = (res && res.session_id) || "";
+    toast("验证码已发送");
+  } catch (e) { showDrvErr(e.message); }
+});
+$("drv-sms-go").onclick = () => busy($("drv-sms-go"), "登录中…", async () => {
+  if (!curDrv) return;
+  showDrvErr("");
+  try {
+    await api("clouddrive.loginSMS", {
+      kind: curDrv.kind, session_id: smsSessionId,
+      phone: $("drv-sms-phone").value.trim(), code: $("drv-sms-code").value.trim(),
+    });
+    $("drv-sms-code").value = "";
+    toast(curDrv.name + " 登录成功"); loadAccounts();
+  } catch (e) { showDrvErr(e.message); }
+});
+
+$("drv-token-go").onclick = () => busy($("drv-token-go"), "登录中…", async () => {
+  if (!curDrv) return;
+  showDrvErr("");
+  const tok = $("drv-token").value.trim();
+  if (!tok) return showDrvErr("请先粘贴 refresh_token");
+  try {
+    await api("clouddrive.loginToken", {
+      kind: curDrv.kind, refresh_token: tok,
+      auth_proxy_base: $("drv-token-proxy").value.trim(), name: $("drv-token-name").value.trim(),
+    });
+    $("drv-token").value = ""; $("drv-token-name").value = "";
+    toast(curDrv.name + " 登录成功"); loadAccounts();
+  } catch (e) { showDrvErr(e.message); }
+});
+
+/* ---------- Emby 单台 & 批量 ---------- */
+$("a-go").onclick = () => busy($("a-go"), "连接中…", async () => {
+  $("a-err").classList.add("hidden");
+  try {
+    const payload = { server: $("a-server").value.trim(), username: $("a-user").value.trim(), password: $("a-pass").value };
     const path = $("a-path").value.trim();
     if (path) payload.path = path;
     await api("emby.login", payload);
     $("a-server").value = $("a-path").value = $("a-user").value = $("a-pass").value = "";
-    toast("已添加并登录");
-    loadAccounts();
-  } catch (e) { $("a-err").textContent = String(e.message); }
+    toast("已添加并登录"); loadAccounts();
+  } catch (e) { $("a-err").textContent = String(e.message); $("a-err").classList.remove("hidden"); }
 });
 
-/* 批量添加分两步:先解析给用户核对,确认了再登录落库 —— 贴错的文本不该直接往电视里塞几台服务器 */
 let parsed = [];
 $("b-parse").onclick = () => busy($("b-parse"), "解析中…", async () => {
   const box = $("b-preview");
-  $("b-err").textContent = ""; box.textContent = "";
+  $("b-err").classList.add("hidden"); box.textContent = "";
   try {
     parsed = (await api("account.batchParse", { text: $("b-text").value })) || [];
-    if (!parsed.length) return note(box, "hint", "没解析出服务器地址");
+    if (!parsed.length) return note(box, "hint", "未解析出服务器地址");
     for (const b of parsed) {
       const first = (b.lines || [])[0] || {};
-      box.append(row(first.name || first.url || "(无线路)",
-        `${(b.lines || []).length} 条线路 · 用户名 ${b.username || "用下面填的"}`, []));
+      box.append(makeItemRow(first.name || first.url || "(无线路)",
+        `${(b.lines || []).length} 条线路 · 用户名 ${b.username || "使用默认"}`, []));
     }
     const go = document.createElement("button");
-    go.className = "pri"; go.textContent = `添加这 ${parsed.length} 台`;
+    go.className = "btn btn-pri btn-full"; go.textContent = `添加这 ${parsed.length} 台`;
     go.onclick = () => busy(go, "逐台登录中…", addParsed);
     box.append(go);
-  } catch (e) { $("b-err").textContent = String(e.message); }
+  } catch (e) { $("b-err").textContent = String(e.message); $("b-err").classList.remove("hidden"); }
 });
 async function addParsed() {
   const box = $("b-preview");
@@ -433,14 +1487,25 @@ async function addParsed() {
     box.textContent = "";
     let ok = 0;
     for (const r of res || []) {
-      if (r.error) note(box, "err", `${r.name}:${r.error}`); else ok++;
+      if (r.error) note(box, "err", `${r.name}: ${r.error}`); else ok++;
     }
     note(box, "hint", `成功添加 ${ok} 台`);
     if (ok) { $("b-text").value = ""; parsed = []; loadAccounts(); }
-  } catch (e) { $("b-err").textContent = String(e.message); }
+  } catch (e) { $("b-err").textContent = String(e.message); $("b-err").classList.remove("hidden"); }
 }
 
-/* ---------- 设置 ---------- */
+/* ---------- 设置 (3x3 网格) ---------- */
+document.querySelectorAll(".cat-btn").forEach((b) => {
+  b.onclick = () => {
+    const c = b.dataset.cat;
+    document.querySelectorAll(".cat-btn").forEach((x) => x.classList.toggle("on", x === b));
+    document.querySelectorAll(".cat-pane").forEach((p) => p.classList.toggle("hidden", p.id !== "cat-" + c));
+  };
+});
+document.querySelectorAll(".sw").forEach((s) => { s.onclick = () => s.classList.toggle("on"); });
+const swVal = (id) => $(id).classList.contains("on");
+const setSw = (id, v) => $(id).classList.toggle("on", !!v);
+
 const LANGS = [["", "自动"], ["chi", "中文"], ["yue", "粤语"], ["jpn", "日语"], ["eng", "英语"], ["kor", "韩语"],
   ["fre", "法语"], ["ger", "德语"], ["spa", "西班牙语"], ["rus", "俄语"], ["tha", "泰语"]];
 for (const id of ["s-alang", "s-slang"]) {
@@ -448,45 +1513,245 @@ for (const id of ["s-alang", "s-slang"]) {
     const o = document.createElement("option"); o.value = v; o.textContent = l; $(id).append(o);
   }
 }
-let proxy = {}; // 回写时带上手机页没展示的字段(账号密码、媒体走代理),否则一保存就清空
-const human = (n) => n >= 1 << 30 ? (n / (1 << 30)).toFixed(1) + " GB" : (n / (1 << 20)).toFixed(1) + " MB";
+
+$("s-sub-scale").oninput = () => { $("s-sub-scale-v").textContent = $("s-sub-scale").value + "%"; };
+$("s-dm-op").oninput = () => { $("s-dm-op-v").textContent = $("s-dm-op").value + "%"; };
+$("s-sc-th").oninput = () => {
+  const n = Number($("s-sc-th").value);
+  $("s-sc-th-v").textContent = n + " 线程";
+  $("s-sc-th-warn").classList.toggle("hidden", n <= 4);
+};
+
+let proxyCache = {}, prefsCache = {}, prefetchCache = {};
+
 async function loadSettings() {
-  const tasks = [
-    api("prefs.getPrefs", {}).then((p) => {
-      $("s-alang").value = p.audio_lang || "";
-      $("s-slang").value = p.sub_lang || "";
-      $("s-sub").value = p.sub_enabled ? "1" : "0";
-    }),
-    api("prefs.getProxy", {}).then((p) => {
-      proxy = p || {};
-      $("s-ptype").value = proxy.type || "none";
-      $("s-phost").value = proxy.host || "";
-      $("s-pport").value = proxy.port || "";
-    }),
-    api("system.cacheSize", {}).then((c) => { $("s-cache").textContent = human(c.bytes || 0); }),
-    api("danmaku.getBlockwords", {}).then((b) => { $("s-words").value = (b.words || []).join("\n"); }),
-  ];
-  // 各块各自出结果,一块读失败不拖住其它块
-  for (const t of tasks) t.catch((e) => toast("读设置失败:" + e.message));
+  const silent = (p) => p.catch(() => null);
+  const [pf, pb, pr, pft, ss, ds, bw, mh, ai, lm, wd, cs] = await Promise.all([
+    silent(api("prefs.getPrefs", {})),
+    silent(api("player.getPlaybackPrefs", {})),
+    silent(api("prefs.getProxy", {})),
+    silent(api("prefs.getPrefetchSettings", {})),
+    silent(api("player.getSubStyle", {})),
+    silent(api("player.getDanmakuStyle", {})),
+    silent(api("danmaku.getBlockwords", {})),
+    silent(api("mihomo.status", {})),
+    silent(api("prefs.getAiTranslate", {})),
+    silent(api("localmedia.getSettings", {})),
+    silent(api("sync.webdavGetConfig", {})),
+    silent(api("system.cacheSize", {})),
+  ]);
+  if (pf) {
+    prefsCache = pf;
+    $("s-alang").value = pf.audio_lang || "";
+    $("s-slang").value = pf.sub_lang || "";
+    setSw("s-sub-en", pf.sub_enabled);
+    setSw("s-dm-en", pf.danmaku_enabled);
+    $("s-ver-regex").value = pf.version_regex || "";
+  }
+  if (pb) {
+    setSw("s-hwdec", pb.hwdec !== "no");
+    setSw("s-dolby", pb.dolby_auto_sw);
+    setSw("s-thumbs", pb.preview_thumbs);
+    if (pb.default_speed) $("s-speed").value = String(pb.default_speed);
+    setSw("s-skip-intro", pb.skip_intro);
+    setSw("s-skip-outro", pb.skip_outro);
+    setSw("s-skip-auto", pb.skip_auto);
+    setSw("s-skip-online", pb.skip_use_online);
+  }
+  if (pft) {
+    prefetchCache = pft;
+    if (pft.threads) $("s-prefetch-th").value = String(Math.min(4, Math.max(2, pft.threads)));
+  }
+  if (ss && ss.scale) {
+    const pct = Math.round(ss.scale * 100);
+    $("s-sub-scale").value = pct; $("s-sub-scale-v").textContent = pct + "%";
+  }
+  if (ds && ds.opacity != null) {
+    const pct = Math.round(ds.opacity * 100);
+    $("s-dm-op").value = pct; $("s-dm-op-v").textContent = pct + "%";
+  }
+  if (bw) $("s-words").value = (bw.words || []).join("\n");
+  if (pr) {
+    proxyCache = pr;
+    $("s-ptype").value = pr.type || "none";
+    $("s-phost").value = pr.host || "";
+    $("s-pport").value = pr.port || "";
+  }
+  if (mh) renderMihomo(mh);
+  if (ai) {
+    if (ai.provider) $("s-ai-prov").value = ai.provider;
+    if (ai.model) $("s-ai-model").value = ai.model;
+    if (ai.api_key) $("s-ai-key").value = ai.api_key;
+  }
+  if (lm) {
+    const th = lm.threads || 2;
+    $("s-sc-th").value = th; $("s-sc-th-v").textContent = th + " 线程";
+    $("s-sc-th-warn").classList.toggle("hidden", th <= 4);
+    if (lm.ai_mode) $("s-sc-aimode").value = lm.ai_mode;
+    if (lm.rules_version) $("s-rules-ver").textContent = "规则 " + lm.rules_version;
+  }
+  if (wd) {
+    $("s-wd-badge").textContent = wd.enabled ? "已开启" : "未开启";
+    $("s-wd-url").value = wd.endpoint || "";
+    $("s-wd-user").value = wd.username || "";
+  }
+  if (cs) $("s-cache").textContent = "当前占用 " + human(cs.bytes || 0);
 }
-$("s-save-prefs").onclick = () => busy($("s-save-prefs"), "保存中…", () =>
-  api("prefs.setPrefs", {
-    audio_lang: $("s-alang").value, sub_lang: $("s-slang").value, sub_enabled: $("s-sub").value === "1",
-  }).then(() => toast("已保存")).catch(fail));
-$("s-save-proxy").onclick = () => busy($("s-save-proxy"), "保存中…", () =>
-  api("prefs.setProxy", {
-    config: { ...proxy, type: $("s-ptype").value, host: $("s-phost").value.trim(), port: Number($("s-pport").value) || 0 },
-  }).then(() => toast("代理已保存")).catch(fail));
+
+function renderMihomo(mh) {
+  const run = !!mh.running;
+  $("s-mh-badge").textContent = run ? "运行中" : "已停止";
+  $("s-mh-badge").classList.toggle("badge-muted", !run);
+  $("s-mh-meta").textContent = run
+    ? `代理端口 ${mh.mixed_port || mh.port || "--"} · 控制器 ${mh.controller || "--"}`
+    : "Mihomo 未运行，可粘贴配置 YAML 启动。";
+}
+
+$("s-save-playback").onclick = () => busy($("s-save-playback"), "保存中…", async () => {
+  try {
+    await api("player.setPlaybackPrefs", {
+      settings: {
+        hwdec: swVal("s-hwdec") ? "auto-safe" : "no",
+        dolby_auto_sw: swVal("s-dolby"),
+        preview_thumbs: swVal("s-thumbs"),
+        default_speed: Number($("s-speed").value) || 1,
+      },
+    });
+    await api("prefs.setPrefetchSettings", {
+      settings: {
+        threads: Number($("s-prefetch-th").value) || 2,
+        cache_bytes: prefetchCache.cache_bytes || (256 * 1024 * 1024),
+      },
+    }).catch(() => {});
+    await api("player.setTrackRegexes", {
+      version_regex: $("s-ver-regex").value.trim(),
+      sub_regex: prefsCache.sub_regex || "",
+      audio_regex: prefsCache.audio_regex || "",
+    });
+    toast("播放设置已保存");
+  } catch (e) { fail(e); }
+});
+
+$("s-save-skip").onclick = () => busy($("s-save-skip"), "保存中…", async () => {
+  try {
+    await api("player.setPlaybackPrefs", {
+      settings: {
+        skip_intro: swVal("s-skip-intro"),
+        skip_outro: swVal("s-skip-outro"),
+        skip_auto: swVal("s-skip-auto"),
+        skip_use_online: swVal("s-skip-online"),
+      },
+    });
+    toast("跳过设置已保存");
+  } catch (e) { fail(e); }
+});
+
+$("s-save-prefs").onclick = () => busy($("s-save-prefs"), "保存中…", async () => {
+  try {
+    await api("prefs.setPrefs", {
+      audio_lang: $("s-alang").value,
+      sub_lang: $("s-slang").value,
+      sub_enabled: swVal("s-sub-en"),
+    });
+    await api("player.setSubStyle", { scale: Number($("s-sub-scale").value) / 100 });
+    toast("字幕与音轨已保存");
+  } catch (e) { fail(e); }
+});
+
+$("s-save-danmaku").onclick = () => busy($("s-save-danmaku"), "保存中…", async () => {
+  try {
+    await api("prefs.setPrefs", { danmaku_enabled: swVal("s-dm-en") });
+    await api("player.setDanmakuStyle", { opacity: Number($("s-dm-op").value) / 100 });
+    await api("danmaku.setBlockwords", {
+      words: $("s-words").value.split("\n").map((s) => s.trim()).filter(Boolean),
+    });
+    toast("弹幕设置已保存");
+  } catch (e) { fail(e); }
+});
+
+$("s-save-proxy").onclick = () => busy($("s-save-proxy"), "保存中…", async () => {
+  try {
+    await api("prefs.setProxy", {
+      config: { ...proxyCache, type: $("s-ptype").value, host: $("s-phost").value.trim(), port: Number($("s-pport").value) || 0 },
+    });
+    toast("代理已保存");
+  } catch (e) { fail(e); }
+});
+
+$("s-mh-start").onclick = () => busy($("s-mh-start"), "启动中…", async () => {
+  try {
+    const mh = await api("mihomo.start", { config_yaml: $("s-mh-yaml").value });
+    renderMihomo(mh || { running: true });
+    toast("Mihomo 已启动");
+  } catch (e) { fail(e); }
+});
+$("s-mh-stop").onclick = () => busy($("s-mh-stop"), "停止中…", async () => {
+  try {
+    const mh = await api("mihomo.stop", {});
+    renderMihomo(mh || { running: false });
+    toast("Mihomo 已停止");
+  } catch (e) { fail(e); }
+});
+
+$("s-sc-rules").onclick = () => busy($("s-sc-rules"), "更新中…", async () => {
+  try {
+    const r = await api("localmedia.refreshRules", {});
+    if (r && r.version) $("s-rules-ver").textContent = "规则 " + r.version;
+    toast(r && r.updated ? "规则包已更新" : "当前已是最新规则");
+  } catch (e) { fail(e); }
+});
+$("s-save-scraper").onclick = () => busy($("s-save-scraper"), "保存中…", async () => {
+  try {
+    const aiPayload = { provider: $("s-ai-prov").value, model: $("s-ai-model").value.trim() };
+    if ($("s-ai-key").value.trim()) aiPayload.api_key = $("s-ai-key").value.trim();
+    await api("prefs.setAiTranslate", aiPayload);
+    await api("localmedia.setSettings", {
+      threads: Number($("s-sc-th").value) || 2,
+      ai_mode: $("s-sc-aimode").value,
+    }).catch(() => {});
+    toast("刮削与 AI 设置已保存");
+  } catch (e) { fail(e); }
+});
+
+$("s-wd-test").onclick = () => busy($("s-wd-test"), "测试中…", async () => {
+  try {
+    const p = { endpoint: $("s-wd-url").value.trim(), username: $("s-wd-user").value.trim() };
+    if ($("s-wd-pass").value) p.password = $("s-wd-pass").value;
+    if ($("s-wd-phrase").value) p.passphrase = $("s-wd-phrase").value;
+    await api("sync.webdavTest", p);
+    toast("WebDAV 连接正常");
+  } catch (e) { fail(e); }
+});
+$("s-wd-save").onclick = () => busy($("s-wd-save"), "保存中…", async () => {
+  try {
+    const p = { enabled: true, endpoint: $("s-wd-url").value.trim(), username: $("s-wd-user").value.trim() };
+    if ($("s-wd-pass").value) p.password = $("s-wd-pass").value;
+    if ($("s-wd-phrase").value) p.passphrase = $("s-wd-phrase").value;
+    await api("sync.webdavSetConfig", p);
+    $("s-wd-badge").textContent = "已开启";
+    toast("云同步配置已保存");
+  } catch (e) { fail(e); }
+});
+$("s-wd-now").onclick = () => busy($("s-wd-now"), "同步中…", async () => {
+  try {
+    await api("sync.webdavSyncNow", {});
+    toast("云同步完成");
+  } catch (e) { fail(e); }
+});
+$("s-wd-disable").onclick = () => busy($("s-wd-disable"), "停用中…", async () => {
+  try {
+    await api("sync.webdavDisable", {});
+    $("s-wd-badge").textContent = "未开启";
+    toast("已停用云同步");
+  } catch (e) { fail(e); }
+});
+
 $("s-clear").onclick = () => {
-  if (!confirm("清空电视上的图片和视频缓存?")) return;
+  if (!confirm("清空电视上的图片和视频缓存？")) return;
   api("system.clearCache", {}).then((c) => {
-    toast("已清空"); $("s-cache").textContent = human(c.bytes || 0);
+    toast("缓存已清空"); $("s-cache").textContent = "当前占用 " + human((c && c.bytes) || 0);
   }).catch(fail);
 };
-$("s-save-words").onclick = () => busy($("s-save-words"), "保存中…", () =>
-  api("danmaku.setBlockwords", {
-    words: $("s-words").value.split("\n").map((s) => s.trim()).filter(Boolean),
-  }).then(() => toast("屏蔽词已保存")).catch(fail));
 
 schedule();
 </script>

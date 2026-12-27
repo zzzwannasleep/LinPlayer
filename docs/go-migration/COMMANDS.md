@@ -133,7 +133,7 @@
 | [x] | `account.testConnection` | `test_connection` | `server: String, username: String, password: String` | `Result<account::TestResult, String>` | ✅ |
 | [x] | `account.updateAccount` | `update_account` | `server_id: String, name: Option<String>, remark: Option<String>, icon_url: Option<String>, allow_insecure_tls: Option<bool>, password: Option<String>` | `Result<Vec<Info>, String>` | ✅ |
 
-### 播放器 · `player.*` — 52 条
+### 播放器 · `player.*` — 55 条
 
 | 移植 | 新命令名 | 现有名 | 参数 | 返回 | 安卓已注册 |
 |:--:|---|---|---|---|:--:|
@@ -182,6 +182,9 @@
 | [x] | `player.setTrackRegexes` | `set_track_regexes` | `version_regex: String, sub_regex: String, audio_regex: String` | `Result<(), String>` | ✅ |
 | [x] | `player.setVolume` | `set_volume` | `volume: f64` | `Result<(), String>` | ✅ |
 | [x] | `player.shaderLevels` | `shader_levels` | `—` | `Vec<ShaderLevel>` | ✅ |
+| [x] | `player.arnetState` | **新增** | `—` | `ArnetState` | ✅ | <!-- ARNet 超分状态：显卡名称、忙标志、当前激活档位及按平台算力裁剪的档位清单 -->
+| [x] | `player.arnetPrepare` | **新增** | `level: String` | `ArnetPrepareResult` | ✅ | <!-- 异步下载、SHA256 校验、守卫改写并预编译指定 ARNet 档位，进度通过 player.arnetProgress 推送 -->
+| [x] | `player.arnetRemove` | **新增** | `level: String` | `{ removed: bool, level: String }` | ✅ | <!-- 删除本地 ARNet 着色器与就绪标记；若当前正在使用则自动切回 off -->
 | [x] | `player.status` | `status` | `—` | `Result<Status, String>` | ✅ |
 | [x] | `player.stopPlayback` | `stop_playback` | `pos: f64` | `Result<(), String>` | ✅ |
 | [x] | `player.takePending` | `player_take_pending` | `—` | `Option<serde_json::Value>` | ❌ |
@@ -491,4 +494,37 @@
 | [x] | `mihomo.stop` | **新增** | `—` | `{running, version}` | ✅ |
 | [x] | `mihomo.status` | **新增** | `—` | `{running, version, controller, home_dir}` | ✅ |
 | [x] | `mihomo.logs` | **新增** | `—` | `{lines}` | ✅ |
+
+### 本地与网盘刮削 · `localmedia.*` — 12 条
+
+| 移植 | 新命令名 | 现有名 | 参数 | 返回 | 安卓已注册 |
+|:--:|---|---|---|---|:--:|
+| [x] | `localmedia.getSettings` | **新增** | `—` | `{threads, ai_mode, ai_model_override, rules_url, rules_version, rules_updated_at}` | ✅ |
+| [x] | `localmedia.setSettings` | **新增** | `threads?, ai_mode?, ai_model_override?, rules_url?` | `{threads, ai_mode, ai_model_override, rules_url, rules_version, rules_updated_at}` | ✅ |
+| [x] | `localmedia.getSourceConfig` | **新增** | `server_id` | `SourceScrapeConfig` | ✅ |
+| [x] | `localmedia.setSourceConfig` | **新增** | `server_id, enabled, scan_roots?, default_view?` | `SourceScrapeConfig` | ✅ |
+| [x] | `localmedia.scan` | **新增** | `server_id, full?` | `{started}` | ✅ |
+| [x] | `localmedia.cancelScan` | **新增** | `server_id` | `{canceled}` | ✅ |
+| [x] | `localmedia.scanStatus` | **新增** | `server_id` | `{state, phase, scanned_files, matched, unmatched, total_discovered, current_name, error?}` | ✅ |
+| [x] | `localmedia.unmatched` | **新增** | `server_id, start?, limit?` | `{items, total}` | ✅ |
+| [x] | `localmedia.searchMatch` | **新增** | `query, media_type?, year?` | `{candidates}` | ✅ |
+| [x] | `localmedia.applyMatch` | **新增** | `server_id, target_id, file_ids?, media_type, tmdb_id, season?, episode?` | `{ok, new_item_id}` | ✅ |
+| [x] | `localmedia.reportMediaInfo` | **新增** | `server_id, item_id, file_id, duration_secs, video_width?, video_height?, video_codec?, video_range?, bitrate?, container?, audio_tracks?, sub_tracks?` | `{updated}` | ✅ |
+| [x] | `localmedia.refreshRules` | **新增** | `—` | `{version, updated}` | ✅ |
+
+### 网盘接入 · `clouddrive.*` — 11 条
+
+| 移植 | 新命令名 | 现有名 | 参数 | 返回 | 安卓已注册 |
+|:--:|---|---|---|---|:--:|
+| [x] | `clouddrive.listDrivers` | **新增** | `—` | `{drivers}` | ✅ |
+| [x] | `clouddrive.startQR` | **新增** | `kind, qr_client?` | `{session_id, qr_url, qr_png_base64, expires_in, tip}` | ✅ |
+| [x] | `clouddrive.pollQR` | **新增** | `session_id` | `{status, account?, message?}` | ✅ |
+| [x] | `clouddrive.cancelQR` | **新增** | `session_id` | `{ok}` | ✅ |
+| [x] | `clouddrive.loginPassword` | **新增** | `kind, base_url?, username, password, extra?` | `{account}` | ✅ |
+| [x] | `clouddrive.sendSMS` | **新增** | `kind, phone` | `{session_id, cooldown_secs}` | ✅ |
+| [x] | `clouddrive.loginSMS` | **新增** | `kind, session_id, phone, code` | `{account}` | ✅ |
+| [x] | `clouddrive.loginCookie` | **新增** | `kind, cookie, name?, extra?` | `{account}` | ✅ |
+| [x] | `clouddrive.loginToken` | **新增** | `kind, refresh_token, auth_proxy_base?, name?` | `{account}` | ✅ |
+| [x] | `clouddrive.listSpaces` | **新增** | `server_id` | `{spaces}` | ✅ |
+| [x] | `clouddrive.setSpace` | **新增** | `server_id, space_id` | `{ok}` | ✅ |
 <!-- END GENERATED -->

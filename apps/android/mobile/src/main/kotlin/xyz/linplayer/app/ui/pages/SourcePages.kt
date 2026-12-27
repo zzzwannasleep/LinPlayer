@@ -98,18 +98,17 @@ fun BrowsePage(nav: NavController) {
     var entries by remember { mutableStateOf<List<Entry>>(emptyList()) }
     var state by remember { mutableStateOf<Block<Unit>>(Block.Loading) }
     var adding by remember { mutableStateOf(false) }
+    var showScrapeConfig by remember { mutableStateOf(false) }
     var reload by remember { mutableStateOf(0) }
 
-    // 谁是当前文件源 + 账号表里还有哪些本机文件夹
+    // 谁是当前文件源 + 账号表里还有哪些本机文件夹 / 网盘源
     LaunchedEffect(reload) {
         source = runCatching { app.call("source.currentSource") }.getOrNull().obj()
         localSources = runCatching { app.call("account.listAccounts") }.getOrNull().arr()
             .mapNotNull { e ->
                 val o = e.obj() ?: return@mapNotNull null
-                // 字段名是 source_kind。原来还并了一句 `o.str("kind")`,
-                // 而核心层从来不发 kind —— 那半句恒真,是个假的保险
-                if (o.str("source_kind") != "local") return@mapNotNull null
-                val id = o.str("server") ?: return@mapNotNull null
+                if (!isLocalOrCloudKind(o.str("source_kind"))) return@mapNotNull null
+                val id = o.str("id") ?: o.str("server") ?: return@mapNotNull null
                 id to (o.str("name")?.takeIf { it.isNotBlank() } ?: folderName(id))
             }
         // 起点就是那个文件夹本身,不叫「根目录」
@@ -158,11 +157,30 @@ fun BrowsePage(nav: NavController) {
         }
     }
 
+    val curServerId = source.str("server_id").orEmpty()
+    val curServerName = source.str("server_name")?.takeIf { it.isNotBlank() } ?: folderName(curServerId)
+
     LpScaffold(
-        stack.lastOrNull()?.second ?: "本机文件夹", subtitle = "文件浏览",
+        stack.lastOrNull()?.second ?: "文件与网盘", subtitle = "文件夹视图",
         onBack = { if (stack.size > 1) stack = stack.dropLast(1) else nav.popBackStack() },
         scrolled = rememberScrolled(list),
         actions = {
+            if (stack.isNotEmpty() && curServerId.isNotBlank()) {
+                LpIconButton(LpIcons.grid, "切换到海报墙视图") {
+                    scope.launch {
+                        runCatching {
+                            app.call(
+                                "localmedia.setSourceConfig",
+                                args("server_id" to curServerId, "enabled" to true, "default_view" to "library"),
+                            )
+                        }
+                        app.refreshSession()
+                        nav.popBackStack()
+                    }
+                }
+                LpIconButton(LpIcons.sparkle, "刮削配置") { showScrapeConfig = true }
+            }
+            LpIconButton(LpIcons.cloud, "添加网盘") { nav.navigate(Route.AddCloudDrive) }
             if (stack.isNotEmpty()) LpIconButton(LpIcons.plus, "添加文件夹") { adding = true }
         },
     ) { pad ->
@@ -260,6 +278,14 @@ fun BrowsePage(nav: NavController) {
     }
 
     if (adding) AddFolderDialog(ctx, onDismiss = { adding = false }, onPick = addFolder)
+    if (showScrapeConfig && curServerId.isNotBlank()) {
+        SourceScrapeConfigSheet(
+            serverId = curServerId,
+            serverName = curServerName,
+            onDismiss = { showScrapeConfig = false },
+            onSaved = { scope.launch { app.refreshSession(); reload++ } },
+        )
+    }
 }
 
 /** 路径的最后一段。整条路径当标题太长,而用户认的就是文件夹名。 */

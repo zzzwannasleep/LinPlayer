@@ -85,6 +85,10 @@ fun LibraryPickerPage() {
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.contentArea()) {
             PageHead("媒体库", sub = "选择一个库")
+            if (LocalSourceScrapeState.current != null) {
+                Spacer(Modifier.height(TvSp.x12))
+                LocalScraperTopBar(inFolderView = false, overlay = overlay, onScanFinished = { reload++ })
+            }
             Spacer(Modifier.height(TvSp.x16))
             when (val v = views) {
                 is Block.Loading -> Row(horizontalArrangement = Arrangement.spacedBy(TvSp.x32)) {
@@ -229,6 +233,17 @@ fun LibraryGridPage(r: TvRoute.Library) {
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.contentArea()) {
             PageHead(r.title, count = total?.takeIf { first is Block.Ok }?.let { "%,d 项".format(it) })
+            if (LocalSourceScrapeState.current != null) {
+                Spacer(Modifier.height(TvSp.x12))
+                LocalScraperTopBar(
+                    inFolderView = false,
+                    overlay = overlay,
+                    onScanFinished = {
+                        fetchedAs = null
+                        scope.launch { first = Block.Loading; fetch(0) }
+                    },
+                )
+            }
             Spacer(Modifier.height(TvSp.x12))
             EntryChip("筛选与排序", LpIcons.filter, condition, modifier = Modifier.memo("lib.filter", initial = true), onClick = {
                 overlay.open { FilterPanel(sort, genre, year, played, facets, { overlay.close() },

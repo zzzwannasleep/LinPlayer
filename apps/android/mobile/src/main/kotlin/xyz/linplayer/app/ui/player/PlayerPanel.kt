@@ -1226,7 +1226,7 @@ private fun QualityDrawer(
         verticalArrangement = Arrangement.spacedBy(Sp.x4),
     ) {
         if (shaderOpts.isNotEmpty()) {
-            item("hdr_shader") { DrawerSectionTitle("超分与着色器 · Anime4K") }
+            item("hdr_shader") { DrawerSectionTitle("超分与着色器") }
             items(shaderOpts, key = { "sh:${it.first}" }) { (id, badge, label) ->
                 DrawerRow(
                     label = label,
@@ -1366,7 +1366,7 @@ private fun MoreDrawer(
             item("hdr_enhance") { DrawerSectionTitle("画面增强与补帧") }
             item("enhance_entry") {
                 DrawerRow(
-                    label = "Anime4K 与运动补帧",
+                    label = "超分与运动补帧",
                     sub = enhanceSummary,
                     selected = false,
                     trailingChevron = true,

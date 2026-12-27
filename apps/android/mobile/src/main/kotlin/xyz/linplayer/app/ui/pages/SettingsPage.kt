@@ -278,6 +278,7 @@ fun SettingsPage(nav: NavController) {
     var cfActiveCount by remember { mutableStateOf<Int?>(null) }
     var cacheLabel by remember { mutableStateOf<String?>(null) }
     var syncSummary by remember { mutableStateOf<String?>(null) }
+    var scraperSummary by remember { mutableStateOf<String?>(null) }
     val updateCache by UpdateCheckCache.state.collectAsStateWithLifecycle()
     val updateVer = updateCache.visibleUpdate.str("version")
 
@@ -312,6 +313,18 @@ fun SettingsPage(nav: NavController) {
                 if (bg != null && bg.bool("connected")) add("Bangumi")
             }
             syncSummary = if (connected.isEmpty()) "未连接" else connected.joinToString(" · ")
+        }
+        launch {
+            val sc = runCatching { app.call("localmedia.getSettings") }.getOrNull().obj()
+            if (sc != null) {
+                val th = (sc.long("threads") ?: 2L).toInt().coerceIn(2, 12)
+                val ai = when (sc.str("ai_mode")) {
+                    "always" -> "AI 始终"
+                    "off" -> "仅规则"
+                    else -> "AI 兜底"
+                }
+                scraperSummary = "$th 线程 · $ai"
+            }
         }
     }
 
@@ -402,6 +415,14 @@ fun SettingsPage(nav: NavController) {
                         arrow = true,
                         onClick = { nav.navigate(Route.SettingsSub("sync")) },
                     )
+                    InsetHairline(Sp.x48)
+                    SettingsRow(
+                        label = "刮削与 AI",
+                        icon = LpIcons.sparkle,
+                        value = scraperSummary,
+                        arrow = true,
+                        onClick = { nav.navigate(Route.SettingsSub("scraper")) },
+                    )
                 }
             }
 
@@ -470,6 +491,7 @@ internal fun canonicalSettingsGroup(raw: String): String = when (raw) {
     "shot" -> "shot"
     "appearance" -> "appearance"
     "sync", "blocked", "cloudsync", "webdav" -> "sync"
+    "scraper", "localmedia" -> "scraper"
     "storage", "backup" -> "storage"
     "about", "update" -> "about"
     else -> "about"
@@ -488,6 +510,7 @@ fun SettingsSubPage(nav: NavController, entry: NavBackStackEntry) {
         "shot" -> "截屏"
         "appearance" -> "外观"
         "sync" -> "同步与内容"
+        "scraper" -> "刮削与 AI"
         "storage" -> "数据与存储"
         else -> "关于与更新"
     }
@@ -511,6 +534,7 @@ fun SettingsSubPage(nav: NavController, entry: NavBackStackEntry) {
                     "shot" -> ShotPanel()
                     "appearance" -> AppearancePanel()
                     "sync" -> SyncAndContentPanel()
+                    "scraper" -> ScraperSettingsPanel()
                     "storage" -> StorageAndBackupPanel()
                     else -> AboutAndUpdatePanel()
                 }
@@ -1331,6 +1355,8 @@ private fun PlayerPrefsPanel() {
             )
         }
 
+        ArnetSettingsSection()
+
         GroupLabel("跳过片头片尾")
         SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
             SettingsRow(
@@ -1472,6 +1498,289 @@ private fun PlayerPrefsPanel() {
 
 private fun patch(o: JsonObject?, key: String, v: JsonPrimitive): JsonObject =
     JsonObject((o ?: JsonObject(emptyMap())).toMutableMap().apply { put(key, v) })
+
+@Composable
+private fun ArnetSettingsSection() {
+    val app = LocalApp.current
+    val scope = rememberCoroutineScope()
+    val c = Lp.colors
+
+    var state by remember { mutableStateOf<ArnetStateSnapshot?>(null) }
+    var advancedExpanded by remember { mutableStateOf(false) }
+
+    suspend fun reload() {
+        val raw = runCatching { app.call("player.arnetState") }.getOrNull().obj()
+        parseArnetState(raw)?.let { state = it }
+    }
+
+    LaunchedEffect(Unit) {
+        reload()
+    }
+
+    LaunchedEffect(Unit) {
+        app.core.events.collect { ev ->
+            if (ev.name != "player.arnetProgress") return@collect
+            val progress = parseArnetProgress(ev.data.obj()) ?: return@collect
+            state = state?.applyProgress(progress)
+            when (progress.stage) {
+                "ready" -> {
+                    val label = state?.levels?.firstOrNull { it.id == progress.level }?.name ?: progress.level
+                    app.toast("$label 已就绪", ToastKind.Ok)
+                    reload()
+                }
+                "failed" -> {
+                    if (progress.message.isNotBlank()) {
+                        app.toast(progress.message, ToastKind.Error)
+                    }
+                    reload()
+                }
+            }
+        }
+    }
+
+    val snap = state ?: return
+    if (snap.levels.isEmpty()) return
+
+    fun prepare(levelId: String) {
+        scope.launch {
+            runCatching { app.call("player.arnetPrepare", args("level" to levelId)) }
+                .onSuccess {
+                    state = state?.copy(
+                        busy = true,
+                        levels = state?.levels.orEmpty().map {
+                            if (it.id == levelId && !it.isReady) {
+                                it.copy(status = "downloading", error = "", progressMessage = "准备下载…")
+                            } else it
+                        },
+                    )
+                }
+                .onFailure { app.report(it) }
+        }
+    }
+
+    fun selectLevel(levelId: String) {
+        scope.launch {
+            runCatching {
+                val r = app.call("player.setShaderLevel", args("level" to levelId)).obj()
+                if (r.bool("reverted")) {
+                    app.toast(r.str("note") ?: "这档在这台机器上跑不起来", ToastKind.Error)
+                } else {
+                    app.toast(if (levelId == "off") "已关闭默认超分" else "已设为默认超分", ToastKind.Ok)
+                }
+            }.onFailure { app.report(it) }
+            reload()
+        }
+    }
+
+    fun removeLevel(levelId: String) {
+        scope.launch {
+            runCatching { app.call("player.arnetRemove", args("level" to levelId)) }
+                .onSuccess { app.toast("已删除本地超分模型", ToastKind.Ok) }
+                .onFailure { app.report(it) }
+            reload()
+        }
+    }
+
+    GroupLabel("ARNet 轻量超分")
+    SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
+        Text(
+            text = "仅对 mpv 内核有效 · 下载就绪后在播放页画质面板随时切换（Anime4K 已内置）",
+            color = c.fg3,
+            style = Lp.type.meta,
+            modifier = Modifier.padding(horizontal = Sp.x16, vertical = Sp.x12),
+        )
+        snap.defaultLevels.forEachIndexed { idx, item ->
+            InsetHairline()
+            ArnetLevelMobileRow(
+                item = item,
+                globalBusy = snap.busy,
+                onPrepare = { prepare(item.id) },
+                onSelect = { selectLevel(if (item.selected) "off" else item.id) },
+                onRemove = { removeLevel(item.id) },
+            )
+        }
+        if (snap.advancedLevels.isNotEmpty()) {
+            InsetHairline()
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .pressable(onClick = { advancedExpanded = !advancedExpanded })
+                    .padding(horizontal = Sp.x16, vertical = Sp.x8),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("高级设置 · 老番线条修复", color = c.fg, style = Lp.type.body)
+                    Text(
+                        "面向 480p/720p 或线条模糊的老番片源",
+                        color = c.fg3,
+                        style = Lp.type.meta,
+                        modifier = Modifier.padding(top = Sp.x2),
+                    )
+                }
+                Text(
+                    if (advancedExpanded) "收起" else "展开",
+                    color = c.fg2,
+                    style = Lp.type.meta,
+                    modifier = Modifier.padding(end = Sp.x6),
+                )
+                Icon(
+                    if (advancedExpanded) LpIcons.chevD else LpIcons.chevR,
+                    null,
+                    Modifier.size(16.dp),
+                    tint = c.fg3,
+                )
+            }
+            if (advancedExpanded) {
+                snap.advancedLevels.forEach { item ->
+                    InsetHairline()
+                    ArnetLevelMobileRow(
+                        item = item,
+                        globalBusy = snap.busy,
+                        onPrepare = { prepare(item.id) },
+                        onSelect = { selectLevel(if (item.selected) "off" else item.id) },
+                        onRemove = { removeLevel(item.id) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArnetLevelMobileRow(
+    item: ArnetLevelItem,
+    globalBusy: Boolean,
+    onPrepare: () -> Unit,
+    onSelect: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val c = Lp.colors
+    val sizeText = formatArnetBytes(item.bytes)
+    val subLine = listOf(item.subtitle, sizeText).filter { it.isNotBlank() }.joinToString(" · ")
+    val statusText = arnetStatusLabel(item)
+    val statusColor = when {
+        item.isReady && item.selected -> c.ok
+        item.isReady -> c.fg
+        item.isFailed -> c.bad
+        item.isBusy -> c.fg2
+        else -> c.fg3
+    }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Sp.x16, vertical = Sp.x12),
+        verticalArrangement = Arrangement.spacedBy(Sp.x8),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+        ) {
+            Text(
+                text = item.name,
+                color = c.fg,
+                style = Lp.type.body,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = statusText,
+                color = statusColor,
+                style = Lp.type.meta,
+                fontWeight = if (item.selected || item.isBusy) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+            )
+        }
+        if (subLine.isNotBlank()) {
+            Text(
+                text = subLine,
+                color = c.fg3,
+                style = Lp.type.meta,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (item.isBusy) {
+            val frac = item.progressFraction
+            if (frac != null) {
+                LinearProgressIndicator(
+                    progress = { frac },
+                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(LpRadius.pill)),
+                    color = c.primaryBg,
+                    trackColor = c.s3,
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(LpRadius.pill)),
+                    color = c.primaryBg,
+                    trackColor = c.s3,
+                )
+            }
+            if (item.progressMessage.isNotBlank()) {
+                Text(
+                    text = item.progressMessage,
+                    color = c.fg2,
+                    style = Lp.type.meta,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else if (item.isFailed && item.error.isNotBlank()) {
+            Text(
+                text = item.error,
+                color = c.bad,
+                style = Lp.type.meta,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            when {
+                item.isBusy -> {
+                    LpButton(
+                        text = if (item.status == "compiling") "编译中…" else "下载中…",
+                        onClick = {},
+                        kind = BtnKind.Secondary,
+                        enabled = false,
+                        loading = true,
+                    )
+                }
+                item.isReady -> {
+                    LpButton(
+                        text = if (item.selected) "已设为默认" else "设为默认",
+                        onClick = onSelect,
+                        kind = if (item.selected) BtnKind.Secondary else BtnKind.Primary,
+                        enabled = !globalBusy,
+                        icon = if (item.selected) LpIcons.check else LpIcons.sparkle,
+                    )
+                    LpButton(
+                        text = "删除",
+                        onClick = onRemove,
+                        kind = BtnKind.Danger,
+                        enabled = !globalBusy,
+                        icon = LpIcons.trash,
+                    )
+                }
+                else -> {
+                    LpButton(
+                        text = if (item.isFailed) "重试下载" else "下载并准备",
+                        onClick = onPrepare,
+                        kind = BtnKind.Primary,
+                        enabled = !globalBusy,
+                        icon = if (item.isFailed) LpIcons.refresh else LpIcons.download,
+                    )
+                }
+            }
+        }
+    }
+}
 
 // ---------------------------------------------------------------- 弹幕
 

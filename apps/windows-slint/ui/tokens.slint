@@ -358,6 +358,17 @@ export struct ShaderLevelData {
     selected: bool,
 }
 
+export struct ArnetLevelData {
+    id: string,
+    name: string,
+    subtitle: string,
+    category: string,
+    size-text: string,
+    status: string, // "not_installed" | "downloading" | "compiling" | "ready" | "failed"
+    selected: bool,
+    error: string,
+}
+
 export struct PrefetchServerRow {
     server: string,
     name: string,
@@ -551,4 +562,41 @@ export struct UhdWatchPartyMemberItem {
     online: bool,
     status: string,
     is-host: bool,
+}
+
+// ── 本地刮削与网盘接入数据模型 ────────────────────────────────────────
+export struct CloudDriverItem {
+    kind: string,
+    name: string,
+    supports-qr: bool,
+    supports-password: bool,
+    supports-sms: bool,
+    supports-cookie: bool,
+    supports-token: bool,
+    supports-spaces: bool,
+    has-qr-clients: bool,
+    default-safe-threads: int,
+}
+
+export struct CloudSpaceItem {
+    id: string,
+    name: string,
+    space-type: string,
+}
+
+export struct UnmatchedFileRow {
+    file-id: string,
+    file-name: string,
+    rel-path: string,
+    size-text: string,
+}
+
+export struct TmdbCandidateRow {
+    tmdb-id: int,
+    media-type: string,
+    title: string,
+    original-title: string,
+    year-text: string,
+    rating-text: string,
+    overview: string,
 }

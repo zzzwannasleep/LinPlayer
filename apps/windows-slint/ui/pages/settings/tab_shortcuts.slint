@@ -1,0 +1,196 @@
+import { Theme, ShortcutRowData } from "../../tokens.slint";
+import { CinemaInput, PillChip } from "../../components.slint";
+import { SettingActionBtn, SettingsPanel } from "widgets.slint";
+
+// ════════════════════════════════════════════════════════════════════════════════
+// Tab 6: 快捷键与手势
+// ════════════════════════════════════════════════════════════════════════════════
+export component SettingsTabShortcuts inherits VerticalLayout {
+    in property <[ShortcutRowData]> shortcuts-rows;
+    in-out property <string> editing-sc-id: "";
+    in-out property <string> editing-sc-combo: "";
+    in-out property <string> shortcut-scope-filter: "all";
+
+    callback update-shortcut(string, string);
+
+    spacing: 0px;
+
+    SettingsPanel {
+        title: "键位绑定与鼠标手势";
+        description: "按 Shift+? 随时打开速查浮层";
+        badge: root.shortcuts-rows.length + " 项";
+
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 10px;
+            HorizontalLayout {
+                spacing: 6px;
+                for f in [
+                    { id: "all", label: "全部" },
+                    { id: "全局", label: "全局" },
+                    { id: "页面", label: "页面" },
+                    { id: "播放", label: "播放" },
+                    { id: "面板", label: "面板" },
+                    { id: "手势", label: "手势" },
+                ]: PillChip {
+                    label: f.label;
+                    active: root.shortcut-scope-filter == f.id;
+                    clicked => { root.shortcut-scope-filter = f.id; }
+                }
+            }
+            Text {
+                text: "点击右侧「改键」自定义组合键";
+                color: Theme.text-muted;
+                font-size: 12.5px;
+                vertical-alignment: center;
+            }
+        }
+
+        if root.editing-sc-id != "": Rectangle {
+            height: 52px;
+            border-radius: 9px;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.primary-bg;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 12px;
+                spacing: 8px;
+                Text { text: "新组合键："; color: Theme.text; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
+                CinemaInput {
+                    text <=> root.editing-sc-combo;
+                    placeholder: "例如 ctrl+shift+f";
+                    horizontal-stretch: 1;
+                    input-height: 34px;
+                    accepted => {
+                        root.update-shortcut(root.editing-sc-id, root.editing-sc-combo);
+                        root.editing-sc-id = "";
+                    }
+                }
+                SettingActionBtn {
+                    label: "保存";
+                    primary: true;
+                    btn-height: 34px;
+                    clicked => {
+                        root.update-shortcut(root.editing-sc-id, root.editing-sc-combo);
+                        root.editing-sc-id = "";
+                    }
+                }
+                SettingActionBtn {
+                    label: "取消";
+                    btn-height: 34px;
+                    clicked => { root.editing-sc-id = ""; }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: stretch;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 6px;
+                for sc[idx] in root.shortcuts-rows: VerticalLayout {
+                    if mod(idx, 2) == 0 && (root.shortcut-scope-filter == "all" || sc.scope == root.shortcut-scope-filter): Rectangle {
+                        height: 44px;
+                        border-radius: 8px;
+                        background: sc.conflict ? Theme.danger-soft : Theme.surface;
+                        border-width: 1px;
+                        border-color: sc.conflict ? Theme.danger : Theme.border-subtle;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            Rectangle {
+                                width: 44px; height: 22px; y: 11px; border-radius: 5px;
+                                background: Theme.surface-pill;
+                                Text { text: sc.scope; color: Theme.text-muted; font-size: 11.5px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            Text {
+                                text: sc.conflict ? (sc.label + "（冲突：" + sc.conflict-with + "）") : sc.label;
+                                color: sc.conflict ? Theme.danger : Theme.text;
+                                font-size: 13.5px;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                            Rectangle {
+                                height: 26px; y: 9px; width: max(60px, self.preferred-width);
+                                border-radius: 6px;
+                                background: Theme.bg;
+                                border-width: 1px;
+                                border-color: sc.conflict ? Theme.danger : Theme.border-strong;
+                                HorizontalLayout {
+                                    padding-left: 9px; padding-right: 9px; alignment: center;
+                                    Text { text: sc.combo; color: sc.conflict ? Theme.danger : Theme.text; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
+                                }
+                            }
+                            if sc.editable: Rectangle {
+                                width: 48px; height: 26px; y: 9px; border-radius: 6px;
+                                background: e1.has-hover ? Theme.surface-pill-h : Theme.surface-pill;
+                                Text { text: "改键"; color: Theme.text-secondary; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                                e1 := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.editing-sc-id = sc.id; root.editing-sc-combo = sc.combo; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 6px;
+                for sc[idx] in root.shortcuts-rows: VerticalLayout {
+                    if mod(idx, 2) == 1 && (root.shortcut-scope-filter == "all" || sc.scope == root.shortcut-scope-filter): Rectangle {
+                        height: 44px;
+                        border-radius: 8px;
+                        background: sc.conflict ? Theme.danger-soft : Theme.surface;
+                        border-width: 1px;
+                        border-color: sc.conflict ? Theme.danger : Theme.border-subtle;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            Rectangle {
+                                width: 44px; height: 22px; y: 11px; border-radius: 5px;
+                                background: Theme.surface-pill;
+                                Text { text: sc.scope; color: Theme.text-muted; font-size: 11.5px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            Text {
+                                text: sc.conflict ? (sc.label + "（冲突：" + sc.conflict-with + "）") : sc.label;
+                                color: sc.conflict ? Theme.danger : Theme.text;
+                                font-size: 13.5px;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                            Rectangle {
+                                height: 26px; y: 9px; width: max(60px, self.preferred-width);
+                                border-radius: 6px;
+                                background: Theme.bg;
+                                border-width: 1px;
+                                border-color: sc.conflict ? Theme.danger : Theme.border-strong;
+                                HorizontalLayout {
+                                    padding-left: 9px; padding-right: 9px; alignment: center;
+                                    Text { text: sc.combo; color: sc.conflict ? Theme.danger : Theme.text; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
+                                }
+                            }
+                            if sc.editable: Rectangle {
+                                width: 48px; height: 26px; y: 9px; border-radius: 6px;
+                                background: e2.has-hover ? Theme.surface-pill-h : Theme.surface-pill;
+                                Text { text: "改键"; color: Theme.text-secondary; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                                e2 := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.editing-sc-id = sc.id; root.editing-sc-combo = sc.combo; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

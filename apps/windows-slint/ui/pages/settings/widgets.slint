@@ -1,0 +1,897 @@
+import { Theme } from "../../tokens.slint";
+import { CinemaSlider } from "../../components.slint";
+
+export struct WritebackTaskRow {
+    task-id: string,
+    title: string,
+    target-server: string,
+    state: string,
+    state-label: string,
+    progress-text: string,
+    attempts: int,
+    last-error: string,
+}
+
+export struct RestoreCandidateRow {
+    index: int,
+    record-id: string,
+    source-title: string,
+    matched-title: string,
+    confidence: string,
+    confidence-label: string,
+    reason: string,
+    progress-text: string,
+}
+
+export component SettingCheckRow inherits Rectangle {
+    in property <string> label;
+    in property <string> note: "";
+    in property <bool> checked: false;
+    in property <bool> available: true;
+    callback toggled(bool);
+
+    height: root.note != "" ? 42px : 32px;
+    border-radius: 7px;
+    background: root.available && ta.has-hover ? Theme.surface-hover : transparent;
+    opacity: root.available ? 1.0 : 0.45;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 10px;
+        alignment: start;
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 5px;
+                background: root.checked && root.available ? Theme.primary-bg : Theme.surface;
+                border-width: 1.5px;
+                border-color: root.checked && root.available ? Theme.primary-bg : Theme.border-strong;
+                Text {
+                    text: root.checked && root.available ? "✓" : "";
+                    color: Theme.primary-text;
+                    font-size: 11px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 1px;
+            horizontal-stretch: 1;
+            Text { text: root.label; color: Theme.text; font-size: 13px; font-weight: 500; overflow: elide; }
+            if root.note != "": Text { text: root.note; color: Theme.text-muted; font-size: 11.5px; overflow: elide; }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: root.available ? pointer : default;
+        clicked => {
+            if root.available {
+                root.toggled(!root.checked);
+            }
+        }
+    }
+}
+
+// ── 统一矩形圆角选择片（8px 圆角，替代胶囊样式） ────────────────────────────────
+export component SettingChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <length> chip-height: 32px;
+    callback clicked();
+
+    height: root.chip-height;
+    min-width: row.preferred-width;
+    border-radius: 8px;
+    background: root.active
+        ? Theme.primary-bg
+        : (ta.pressed ? Theme.surface-hover : (ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill));
+    border-width: 1px;
+    border-color: root.active ? Theme.primary-bg : (ta.has-hover ? Theme.border-strong : Theme.border);
+    animate background { duration: Theme.dur-fast; }
+    animate border-color { duration: Theme.dur-fast; }
+
+    row := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: root.active ? Theme.primary-text : Theme.text;
+            font-size: 12.5px;
+            font-weight: root.active ? 700 : 500;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 颜色色块按钮（矩形圆角，用于自定义字幕颜色快捷选择） ─────────────────────────
+export component ColorSwatchBtn inherits Rectangle {
+    in property <color> swatch-color;
+    in property <bool> active: false;
+    callback clicked();
+
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    background: root.swatch-color;
+    border-width: root.active ? 2px : 1px;
+    border-color: root.active ? Theme.primary-bg : #FFFFFF55;
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 实时字幕描边预览文本（4 方向描边，1:1 还原 libass 观感） ──────────────────
+export component PreviewOutlinedText inherits Rectangle {
+    in property <string> text;
+    in property <string> font-name: "";
+    in property <length> font-sz: 18px;
+    in property <color> fill-color: #FFFFFF;
+    in property <color> outline-color: #000000;
+
+    height: max(root.font-sz * 1.3, main-t.preferred-height + 4px);
+    horizontal-stretch: 1;
+    background: transparent;
+
+    Text { x: -1.4px; y: -1.4px; width: parent.width; height: parent.height; text: root.text; font-family: root.font-name != "" ? root.font-name : "Microsoft YaHei UI"; font-size: root.font-sz; font-weight: 700; color: root.outline-color; horizontal-alignment: center; vertical-alignment: center; }
+    Text { x: 1.4px; y: -1.4px; width: parent.width; height: parent.height; text: root.text; font-family: root.font-name != "" ? root.font-name : "Microsoft YaHei UI"; font-size: root.font-sz; font-weight: 700; color: root.outline-color; horizontal-alignment: center; vertical-alignment: center; }
+    Text { x: -1.4px; y: 1.4px; width: parent.width; height: parent.height; text: root.text; font-family: root.font-name != "" ? root.font-name : "Microsoft YaHei UI"; font-size: root.font-sz; font-weight: 700; color: root.outline-color; horizontal-alignment: center; vertical-alignment: center; }
+    Text { x: 1.4px; y: 1.4px; width: parent.width; height: parent.height; text: root.text; font-family: root.font-name != "" ? root.font-name : "Microsoft YaHei UI"; font-size: root.font-sz; font-weight: 700; color: root.outline-color; horizontal-alignment: center; vertical-alignment: center; }
+    main-t := Text { x: 0px; y: 0px; width: parent.width; height: parent.height; text: root.text; font-family: root.font-name != "" ? root.font-name : "Microsoft YaHei UI"; font-size: root.font-sz; font-weight: 700; color: root.fill-color; horizontal-alignment: center; vertical-alignment: center; }
+}
+
+// ── PC 桌面按钮（放大清晰字号 13.5px / 高 36px） ───────────────────────────────
+export component SettingActionBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    in property <length> btn-height: 36px;
+    callback clicked();
+
+    height: root.btn-height;
+    width: max(84px, row.preferred-width);
+    border-radius: 8px;
+    background: !root.enabled
+        ? Theme.surface-pill
+        : (root.primary
+            ? (ta.pressed ? Theme.primary-hover : (ta.has-hover ? Theme.primary-hover : Theme.primary-bg))
+            : (root.danger
+                ? (ta.pressed ? Theme.danger : (ta.has-hover ? Theme.danger-soft : transparent))
+                : (ta.pressed ? Theme.surface-hover : (ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill))));
+    border-width: root.primary ? 0px : 1px;
+    border-color: root.danger ? Theme.danger : (ta.has-hover ? Theme.border-strong : Theme.border);
+    animate background { duration: Theme.dur-fast; }
+    animate border-color { duration: Theme.dur-fast; }
+
+    row := HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: !root.enabled
+                ? Theme.text-muted
+                : (root.primary ? Theme.primary-text : (root.danger ? (ta.pressed ? #FFFFFF : Theme.danger) : Theme.text));
+            font-size: 13.5px;
+            font-weight: root.primary ? 700 : 500;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 桌面设置分组面板（大字号 16px 标题 / 13px 精简副标） ─────────────────────────
+export component SettingsPanel inherits Rectangle {
+    in property <string> title;
+    in property <string> description: "";
+    in property <string> badge: "";
+
+    border-radius: 13px;
+    background: Theme.surface-card;
+    border-width: 1px;
+    border-color: Theme.border;
+
+    VerticalLayout {
+        alignment: start;
+        padding-left: 20px;
+        padding-right: 20px;
+        padding-top: 17px;
+        padding-bottom: 17px;
+        spacing: 13px;
+
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 12px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 3px;
+                Text {
+                    text: root.title;
+                    color: Theme.text;
+                    font-size: 16px;
+                    font-weight: 700;
+                }
+                if root.description != "": Text {
+                    text: root.description;
+                    color: Theme.text-muted;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+            }
+
+            if root.badge != "": VerticalLayout {
+                alignment: start;
+                Rectangle {
+                    height: 26px;
+                    width: bdg-row.preferred-width;
+                    border-radius: 7px;
+                    background: Theme.surface-pill;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    bdg-row := HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        Text {
+                            text: root.badge;
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.border-subtle; }
+
+        @children
+    }
+}
+
+// ── 桌面标准设置行（14.5px 主标题 / 12.5px 说明） ───────────────────────────────
+export component SettingRow inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle: "";
+    in property <bool> divider: true;
+
+    min-height: 50px;
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 0px;
+        HorizontalLayout {
+            padding-top: 8px;
+            padding-bottom: 8px;
+            spacing: 16px;
+            alignment: space-between;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 150px;
+                alignment: center;
+                spacing: 3px;
+                Text {
+                    text: root.title;
+                    color: Theme.text;
+                    font-size: 14.5px;
+                    font-weight: 500;
+                    overflow: elide;
+                }
+                if root.subtitle != "": Text {
+                    text: root.subtitle;
+                    color: Theme.text-muted;
+                    font-size: 12.5px;
+                    wrap: word-wrap;
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                spacing: 10px;
+                @children
+            }
+        }
+
+        if root.divider: Rectangle {
+            height: 1px;
+            background: Theme.border-subtle;
+        }
+    }
+}
+
+// ── 滑条 + 直接数字输入组合行（弹幕数值全量滑条 + 手动输入精确值） ──────────────
+export component SliderNumberRow inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle: "";
+    in property <string> unit: "";
+    in property <float> slider-value: 0;
+    in property <float> slider-max: 100;
+    in property <string> num-text: "";
+    in property <bool> divider: true;
+    callback slider-changed(float);
+    callback text-submitted(string);
+
+    private property <string> draft: root.num-text;
+    private property <bool> editing: false;
+
+    min-height: 54px;
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 0px;
+        HorizontalLayout {
+            padding-top: 8px;
+            padding-bottom: 8px;
+            spacing: 14px;
+            alignment: space-between;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 150px;
+                alignment: center;
+                spacing: 3px;
+                Text {
+                    text: root.title;
+                    color: Theme.text;
+                    font-size: 14.5px;
+                    font-weight: 500;
+                    overflow: elide;
+                }
+                if root.subtitle != "": Text {
+                    text: root.subtitle;
+                    color: Theme.text-muted;
+                    font-size: 12.5px;
+                    overflow: elide;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: end;
+
+                VerticalLayout {
+                    alignment: center;
+                    CinemaSlider {
+                        width: 176px;
+                        max-value: root.slider-max;
+                        value: clamp(root.slider-value, 0, root.slider-max);
+                        changed(v) => {
+                            root.editing = false;
+                            root.slider-changed(v);
+                        }
+                    }
+                }
+
+                // 精确数字输入框（回车即时提交）
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 78px;
+                        height: 34px;
+                        border-radius: 7px;
+                        background: num-ti.has-focus ? Theme.surface-card : Theme.input-bg;
+                        border-width: 1px;
+                        border-color: num-ti.has-focus ? Theme.primary-bg : Theme.border;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 6px;
+                            spacing: 2px;
+                            num-ti := TextInput {
+                                horizontal-stretch: 1;
+                                text: root.editing ? root.draft : root.num-text;
+                                color: Theme.text;
+                                font-size: 13.5px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                horizontal-alignment: right;
+                                single-line: true;
+                                edited => {
+                                    root.editing = true;
+                                    root.draft = self.text;
+                                }
+                                accepted => {
+                                    root.editing = false;
+                                    root.text-submitted(self.text);
+                                }
+                            }
+                            if root.unit != "": Text {
+                                text: root.unit;
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.divider: Rectangle {
+            height: 1px;
+            background: Theme.border-subtle;
+        }
+    }
+}
+
+// ── 档位选择瓦片（画质 / 补帧 2 列网格，大字号清晰易读） ─────────────────────────
+export component OptionTile inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 66px;
+    border-radius: 10px;
+    background: root.active
+        ? Theme.primary-bg
+        : (ta.pressed ? Theme.surface-hover : (ta.has-hover && root.enabled ? Theme.surface-pill-h : Theme.surface));
+    border-width: 1px;
+    border-color: root.active ? Theme.primary-bg : (ta.has-hover && root.enabled ? Theme.border-strong : Theme.border);
+    animate background { duration: Theme.dur-fast; }
+    animate border-color { duration: Theme.dur-fast; }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 8px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 3px;
+            Text {
+                text: root.title;
+                color: !root.enabled ? Theme.text-muted : (root.active ? Theme.primary-text : Theme.text);
+                font-size: 14px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.subtitle;
+                color: !root.enabled ? Theme.text-muted : (root.active ? Theme.primary-text : Theme.text-muted);
+                opacity: root.active ? 0.8 : 1.0;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+
+        if root.active: VerticalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("../../icons/check.svg");
+                width: 16px;
+                height: 16px;
+                colorize: Theme.primary-text;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── ARNet 神经网络超分档位卡片（状态徽章 + 大小 + 点击下载/编译/设为默认 + 删除） ──
+export component ArnetTile inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <string> size-text;
+    in property <string> status: "not_installed"; // "not_installed" | "downloading" | "compiling" | "ready" | "failed"
+    in property <bool> active: false;
+    in property <bool> busy: false;
+    in property <string> error: "";
+    callback card-clicked();
+    callback remove-clicked();
+
+    private property <bool> is-ready: root.status == "ready";
+    private property <bool> is-working: root.status == "downloading" || root.status == "compiling";
+    private property <bool> is-failed: root.status == "failed";
+    private property <bool> is-selected: root.is-ready && root.active;
+    private property <bool> can-click: !root.is-working && (root.is-ready || !root.busy);
+
+    height: 94px;
+    border-radius: 10px;
+    background: root.is-selected
+        ? Theme.primary-bg
+        : (ta.pressed && root.can-click ? Theme.surface-hover
+            : (ta.has-hover && root.can-click ? Theme.surface-pill-h : Theme.surface));
+    border-width: 1px;
+    border-color: root.is-selected
+        ? Theme.primary-bg
+        : (root.is-failed ? Theme.danger
+            : (root.is-working ? Theme.primary-bg
+                : (ta.has-hover && root.can-click ? Theme.border-strong : Theme.border)));
+    animate background { duration: Theme.dur-fast; }
+    animate border-color { duration: Theme.dur-fast; }
+
+    ta := TouchArea {
+        enabled: root.can-click;
+        mouse-cursor: root.can-click ? pointer : default;
+        clicked => { root.card-clicked(); }
+    }
+
+    VerticalLayout {
+        padding-left: 14px;
+        padding-right: 12px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 5px;
+        alignment: space-between;
+
+        // 顶部：档位名称 + 状态徽章
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: space-between;
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.title;
+                color: !root.can-click && !root.is-working
+                    ? Theme.text-muted
+                    : (root.is-selected ? Theme.primary-text : Theme.text);
+                font-size: 13.5px;
+                font-weight: 700;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            Rectangle {
+                height: 22px;
+                width: bdg.preferred-width;
+                border-radius: 6px;
+                background: root.is-selected
+                    ? #FFFFFF28
+                    : (root.is-ready ? #22C55E22
+                        : (root.is-working ? Theme.surface-pill-h
+                            : (root.is-failed ? Theme.danger-soft : Theme.surface-pill)));
+                border-width: 1px;
+                border-color: root.is-selected
+                    ? #FFFFFF44
+                    : (root.is-ready ? Theme.success
+                        : (root.is-working ? Theme.primary-bg
+                            : (root.is-failed ? Theme.danger : Theme.border)));
+
+                bdg := HorizontalLayout {
+                    padding-left: 7px;
+                    padding-right: 7px;
+                    Text {
+                        text: root.is-selected ? "已启用"
+                            : (root.is-ready ? "已就绪"
+                            : (root.status == "downloading" ? "下载中"
+                            : (root.status == "compiling" ? "编译中"
+                            : (root.is-failed ? "失败" : "未下载"))));
+                        color: root.is-selected ? Theme.primary-text
+                            : (root.is-ready ? Theme.success
+                            : (root.is-working ? Theme.text
+                            : (root.is-failed ? Theme.danger : Theme.text-secondary)));
+                        font-size: 11px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // 中部：算力说明（失败时显示错误摘要）
+        Text {
+            text: root.is-failed && root.error != "" ? ("失败：" + root.error) : root.subtitle;
+            color: root.is-failed && root.error != ""
+                ? Theme.danger
+                : (root.is-selected ? Theme.primary-text : Theme.text-muted);
+            opacity: root.is-selected ? 0.85 : 1.0;
+            font-size: 12px;
+            overflow: elide;
+        }
+
+        // 底部：文件大小 + 操作引导 + 就绪态删除按钮
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: space-between;
+
+            Text {
+                horizontal-stretch: 1;
+                text: (root.size-text != "" ? (root.size-text + " · ") : "")
+                    + (root.is-selected ? "当前默认档位"
+                    : (root.is-ready ? "点击设为默认"
+                    : (root.status == "downloading" ? "正在下载模型..."
+                    : (root.status == "compiling" ? "正在编译着色器，请稍候…"
+                    : (root.is-failed ? "点击重试下载并编译" : "点击下载并编译")))));
+                color: root.is-selected ? Theme.primary-text : Theme.text-secondary;
+                opacity: root.is-selected ? 0.82 : 0.9;
+                font-size: 11.5px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            if root.is-ready: Rectangle {
+                height: 22px;
+                width: rm-row.preferred-width;
+                border-radius: 5px;
+                background: rm-ta.pressed
+                    ? Theme.danger
+                    : (rm-ta.has-hover ? (root.is-selected ? #FFFFFF33 : Theme.danger-soft) : transparent);
+                border-width: 1px;
+                border-color: root.is-selected ? #FFFFFF55 : Theme.danger;
+
+                rm-row := HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    Text {
+                        text: "删除";
+                        color: rm-ta.pressed ? #FFFFFF : (root.is-selected ? Theme.primary-text : Theme.danger);
+                        font-size: 11px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+
+                rm-ta := TouchArea {
+                    enabled: !root.busy;
+                    mouse-cursor: !root.busy ? pointer : default;
+                    clicked => { root.remove-clicked(); }
+                }
+            }
+        }
+    }
+}
+
+// ── 桌面深/浅主题可视化预览卡 ────────────────────────────────────────────────
+export component ThemePreviewCard inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <bool> dark-sample: true;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 148px;
+    border-radius: 10px;
+    background: root.active ? Theme.surface-hover : (ta.has-hover ? Theme.surface-pill : Theme.surface);
+    border-width: root.active ? 2px : 1px;
+    border-color: root.active ? Theme.primary-bg : (ta.has-hover ? Theme.border-strong : Theme.border);
+    animate border-color { duration: Theme.dur-fast; }
+    animate background { duration: Theme.dur-fast; }
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 9px;
+
+        Rectangle {
+            height: 76px;
+            border-radius: 7px;
+            background: root.dark-sample ? #000000 : #FFFFFF;
+            border-width: 1px;
+            border-color: root.dark-sample ? #2C2C2E : #D1D1D6;
+            clip: true;
+
+            Rectangle {
+                x: 0; y: 0; width: parent.width; height: 18px;
+                background: root.dark-sample ? #121214 : #F2F2F5;
+                Rectangle { x: 8px; y: 6px; width: 28px; height: 6px; border-radius: 3px; background: root.dark-sample ? #FFFFFF : #1D1D1F; }
+                Rectangle { x: parent.width - 56px; y: 5px; width: 48px; height: 8px; border-radius: 4px; background: root.dark-sample ? #2C2C2E : #D8D8DF; }
+            }
+            Rectangle {
+                x: 8px; y: 24px; width: parent.width * 0.58; height: 44px; border-radius: 5px;
+                background: root.dark-sample ? #1C1C1F : #E5E5EA;
+                Rectangle { x: 8px; y: 26px; width: 42px; height: 10px; border-radius: 5px; background: root.dark-sample ? #FFFFFF : #1D1D1F; }
+            }
+            Rectangle {
+                x: parent.width * 0.58 + 14px; y: 24px; width: max(0px, parent.width * 0.42 - 22px); height: 20px; border-radius: 4px;
+                background: root.dark-sample ? #262629 : #DCDCE2;
+            }
+            Rectangle {
+                x: parent.width * 0.58 + 14px; y: 48px; width: max(0px, parent.width * 0.42 - 22px); height: 20px; border-radius: 4px;
+                background: root.dark-sample ? #18181B : #EBEBF0;
+            }
+        }
+
+        HorizontalLayout {
+            alignment: space-between;
+            VerticalLayout {
+                spacing: 2px;
+                Text { text: root.title; color: Theme.text; font-size: 14px; font-weight: 700; }
+                Text { text: root.subtitle; color: Theme.text-muted; font-size: 12px; }
+            }
+            if root.active: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 22px; height: 22px; border-radius: 11px;
+                    background: Theme.primary-bg;
+                    Image {
+                        source: @image-url("../../icons/check.svg");
+                        width: 12px; height: 12px; x: 5px; y: 5px;
+                        colorize: Theme.primary-text;
+                    }
+                }
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 多行等宽配置编辑器(用于 mpv.conf) ────────────────────────────────────────
+export component MultilineCodeBox inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "";
+    in property <length> box-height: 112px;
+
+    height: root.box-height;
+    border-radius: 8px;
+    background: code-ti.has-focus ? Theme.surface-card : Theme.input-bg;
+    border-width: 1px;
+    border-color: code-ti.has-focus ? Theme.border-strong : Theme.border;
+    clip: true;
+
+    Flickable {
+        width: 100%;
+        height: 100%;
+        content-width: max(self.width, code-ti.preferred-width + 24px);
+        content-height: max(self.height, code-ti.preferred-height + 20px);
+
+        if root.text == "": Text {
+            x: 12px;
+            y: 10px;
+            width: parent.width - 24px;
+            text: root.placeholder;
+            color: Theme.text-muted;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+
+        code-ti := TextInput {
+            x: 12px;
+            y: 10px;
+            width: parent.width - 24px;
+            height: max(parent.height - 20px, self.preferred-height);
+            text <=> root.text;
+            color: Theme.text;
+            font-size: 13px;
+            single-line: false;
+            wrap: word-wrap;
+            selection-background-color: Theme.accent-soft;
+            selection-foreground-color: Theme.text;
+        }
+    }
+}
+
+// ── 左侧导航单行(放大至 14px，干净无多余元素) ──────────────────────────────────
+export component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> active: false;
+    in property <bool> badge-dot: false;
+    callback clicked();
+
+    height: 40px;
+    border-radius: 9px;
+    background: root.active
+        ? Theme.primary-bg
+        : (ta.has-hover ? Theme.surface-pill-h : transparent);
+    animate background { duration: Theme.dur-fast; }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 16px;
+                height: 16px;
+                colorize: root.active ? Theme.primary-text : (ta.has-hover ? Theme.text : Theme.text-secondary);
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.label;
+            color: root.active ? Theme.primary-text : (ta.has-hover ? Theme.text : Theme.text-secondary);
+            font-size: 14px;
+            font-weight: root.active ? 700 : 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if root.badge-dot: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: Theme.danger;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 全宽单行路径展示条（存储页专用，路径一行拉满绝不折行） ─────────────────────
+export component SingleLinePathRow inherits Rectangle {
+    in property <string> label;
+    in property <string> value-text;
+    in property <bool> divider: true;
+
+    height: 48px;
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 0px;
+        HorizontalLayout {
+            height: 47px;
+            spacing: 14px;
+            alignment: space-between;
+
+            Text {
+                width: 124px;
+                text: root.label;
+                color: Theme.text;
+                font-size: 14.5px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 34px;
+                y: 6.5px;
+                border-radius: 7px;
+                background: Theme.input-bg;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    Text {
+                        text: root.value-text != "" ? root.value-text : "—";
+                        color: Theme.text-secondary;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                @children
+            }
+        }
+        if root.divider: Rectangle { height: 1px; background: Theme.border-subtle; }
+    }
+}

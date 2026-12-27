@@ -1,0 +1,518 @@
+import { Theme } from "../../tokens.slint";
+import { CinemaToggle, CinemaInput, SegmentedControl } from "../../components.slint";
+import {
+    SettingCheckRow, SettingChip, SettingActionBtn, SettingsPanel, SettingRow, SingleLinePathRow
+} from "widgets.slint";
+
+// ════════════════════════════════════════════════════════════════════════════════
+// Tab 7: 存储 · 备份 · 关于（顶部全宽单行路径条 + 精简文案 + 下方双栏）
+// ════════════════════════════════════════════════════════════════════════════════
+export component SettingsTabStorage inherits VerticalLayout {
+    in property <string> app-version: "2.0.0";
+    in property <string> data-root: "";
+    in property <string> data-kind: "";
+    in property <string> cache-dir: "";
+    in property <string> downloads-dir: "";
+    in property <string> system-cache-size: "0 KB";
+    in property <string> shortcut-status: "";
+    in property <string> update-channel: "stable";
+    in property <bool> update-auto: false;
+    in-out property <string> update-proxy: "";
+    in property <[string]> update-proxies;
+    in property <[string]> update-proxy-labels;
+    in property <string> update-proxy-error: "";
+    in property <string> update-current-version: "";
+    in property <bool> update-can-self-update: true;
+    in property <bool> update-has-asset: false;
+    in property <string> update-html-url: "";
+    in property <string> update-latest-version: "";
+    in property <string> update-asset-name: "";
+    in property <string> update-asset-size: "";
+    in property <bool> update-has-new: false;
+    in property <bool> update-ignored: false;
+    in property <string> update-ignored-version: "";
+    in property <string> update-last-error: "";
+    in property <bool> update-checking: false;
+    in property <bool> update-downloading: false;
+    in property <string> update-phase: "idle";
+    in property <int> update-progress: 0;
+    in property <string> update-status: "";
+    in property <string> update-notes: "";
+    in-out property <string> transfer-payload: "";
+    in-out property <bool> backup-export-accounts: true;
+    in-out property <bool> backup-export-settings: true;
+    in property <string> backup-last-notice: "";
+    in property <bool> backup-last-notice-is-warn: false;
+    in-out property <string> feedback-input: "";
+
+    callback clear-system-cache();
+    callback open-data-dir();
+    callback fix-desktop-shortcut();
+    callback save-update-settings(string, bool, string);
+    callback check-update();
+    callback download-install-update();
+    callback cancel-update-download();
+    callback ignore-update-version();
+    callback restore-ignored-version();
+    callback clear-last-update-error();
+    callback open-update-release-page();
+    callback export-backup-opts(bool, bool);
+    callback import-backup();
+    callback export-qr-payload();
+    callback import-qr-payload(string);
+    callback copy-diagnostics();
+    callback send-feedback(string);
+    callback refresh-diagnostics();
+
+    spacing: 16px;
+
+    // 全宽横条：所有长路径单行完整展示
+    SettingsPanel {
+        title: "本地存储目录";
+        description: "便携模式默认存储在程序目录下";
+        badge: (root.data-kind != "" && root.data-kind != "unknown") ? root.data-kind : "便携模式";
+
+        if root.data-kind == "SystemFallback": Rectangle {
+            height: 42px;
+            border-radius: 8px;
+            background: Theme.danger-soft;
+            border-width: 1px;
+            border-color: Theme.danger;
+            HorizontalLayout {
+                padding-left: 14px;
+                Text {
+                    text: "程序目录不可写，已回退至系统用户目录";
+                    color: Theme.danger;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        SingleLinePathRow {
+            label: "数据根目录";
+            value-text: root.data-root;
+            SettingActionBtn { label: "打开目录"; primary: true; btn-height: 34px; clicked => { root.open-data-dir(); } }
+        }
+
+        SingleLinePathRow {
+            label: "磁盘缓存 (" + root.system-cache-size + ")";
+            value-text: root.cache-dir;
+            SettingActionBtn { label: "清理缓存"; danger: true; btn-height: 34px; clicked => { root.clear-system-cache(); } }
+        }
+
+        SingleLinePathRow {
+            label: "离线下载目录";
+            value-text: root.downloads-dir;
+        }
+
+        SingleLinePathRow {
+            label: "桌面快捷方式";
+            value-text: root.shortcut-status != "" ? root.shortcut-status : "移动绿色包后可一键修复";
+            divider: false;
+            SettingActionBtn { label: "创建 / 修复"; btn-height: 34px; clicked => { root.fix-desktop-shortcut(); } }
+        }
+    }
+
+    // 下方双栏：配置备份与搬迁 + 软件更新与关于（强制均分满宽 50% / 50%）
+    HorizontalLayout {
+        spacing: 16px;
+        alignment: stretch;
+
+        VerticalLayout {
+            width: (parent.width - 16px) / 2;
+            alignment: start;
+            SettingsPanel {
+                width: 100%;
+                title: "备份与跨设备搬迁";
+                description: "导入前必须预览确认；仅导出设置时自动剥离 6 类敏感凭据";
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    SettingCheckRow {
+                        horizontal-stretch: 1;
+                        label: "包含账号凭据";
+                        note: "含服务器登录信息与同步令牌";
+                        checked: root.backup-export-accounts;
+                        toggled(v) => { root.backup-export-accounts = v; }
+                    }
+                    SettingCheckRow {
+                        horizontal-stretch: 1;
+                        label: "包含设置";
+                        note: "偏好、主题、弹幕源与代理";
+                        checked: root.backup-export-settings;
+                        toggled(v) => { root.backup-export-settings = v; }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    SettingActionBtn {
+                        label: "导出备份";
+                        primary: true;
+                        enabled: root.backup-export-accounts || root.backup-export-settings;
+                        clicked => { root.export-backup-opts(root.backup-export-accounts, root.backup-export-settings); }
+                    }
+                    SettingActionBtn { label: "导入恢复"; clicked => { root.import-backup(); } }
+                    SettingActionBtn { label: "生成搬迁口令"; clicked => { root.export-qr-payload(); } }
+                }
+
+                if root.backup-last-notice != "": Rectangle {
+                    height: bk-note-t.preferred-height + 14px;
+                    border-radius: 7px;
+                    background: root.backup-last-notice-is-warn ? Theme.danger-soft : Theme.surface;
+                    border-width: 1px;
+                    border-color: root.backup-last-notice-is-warn ? Theme.danger : Theme.border-subtle;
+                    bk-note-t := Text {
+                        x: 10px; y: 7px;
+                        width: parent.width - 20px;
+                        text: root.backup-last-notice;
+                        color: root.backup-last-notice-is-warn ? Theme.danger : Theme.text-muted;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    CinemaInput { text <=> root.transfer-payload; placeholder: "粘贴 LPSYNC1: 搬迁口令"; horizontal-stretch: 1; input-height: 36px; }
+                    SettingActionBtn { label: "导入口令"; clicked => { root.import-qr-payload(root.transfer-payload); } }
+                }
+            }
+        }
+
+        VerticalLayout {
+            width: (parent.width - 16px) / 2;
+            alignment: start;
+            spacing: 16px;
+
+            SettingsPanel {
+                width: 100%;
+                title: "软件更新";
+                description: root.update-status != ""
+                    ? root.update-status
+                    : ("当前版本 v" + (root.update-current-version != "" ? root.update-current-version : root.app-version));
+                badge: root.update-has-new
+                    ? (root.update-ignored ? "已忽略" : "发现新版")
+                    : ("v" + (root.update-current-version != "" ? root.update-current-version : root.app-version));
+
+                // 上次更新失败告警
+                if root.update-last-error != "": Rectangle {
+                    border-radius: 9px;
+                    background: Theme.danger-soft;
+                    border-width: 1px;
+                    border-color: Theme.danger;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        Text {
+                            text: "上次应用更新失败";
+                            color: Theme.danger;
+                            font-size: 13px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: root.update-last-error;
+                            color: Theme.text;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            SettingActionBtn {
+                                label: "清除提示";
+                                btn-height: 30px;
+                                clicked => { root.clear-last-update-error(); }
+                            }
+                            SettingActionBtn {
+                                label: root.update-checking ? "检查中…" : "重试检查";
+                                btn-height: 30px;
+                                primary: true;
+                                enabled: !root.update-checking;
+                                clicked => { root.check-update(); }
+                            }
+                        }
+                    }
+                }
+
+                // 当前版本 + 检查更新按钮
+                SettingRow {
+                    title: "当前版本";
+                    subtitle: "v" + (root.update-current-version != "" ? root.update-current-version : root.app-version);
+                    SettingActionBtn {
+                        label: root.update-checking ? "检查中…" : "检查更新";
+                        primary: !root.update-has-new;
+                        enabled: !root.update-checking;
+                        btn-height: 32px;
+                        clicked => { root.check-update(); }
+                    }
+                }
+
+                SettingRow {
+                    title: "更新通道";
+                    SegmentedControl {
+                        width: 196px;
+                        seg-height: 32px;
+                        options: ["正式版", "预览版"];
+                        active-index: root.update-channel == "prerelease" ? 1 : 0;
+                        selected(i) => { root.save-update-settings(i == 1 ? "prerelease" : "stable", root.update-auto, root.update-proxy); }
+                    }
+                }
+
+                SettingRow {
+                    title: "启动时自动检查";
+                    subtitle: "默认关闭；播放视频期间不会打断弹窗";
+                    VerticalLayout {
+                        alignment: center;
+                        CinemaToggle {
+                            checked: root.update-auto;
+                            toggled(v) => { root.save-update-settings(root.update-channel, v, root.update-proxy); }
+                        }
+                    }
+                }
+
+                // GitHub 代理预设快捷选择 + 自定义输入 + 校验反馈
+                VerticalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "GitHub 加速代理（下载时直连失败会自动回退内置镜像）";
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        SettingChip {
+                            label: "直连";
+                            chip-height: 28px;
+                            active: root.update-proxy == "";
+                            clicked => { root.save-update-settings(root.update-channel, root.update-auto, ""); }
+                        }
+                        for px[i] in root.update-proxies: SettingChip {
+                            label: i < root.update-proxy-labels.length && root.update-proxy-labels[i] != ""
+                                ? root.update-proxy-labels[i]
+                                : px;
+                            chip-height: 28px;
+                            active: root.update-proxy == px;
+                            clicked => { root.save-update-settings(root.update-channel, root.update-auto, px); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        CinemaInput { text <=> root.update-proxy; placeholder: "自定义 https:// 镜像前缀 (留空直连)"; horizontal-stretch: 1; input-height: 36px; }
+                        SettingActionBtn { label: "保存"; clicked => { root.save-update-settings(root.update-channel, root.update-auto, root.update-proxy); } }
+                    }
+                    if root.update-proxy-error != "": Text {
+                        text: root.update-proxy-error;
+                        color: Theme.danger;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+
+                // 已忽略版本恢复入口
+                if root.update-ignored-version != "": Rectangle {
+                    border-radius: 8px;
+                    background: Theme.surface-pill;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 10px;
+                        padding-top: 8px;
+                        padding-bottom: 8px;
+                        alignment: space-between;
+                        spacing: 8px;
+                        Text {
+                            text: "已忽略版本：" + root.update-ignored-version;
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        SettingActionBtn {
+                            label: "恢复提醒";
+                            btn-height: 28px;
+                            clicked => { root.restore-ignored-version(); }
+                        }
+                    }
+                }
+
+                // 发现新版本详情卡片（更新说明 / 进度条 / 取消 / 忽略 / 发布页兜底）
+                if root.update-has-new: Rectangle {
+                    border-radius: 10px;
+                    background: Theme.surface-pill;
+                    border-width: 1px;
+                    border-color: root.update-ignored ? Theme.border : Theme.border-strong;
+
+                    VerticalLayout {
+                        padding: 13px;
+                        spacing: 10px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 8px;
+                            Text {
+                                text: "新版本 v" + root.update-latest-version + (root.update-asset-size != "" ? (" · " + root.update-asset-size) : "");
+                                color: Theme.text;
+                                font-size: 14px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                            if root.update-asset-name != "": Text {
+                                text: root.update-asset-name;
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                max-width: 240px;
+                            }
+                        }
+
+                        // 可滚动多行更新说明（不截断）
+                        if root.update-notes != "": Rectangle {
+                            height: min(180px, max(64px, notes-txt.preferred-height + 20px));
+                            border-radius: 8px;
+                            background: Theme.bg;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            clip: true;
+
+                            Flickable {
+                                width: 100%;
+                                height: 100%;
+                                content-width: self.width;
+                                content-height: notes-txt.preferred-height + 20px;
+                                interactive: notes-txt.preferred-height + 20px > self.height;
+
+                                notes-txt := Text {
+                                    x: 10px;
+                                    y: 10px;
+                                    width: parent.width - 20px;
+                                    text: root.update-notes;
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        // 下载 / 校验 / 准备安装进度条
+                        if root.update-downloading || root.update-phase == "verifying" || root.update-phase == "staging" || root.update-phase == "restarting" || root.update-phase == "failed": VerticalLayout {
+                            spacing: 6px;
+                            Rectangle {
+                                height: 6px;
+                                border-radius: 3px;
+                                background: Theme.border;
+                                clip: true;
+
+                                if root.update-progress >= 0: Rectangle {
+                                    x: 0px;
+                                    y: 0px;
+                                    height: parent.height;
+                                    width: parent.width * clamp(root.update-progress / 100.0, 0.02, 1.0);
+                                    border-radius: 3px;
+                                    background: root.update-phase == "failed" ? Theme.danger : Theme.primary-bg;
+                                    animate width { duration: 180ms; }
+                                }
+
+                                if root.update-progress < 0: Rectangle {
+                                    y: 0px;
+                                    height: parent.height;
+                                    width: parent.width * 0.32;
+                                    x: parent.width * (Math.mod(animation-tick() / 1.1s, 1.0) * 1.32 - 0.32);
+                                    border-radius: 3px;
+                                    background: Theme.primary-bg;
+                                }
+                            }
+                            Text {
+                                text: root.update-status;
+                                color: root.update-phase == "failed" ? Theme.danger : Theme.text-secondary;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        // 不可自更新 / 无安装包原因提示
+                        if !root.update-downloading && (!root.update-can-self-update || !root.update-has-asset): Text {
+                            text: !root.update-can-self-update
+                                ? "当前安装目录不可写，无法自动覆盖更新。请前往发布页手动下载，或将程序文件夹移至个人目录。"
+                                : "当前版本暂无适用于本平台的安装包，请前往发布页查看并手动下载。";
+                            color: Theme.gold;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+
+                        // 操作按钮行
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+
+                            if root.update-downloading: SettingActionBtn {
+                                label: "取消下载";
+                                danger: true;
+                                btn-height: 34px;
+                                clicked => { root.cancel-update-download(); }
+                            }
+
+                            if !root.update-downloading && root.update-can-self-update && root.update-has-asset: SettingActionBtn {
+                                label: root.update-phase == "failed" ? "重试下载" : "下载并安装";
+                                primary: true;
+                                btn-height: 34px;
+                                clicked => { root.download-install-update(); }
+                            }
+
+                            if !root.update-downloading && (!root.update-can-self-update || !root.update-has-asset): SettingActionBtn {
+                                label: "前往发布页下载";
+                                primary: true;
+                                btn-height: 34px;
+                                clicked => { root.open-update-release-page(); }
+                            }
+
+                            if !root.update-downloading && !root.update-ignored: SettingActionBtn {
+                                label: "忽略此版本";
+                                btn-height: 34px;
+                                clicked => { root.ignore-update-version(); }
+                            }
+
+                            if !root.update-downloading && root.update-can-self-update && root.update-has-asset && root.update-html-url != "": SettingActionBtn {
+                                label: "发布页";
+                                btn-height: 34px;
+                                clicked => { root.open-update-release-page(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            SettingsPanel {
+                width: 100%;
+                title: "关于与诊断";
+                description: "LinPlayer v" + root.app-version + " · Go Core + libmpv";
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    SettingActionBtn { label: "复制诊断信息"; clicked => { root.copy-diagnostics(); } }
+                    SettingActionBtn { label: "刷新状态"; clicked => { root.refresh-diagnostics(); } }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    CinemaInput { text <=> root.feedback-input; placeholder: "问题反馈（附带脱敏日志）"; horizontal-stretch: 1; input-height: 36px; }
+                    SettingActionBtn {
+                        label: "提交";
+                        primary: true;
+                        clicked => {
+                            root.send-feedback(root.feedback-input);
+                            root.feedback-input = "";
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

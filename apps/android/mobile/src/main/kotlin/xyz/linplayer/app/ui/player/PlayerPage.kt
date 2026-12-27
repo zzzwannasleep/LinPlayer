@@ -101,7 +101,9 @@ import androidx.navigation.toRoute
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import xyz.linplayer.app.core.toJsonObject
 import xyz.linplayer.app.data.Item
 import xyz.linplayer.app.data.LocalApp
@@ -123,6 +125,7 @@ import xyz.linplayer.app.ui.components.lpGlass
 import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.pages.args
 import xyz.linplayer.app.ui.pages.fmtTime
+import xyz.linplayer.app.ui.pages.isLocalOrCloudKind
 import xyz.linplayer.app.ui.theme.Dim
 import xyz.linplayer.app.ui.theme.LocalMotionScale
 import xyz.linplayer.app.ui.theme.Lp
@@ -623,6 +626,134 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     LaunchedEffect(activeItemId) {
         delay(12_000)
         everMoved = true
+    }
+
+    // 播放期真实元信息回填（LOCAL-SCRAPER-SPEC §7 & §10.2）：
+    // libmpv 与 Media3 均在媒体时长/轨道就绪后异步上报一次 localmedia.reportMediaInfo，异常静默不影响播放。
+    var reportedMediaKey by remember(activeItemId, engine, exoLoadTick) { mutableStateOf<String?>(null) }
+    LaunchedEffect(activeItemId, engine, exoLoadTick, everMoved, duration > 0) {
+        val sess = app.session.value ?: return@LaunchedEffect
+        if (!isLocalOrCloudKind(sess.sourceKind)) return@LaunchedEffect
+        val key = "$engine:$activeItemId:$exoLoadTick"
+        if (reportedMediaKey == key) return@LaunchedEffect
+        if (!everMoved && duration <= 0.0) return@LaunchedEffect
+
+        if (exo != null) {
+            // Media3 (ExoPlayer) 路径：等待轨道和时长就绪
+            var attempts = 0
+            while (attempts < 10 && (exo.duration <= 0L && exo.videoSize.height <= 0)) {
+                delay(400)
+                attempts++
+            }
+            val durSecs = exo.duration.takeIf { it > 0L }?.let { it / 1000.0 } ?: duration
+            val vFmt = exo.videoFormat
+            val vw = (vFmt?.width?.takeIf { it > 0 } ?: exo.videoSize.width).toLong()
+            val vh = (vFmt?.height?.takeIf { it > 0 } ?: exo.videoSize.height).toLong()
+            if (durSecs <= 0.0 && vh <= 0L) return@LaunchedEffect
+
+            val vCodec = (vFmt?.codecs ?: vFmt?.sampleMimeType).orEmpty()
+            val vBitrate = (vFmt?.bitrate?.takeIf { it > 0 } ?: 0).toLong()
+            val container = vFmt?.containerMimeType?.substringAfter('/')?.lowercase().orEmpty()
+            val vRange = when (vFmt?.colorInfo?.colorTransfer) {
+                androidx.media3.common.C.COLOR_TRANSFER_ST2084 -> "HDR10"
+                androidx.media3.common.C.COLOR_TRANSFER_HLG -> "HLG"
+                else -> if (vCodec.contains("dvhe", ignoreCase = true) || vCodec.contains("dvh1", ignoreCase = true)) "DV" else "SDR"
+            }
+            val audioList = mutableListOf<JsonObject>()
+            val subList = mutableListOf<JsonObject>()
+            var aIdx = 0
+            var sIdx = 0
+            runCatching {
+                exo.currentTracks.groups.forEach { grp ->
+                    for (i in 0 until grp.length) {
+                        val fmt = grp.getTrackFormat(i)
+                        when (grp.type) {
+                            androidx.media3.common.C.TRACK_TYPE_AUDIO -> {
+                                audioList += JsonObject(buildMap {
+                                    put("index", JsonPrimitive(aIdx++))
+                                    put("codec", JsonPrimitive((fmt.codecs ?: fmt.sampleMimeType).orEmpty()))
+                                    fmt.language?.takeIf { it.isNotBlank() }?.let { put("language", JsonPrimitive(it)) }
+                                    fmt.label?.takeIf { it.isNotBlank() }?.let { put("title", JsonPrimitive(it)) }
+                                    if (fmt.channelCount > 0) put("channels", JsonPrimitive(fmt.channelCount))
+                                })
+                            }
+                            androidx.media3.common.C.TRACK_TYPE_TEXT -> {
+                                subList += JsonObject(buildMap {
+                                    put("index", JsonPrimitive(sIdx++))
+                                    put("codec", JsonPrimitive((fmt.codecs ?: fmt.sampleMimeType).orEmpty()))
+                                    fmt.language?.takeIf { it.isNotBlank() }?.let { put("language", JsonPrimitive(it)) }
+                                    fmt.label?.takeIf { it.isNotBlank() }?.let { put("title", JsonPrimitive(it)) }
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+            reportedMediaKey = key
+            app.bg.launch {
+                runCatching {
+                    val payload = buildMap<String, Any> {
+                        put("server_id", sess.server)
+                        put("item_id", activeItemId)
+                        put("file_id", route.versionId ?: activeItemId)
+                        put("duration_secs", durSecs)
+                        if (vw > 0) put("video_width", vw)
+                        if (vh > 0) put("video_height", vh)
+                        if (vCodec.isNotBlank()) put("video_codec", vCodec)
+                        put("video_range", vRange)
+                        if (vBitrate > 0) put("bitrate", vBitrate)
+                        if (container.isNotBlank()) put("container", container)
+                        if (audioList.isNotEmpty()) put("audio_tracks", JsonArray(audioList))
+                        if (subList.isNotEmpty()) put("sub_tracks", JsonArray(subList))
+                    }
+                    app.call("localmedia.reportMediaInfo", args(*payload.toList().toTypedArray()))
+                }
+            }
+        } else {
+            // libmpv 路径：从 player.opts 与 player.tracks 采样一次真实元信息
+            delay(800)
+            val opts = runCatching { app.call("player.opts") }.getOrNull().obj()
+            val tracks = runCatching { app.call("player.tracks") }.getOrNull().arr()
+            val vw = opts.str("dwidth")?.toDoubleOrNull()?.toLong() ?: opts.long("dwidth") ?: 0L
+            val vh = opts.str("dheight")?.toDoubleOrNull()?.toLong() ?: opts.long("dheight") ?: 0L
+            val vCodec = opts.str("video-codec").orEmpty()
+            if (duration <= 0.0 && vh <= 0L) return@LaunchedEffect
+
+            val audioList = mutableListOf<JsonObject>()
+            val subList = mutableListOf<JsonObject>()
+            tracks.forEach { el ->
+                val t = el.obj() ?: return@forEach
+                val kind = t.str("kind").orEmpty()
+                val idx = (t.long("ff_index") ?: t.long("id") ?: 0L).toInt()
+                val obj = JsonObject(buildMap {
+                    put("index", JsonPrimitive(idx))
+                    put("codec", JsonPrimitive(t.str("codec").orEmpty()))
+                    t.str("lang")?.takeIf { it.isNotBlank() }?.let { put("language", JsonPrimitive(it)) }
+                    t.str("title")?.takeIf { it.isNotBlank() }?.let { put("title", JsonPrimitive(it)) }
+                })
+                when (kind) {
+                    "audio" -> audioList += obj
+                    "sub" -> subList += obj
+                }
+            }
+            reportedMediaKey = key
+            app.bg.launch {
+                runCatching {
+                    val payload = buildMap<String, Any> {
+                        put("server_id", sess.server)
+                        put("item_id", activeItemId)
+                        put("file_id", route.versionId ?: activeItemId)
+                        put("duration_secs", duration)
+                        if (vw > 0) put("video_width", vw)
+                        if (vh > 0) put("video_height", vh)
+                        if (vCodec.isNotBlank()) put("video_codec", vCodec)
+                        if (audioList.isNotEmpty()) put("audio_tracks", JsonArray(audioList))
+                        if (subList.isNotEmpty()) put("sub_tracks", JsonArray(subList))
+                    }
+                    app.call("localmedia.reportMediaInfo", args(*payload.toList().toTypedArray()))
+                }
+            }
+        }
     }
 
     // OSD 自动收起 5000ms（面板开着 / 暂停 / 倍速菜单展开时不收）

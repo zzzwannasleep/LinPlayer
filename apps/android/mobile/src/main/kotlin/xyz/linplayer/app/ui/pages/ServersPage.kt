@@ -128,6 +128,8 @@ fun ServersPage(nav: NavController) {
     var sheetFor by remember { mutableStateOf<Account?>(null) }
     var editFor by remember { mutableStateOf<Account?>(null) }
     var iconFor by remember { mutableStateOf<Account?>(null) }
+    var scrapeConfigFor by remember { mutableStateOf<Account?>(null) }
+    var spacePickerFor by remember { mutableStateOf<Account?>(null) }
     var confirmDelete by remember { mutableStateOf<Account?>(null) }
     var reload by remember { mutableStateOf(0) }
 
@@ -208,6 +210,7 @@ fun ServersPage(nav: NavController) {
                     desc = if (gridMode) "条形视图" else "矩形视图",
                 ) { gridMode = !gridMode }
             }
+            LpIconButton(LpIcons.cloud, "添加网盘") { nav.navigate(Route.AddCloudDrive) }
             LpIconButton(LpIcons.plus, "添加服务器") { nav.navigate(Route.AddServer) }
             LpIconButton(LpIcons.settings, "设置") { nav.navigate(Route.Settings) }
         },
@@ -347,6 +350,31 @@ fun ServersPage(nav: NavController) {
                     }
                     SheetHairline()
                 }
+                if (isLocalOrCloudKind(a.kind)) {
+                    SheetActionRow("刮削为媒体库配置", LpIcons.sparkle, trailing = "双模式") {
+                        sheetFor = null
+                        scrapeConfigFor = a
+                    }
+                    SheetHairline()
+                    SheetActionRow("文件夹浏览", LpIcons.folder) {
+                        sheetFor = null
+                        scope.launch {
+                            if (!a.isActive) {
+                                runCatching { app.call("account.setActiveServer", args("server_id" to a.id)) }
+                                    .onSuccess { app.refreshSession(); reload++ }
+                            }
+                            nav.navigate(Route.Browse)
+                        }
+                    }
+                    SheetHairline()
+                }
+                if (isCloudDriveKind(a.kind)) {
+                    SheetActionRow("切换网盘空间", LpIcons.cloud) {
+                        sheetFor = null
+                        spacePickerFor = a
+                    }
+                    SheetHairline()
+                }
                 SheetActionRow("线路管理", LpIcons.line, trailing = "$lineCount 条") {
                     sheetFor = null
                     nav.navigate(Route.Lines(a.id, a.name))
@@ -389,6 +417,22 @@ fun ServersPage(nav: NavController) {
 
     editFor?.let { a -> EditDialog(a, { editFor = null }) { reload++ } }
     iconFor?.let { a -> IconDialog(a, { iconFor = null }) { iconCache.remove(a.id); reload++ } }
+    scrapeConfigFor?.let { a ->
+        SourceScrapeConfigSheet(
+            serverId = a.id,
+            serverName = a.name,
+            onDismiss = { scrapeConfigFor = null },
+            onSaved = { scope.launch { app.refreshSession(); reload++ } },
+        )
+    }
+    spacePickerFor?.let { a ->
+        CloudSpacePickerSheet(
+            serverId = a.id,
+            serverName = a.name,
+            onDismiss = { spacePickerFor = null },
+            onPicked = { scope.launch { app.refreshSession(); reload++ } },
+        )
+    }
 
     confirmDelete?.let { a ->
         LpDialog({ confirmDelete = null }, "删除「${a.name}」?") {

@@ -384,6 +384,21 @@ func PathsUnrestricted(dir, level string) ([]string, error) {
 	return out, nil
 }
 
+// ResolvePaths 统一解析内置 Anime4K 与在线下载的 ARNet 档位路径。
+// - 若 level 为 ARNet 档位：先按当前平台算力档执行跨端降级（移动端自动落到 arnet_b8 / arnet_b8_box），
+//   再校验 IsArnetReady；未就绪时返回 ErrArnetNotReady。
+// - 其余档位（含 Anime4K / off / 未知）：复用 PathsUnrestricted。
+func ResolvePaths(shaderSrcDir, arnetDir, level string) ([]string, error) {
+	if IsArnetLevel(level) {
+		spec, ok := ResolveArnetForTier(level, CurrentTier())
+		if !ok || !IsArnetReady(arnetDir, spec.ID) {
+			return nil, fmt.Errorf("%w: %s", ErrArnetNotReady, level)
+		}
+		return []string{ArnetShaderPath(arnetDir, spec.ID)}, nil
+	}
+	return PathsUnrestricted(shaderSrcDir, level)
+}
+
 // UsesCompute 这个 shader 需要计算着色器吗。
 //
 // ☠ 这是「开了没效果还不报错」的另一种机制:计算着色器在 ANGLE 的 GLES 上不一定有,

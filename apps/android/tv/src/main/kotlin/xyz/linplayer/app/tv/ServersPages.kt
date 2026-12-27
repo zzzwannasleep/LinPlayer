@@ -263,9 +263,11 @@ private fun ServerCard(
 ) {
     val t = tvType
     val id = o.str("server") ?: ""
-    val local = o.str("source_kind") == "local"
-    val uhd = o.str("source_kind") == "uhd"
-    val icon = if (local) null else rememberServerIcon(id)
+    val kind = o.str("source_kind")
+    val local = kind == "local"
+    val cloud = isCloudDriveKind(kind)
+    val uhd = kind == "uhd"
+    val icon = if (local || cloud) null else rememberServerIcon(id)
     val body: @Composable BoxScope.() -> Unit = {
         Column(Modifier.fillMaxSize().padding(TvSp.x12), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center) {
@@ -273,7 +275,7 @@ private fun ServerCard(
                 contentAlignment = Alignment.Center) {
                 // 取不到图标画品牌色块,不画问号
                 if (icon != null) Image(icon, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-                else Icon(if (local) LpIcons.folder else LpIcons.server, null, Modifier.size(24.dp), tint = TvC.acc)
+                else Icon(when { local -> LpIcons.folder; cloud -> LpIcons.cloud; else -> LpIcons.server }, null, Modifier.size(24.dp), tint = TvC.acc)
             }
             Spacer(Modifier.height(TvSp.x8))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -281,6 +283,9 @@ private fun ServerCard(
                 if (uhd) {
                     Spacer(Modifier.width(TvSp.x6))
                     xyz.linplayer.app.tv.kit.Badge("UHD", TvC.accDim, TvC.acc)
+                } else if (cloud) {
+                    Spacer(Modifier.width(TvSp.x6))
+                    xyz.linplayer.app.tv.kit.Badge("网盘", TvC.accDim, TvC.acc)
                 }
                 Spacer(Modifier.width(TvSp.x6))
                 StatusDot(when (ok) { true -> TvC.ok; false -> TvC.bad; null -> TvC.fg3 })
@@ -323,8 +328,20 @@ private fun BoxScope.ServerPanel(o: JsonObject, index: Int, overlay: Overlay, on
     val scope = rememberCoroutineScope()
     val id = o.str("server") ?: ""
     val name = o.str("name") ?: id
-    val local = o.str("source_kind") == "local"
-    val uhd = o.str("source_kind") == "uhd"
+    val kind = o.str("source_kind")
+    val local = kind == "local"
+    val cloud = isCloudDriveKind(kind)
+    val scrapable = isScrapableSourceKind(kind)
+    val uhd = kind == "uhd"
+    val refreshScrape = LocalRefreshSourceScrape.current
+    var scrapeEnabled by remember(id) { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(id, scrapable) {
+        if (scrapable) {
+            scrapeEnabled = runCatching {
+                app.call("localmedia.getSourceConfig", args("server_id" to id))
+            }.getOrNull().obj()?.bool("enabled") ?: false
+        }
+    }
     var level by remember { mutableStateOf("") }
     var text by remember { mutableStateOf("") }
     var user by remember { mutableStateOf(o.str("user_name") ?: "") }
@@ -362,6 +379,14 @@ private fun BoxScope.ServerPanel(o: JsonObject, index: Int, overlay: Overlay, on
                 })
             }
         }
+        "spaces" -> CloudSpacePickerPanel(
+            serverId = id,
+            onClose = { level = "" },
+            onSwitched = {
+                refreshScrape()
+                onChanged()
+            },
+        )
         "delete" -> TvConfirm("删除「$name」?", "本机上这台服务器的登录信息会一并清除,此操作无法撤销。已下载的文件不受影响。", "删除",
             onCancel = { overlay.close() }, onConfirm = {
                 scope.launch {
@@ -378,14 +403,58 @@ private fun BoxScope.ServerPanel(o: JsonObject, index: Int, overlay: Overlay, on
             })
             if (uhd && o.bool("active")) PanelItem("UHD 中心", sub = "概览 / 媒体库 / 线路测速 / 同看", chevron = true,
                 focused = true, onClick = { overlay.close(); nav.rail(TvRoute.Uhd) })
-            if (!local) PanelItem("线路管理", value = "${o["lines"].arr().size.coerceAtLeast(1)} 条", chevron = true,
+            if (scrapable) {
+                PanelGroup("刮削与网盘")
+                val en = scrapeEnabled ?: false
+                PanelItem(
+                    "开启刮削为媒体库",
+                    sub = "开启后自动识别海报墙并支持文件夹/海报墙双视图切换",
+                    switch = en,
+                    onClick = {
+                        val want = !en
+                        scrapeEnabled = want
+                        scope.launch {
+                            runCatching {
+                                app.call(
+                                    "localmedia.setSourceConfig",
+                                    args(
+                                        "server_id" to id,
+                                        "enabled" to want,
+                                        "default_view" to if (want) "library" else "folder",
+                                    ),
+                                )
+                            }.onSuccess {
+                                refreshScrape()
+                                app.toast(if (want) "已开启海报墙刮削" else "已切回文件夹模式", ToastKind.Ok)
+                            }.onFailure {
+                                scrapeEnabled = !want
+                                app.report(it)
+                            }
+                        }
+                    },
+                )
+                PanelItem("立即扫描媒体库", onClick = {
+                    scope.launch {
+                        runCatching { app.call("localmedia.scan", args("server_id" to id)) }
+                            .onSuccess {
+                                overlay.close()
+                                app.toast("已触发扫描", ToastKind.Info)
+                            }
+                            .onFailure { app.report(it) }
+                    }
+                })
+                if (cloud) {
+                    PanelItem("切换存储空间", sub = "个人云 / 家庭云 / 资源盘等", chevron = true, onClick = { level = "spaces" })
+                }
+            }
+            if (!local && !cloud) PanelItem("线路管理", value = "${o["lines"].arr().size.coerceAtLeast(1)} 条", chevron = true,
                 focused = o.bool("active") && !uhd, onClick = { overlay.close(); nav.push(TvRoute.Lines(id, name)) })
             // 本机文件夹不进聚合(核心层 IsFileBrowse 先一步跳过),开关画出来也是摆设
-            if (!local) AggregateItem(o) { overlay.close(); onChanged() }
+            if (!local && !cloud) AggregateItem(o) { overlay.close(); onChanged() }
             PanelGroup("编辑")
             PanelItem("修改名称", onClick = { text = name; level = "name" })
             PanelItem("修改备注", onClick = { text = o.str("remark") ?: ""; level = "remark" })
-            if (!local) PanelItem("重新登录", onClick = { level = "relogin" })
+            if (!local && !cloud) PanelItem("重新登录", onClick = { level = "relogin" })
             PanelItem("调整排序", onClick = onReorder)
             PanelGroup("危险")
             PanelItem("删除此服务器", danger = true, onClick = { level = "delete" })

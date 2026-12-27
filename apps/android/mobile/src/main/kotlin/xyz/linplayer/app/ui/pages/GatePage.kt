@@ -98,6 +98,7 @@ fun GatePage(
     onDone: suspend () -> Unit,
     embedded: Boolean = false,
     onBrowseLocal: (() -> Unit)? = null,
+    onAddCloudDrive: (() -> Unit)? = null,
     initialMode: Int = 0,
 ) {
     val app = LocalApp.current
@@ -821,6 +822,34 @@ fun GatePage(
                 }
             }
 
+            if (onAddCloudDrive != null) {
+                Spacer(Modifier.height(Sp.x12))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .lpGlass(shape = RoundedCornerShape(LpRadius.panel), alpha = 0.78f, border = true)
+                        .pressable(onAddCloudDrive)
+                        .padding(horizontal = Sp.x16, vertical = Sp.x12),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(LpIcons.cloud, null, Modifier.size(20.dp), tint = Lp.colors.fg2)
+                    Spacer(Modifier.width(Sp.x12))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "添加网盘",
+                            color = Lp.colors.fg,
+                            style = Lp.type.body.copy(fontWeight = FontWeight.Medium),
+                        )
+                        Text(
+                            text = "115 / 夸克 / 阿里云盘 / 百度 / 123 / 天翼 / 移动 / OpenList",
+                            color = Lp.colors.fg3,
+                            style = Lp.type.meta,
+                            modifier = Modifier.padding(top = Sp.x2),
+                        )
+                    }
+                    Icon(LpIcons.chevR, null, Modifier.size(16.dp), tint = Lp.colors.fg3)
+                }
+            }
             if (onBrowseLocal != null) {
                 Spacer(Modifier.height(Sp.x20))
                 Row(

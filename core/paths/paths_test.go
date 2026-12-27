@@ -25,9 +25,12 @@ func Test建目录_包含着色器编译缓存(t *testing.T) {
 	if err := EnsureDirs(); err != nil {
 		t.Fatalf("EnsureDirs: %v", err)
 	}
-	for _, d := range []string{ShaderCacheDir(), ShaderSourceDir(), LogsDir(), ImageCache()} {
+	for _, d := range []string{ShaderCacheDir(), ShaderSourceDir(), ArnetDir(), LogsDir(), ImageCache()} {
 		if st, err := statDir(d); err != nil || !st {
 			t.Errorf("%s 没建出来(err=%v)", d, err)
 		}
+	}
+	if ArnetDir() == ShaderCacheDir() || ArnetDir() == ShaderSourceDir() {
+		t.Fatalf("ArnetDir 不得与缓存目录重合: %s", ArnetDir())
 	}
 }

@@ -3,6 +3,7 @@ pub mod downloads;
 pub mod favorites;
 pub mod home;
 pub mod library;
+pub mod localmedia;
 pub mod player;
 pub mod plugins;
 pub mod search;
@@ -100,6 +101,8 @@ impl AppCtx {
     pub fn set_session(&self, s: Option<Session>) {
         let has = s.is_some();
         let is_uhd = s.as_ref().map(|x| x.is_uhd()).unwrap_or(false);
+        let is_scrapable = s.as_ref().map(|x| x.is_scrapable()).unwrap_or(false);
+        let is_cloud = s.as_ref().map(|x| x.is_cloud_drive()).unwrap_or(false);
         let name = s
             .as_ref()
             .map(|x| x.server_name.clone())
@@ -126,6 +129,8 @@ impl AppCtx {
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_has_server(has);
                 ui.set_is_uhd_server(is_uhd);
+                ui.set_is_scrapable_source(is_scrapable);
+                ui.set_is_cloud_drive(is_cloud);
                 ui.set_server_name(name.into());
             }
         });
@@ -407,6 +412,13 @@ impl AppCtx {
             if kind == "resume" {
                 push(&mut acts, "item.hide_resume", "从继续观看移除", false, true);
             }
+            if self
+                .current_session()
+                .map(|s| s.is_scrapable())
+                .unwrap_or(false)
+            {
+                push(&mut acts, "item.rematch", "重新识别 (TMDB)", false, true);
+            }
             if admin {
                 push(&mut acts, "item.refresh", "刷新元数据 (管理员)", false, true);
             }
@@ -560,6 +572,9 @@ impl AppCtx {
                     Ok(_) => c.toast("已加入离线下载队列", false),
                     Err(e) => c.toast(e.advice(), true),
                 });
+            }
+            "item.rematch" => {
+                localmedia::open_rematch_modal(self, target.id, String::new(), target.title);
             }
             "item.refresh" => {
                 let c = self.clone();

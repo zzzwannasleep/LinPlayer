@@ -248,6 +248,7 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
     var played by remember { mutableStateOf(false) }
     var audioLang by remember { mutableStateOf<String?>(null) }
     var subLang by remember { mutableStateOf<String?>(null) }
+    var showRematch by remember { mutableStateOf(false) }
     var sheet by remember { mutableStateOf<String?>(null) }
     var creatingParty by remember { mutableStateOf(false) }
     var createdParty by remember { mutableStateOf<CreatedWatchParty?>(null) }
@@ -941,6 +942,17 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
 
         "more" -> LpSheet(onDismiss = { sheet = null }, title = title.ifBlank { "更多" }) {
             Column {
+                if (isLocalOrCloudKind(session?.sourceKind) && !session?.server.isNullOrBlank()) {
+                    OptRow(
+                        label = "重新识别",
+                        sub = "手动搜索 TMDB 修正海报与元数据",
+                        onClick = {
+                            sheet = null
+                            showRematch = true
+                        },
+                    )
+                    Hairline(Modifier.padding(start = Sp.x16))
+                }
                 OptRow(
                     label = "屏蔽这个条目",
                     onClick = {
@@ -958,6 +970,24 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                 )
             }
         }
+    }
+
+    val sessServer = session?.server.orEmpty()
+    if (showRematch && sessServer.isNotBlank()) {
+        RematchSheet(
+            serverId = sessServer,
+            targetId = currentItemId,
+            initialQuery = title,
+            initialMediaType = if (route.type == "Series" || route.type == "Episode") "tv" else "movie",
+            onDismiss = { showRematch = false },
+            onApplied = { newId ->
+                if (newId.isNotBlank() && newId != currentItemId) {
+                    currentItemId = newId
+                } else {
+                    scope.launch { app.refreshSession() }
+                }
+            },
+        )
     }
 }
 

@@ -632,6 +632,8 @@ fun DetailPage(r: TvRoute.Detail) {
 
     var detail by keepState<Block<JsonObject>>("$ck.d") { Block.Loading }
     var reload by remember { mutableIntStateOf(0) }
+    var rematchOpen by remember { mutableStateOf(false) }
+    val scrape = LocalSourceScrapeState.current
     LaunchedEffect(r.itemId, reload) {
         detail = app.block("emby.itemDetail", args("item_id" to r.itemId)).map { it.obj() ?: JsonObject(emptyMap()) }
     }
@@ -668,9 +670,9 @@ fun DetailPage(r: TvRoute.Detail) {
                 ) {
                     Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(top = 42.dp, bottom = 52.dp)) {
                         when (type) {
-                            "Series", "Season" -> SeriesBody(r.itemId, b.value, overlay, scope)
+                            "Series", "Season" -> SeriesBody(r.itemId, b.value, overlay, scope, onRematch = { rematchOpen = true })
                             "BoxSet" -> BoxSetBody(r.itemId, b.value, overlay, scope)
-                            else -> MovieBody(r.itemId, b.value, overlay, scope)
+                            else -> MovieBody(r.itemId, b.value, overlay, scope, onRematch = { rematchOpen = true })
                         }
                         Column(Modifier.padding(horizontal = TvDim.safeH)) {
                             Anchored(PluginAnchors.DETAIL_FOOTER) {}
@@ -680,6 +682,23 @@ fun DetailPage(r: TvRoute.Detail) {
             }
         }
         OverlayHost(overlay)
+        if (rematchOpen && scrape != null && d != null) {
+            TvRematchDialog(
+                serverId = scrape.serverId,
+                targetId = r.itemId,
+                initialTitle = d.str("name") ?: "",
+                initialMediaType = if (type == "Series" || type == "Season") "tv" else "movie",
+                onDismiss = { rematchOpen = false },
+                onMatched = { newId ->
+                    rematchOpen = false
+                    if (newId.isNotBlank() && newId != r.itemId) {
+                        nav.replaceTop(TvRoute.Detail(newId, type))
+                    } else {
+                        reload++
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -881,9 +900,10 @@ internal fun Overlay.openMore(
 }
 
 @Composable
-private fun SeriesBody(id: String, d: JsonObject, overlay: Overlay, scope: CoroutineScope) {
+private fun SeriesBody(id: String, d: JsonObject, overlay: Overlay, scope: CoroutineScope, onRematch: () -> Unit = {}) {
     val app = LocalApp.current
     val nav = LocalNav.current
+    val scrape = LocalSourceScrapeState.current
     val ck = "tv.series.$id.${app.session.value?.server}"
     var seasons by keepState<List<Season>?>("$ck.seasons") { null }
     var season by keepState<Season?>("$ck.season") { null }
@@ -954,6 +974,9 @@ private fun SeriesBody(id: String, d: JsonObject, overlay: Overlay, scope: Corou
                             }.onSuccess { close(); app.toast("已加入下载队列", ToastKind.Ok) }.onFailure { app.report(it) }
                         }
                     })
+                    if (scrape != null) {
+                        PanelItem("重新识别", sub = "自动推荐 Top 5 TMDB 候选", onClick = { close(); onRematch() })
+                    }
                 }
             })
         }
@@ -1110,9 +1133,10 @@ internal fun SimilarRow(similar: List<Item>, overlay: Overlay, scope: CoroutineS
 }
 
 @Composable
-private fun MovieBody(id: String, d: JsonObject, overlay: Overlay, scope: CoroutineScope) {
+private fun MovieBody(id: String, d: JsonObject, overlay: Overlay, scope: CoroutineScope, onRematch: () -> Unit = {}) {
     val app = LocalApp.current
     val nav = LocalNav.current
+    val scrape = LocalSourceScrapeState.current
     var similar by remember { mutableStateOf<List<Item>>(emptyList()) }
     val pick = rememberPickState(id)
     LaunchedEffect(id) {
@@ -1159,6 +1183,9 @@ private fun MovieBody(id: String, d: JsonObject, overlay: Overlay, scope: Corout
                                     .onSuccess { close(); app.toast("已加入下载队列", ToastKind.Ok) }.onFailure { app.report(it) }
                             }
                         })
+                        if (scrape != null) {
+                            PanelItem("重新识别", sub = "自动推荐 Top 5 TMDB 候选", onClick = { close(); onRematch() })
+                        }
                     }
                 }
             })

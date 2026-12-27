@@ -1,0 +1,272 @@
+import { Theme, ArnetLevelData, InterpLevelData } from "../../tokens.slint";
+import { SettingActionBtn, SettingsPanel, OptionTile, ArnetTile } from "widgets.slint";
+
+// ════════════════════════════════════════════════════════════════════════════════
+// Tab 2: 画质与补帧（ARNet 神经网络超分 + 原生平滑/AI/TRT 补帧；Anime4K 内置于播放器）
+// ════════════════════════════════════════════════════════════════════════════════
+export component SettingsTabQuality inherits VerticalLayout {
+    in property <string> arnet-gpu: "";
+    in property <bool> arnet-busy: false;
+    in property <string> arnet-active-level: "off";
+    in property <string> arnet-active-label: "未启用";
+    in property <string> arnet-progress: "";
+    in property <[ArnetLevelData]> arnet-default-levels;
+    in property <[ArnetLevelData]> arnet-advanced-levels;
+    in-out property <bool> arnet-advanced-expanded: false;
+
+    in property <bool> interp-supported: true;
+    in property <bool> interp-installed: false;
+    in property <bool> interp-installing: false;
+    in property <string> interp-gpu: "";
+    in property <string> interp-reason: "";
+    in property <string> interp-download-size: "";
+    in property <string> interp-backend: "";
+    in property <int> interp-display-hz: 60;
+    in property <bool> interp-trt-available: false;
+    in property <bool> interp-trt-ready: false;
+    in property <bool> interp-trt-preparing: false;
+    in property <string> interp-trt-size: "";
+    in property <string> interp-progress: "";
+    in property <[InterpLevelData]> interp-levels;
+
+    callback select-shader(string);
+    callback prepare-arnet(string);
+    callback remove-arnet(string);
+    callback select-interp-level(string);
+    callback install-interp(string);
+
+    spacing: 16px;
+    alignment: start;
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: start;
+        SettingsPanel {
+            title: "ARNet 神经网络超分";
+            description: root.arnet-gpu != ""
+                ? (root.arnet-gpu + " · 真实神经网络 2× 超分 · Anime4K 已内置于播放器抽屉随时切换")
+                : "真实神经网络 2× 超分 · Anime4K 已内置于播放器抽屉随时切换";
+            badge: root.arnet-busy ? "准备中" : (root.arnet-active-label != "" ? root.arnet-active-label : "未启用");
+
+            // 顶部状态条
+            Rectangle {
+                height: 50px;
+                border-radius: 9px;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: root.arnet-busy ? Theme.primary-bg : Theme.border;
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.arnet-busy
+                            ? (root.arnet-progress != "" ? root.arnet-progress : "正在下载并预编译着色器，请稍候…")
+                            : "在设置页完成下载与预编译后，进入播放器秒开无卡顿";
+                        color: root.arnet-busy ? Theme.text : Theme.text-secondary;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if root.arnet-active-level != "off" && root.arnet-active-level != "" && !root.arnet-busy: VerticalLayout {
+                        alignment: center;
+                        SettingActionBtn {
+                            label: "关闭默认超分";
+                            btn-height: 30px;
+                            clicked => { root.select-shader("off"); }
+                        }
+                    }
+                }
+            }
+
+            // 默认 4 档（hdn 轻度降噪，泛用推荐）
+            if root.arnet-default-levels.length == 0: Text {
+                text: "正在读取 ARNet 超分档位...";
+                color: Theme.text-muted;
+                font-size: 13.5px;
+            }
+
+            if root.arnet-default-levels.length > 0: Rectangle {
+                property <int> rows: floor((root.arnet-default-levels.length + 1) / 2);
+                height: rows * 102px - 8px;
+                background: transparent;
+
+                for lv[idx] in root.arnet-default-levels: ArnetTile {
+                    x: mod(idx, 2) * (parent.width / 2 + 6px);
+                    y: floor(idx / 2) * 102px;
+                    width: parent.width / 2 - 6px;
+                    title: lv.name;
+                    subtitle: lv.subtitle;
+                    size-text: lv.size-text;
+                    status: lv.status;
+                    active: lv.id == root.arnet-active-level || lv.selected;
+                    busy: root.arnet-busy;
+                    error: lv.error;
+                    card-clicked => {
+                        if lv.status == "ready" {
+                            root.select-shader(lv.id);
+                        } else if lv.status == "not_installed" || lv.status == "failed" {
+                            root.prepare-arnet(lv.id);
+                        }
+                    }
+                    remove-clicked => { root.remove-arnet(lv.id); }
+                }
+            }
+
+            // 高级设置 · 老番线条修复（box_hdn 变体，默认折叠）
+            if root.arnet-advanced-levels.length > 0: VerticalLayout {
+                spacing: 10px;
+
+                Rectangle {
+                    height: 46px;
+                    border-radius: 9px;
+                    background: adv-ta.has-hover ? Theme.surface-pill-h : Theme.surface;
+                    border-width: 1px;
+                    border-color: root.arnet-advanced-expanded ? Theme.border-strong : Theme.border;
+                    animate background { duration: Theme.dur-fast; }
+                    animate border-color { duration: Theme.dur-fast; }
+
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        spacing: 10px;
+                        alignment: space-between;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: "高级设置 · 老番线条修复";
+                                color: Theme.text;
+                                font-size: 13.5px;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: "面向 480p/720p 或线条模糊锯齿的老番片源（box_hdn 退化线条还原）";
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                overflow: elide;
+                            }
+                        }
+
+                        Text {
+                            text: root.arnet-advanced-expanded ? "收起 ▴" : "展开 ▾";
+                            color: Theme.text-secondary;
+                            font-size: 12.5px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    adv-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.arnet-advanced-expanded = !root.arnet-advanced-expanded; }
+                    }
+                }
+
+                if root.arnet-advanced-expanded: Rectangle {
+                    property <int> rows: floor((root.arnet-advanced-levels.length + 1) / 2);
+                    height: rows * 102px - 8px;
+                    background: transparent;
+
+                    for lv[idx] in root.arnet-advanced-levels: ArnetTile {
+                        x: mod(idx, 2) * (parent.width / 2 + 6px);
+                        y: floor(idx / 2) * 102px;
+                        width: parent.width / 2 - 6px;
+                        title: lv.name;
+                        subtitle: lv.subtitle;
+                        size-text: lv.size-text;
+                        status: lv.status;
+                        active: lv.id == root.arnet-active-level || lv.selected;
+                        busy: root.arnet-busy;
+                        error: lv.error;
+                        card-clicked => {
+                            if lv.status == "ready" {
+                                root.select-shader(lv.id);
+                            } else if lv.status == "not_installed" || lv.status == "failed" {
+                                root.prepare-arnet(lv.id);
+                            }
+                        }
+                        remove-clicked => { root.remove-arnet(lv.id); }
+                    }
+                }
+            }
+        }
+    }
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: start;
+        SettingsPanel {
+            title: "GPU 视频补帧（D3D11 + display-resample）";
+            description: root.interp-gpu != ""
+                ? (root.interp-gpu + " · 屏幕 " + root.interp-display-hz + "Hz · " + (root.interp-backend == "trt" ? "TensorRT 引擎" : "DirectML / 原生"))
+                : "支持免下载原生时域插帧，及 VapourSynth DRBA / RIFE AI 补帧";
+            badge: root.interp-trt-ready ? "TRT 就绪" : (root.interp-installed ? "AI 运行库就绪" : "原生可用");
+
+            // 运行库状态条（AI 补帧 + N 卡 TensorRT 加速包）
+            Rectangle {
+                height: 54px;
+                border-radius: 9px;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: !root.interp-supported ? Theme.danger : Theme.border;
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: !root.interp-supported
+                            ? (root.interp-reason != "" ? root.interp-reason : "当前设备仅支持原生平滑补帧")
+                            : (root.interp-installing || root.interp-trt-preparing
+                                ? (root.interp-progress != "" ? root.interp-progress : "正在下载/预建补帧引擎，请稍候...")
+                            : (root.interp-trt-ready ? "N 卡 TensorRT 加速引擎已就绪"
+                            : (root.interp-installed ? "AI 运行库已就绪（支持 DirectML / 补帧防闪切镜检测）"
+                            : ("AI 补帧需下载运行库" + (root.interp-download-size != "" ? ("（" + root.interp-download-size + "）") : "")))));
+                        color: !root.interp-supported ? Theme.danger : (root.interp-installed ? Theme.success : Theme.text-secondary);
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if root.interp-supported && !root.interp-installed: VerticalLayout {
+                        alignment: center;
+                        SettingActionBtn {
+                            label: root.interp-installing ? "安装中..." : "安装 AI 库";
+                            primary: true;
+                            enabled: !root.interp-installing;
+                            clicked => { root.install-interp(""); }
+                        }
+                    }
+                    if root.interp-trt-available && !root.interp-trt-ready: VerticalLayout {
+                        alignment: center;
+                        SettingActionBtn {
+                            label: root.interp-trt-preparing ? "预建中..." : ("N 卡 TRT 加速" + (root.interp-trt-size != "" ? (" " + root.interp-trt-size) : ""));
+                            primary: root.interp-installed;
+                            enabled: !root.interp-installing && !root.interp-trt-preparing;
+                            clicked => { root.install-interp("trt"); }
+                        }
+                    }
+                }
+            }
+
+            if root.interp-levels.length > 0: Rectangle {
+                property <int> rows: floor((root.interp-levels.length + 1) / 2);
+                height: rows * 74px;
+                background: transparent;
+                for lv[idx] in root.interp-levels: OptionTile {
+                    x: mod(idx, 2) * (parent.width / 2 + 6px);
+                    y: floor(idx / 2) * 74px;
+                    width: parent.width / 2 - 6px;
+                    title: lv.group != "" && lv.id != "mpv_smooth" ? (lv.group + " · " + lv.name) : lv.name;
+                    subtitle: lv.note != "" ? lv.note : (lv.requires-runtime ? "AI 光流插帧" : "零伪影 · 免下载立即可用");
+                    active: lv.selected;
+                    enabled: !lv.requires-runtime || (root.interp-supported && root.interp-installed);
+                    clicked => { root.select-interp-level(lv.id); }
+                }
+            }
+        }
+    }
+}
