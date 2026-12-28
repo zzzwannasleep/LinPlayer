@@ -303,6 +303,46 @@ fn local_numeric_names_are_not_automatically_episodes() {
 }
 
 #[test]
+fn local_numeric_titles_do_not_search_or_match_truncated_aliases() {
+    for (stem, short) in [
+        ("Station 19", "Station"),
+        ("Blade Runner 2049", "Blade Runner"),
+        ("Station.19.02", "Station"),
+        ("Station.19.S02E05", "Station"),
+    ] {
+        let file = format!("{stem}.mkv");
+        let query = online_sub::episode_match::local_query(stem);
+        let mut search = Search {
+            source: 0,
+            default: query.clone(),
+            query,
+            extra: online_sub::providers::aliases("", &file),
+            file,
+            local: true,
+            runtime: 0.,
+            movie: false,
+        };
+        search.resolve_episode();
+        assert!(search.extra.is_empty(), "{stem}");
+        assert!(
+            !search.titles().split('|').any(|name| name == short),
+            "{stem}"
+        );
+        if stem == "Station.19.02" {
+            let mut hits = ["Station.02.ass", "Station.19.02.ass", "Station.19.03.ass"]
+                .map(|name| Hit {
+                    name: name.into(),
+                    ..Default::default()
+                })
+                .to_vec();
+            search.filter(&mut hits, &search.titles());
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].name, "Station.19.02.ass");
+        }
+    }
+}
+
+#[test]
 fn subvault_keeps_playing_episode_when_only_title_changes() {
     for (query, expected) in [
         ("English Show", "English Show S02E05"),

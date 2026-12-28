@@ -120,9 +120,23 @@ impl Search {
                 && self.query.split('|').next().unwrap_or("").trim() == self.default)
     }
 
+    // The release-name heuristic cuts "Station.19.02" down to "Station".
+    // Do not search or match that shorter alias when the local title is known.
+    fn numeric_local_title(&self) -> bool {
+        let title = online_sub::providers::parse_query(&self.default, self.literal_default()).0;
+        self.local
+            && title
+                .split_whitespace()
+                .next_back()
+                .is_some_and(|word| word.bytes().all(|c| c.is_ascii_digit()))
+    }
+
     // Apply the same episode to provider requests, headings and result filtering.
     fn resolve_episode(&mut self) {
         use online_sub::providers::parse_query;
+        if self.numeric_local_title() {
+            self.extra.clear();
+        }
         let (title, season, ep) = parse_query(&self.default, self.literal_default());
         if title == self.default {
             return;
@@ -162,7 +176,7 @@ impl Search {
                 titles.push('|');
                 titles.push_str(stem);
             }
-        } else {
+        } else if !self.numeric_local_title() {
             titles.push_str(&episode_match::file_title(&self.file));
         }
         titles
