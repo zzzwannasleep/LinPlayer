@@ -288,6 +288,43 @@ impl Library {
         name
     }
 }
+pub(super) fn sync_subtitle_selection<'a>(
+    tracks: &mut [TrackItemData],
+    primary: &str,
+    secondary: &'a str,
+) -> &'a str {
+    // mpv marks both subtitles as selected. The primary list must only highlight sid.
+    let mut active = "no";
+    for track in tracks {
+        track.selected = track.id.as_str() == primary;
+        if !track.selected && track.id.as_str() == secondary {
+            active = secondary;
+        }
+    }
+    active
+}
+
+fn set_subtitle(ctx: &AppCtx, id: &str, secondary: bool) -> Result<(), &'static str> {
+    let (target, other) = if secondary {
+        ("secondary-sid", "sid")
+    } else {
+        ("sid", "secondary-sid")
+    };
+    if id != "no" && mpv_get_str(ctx, other) == id {
+        return Err("主副字幕不能使用同一轨道，请先切换或关闭另一条字幕");
+    }
+    if secondary {
+        ctx.core.player_set_secondary_sub(json!({"id":id}))
+    } else {
+        ctx.core.player_set_track(json!({"kind":"sub","id":id}))
+    }
+    .map_err(|_| "切换字幕失败")?;
+    if mpv_get_str(ctx, target) != id {
+        return Err("未能切换到所选字幕");
+    }
+    Ok(())
+}
+
 impl PlayerController {
     pub(super) fn bind_online(self: &Arc<Self>, ctx: &AppCtx, overlay: &PlayerOverlayWindow) {
         let action_ctrl = self.clone();
@@ -476,6 +513,7 @@ impl PlayerController {
             tracks.clear();
         }
         if let Some(o) = self.overlay.upgrade() {
+            o.set_active_secondary_sub("no".into());
             o.set_online_busy(false);
             o.set_online_language(0);
             o.set_online_results(Default::default());
@@ -496,6 +534,28 @@ impl PlayerController {
         before.item_id == now.item_id
             && before.server == now.server
             && before.local_path == now.local_path
+    }
+
+    pub(super) fn select_subtitle(self: &Arc<Self>, ctx: AppCtx, id: String, secondary: bool) {
+        let library = self.online.read().unwrap().clone();
+        let ctrl = self.clone();
+        std::thread::spawn(move || {
+            {
+                let Ok(_guard) = ctrl.playback_gate.subtitle(&library) else {
+                    return;
+                };
+                match set_subtitle(&ctx, &id, secondary) {
+                    Ok(()) => {
+                        let kind = if secondary { "secondary_sub" } else { "sub" };
+                        if !library.expired.load(Ordering::Acquire) {
+                            ctrl.remember_manual_track(kind, &id);
+                        }
+                    }
+                    Err(msg) => ctx.toast(msg, true),
+                }
+            }
+            ctrl.refresh_tracks(&ctx);
+        });
     }
 
     fn manage_online(
@@ -536,9 +596,7 @@ impl PlayerController {
         let select = |id: &str| {
             let _guard = self.playback_gate.subtitle(library)?;
             valid()?;
-            ctx.core
-                .player_set_track(json!({"kind":"sub","id":id}))
-                .map_err(|_| "切换字幕失败")?;
+            set_subtitle(ctx, id, false)?;
             Ok("已切换到已有字幕")
         };
         if let Some(t) = items.iter().find(|t| t.urls.contains(&hit.url)) {
@@ -584,13 +642,10 @@ impl PlayerController {
         if ov.get_online_busy() {
             return;
         }
-        let removed = match &action {
-            Action::Remove(id) => Some(id.clone()),
-            Action::Load(_) => None,
-        };
+        let removing = matches!(&action, Action::Remove(_));
         ov.set_online_busy(true);
         ov.set_online_message(
-            if removed.is_some() {
+            if removing {
                 "正在移除…"
             } else {
                 "正在加载…"
@@ -611,11 +666,6 @@ impl PlayerController {
                     return;
                 }
                 if let Some(o) = ctrl.overlay.upgrade() {
-                    if result.is_ok()
-                        && removed.as_deref() == Some(o.get_active_secondary_sub().as_str())
-                    {
-                        o.set_active_secondary_sub("no".into());
-                    }
                     o.invoke_refresh_online_actions();
                     o.set_online_message(result.unwrap_or_else(|msg| msg).into());
                     o.set_online_busy(false);
@@ -751,6 +801,47 @@ mod tests {
     }
 
     #[test]
+    fn local_release_filters_wrong_seasons_and_episodes() {
+        use online_sub::episode_match::local_query;
+        let query = local_query("Show.S01E02.1080p");
+        assert_eq!(query, "Show S01E02");
+        assert_eq!(
+            local_query("[Group] Station.19.S02E03.1080p"),
+            "Station 19 S02E03"
+        );
+        assert_eq!(local_query("Show_2x1000_WEB"), "Show S02E1000");
+        assert_eq!(local_query("Film.2024.1080p"), "Film.2024.1080p");
+        assert_eq!(local_query("Show 1920x1080"), "Show 1920x1080");
+        let mut search = Search {
+            source: 0,
+            query: query.clone(),
+            default: query,
+            heading: String::new(),
+            file: "Show.S01E02.1080p.mkv".into(),
+            extra: String::new(),
+            runtime: 0.,
+            movie: false,
+        };
+        for (q, wanted) in [
+            ("Show S01E02", "Show.S01E02.ass"),
+            ("Show", "Show.S01E02.ass"),
+            ("Show S02E02", "Show.S02E02.ass"),
+        ] {
+            search.query = q.into();
+            let mut hits: Vec<_> = ["Show.S01E02.ass", "Show.S01E03.ass", "Show.S02E02.ass"]
+                .into_iter()
+                .map(|name| Hit {
+                    name: name.into(),
+                    ..Default::default()
+                })
+                .collect();
+            search.filter(&mut hits, &search.titles());
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].name, wanted);
+        }
+    }
+
+    #[test]
     fn explicit_episode_overrides_the_playing_episode() {
         let mut search = Search {
             source: 0,
@@ -775,6 +866,21 @@ mod tests {
         search.filter(&mut hits, "Example");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].name, rows[1].name);
+    }
+
+    #[test]
+    fn only_primary_is_highlighted_and_stale_secondary_is_cleared() {
+        let mut tracks = ["1", "2"].map(|id| TrackItemData {
+            id: id.into(),
+            selected: true,
+            ..Default::default()
+        });
+        assert_eq!(sync_subtitle_selection(&mut tracks, "2", "1"), "1");
+        assert!(!tracks[0].selected && tracks[1].selected);
+        assert_eq!(sync_subtitle_selection(&mut tracks, "1", "no"), "no");
+        assert!(tracks[0].selected && !tracks[1].selected);
+        assert_eq!(sync_subtitle_selection(&mut tracks, "no", "3"), "no");
+        assert!(tracks.iter().all(|t| !t.selected));
     }
 
     #[test]

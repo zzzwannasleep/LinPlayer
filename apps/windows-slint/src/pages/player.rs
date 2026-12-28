@@ -678,6 +678,10 @@ impl PlayerController {
             overlay.on_select_track(move |kind, id| {
                 let k = kind.to_string();
                 let tid = id.to_string();
+                if k == "sub" {
+                    ctrl_c.select_subtitle(ctx.clone(), tid, false);
+                    return;
+                }
                 ctrl_c.remember_manual_track(&k, &tid);
                 let c = ctx.clone();
                 let ctrl_bg = Arc::clone(&ctrl_c);
@@ -689,18 +693,9 @@ impl PlayerController {
         }
         {
             let ctx = ctx.clone();
-            let ov_weak = ctrl.overlay.clone();
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_select_secondary_sub(move |id| {
-                let sid = id.to_string();
-                ctrl_c.remember_manual_track("secondary_sub", &sid);
-                if let Some(ov) = ov_weak.upgrade() {
-                    ov.set_active_secondary_sub(sid.clone().into());
-                }
-                let c = ctx.clone();
-                std::thread::spawn(move || {
-                    let _ = c.core.player_set_secondary_sub(json!({ "id": sid }));
-                });
+                ctrl_c.select_subtitle(ctx.clone(), id.to_string(), true);
             });
         }
         {
@@ -2632,6 +2627,7 @@ impl PlayerController {
         let ov_weak = self.overlay.clone();
         let host_weak = self.host_ui.clone();
         let title_ui = file_name.clone();
+        let online_query = crate::online_sub::episode_match::local_query(&stem);
         let dm_query_default = stem.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(hw) = host_weak.as_ref().and_then(|w| w.upgrade()) {
@@ -2640,8 +2636,8 @@ impl PlayerController {
             if let Some(ov) = ov_weak.upgrade() {
                 ov.set_online_file(title_ui.clone().into());
                 ov.set_online_aliases("".into());
-                ov.set_online_default(dm_query_default.clone().into());
-                ov.set_online_query(dm_query_default.clone().into());
+                ov.set_online_default(online_query.clone().into());
+                ov.set_online_query(online_query.into());
                 ov.set_online_language(0);
                 ov.set_online_results(Default::default());
                 ov.set_online_message("".into());
@@ -4016,13 +4012,7 @@ impl PlayerController {
         if let Some(ref sig) = pref.secondary_sub {
             if let Some(id) = find_match("sub", sig) {
                 let _ = ctx.core.player_set_secondary_sub(json!({ "id": id }));
-                let ov_weak = self.overlay.clone();
-                let id_ui = id.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ov) = ov_weak.upgrade() {
-                        ov.set_active_secondary_sub(id_ui.into());
-                    }
-                });
+                changed = true;
             }
         }
         if changed {
@@ -4176,6 +4166,9 @@ impl PlayerController {
                 sub.push(item);
             }
         }
+        let secondary = player_online::sync_subtitle_selection(
+            &mut sub, &mpv_get_str(ctx, "sid"), &mpv_get_str(ctx, "secondary-sid"),
+        ).to_owned();
         if !Arc::ptr_eq(&self.online.read().unwrap(), &library) {
             return;
         }
@@ -4193,6 +4186,9 @@ impl PlayerController {
                 };
                 if changed(ov.get_audio_tracks(), &audio) {
                     ov.set_audio_tracks(ModelRc::from(Rc::new(VecModel::from(audio))));
+                }
+                if ov.get_active_secondary_sub().as_str() != secondary {
+                    ov.set_active_secondary_sub(secondary.into());
                 }
                 if changed(ov.get_subtitle_tracks(), &sub) {
                     ov.set_subtitle_tracks(ModelRc::from(Rc::new(VecModel::from(sub))));

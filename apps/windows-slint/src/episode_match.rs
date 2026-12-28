@@ -35,11 +35,11 @@ re!(
 );
 re!(
     SIMPLIFIED,
-    r"(?i)简|簡|[._\[\- ](?:jpsc|sc|chs|zh[-_.]?(?:cn|hans))(?:[^a-z]|$)"
+    r"(?i)简|簡|[._\[\- &](?:jpsc|sc|chs|zh[-_.]?(?:cn|sg|hans))(?:[^a-z]|$)"
 );
 re!(
     TRAD,
-    r"(?i)繁|[._\[\- ](?:jptc|tc|cht|zh[-_.]?(?:tw|hant))(?:[^a-z]|$)"
+    r"(?i)繁|[._\[\- &](?:jptc|tc|cht|zh[-_.]?(?:tw|hk|mo|hant))(?:[^a-z]|$)"
 );
 fn number(s: &str) -> Option<u32> {
     match s.to_lowercase().as_str() {
@@ -126,6 +126,29 @@ fn key(s: &str) -> String {
         .filter(|c| c.is_alphanumeric())
         .collect()
 }
+// Local playback has no episode metadata. Only promote explicit filenames
+// to series queries; bare numbers can be movie titles, years or resolutions.
+pub fn local_query(stem: &str) -> String {
+    static MARKER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)[ ._\-\[]+(?:s(\d{1,2})[ ._-]*e|(\d{1,2})x|ep?[ ._-]*|第)(\d{1,4})(?:v\d+)?(?:$|[ ._\-\]()集话話])").unwrap()
+    });
+    let clean = GROUP.replace(stem, "");
+    let Some(c) = MARKER.captures(&clean) else {
+        return stem.to_owned();
+    };
+    let title = clean[..c.get(0).unwrap().start()].replace(['.', '_'], " ");
+    let title = title.trim();
+    let season = c
+        .get(1)
+        .or_else(|| c.get(2))
+        .and_then(|m| number(m.as_str()))
+        .unwrap_or(1);
+    let Some(ep) = number(&c[3]).filter(|_| !title.is_empty()) else {
+        return stem.to_owned();
+    };
+    format!("{title} S{season:02}E{ep:02}")
+}
+
 pub fn file_title(file: &str) -> String {
     let base = file.rsplit(['\\', '/']).next().unwrap_or("");
     let clean = GROUP.replace(base, "");
@@ -160,7 +183,11 @@ impl Hit {
         if TRAD.is_match(&a) {
             parts.push("繁中")
         }
-        if raw == "zh" {
+        if parts.is_empty()
+            && raw
+                .split('&')
+                .any(|code| matches!(code.trim(), "zh" | "中文" | "chinese"))
+        {
             parts.push("中文")
         }
         if JA.is_match(&a) {
@@ -397,6 +424,26 @@ mod tests {
                 ..Default::default()
             })
             .collect()
+    }
+
+    #[test]
+    fn bilingual_language_codes_keep_chinese() {
+        for (lang, expected) in [
+            ("zh&en", "中文+英语"),
+            ("en&zh", "中文+英语"),
+            ("en&zh-CN", "简中+英语"),
+            ("ja&zh-HK", "繁中+日语"),
+            ("zh-HK&ja", "繁中+日语"),
+            ("zh-SG&en", "简中+英语"),
+            ("zh&zh-CN&en", "简中+英语"),
+        ] {
+            let hit = Hit {
+                lang: lang.into(),
+                ..Default::default()
+            };
+            assert_eq!(hit.label(), expected);
+            assert!(hit.summary("", false).1[3]);
+        }
     }
 
     #[test]

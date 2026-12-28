@@ -154,6 +154,36 @@ fn search_query(source: i32, q: &str, movie: bool) -> Result<Vec<Hit>> {
     }
     Ok(out)
 }
+fn cat_downloads(hit: &Hit, html: &Html) -> Vec<Hit> {
+    let mut out = Vec::new();
+    for a in html.select(&Selector::parse("a[id^='download_'][href]").unwrap()) {
+        let Some(u) = link(CAT, a.attr("href").unwrap(), "/subs/") else {
+            continue;
+        };
+        if !u.to_lowercase().ends_with(".srt") {
+            continue;
+        }
+        let lang = a.attr("id").unwrap().trim_start_matches("download_");
+        // Keep the release title intact for matching. The panel displays lang separately.
+        let mut sub = row(&hit.name, u, "srt");
+        sub.lang = lang.to_owned();
+        out.push(sub);
+    }
+    out.sort_by_key(|h| {
+        if h.lang.starts_with("zh") {
+            0
+        } else if h.lang.starts_with("en") {
+            1
+        } else if h.lang.starts_with("ja") {
+            2
+        } else {
+            3
+        }
+    });
+    out.push(row("打开原站查看其他语言", hit.url.clone(), "web"));
+    out
+}
+
 pub fn expand(hit: &Hit) -> Result<Vec<Hit>> {
     let mut out = vec![];
     if hit.ext == "vault" {
@@ -179,30 +209,7 @@ pub fn expand(hit: &Hit) -> Result<Vec<Hit>> {
             ))
         }
     } else if hit.ext == "cat" {
-        for a in page(&hit.url)?.select(&Selector::parse("a[id^='download_'][href]").unwrap()) {
-            let Some(u) = link(CAT, a.attr("href").unwrap(), "/subs/") else {
-                continue;
-            };
-            if !u.to_lowercase().ends_with(".srt") {
-                continue;
-            }
-            let lang = a.attr("id").unwrap().trim_start_matches("download_");
-            let mut sub = row(&format!("{lang} · {}", hit.name), u, "srt");
-            sub.lang = lang.to_owned();
-            out.push(sub);
-        }
-        out.sort_by_key(|h| {
-            if h.name.starts_with("zh") {
-                0
-            } else if h.name.starts_with("en") {
-                1
-            } else if h.name.starts_with("ja") {
-                2
-            } else {
-                3
-            }
-        });
-        out.push(row("打开原站查看其他语言", hit.url.clone(), "web"));
+        return Ok(cat_downloads(hit, &page(&hit.url)?));
     } else if let Some(ep) = hit.ext.strip_prefix("aj:") {
         for a in page(&hit.url)?.select(&Selector::parse("a[download][href]").unwrap()) {
             let name = a.attr("download").unwrap();
@@ -394,6 +401,41 @@ mod provider_tests {
             ["示例 42|Original 42|Film Title 42"]
         );
         assert!(multi(3, "示例 42", "", true).is_err());
+    }
+
+    #[test]
+    fn cat_downloads_keep_movie_aliases_and_language_order() {
+        let html = Html::parse_document(
+            r#"
+            <a id="download_fr" href="/subs/fr.srt"></a>
+            <a id="download_ja" href="/subs/ja.srt"></a>
+            <a id="download_en" href="/subs/en.srt"></a>
+            <a id="download_zh-CN" href="/subs/zh.srt"></a>
+        "#,
+        );
+        for (name, alias) in [
+            (
+                "Trailer.Park.Boys.The.Movie.2006",
+                "Trailer Park Boys: The Movie",
+            ),
+            (
+                "Star.Wars.Episode.1.The.Phantom.Menace",
+                "Star Wars Episode 1 The Phantom Menace",
+            ),
+        ] {
+            let mut hits = cat_downloads(&row(name, CAT.into(), "cat"), &html);
+            super::super::episode_match::filter_kind(&mut hits, true, false, "示例", alias);
+            assert_eq!(
+                hits.iter().map(|h| h.lang.as_str()).collect::<Vec<_>>(),
+                ["zh-CN", "en", "ja", "fr", ""]
+            );
+            assert!(
+                hits[..4]
+                    .iter()
+                    .all(|h| h.name == name && h.action() == "加载")
+            );
+            assert_eq!(hits[4].action(), "网页");
+        }
     }
 
     #[test]

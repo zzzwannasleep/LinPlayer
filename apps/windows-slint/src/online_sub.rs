@@ -162,7 +162,15 @@ pub fn fetch(h: &Hit) -> Result<Vec<u8>> {
 
 // Decode only for validation. Playback and duplicate detection use the original bytes.
 fn has_cues(bytes: &[u8]) -> bool {
-    let contains_cue = |text: &str| text.contains("-->") || text.contains("Dialogue:");
+    static CUE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?im)^[ \t]*(?:",
+            r"(?:[0-9]+:)?[0-5]?[0-9]:[0-5]?[0-9][.,][0-9]{1,3}[ \t]*-->[ \t]*",
+            r"(?:[0-9]+:)?[0-5]?[0-9]:[0-5]?[0-9][.,][0-9]{1,3}(?:[ \t\r]|$)",
+            r"|Dialogue:[ \t]*[^,\r\n]*,(?:[ \t]*[0-9]+:[0-5]?[0-9]:[0-5]?[0-9]\.[0-9]{1,3}[ \t]*,){2})"
+        )).unwrap()
+    });
+    let contains_cue = |text: &str| CUE.is_match(text.trim_start_matches('\u{feff}'));
     let decode = match bytes {
         [0xff, 0xfe, ..] => u16::from_le_bytes,
         [0xfe, 0xff, ..] => u16::from_be_bytes,
@@ -197,6 +205,18 @@ mod tests {
                 true,
             ),
             ("<html>无字幕</html>", false),
+            (
+                "<html><!-- cached error --><body>Unavailable</body></html>",
+                false,
+            ),
+            ("Dialogue: sign in", false),
+            ("00:00:00,000 --> error", false),
+            ("\u{feff}00:00:01,000 --> 00:00:03,000\r\nTest", true),
+            ("WEBVTT\n\n00:01.000 --> 00:04.000 align:start\nTest", true),
+            (
+                "Dialogue: Marked=0,0:00:00.00,0:00:04.00,Default,,0,0,0,,Hi",
+                true,
+            ),
         ] {
             assert_eq!(has_cues(sample.as_bytes()), valid);
             let units = std::iter::once(0xfeff).chain(sample.encode_utf16());
