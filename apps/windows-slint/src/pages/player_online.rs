@@ -60,13 +60,21 @@ struct Search {
 impl Search {
     fn run(&self, parent: Option<&Hit>, is_episode: bool) -> anyhow::Result<Vec<Candidate>> {
         use online_sub::{episode_match, providers};
+        let (first, manual) = self.query.split_once('|').unwrap_or((&self.query, ""));
+        let title = providers::parse_query(first.trim(), self.movie).0;
+        let default_title = providers::parse_query(&self.default, self.movie).0;
+        let titles = format!(
+            "{title}|{manual}|{}|{default_title}|{}",
+            self.extra,
+            episode_match::file_title(&self.file)
+        );
         let hits = if let Some(hit) = parent {
             let mut hits = providers::expand(hit)?;
             episode_match::filter_kind(&mut hits, self.movie, is_episode, &self.heading);
             hits
         } else {
             let mut hits = providers::multi(self.source, &self.query, &self.extra, self.movie)?;
-            self.filter(&mut hits);
+            self.filter(&mut hits, &titles);
             hits
         };
         Ok(hits
@@ -85,7 +93,7 @@ impl Search {
                     heading: if self.movie {
                         self.heading.clone()
                     } else {
-                        hit.heading(&self.heading)
+                        hit.heading(&self.heading, &titles)
                     },
                     details,
                     languages,
@@ -95,7 +103,7 @@ impl Search {
             .collect())
     }
 
-    fn filter(&self, hits: &mut Vec<Hit>) {
+    fn filter(&self, hits: &mut Vec<Hit>, titles: &str) {
         use online_sub::{episode_match, providers::parse_query};
         let first = self.query.split('|').next().unwrap_or("").trim();
         let (title, season, ep) = parse_query(first, self.movie);
@@ -112,12 +120,7 @@ impl Search {
             } else {
                 (season, ep)
             };
-            let titles = format!(
-                "{title}|{}|{default_title}|{}",
-                self.extra,
-                episode_match::file_title(&self.file)
-            );
-            episode_match::filter(hits, season, ep, &titles, &self.file);
+            episode_match::filter(hits, season, ep, titles, &self.file);
         }
     }
 }
@@ -134,16 +137,19 @@ struct Entry {
     file: NamedTempFile,
 }
 
+fn external_sub_id(track: &Value, path: &std::path::Path) -> Option<u64> {
+    if track["type"] != "sub"
+        || track["external"] != true
+        || std::path::Path::new(track["external-filename"].as_str()?) != path
+    {
+        return None;
+    }
+    track["id"].as_u64().filter(|id| *id > 0)
+}
+
 impl Entry {
     fn matches(&self, track: &Value) -> bool {
-        track["type"] == "sub"
-            && track["external"] == true
-            && track["id"]
-                .as_u64()
-                .is_some_and(|id| id.to_string() == self.id)
-            && track["external-filename"]
-                .as_str()
-                .is_some_and(|name| std::path::Path::new(name) == self.file.path())
+        external_sub_id(track, self.file.path()).is_some_and(|id| id.to_string() == self.id)
     }
     fn same_bytes(&self, bytes: &[u8]) -> bool {
         self.file
@@ -497,13 +503,16 @@ impl PlayerController {
         let file = online_sub::save(&bytes, &hit.ext).map_err(|_| "无法保存临时字幕")?;
         let title = format!("{} · {}", hit.label(), hit.name);
         valid()?;
-        let result = ctx
-            .core
+        ctx.core
             .player_add_subtitle(json!({"url":file.path(),"title":title,"select":true}))
             .map_err(|_| "加载失败，请先播放视频")?;
-        let id = result["id"]
-            .as_u64()
-            .filter(|id| *id > 0)
+        // The core returns the current sid, which may have changed since sub-add.
+        valid()?;
+        let list = tracks(ctx)?;
+        valid()?;
+        let id = list
+            .iter()
+            .find_map(|track| external_sub_id(track, file.path()))
             .ok_or("未能确认挂载的轨道")?
             .to_string();
         items.push(Entry {
@@ -512,7 +521,7 @@ impl PlayerController {
             urls: vec![hit.url],
             file,
         });
-        Ok("已加载并选中")
+        Ok("已加载在线字幕")
     }
 
     fn run_online(self: &Arc<Self>, ctx: AppCtx, action: Action) {
@@ -611,12 +620,12 @@ mod tests {
             ..Default::default()
         });
         let mut hits = rows.to_vec();
-        search.filter(&mut hits);
+        search.filter(&mut hits, "Example");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].name, rows[0].name);
         search.query = "Example S02E04".into();
         let mut hits = rows.to_vec();
-        search.filter(&mut hits);
+        search.filter(&mut hits, "Example");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].name, rows[1].name);
     }
@@ -656,6 +665,20 @@ mod tests {
         library.tracks.lock().unwrap().clear();
         assert_eq!(labels(true, "no", true), ["加载"; 3]);
     }
+    #[test]
+    fn attached_track_is_identified_by_file_even_after_switching() {
+        let path = std::path::Path::new("online.srt");
+        let list = [
+            json!({"type":"sub","id":1,"external":true,"external-filename":"old.srt","selected":true}),
+            json!({"type":"audio","id":3,"external":true,"external-filename":path}),
+            json!({"type":"sub","id":4,"external":false,"external-filename":path}),
+            json!({"type":"sub","id":0,"external":true,"external-filename":path}),
+            json!({"type":"sub","id":2,"external":true,"external-filename":path,"selected":false}),
+        ];
+        assert_eq!(list.iter().find_map(|t| external_sub_id(t, path)), Some(2));
+        assert!(list[..4].iter().all(|t| external_sub_id(t, path).is_none()));
+    }
+
     #[test]
     fn online_only_and_cleanup() {
         let file = online_sub::save(b"test", "srt").unwrap();

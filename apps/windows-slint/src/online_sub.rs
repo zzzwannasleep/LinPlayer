@@ -156,12 +156,23 @@ pub fn download(h: &Hit) -> Result<tempfile::NamedTempFile> {
 pub fn fetch(h: &Hit) -> Result<Vec<u8>> {
     let bytes = read(client()?.get(&h.url).send()?, 5 * 1024 * 1024)?;
 
-    let text = String::from_utf8_lossy(&bytes);
-    ensure!(
-        text.contains("-->") || text.contains("Dialogue:"),
-        "无效字幕"
-    );
+    ensure!(has_cues(&bytes), "无效字幕");
     Ok(bytes)
+}
+
+// Decode only for validation. Playback and duplicate detection use the original bytes.
+fn has_cues(bytes: &[u8]) -> bool {
+    let contains_cue = |text: &str| text.contains("-->") || text.contains("Dialogue:");
+    let decode = match bytes {
+        [0xff, 0xfe, ..] => u16::from_le_bytes,
+        [0xfe, 0xff, ..] => u16::from_be_bytes,
+        _ => return contains_cue(&String::from_utf8_lossy(bytes)),
+    };
+    let units = bytes[2..].chunks_exact(2).map(|b| decode([b[0], b[1]]));
+    let text: String = char::decode_utf16(units)
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect();
+    contains_cue(&text)
 }
 pub fn save(bytes: &[u8], ext: &str) -> Result<tempfile::NamedTempFile> {
     use std::io::Write;
@@ -177,6 +188,26 @@ pub fn save(bytes: &[u8], ext: &str) -> Result<tempfile::NamedTempFile> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn validate_cues_in_utf8_and_utf16_with_bom() {
+        for (sample, valid) in [
+            ("1\n00:00:00,000 --> 00:00:04,000\n示例\n", true),
+            (
+                "[Events]\nDialogue: 0,0:00:00.00,0:00:04.00,Default,,0,0,0,,示例",
+                true,
+            ),
+            ("<html>无字幕</html>", false),
+        ] {
+            assert_eq!(has_cues(sample.as_bytes()), valid);
+            let units = std::iter::once(0xfeff).chain(sample.encode_utf16());
+            let le: Vec<_> = units.clone().flat_map(u16::to_le_bytes).collect();
+            let be: Vec<_> = units.flat_map(u16::to_be_bytes).collect();
+            assert_eq!(has_cues(&le), valid);
+            assert_eq!(has_cues(&be), valid);
+        }
+        assert!(!has_cues(&[0xff, 0xfe, 0x00]));
+    }
+
     #[test]
     fn sources() {
         assert!(!allowed(

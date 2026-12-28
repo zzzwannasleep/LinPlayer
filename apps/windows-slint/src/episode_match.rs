@@ -60,6 +60,27 @@ fn first(re: &Regex, n: &str) -> Option<u32> {
         .flatten()
         .find_map(|m| number(m.as_str()))
 }
+fn episode(name: &str, titles: Option<&str>) -> Option<u32> {
+    first(&EXPLICIT, name)
+        .or_else(|| first(&BRACKET, name))
+        .or_else(|| {
+            let titles = titles?;
+            // Skip the longest matching numeric title before interpreting bare numbers as episodes.
+            let clean = GROUP.replace(name, "");
+            let start = titles
+                .split('|')
+                .map(str::trim)
+                .filter(|t| t.bytes().any(|c| c.is_ascii_digit()))
+                .filter_map(|t| {
+                    let (prefix, rest) = clean.split_at_checked(t.len())?;
+                    (prefix.eq_ignore_ascii_case(t) && !rest.starts_with(char::is_alphanumeric))
+                        .then_some(t.len())
+                })
+                .max()
+                .unwrap_or(0);
+            first(&LOOSE, &clean[start..])
+        })
+}
 fn key(s: &str) -> String {
     s.to_lowercase()
         .chars()
@@ -261,9 +282,7 @@ pub fn filter(hits: &mut Vec<Hit>, season: u32, ep: u32, titles: &str, file: &st
         let n = h.name.as_str();
         let exact = same(n, file);
         let listed_season = first(&SEASON, n).or_else(|| first(&PAIR, n));
-        let listed_ep = first(&EXPLICIT, n)
-            .or_else(|| first(&BRACKET, n))
-            .or_else(|| first(&LOOSE, n));
+        let listed_ep = episode(n, Some(titles));
         if listed_season.is_some_and(|s| s != season) || listed_ep.is_some_and(|e| e != ep) {
             continue;
         }
@@ -424,6 +443,22 @@ mod tests {
         );
     }
     #[test]
+    fn numeric_titles_are_not_episode_numbers() {
+        let titles = "示例|86";
+        let mut hits = rows(&["86 - 02.ass", "[Group] 86 03.ass", "86 S02E02.ass"]);
+        filter(&mut hits, 1, 2, titles, "86 - 02.mkv");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].name, "86 - 02.ass");
+        assert_eq!(hits[0].heading("示例 S01E02", titles), "第 02 集  示例");
+        filter(&mut hits, 1, 86, titles, "86 - 02.mkv");
+        assert!(hits.is_empty());
+        assert_eq!(episode("[Group] 86 03.ass", Some(titles)), Some(3));
+        assert_eq!(episode("86 [02].ass", Some(titles)), Some(2));
+        assert_eq!(episode("86 S01E04.ass", Some(titles)), Some(4));
+        assert_eq!(episode("86.ass", Some(titles)), None);
+    }
+
+    #[test]
     fn rank() {
         let r = check(
             1,
@@ -475,7 +510,7 @@ fn runtime_and_filters() {
 }
 
 impl Hit {
-    pub fn heading(&self, query: &str) -> String {
+    pub fn heading(&self, query: &str, titles: &str) -> String {
         let (title, _, _) = super::providers::parse(query);
         if self.web().is_some() {
             return format!("网页搜索 · {title}");
@@ -484,13 +519,7 @@ impl Hit {
             return format!("待核对 · {title}");
         }
         let season = first(&SEASON, &self.name).or_else(|| first(&PAIR, &self.name));
-        let episode = first(&EXPLICIT, &self.name)
-            .or_else(|| first(&BRACKET, &self.name))
-            .or_else(|| {
-                (title != query)
-                    .then(|| first(&LOOSE, &self.name))
-                    .flatten()
-            });
+        let episode = episode(&self.name, (title != query).then_some(titles));
         match (season, episode) {
             (Some(s), Some(e)) => format!("S{s:02}E{e:02}  {title}"),
             (None, Some(e)) => format!("第 {e:02} 集  {title}"),
@@ -507,7 +536,10 @@ fn result_summary() {
         millis: 1422000,
         ..Default::default()
     };
-    assert_eq!(hit.heading("示例剧集 S01E02"), "S02E04  示例剧集");
+    assert_eq!(
+        hit.heading("示例剧集 S01E02", "示例剧集"),
+        "S02E04  示例剧集"
+    );
     assert_eq!(hit.summary("", false).0, "英语 · SRT · 23:42");
     let unknown = Hit { millis: 0, ..hit };
     assert_eq!(unknown.summary("", true).0, "英语 · SRT · 时长未知");
