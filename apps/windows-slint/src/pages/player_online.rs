@@ -58,19 +58,32 @@ struct Search {
 }
 
 impl Search {
-    fn run(&self, parent: Option<&Hit>, is_episode: bool) -> anyhow::Result<Vec<Candidate>> {
+    fn titles(&self) -> String {
         use online_sub::{episode_match, providers};
         let (first, manual) = self.query.split_once('|').unwrap_or((&self.query, ""));
         let title = providers::parse_query(first.trim(), self.movie).0;
         let default_title = providers::parse_query(&self.default, self.movie).0;
-        let titles = format!(
-            "{title}|{manual}|{}|{default_title}|{}",
-            self.extra,
-            episode_match::file_title(&self.file)
-        );
+        let mut titles = format!("{title}|{manual}|{}|{default_title}|", self.extra);
+        if self.movie {
+            titles.push_str(&episode_match::movie_file_title(&self.file));
+            // The search alias can stop at a year before "Episode N". Keep the
+            // complete release stem for local matching only.
+            if let Some((stem, _)) = self.file.rsplit_once('.') {
+                titles.push('|');
+                titles.push_str(stem);
+            }
+        } else {
+            titles.push_str(&episode_match::file_title(&self.file));
+        }
+        titles
+    }
+
+    fn run(&self, parent: Option<&Hit>, is_episode: bool) -> anyhow::Result<Vec<Candidate>> {
+        use online_sub::{episode_match, providers};
+        let titles = self.titles();
         let hits = if let Some(hit) = parent {
             let mut hits = providers::expand(hit)?;
-            episode_match::filter_kind(&mut hits, self.movie, is_episode, &self.heading);
+            episode_match::filter_kind(&mut hits, self.movie, is_episode, &self.heading, &titles);
             hits
         } else {
             let mut hits = providers::multi(self.source, &self.query, &self.extra, self.movie)?;
@@ -109,7 +122,7 @@ impl Search {
         let (title, season, ep) = parse_query(first, self.movie);
         let (default_title, default_season, default_ep) = parse_query(&self.default, self.movie);
         let episode = first != title || default_title != self.default;
-        episode_match::filter_kind(hits, self.movie, episode, title);
+        episode_match::filter_kind(hits, self.movie, episode, title, titles);
         if self.source != 0 {
             return;
         }
@@ -601,6 +614,53 @@ mod tests {
         assert!(results.hit(0).is_none());
         results.filter(0);
         assert_eq!(results.rows().count(), 3);
+    }
+
+    #[test]
+    fn movie_episode_in_release_or_alias_is_not_a_tv_tag() {
+        let title = "Star Wars: Episode I - The Phantom Menace";
+        let release = "Star.Wars.Episode.1.The.Phantom.Menace";
+        let dated = "Star.Wars.1977.Episode.1.The.Phantom.Menace";
+        for (stem, file, alias) in [
+            (release, format!("{release}.mkv"), ""),
+            (dated, format!("{dated}.mkv"), ""),
+            (
+                release,
+                String::new(),
+                "Star Wars Episode 1 The Phantom Menace",
+            ),
+        ] {
+            let search = Search {
+                source: 0,
+                query: title.into(),
+                default: title.into(),
+                heading: title.into(),
+                file,
+                extra: alias.into(),
+                runtime: 0.,
+                movie: true,
+            };
+            let matching = format!("{stem}.ass");
+            let mut hits: Vec<_> = [
+                matching.as_str(),
+                &format!("{stem}.S01E02.ass"),
+                &format!("{stem}.Trailer.srt"),
+                "Other.Episode.1.ass",
+                "Other [1000].ass",
+                "Movie [2024].ass",
+            ]
+            .into_iter()
+            .map(|name| Hit {
+                name: name.into(),
+                ..Default::default()
+            })
+            .collect();
+            search.filter(&mut hits, &search.titles());
+            assert_eq!(
+                hits.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(),
+                [matching.as_str(), "Movie [2024].ass"]
+            );
+        }
     }
 
     #[test]

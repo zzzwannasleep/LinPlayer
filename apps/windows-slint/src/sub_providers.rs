@@ -41,7 +41,7 @@ fn api(url: &str) -> Result<Value> {
 }
 pub fn parse(q: &str) -> (&str, u32, u32) {
     static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)^(.+?)\s+(?:S(\d{1,2})E|EP?)?(\d{1,3})$").unwrap()
+        regex::Regex::new(r"(?i)^(.+?)\s+(?:S(\d{1,2})E|EP?)?(\d{1,4})$").unwrap()
     });
     if let Some(c) = RE.captures(q) {
         (
@@ -250,7 +250,7 @@ pub fn aliases(original: &str, file: &str) -> String {
     }
     let stem = file.rsplit(['/', '\\']).next().unwrap_or("");
     static MARKER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)[ ._-]+(?:s\d{1,2}e\d+|\d{4}[._ ]|ep\d{1,3})").unwrap()
+        regex::Regex::new(r"(?i)[ ._-]+(?:s\d{1,2}e\d+|\d{4}[._ ]|ep\d{1,4})").unwrap()
     });
     if let Some(m) = MARKER.find(stem) {
         let name = stem[..m.start()].replace(['.', '_'], " ");
@@ -394,6 +394,18 @@ mod provider_tests {
             ["示例 42|Original 42|Film Title 42"]
         );
         assert!(multi(3, "示例 42", "", true).is_err());
+    }
+
+    #[test]
+    fn four_digit_episode_queries_keep_the_series_and_season() {
+        assert_eq!(parse("One Piece 1000"), ("One Piece", 1, 1000));
+        assert_eq!(parse("One Piece EP1000"), ("One Piece", 1, 1000));
+        assert_eq!(parse("One Piece S02E1000"), ("One Piece", 2, 1000));
+        assert_eq!(
+            queries(3, "海贼王 1000", "One Piece", false).unwrap(),
+            ["海贼王 1000", "One Piece 1000"]
+        );
+        assert_eq!(parse_query("Movie 2024", true), ("Movie 2024", 1, 1));
     }
 
     #[test]

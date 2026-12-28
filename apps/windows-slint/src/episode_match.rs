@@ -8,17 +8,21 @@ macro_rules! re {
 }
 re!(
     SEASON,
-    r"(?i)(?:^|[^a-z])s(?:eason)?[ ._-]*(\d{1,2})(?:[^0-9]|$)|第\s*([零一二三四五六七八九十两\d]+)\s*[季期]|(?:^|[^a-z])([iv]{2,4})(?:[^a-z]|$)|(Ⅱ|Ⅲ|Ⅳ)"
+    r"(?i)(?:^|[^a-z])s(?:eason)?[ ._-]*(\d{1,2})(?:[^0-9]|$)|第\s*([零一二三四五六七八九十两\d]+)\s*[季期]"
+);
+re!(
+    ROMAN_SEASON,
+    r"(?i)(?:^|[^a-z])([iv]{2,4})(?:[^a-z]|$)|(Ⅱ|Ⅲ|Ⅳ)"
 );
 re!(
     EXPLICIT,
-    r"(?i)(?:s\d{1,2}[ ._-]*|^|[^a-z])e(?:p(?:isode)?)?[ ._-]*(\d{1,3})(?:v\d+)?(?:[^0-9]|$)|第\s*(\d{1,3})\s*[集话話]|(?:^|[^0-9])\d{1,2}x(\d{1,3})(?:[^0-9]|$)"
+    r"(?i)(?:s\d{1,2}[ ._-]*|^|[^a-z])e(?:p(?:isode)?)?[ ._-]*(\d{1,4})(?:v\d+)?(?:[^0-9]|$)|第\s*(\d{1,4})\s*[集话話]|(?:^|[^0-9])\d{1,2}x(\d{1,4})(?:[^0-9]|$)"
 );
-re!(PAIR, r"(?i)(?:^|[ ._\[-])(\d{1,2})x\d{1,3}(?:[^0-9]|$)");
-re!(BRACKET, r"(?i)[\[【](\d{1,3})(?:v\d+)?(?:[\]】( ]|$)");
+re!(PAIR, r"(?i)(?:^|[ ._\[-])(\d{1,2})x\d{1,4}(?:[^0-9]|$)");
+re!(BRACKET, r"(?i)[\[【](\d{1,4})(?:v\d+)?(?:[\]】( ]|$)");
 re!(
     LOOSE,
-    r"(?i)(?:^|[ _\-.]|成品)(\d{1,3})(?:v\d+)?(?:$|[ _\-.()\[])"
+    r"(?i)(?:^|[ _\-.]|成品)(\d{1,4})(?:v\d+)?(?:$|[ _\-.()\[])"
 );
 re!(
     EXTRA,
@@ -27,7 +31,7 @@ re!(
 re!(GROUP, r"^\s*(?:\[[^\]]+\]\s*)+");
 re!(
     EP_MARK,
-    r"(?i)(?:\[\d{1,3}(?:v\d+)?\]|[ ._-]+s\d{1,2}e\d+|[ ._-]+(?:ep)?\d{2,3}(?:v\d+)?[ ._(-])"
+    r"(?i)(?:\[\d{1,4}(?:v\d+)?\]|[ ._-]+s\d{1,2}e\d+|[ ._-]+(?:ep)?\d{2,4}(?:v\d+)?[ ._(-])"
 );
 re!(
     SIMPLIFIED,
@@ -60,27 +64,58 @@ fn first(re: &Regex, n: &str) -> Option<u32> {
         .flatten()
         .find_map(|m| number(m.as_str()))
 }
-fn episode(name: &str, titles: Option<&str>) -> Option<u32> {
-    first(&EXPLICIT, name)
-        .or_else(|| first(&BRACKET, name))
-        .or_else(|| {
-            let titles = titles?;
-            // Skip the longest matching numeric title before interpreting bare numbers as episodes.
-            let clean = GROUP.replace(name, "");
-            let start = titles
-                .split('|')
-                .map(str::trim)
-                .filter(|t| t.bytes().any(|c| c.is_ascii_digit()))
-                .filter_map(|t| {
-                    let (prefix, rest) = clean.split_at_checked(t.len())?;
-                    (prefix.eq_ignore_ascii_case(t) && !rest.starts_with(char::is_alphanumeric))
-                        .then_some(t.len())
-                })
-                .max()
-                .unwrap_or(0);
-            first(&LOOSE, &clean[start..])
+
+// Match complete title words across release-name separators. Keep the original
+// suffix so the season and episode patterns still see their delimiters.
+fn after_title<'a>(name: &'a str, titles: &str) -> &'a str {
+    fn skip_group(s: &str) -> &str {
+        GROUP.find(s).map_or(s, |m| &s[m.end()..])
+    }
+    let clean = skip_group(name);
+    let separator = [' ', '.', '_', '-', ':', '：'];
+    titles
+        .split('|')
+        .filter_map(|title| {
+            let mut rest = clean;
+            for word in skip_group(title).split(separator).filter(|s| !s.is_empty()) {
+                let (prefix, tail) = rest
+                    .trim_start_matches(separator)
+                    .split_at_checked(word.len())?;
+                if !prefix.eq_ignore_ascii_case(word) || tail.starts_with(char::is_alphanumeric) {
+                    return None;
+                }
+                rest = tail;
+            }
+            (rest.len() < clean.len()).then_some(rest)
         })
+        .min_by_key(|rest| rest.len())
+        .unwrap_or(name)
 }
+
+fn season_episode(name: &str, titles: &str, loose: bool) -> (Option<u32>, Option<u32>) {
+    let suffix = after_title(name, titles);
+    let season = first(&SEASON, name)
+        .or_else(|| first(&PAIR, name))
+        .or_else(|| first(&ROMAN_SEASON, suffix));
+    let episode = first(&EXPLICIT, name).or_else(|| {
+        let bracket = first(&BRACKET, name);
+        if !loose || matches!(bracket, Some(n) if !(1900..=2099).contains(&n)) {
+            return bracket;
+        }
+        // A release year can precede the actual episode (Show.2024.1000).
+        let Some(m) = LOOSE.captures(suffix).and_then(|c| c.get(1)) else {
+            return bracket;
+        };
+        let n = number(m.as_str())?;
+        if (1900..=2099).contains(&n) {
+            first(&LOOSE, &suffix[m.end()..]).or(Some(n))
+        } else {
+            Some(n)
+        }
+    });
+    (season, episode)
+}
+
 fn key(s: &str) -> String {
     s.to_lowercase()
         .chars()
@@ -178,7 +213,7 @@ re!(
 );
 re!(
     TV_NUMBER,
-    r"(?i)(?:\s+-\s+|\[|【)\d{2,3}(?:v\d+)?(?:$|[\]】 ._(])|(?:^|[ ._-])s(?:eason)?[ ._-]*\d{1,2}(?:$|[ ._-])|第[零一二三四五六七八九十两\d]+季"
+    r"(?i)(?:\s+-\s+|\[|【)(\d{2,4})(?:v\d+)?(?:$|[\]】 ._(])|(?:^|[ ._-])s(?:eason)?[ ._-]*\d{1,2}(?:$|[ ._-])|第[零一二三四五六七八九十两\d]+季"
 );
 re!(FILM, r"剧场版|劇場版|(?i:\bthe movie\b)");
 re!(
@@ -218,10 +253,9 @@ pub fn movie_file_title(file: &str) -> String {
     title.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-pub fn filter_kind(hits: &mut Vec<Hit>, movie: bool, episode: bool, title: &str) {
+pub fn filter_kind(hits: &mut Vec<Hit>, movie: bool, episode: bool, title: &str, titles: &str) {
     let preview = PREVIEW.is_match(title);
     let film = FILM.is_match(title);
-    let numbered = TV_NUMBER.is_match(title) || EXPLICIT.is_match(title);
     hits.retain(|h| {
         if h.web().is_some() {
             return true;
@@ -230,8 +264,13 @@ pub fn filter_kind(hits: &mut Vec<Hit>, movie: bool, episode: bool, title: &str)
             return false;
         }
         if movie {
-            // Don't parse a trailing number or Roman numeral in a movie title as an episode.
-            numbered || !(EXPLICIT.is_match(&h.name) || TV_NUMBER.is_match(&h.name))
+            // "Episode 1" may be part of a movie title. Still reject TV tags after it.
+            let suffix = after_title(&h.name, titles);
+            !EXPLICIT.is_match(suffix)
+                && !TV_NUMBER.captures_iter(suffix).any(|c| {
+                    // A bracketed release year is common in movie filenames.
+                    !matches!(c.get(1).and_then(|m| number(m.as_str())), Some(1900..=2099))
+                })
         } else {
             !episode || film || !FILM.is_match(&h.name)
         }
@@ -281,8 +320,7 @@ pub fn filter(hits: &mut Vec<Hit>, season: u32, ep: u32, titles: &str, file: &st
     for h in hits.drain(..) {
         let n = h.name.as_str();
         let exact = same(n, file);
-        let listed_season = first(&SEASON, n).or_else(|| first(&PAIR, n));
-        let listed_ep = episode(n, Some(titles));
+        let (listed_season, listed_ep) = season_episode(n, titles, true);
         if listed_season.is_some_and(|s| s != season) || listed_ep.is_some_and(|e| e != ep) {
             continue;
         }
@@ -390,12 +428,12 @@ mod tests {
             "Example II.ass",
             "Example 剧场版",
         ]);
-        filter_kind(&mut hits, true, false, "Example 42");
+        filter_kind(&mut hits, true, false, "Example 42", "Example 42");
         assert_eq!(
             hits.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(),
             ["Example 42.srt", "Example II.ass", "Example 剧场版"]
         );
-        filter_kind(&mut hits, false, true, "Example");
+        filter_kind(&mut hits, false, true, "Example", "Example");
         assert_eq!(hits.len(), 2);
     }
 
@@ -452,10 +490,82 @@ mod tests {
         assert_eq!(hits[0].heading("示例 S01E02", titles), "第 02 集  示例");
         filter(&mut hits, 1, 86, titles, "86 - 02.mkv");
         assert!(hits.is_empty());
-        assert_eq!(episode("[Group] 86 03.ass", Some(titles)), Some(3));
-        assert_eq!(episode("86 [02].ass", Some(titles)), Some(2));
-        assert_eq!(episode("86 S01E04.ass", Some(titles)), Some(4));
-        assert_eq!(episode("86.ass", Some(titles)), None);
+        assert_eq!(season_episode("[Group] 86 03.ass", titles, true).1, Some(3));
+        assert_eq!(season_episode("86 [02].ass", titles, true).1, Some(2));
+        assert_eq!(season_episode("86 S01E04.ass", titles, true).1, Some(4));
+        assert_eq!(season_episode("86.ass", titles, true).1, None);
+    }
+
+    #[test]
+    fn title_separators_do_not_turn_numbers_into_episodes() {
+        for name in [
+            "Station.19.02.ass",
+            "Station_19_02.ass",
+            "[Group] Station - 19 - 02.ass",
+        ] {
+            let mut hits = rows(&[name, "Station.19.03.ass"]);
+            filter(&mut hits, 1, 2, "Station|Station 19", "Station.19.02.mkv");
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].name, name);
+            assert_eq!(
+                hits[0].heading("Station 19 S01E02", "Station 19"),
+                "第 02 集  Station 19"
+            );
+            filter(&mut hits, 1, 19, "Station 19", "Station.19.02.mkv");
+            assert!(hits.is_empty());
+        }
+    }
+
+    #[test]
+    fn explicit_season_wins_over_roman_title() {
+        let mut hits = rows(&[
+            "Lupin III S01E02.ass",
+            "Lupin III S03E02.ass",
+            "Lupin III S01E03.ass",
+        ]);
+        filter(&mut hits, 1, 2, "Lupin III", "Lupin III S01E02.mkv");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].name, "Lupin III S01E02.ass");
+        assert_eq!(
+            hits[0].heading("Lupin III S01E02", "Lupin III"),
+            "S01E02  Lupin III"
+        );
+        assert_eq!(
+            season_episode("Lupin III 1x02.ass", "Lupin", true),
+            (Some(1), Some(2))
+        );
+        assert_eq!(
+            season_episode("Lupin III 02.ass", "Lupin III", true),
+            (None, Some(2))
+        );
+        assert_eq!(
+            season_episode("Show II 02.ass", "Show", true),
+            (Some(2), Some(2))
+        );
+    }
+
+    #[test]
+    fn four_digit_episode_filenames() {
+        for name in [
+            "One Piece 1000.ass",
+            "One Piece [1000].ass",
+            "One Piece 第1000集.srt",
+            "One Piece 1x1000.ass",
+            "One Piece S01E1000.ass",
+            "One.Piece.2024.1000.ass",
+        ] {
+            let mut hits = rows(&[name, "One Piece 1001.ass", "One Piece S02E1000.srt"]);
+            filter(&mut hits, 1, 1000, "One Piece", "");
+            assert_eq!(hits.len(), 1, "{name}");
+            assert_eq!(hits[0].name, name);
+            assert!(
+                hits[0]
+                    .heading("One Piece S01E1000", "One Piece")
+                    .contains("1000")
+            );
+        }
+        assert_eq!(file_title("One.Piece.[1000].mkv"), "One Piece");
+        assert_eq!(season_episode("Show.1080p.ass", "Show", true).1, None);
     }
 
     #[test]
@@ -518,8 +628,7 @@ impl Hit {
         if self.name.starts_with("季集待核对") {
             return format!("待核对 · {title}");
         }
-        let season = first(&SEASON, &self.name).or_else(|| first(&PAIR, &self.name));
-        let episode = episode(&self.name, (title != query).then_some(titles));
+        let (season, episode) = season_episode(&self.name, titles, title != query);
         match (season, episode) {
             (Some(s), Some(e)) => format!("S{s:02}E{e:02}  {title}"),
             (None, Some(e)) => format!("第 {e:02} 集  {title}"),
