@@ -13,6 +13,20 @@ use super::helpers::{apply_aspect_ratio, load_persisted_aspect};
 use super::state::{PlayTarget, PlayerLaunchSpec, spawn_player_window};
 use super::PlayerController;
 
+// player.playUrl requires a URL. Keep the original path for progress and metadata.
+fn local_playback_url(path: &str) -> Option<reqwest::Url> {
+    reqwest::Url::from_file_path(std::path::absolute(path).ok()?).ok()
+}
+
+#[test]
+fn local_playback_url_preserves_special_characters() {
+    let path = "Station 19 #02 100% 中文.mkv";
+    let url = local_playback_url(path).unwrap();
+    assert_eq!(url.scheme(), "file");
+    assert!(url.fragment().is_none());
+    assert_eq!(url.to_file_path().unwrap(), std::path::absolute(path).unwrap());
+}
+
 impl PlayerController {
     fn show_file_metadata(
         &self,
@@ -627,6 +641,10 @@ impl PlayerController {
             }
             return;
         }
+        let Some(url) = local_playback_url(&path) else {
+            ctx.toast("无法解析本地视频路径", true);
+            return;
+        };
         let Some(_) = self.prepare_surface(ctx) else {
             return;
         };
@@ -658,7 +676,7 @@ impl PlayerController {
         std::thread::spawn(move || {
             let Some(result) = ctrl_bg.playback_gate.start(&library, || {
                 ctx_bg.core.player_play_url(json!({
-                    "url": path,
+                    "url": url.as_str(),
                     "title": file_name,
                     "start_secs": saved_resume,
                 }))
