@@ -1,3 +1,4 @@
+import { ListView } from "std-widgets.slint";
 import {
     Theme, TrackItemData, DanmakuLineData, ChapterMarkData, EpisodeItemData,
     StreamChoiceData, ServerLineItem, InterpLevelData, ShaderLevelData, DanmakuSearchHit, DanmakuEpisodeHit
@@ -1076,6 +1077,40 @@ export component PlayerOverlayWindow inherits Window {
     callback select-track(string, string);
     callback select-secondary-sub(string);
     callback add-external-sub();
+    in-out property <string> online-query;
+    in-out property <string> online-file;
+    in-out property <string> online-default;
+    in-out property <string> online-aliases;
+    in-out property <string> online-heading;
+    in-out property <[string]> online-details;
+    in-out property <[string]> online-titles;
+    in-out property <[string]> online-results;
+    in-out property <string> online-message;
+    in-out property <int> online-index: 0;
+    in-out property <bool> online-busy: false;
+    in-out property <int> online-source: 0;
+    in-out property <[string]> online-actions;
+    in-out property <int> online-language: 0;
+    callback filter-online(int);
+    callback refresh-online-actions();
+    changed active-secondary-sub => { root.refresh-online-actions(); }
+    callback online-search(string, int);
+    function pick-source(source: int) {
+        if (!root.online-busy && root.online-source != source) {
+            root.online-source = source; root.online-language = 0;
+            root.online-index = 0;
+            root.online-results = [];
+            root.online-message = source == 3 ? "英文剧名 + S01E02 · 英语字幕" : source == 4 ? "建议输入罗马字片名 + 集数" : "输入片名后点击搜索";
+        }
+    }
+    callback online-load(int);
+    callback remove-online(string);
+    in-out property <bool> online-movie: false;
+    function search-now() {
+        if (!root.online-busy && root.online-query != "") {
+            root.online-search(root.online-query, -1);
+        }
+    }
     callback start-ai-translate();
     callback cancel-ai-translate();
     callback start-asr-translate(string, string, string);
@@ -2042,6 +2077,101 @@ export component PlayerOverlayWindow inherits Window {
                                 }
                             }
 
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Rectangle {
+                                    height: 32px;
+                                    background: #ffffff12;
+                                    border-radius: 6px;
+                                    horizontal-stretch: 1;
+                                    if root.online-query == "": Text {
+                                        x: 9px; text: "输入片名或集数"; color: #a0a0aa; font-size: 12px;
+                                    }
+                                    TextInput {
+                                        x: 9px; width: parent.width - 18px; height: 100%;
+                                        text <=> root.online-query;
+                                        color: white; font-size: 12px;
+                                        vertical-alignment: center; single-line: true;
+                                        accepted => { root.search-now(); }
+                                    }
+                                }
+                                OsdChipBtn {
+                                    label: "搜索"; icon: @image-url("../icons/search.svg"); has-icon: true;
+                                    btn-height: 32px; clicked => { root.search-now(); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 3px;
+                                Rectangle {
+                                    height: 27px; horizontal-stretch: 1; border-radius: 5px;
+                                    background: root.online-source == 0 ? #d92d28 : src0.has-hover ? #ffffff20 : #ffffff08;
+                                    Text { text: "迅雷字幕库"; color: root.online-source == 0 ? white : #bfc0c6;
+                                        font-size: 11.5px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                                    src0 := TouchArea { mouse-cursor: pointer; clicked => { root.pick-source(0); } }
+                                }
+                                Rectangle {
+                                    height: 27px; horizontal-stretch: 1; border-radius: 5px;
+                                    background: root.online-source == 2 ? #d92d28 : src2.has-hover ? #ffffff20 : #ffffff08;
+                                    Text { text: "Subtitle Cat"; color: root.online-source == 2 ? white : #bfc0c6;
+                                        font-size: 11.5px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                                    src2 := TouchArea { mouse-cursor: pointer; clicked => { root.pick-source(2); } }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 3px;
+                                Rectangle {
+                                    height: 27px; horizontal-stretch: 1; border-radius: 5px;
+                                    background: root.online-source == 3 ? #d92d28 : src3.has-hover ? #ffffff20 : #ffffff08;
+                                    Text { text: "Subvault"; color: root.online-source == 3 ? white : #bfc0c6;
+                                        font-size: 11.5px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                                    src3 := TouchArea { mouse-cursor: pointer; clicked => { root.pick-source(3); } }
+                                }
+                                Rectangle {
+                                    height: 27px; horizontal-stretch: 1; border-radius: 5px;
+                                    background: root.online-source == 4 ? #d92d28 : src4.has-hover ? #ffffff20 : #ffffff08;
+                                    Text { text: "AJATT"; color: root.online-source == 4 ? white : #bfc0c6;
+                                        font-size: 11.5px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                                    src4 := TouchArea { mouse-cursor: pointer; clicked => { root.pick-source(4); } }
+                                }
+                            }
+                            if root.online-results.length > 0 || root.online-language != 0: HorizontalLayout {
+                                height: 26px; spacing: 2px;
+                                for lang[j] in ["全部","简中","繁中","双语","日语","英语","韩语","其他"]: Rectangle {
+                                    horizontal-stretch: 1; border-radius: 4px;
+                                    background: root.online-language == j ? #d92d28 : #ffffff12;
+                                    Text { text: lang; font-size: 11px; color: white;
+                                        horizontal-alignment: center; vertical-alignment: center; }
+                                    TouchArea { mouse-cursor: pointer;
+                                        clicked => { if !root.online-busy { root.filter-online(j); } }
+                                    }
+                                }
+                            }
+                            if root.online-message != "": Text {
+                                text: root.online-message; color: #bec3ce; font-size: 12px; overflow: elide;
+                            }
+                            if root.online-results.length > 0: ListView {
+                                height: min(216px, root.online-results.length * 61px);
+                                for row[i] in root.online-results: Rectangle {
+                                    height: 61px;
+                                    background: item-hit.has-hover ? #ffffff12 : transparent;
+                                    border-radius: 5px;
+                                    Text { x: 6px; y: 2px; width: parent.width - 64px; height: 20px;
+                                        text: root.online-titles[i]; overflow: elide; color: #f5f5f7; font-size: 13px; font-weight: 600; }
+                                    Text { x: parent.width - 55px; y: 2px; height: 20px; width: 49px;
+                                        text: root.online-actions[i] + "  ›";
+                                        color: root.online-actions[i] == "主字幕" || root.online-actions[i] == "副字幕"
+                                            ? #80e5ae : root.online-actions[i] == "已加载" ? #9ac8ff : #ff8888; font-size: 11px; horizontal-alignment: right; }
+                                    Text { x: 6px; y: 22px; width: parent.width - 12px; height: 17px;
+                                        text: root.online-details[i]; overflow: elide; color: #d0d4df; font-size: 11.5px; }
+                                    Text { x: 6px; y: 39px; width: parent.width - 12px; height: 17px;
+                                        text: row; overflow: elide; color: #a4a7b0; font-size: 11px; }
+                                    item-hit := TouchArea { mouse-cursor: pointer;
+                                        clicked => { if !root.online-busy { root.online-load(i); } }
+                                        moved => { root.pointer-activity(); }
+                                    }
+                                }
+                            }
+
                             OsdSectionHead {
                                 title: "主字幕";
                                 meta: root.subtitle-tracks.length > 0 ? (root.subtitle-tracks.length + " 轨") : "无内封";
@@ -2066,16 +2196,29 @@ export component PlayerOverlayWindow inherits Window {
                                 VerticalLayout {
                                     padding: 4px;
                                     spacing: 2px;
-                                    for tr in root.subtitle-tracks: DrawerListRow {
-                                        label: tr.title;
-                                        badge: tr.lang;
-                                        badge-pill: tr.lang != "";
-                                        badge-color: #A8AEBC;
-                                        icon: @image-url("../icons/subtitles.svg");
-                                        has-icon: true;
-                                        active: tr.selected;
-                                        clicked => { root.select-track("sub", tr.id); }
-                                        hovered-move => { root.pointer-activity(); }
+                                    for tr in root.subtitle-tracks: HorizontalLayout {
+                                        spacing: 3px;
+                                        DrawerListRow {
+                                            horizontal-stretch: 1;
+                                            label: tr.title;
+                                            badge: tr.lang;
+                                            badge-pill: tr.lang != "";
+                                            badge-color: #A8AEBC;
+                                            icon: @image-url("../icons/subtitles.svg");
+                                            has-icon: true;
+                                            active: tr.selected;
+                                            clicked => { root.select-track("sub", tr.id); }
+                                            hovered-move => { root.pointer-activity(); }
+                                        }
+                                        if tr.online-owned: Rectangle {
+                                            width: 44px; border-radius: 5px;
+                                            background: remove-hit.has-hover ? #ff555522 : transparent;
+                                            Text { text: "移除"; color: #ff9999; font-size: 12px;
+                                                horizontal-alignment: center; vertical-alignment: center; }
+                                            remove-hit := TouchArea { mouse-cursor: pointer;
+                                                clicked => { if !root.online-busy { root.remove-online(tr.id); } }
+                                            }
+                                        }
                                     }
                                 }
                             }

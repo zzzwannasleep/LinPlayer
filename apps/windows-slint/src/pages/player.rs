@@ -28,6 +28,8 @@ use crate::{
 };
 
 use super::{AppCtx, str_field};
+#[path = "player_online.rs"]
+mod player_online;
 
 const CLOCK_DEADBAND_SECS: f64 = 0.030;
 const CLOCK_HARD_SNAP_SECS: f64 = 1.0;
@@ -328,6 +330,7 @@ pub struct PlayerController {
     danmaku_on: Arc<Mutex<bool>>,
     clock: Arc<Mutex<PlaybackClock>>,
     active_item: Arc<RwLock<ActivePlayItem>>,
+    online: RwLock<Arc<player_online::Library>>,
     last_tracks: Arc<RwLock<Vec<TrackRecord>>>,
     season_tracks: Arc<RwLock<HashMap<String, SeasonTrackPref>>>,
     overlay_drop_installed: Mutex<bool>,
@@ -418,6 +421,7 @@ impl PlayerController {
                 resume_prompt_until: None,
                 eof_handled: false,
             })),
+            online: Default::default(),
             active_item: Arc::new(RwLock::new(ActivePlayItem::default())),
             last_tracks: Arc::new(RwLock::new(Vec::new())),
             season_tracks: Arc::new(RwLock::new(HashMap::new())),
@@ -739,6 +743,7 @@ impl PlayerController {
                 });
             });
         }
+        ctrl.bind_online(ctx, overlay);
         {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
@@ -2226,13 +2231,18 @@ impl PlayerController {
         };
         let ctx_bg = ctx.clone();
         let ctrl_bg = Arc::clone(self);
+        let metadata_library = self.online.read().unwrap().clone();
         self.media_info_reported.store(false, Ordering::Release);
 
         std::thread::spawn(move || {
             {
+                if !Arc::ptr_eq(&ctrl_bg.online.read().unwrap(), &metadata_library) {
+                    return;
+                }
                 let mut act = ctrl_bg.active_item.write().unwrap();
                 act.item_id = item_id.clone();
                 act.server = sess.server.clone();
+                act.series_id.clear();
                 act.local_path.clear();
             }
 
@@ -2315,7 +2325,19 @@ impl PlayerController {
                     let ov_weak = ctrl_meta.overlay.clone();
                     let host_weak = ctrl_meta.host_ui.clone();
                     let dm_query_default = dm_title.clone();
+                    let movie = raw_type == "Movie";
+                    let movie_title = detail["original_title"].as_str().unwrap_or("");
+                    let aliases = if movie {
+                        crate::online_sub::providers::movie_aliases(movie_title, &dm_file_name)
+                    } else {
+                        crate::online_sub::providers::aliases("", &dm_file_name)
+                    };
+                    let online_owner = ctrl_meta.clone();
+                    let online_file = dm_file_name.clone();
                     let _ = slint::invoke_from_event_loop(move || {
+                        if !Arc::ptr_eq(&online_owner.online.read().unwrap(), &metadata_library) {
+                            return;
+                        }
                         if let Some(hw) = host_weak.as_ref().and_then(|w| w.upgrade()) {
                             let win_t = if sub.is_empty() {
                                 title.clone()
@@ -2325,6 +2347,21 @@ impl PlayerController {
                             hw.set_window_title(win_t.into());
                         }
                         if let Some(ov) = ov_weak.upgrade() {
+                            let query = match dm_episode_no {
+                                Some(ep) if dm_season_no.unwrap_or(1) != 1 => {
+                                    format!("{title} S{:02}E{ep:02}", dm_season_no.unwrap_or(1))
+                                }
+                                Some(ep) => format!("{title} {ep:02}"),
+                                None => title.clone(),
+                            };
+                            ov.set_online_movie(movie);
+                            ov.set_online_file(online_file.into());
+                            ov.set_online_aliases(aliases.into());
+                            ov.set_online_default(query.clone().into());
+                            ov.set_online_query(title.clone().into());
+                            ov.set_online_language(0);
+                            ov.set_online_results(Default::default());
+                            ov.set_online_message("".into());
                             ov.set_media_title(title.into());
                             ov.set_media_subtitle(sub.into());
                             if !dm_query_default.is_empty() {
@@ -2586,6 +2623,13 @@ impl PlayerController {
                 hw.set_window_title(title_ui.clone().into());
             }
             if let Some(ov) = ov_weak.upgrade() {
+                ov.set_online_file(title_ui.clone().into());
+                ov.set_online_aliases("".into());
+                ov.set_online_default(dm_query_default.clone().into());
+                ov.set_online_query(dm_query_default.clone().into());
+                ov.set_online_language(0);
+                ov.set_online_results(Default::default());
+                ov.set_online_message("".into());
                 ov.set_media_title(title_ui.into());
                 ov.set_media_subtitle("本地文件播放".into());
                 if !dm_query_default.is_empty() {
@@ -2625,6 +2669,7 @@ impl PlayerController {
     }
 
     fn prepare_surface(self: &Arc<Self>, ctx: &AppCtx) -> Option<isize> {
+        self.reset_online();
         let parent_hwnd = self.with_host_window(ctx, |win| hwnd_from_slint_window(win)).flatten();
         let Some(parent_hwnd) = parent_hwnd else {
             ctx.toast("无法获取 Win32 窗口句柄", true);
@@ -4071,6 +4116,7 @@ impl PlayerController {
     }
 
     pub fn refresh_tracks(&self, ctx: &AppCtx) {
+        let library = self.online.read().unwrap().clone();
         let Ok(val) = ctx.core.player_tracks(json!({})) else {
             return;
         };
@@ -4096,6 +4142,7 @@ impl PlayerController {
                 lang: lang.clone(),
             });
             let item = TrackItemData {
+                online_owned: kind == "sub" && t["external"] == true && library.owns(&id, &title),
                 id: SharedString::from(id),
                 kind: SharedString::from(kind.as_str()),
                 title: SharedString::from(title),
@@ -4108,14 +4155,28 @@ impl PlayerController {
                 sub.push(item);
             }
         }
+        if !Arc::ptr_eq(&self.online.read().unwrap(), &library) {
+            return;
+        }
         if let Ok(mut g) = self.last_tracks.write() {
             *g = records;
         }
         let ov_weak = self.overlay.clone();
+        let current = Arc::downgrade(&library);
         let _ = slint::invoke_from_event_loop(move || {
+            if current.upgrade().is_none_or(|it| it.expired.load(Ordering::Acquire)) { return; }
             if let Some(ov) = ov_weak.upgrade() {
-                ov.set_audio_tracks(ModelRc::from(Rc::new(VecModel::from(audio))));
-                ov.set_subtitle_tracks(ModelRc::from(Rc::new(VecModel::from(sub))));
+                // Opening the drawer also requests tracks. Keep unchanged repeaters intact.
+                let changed = |model: ModelRc<TrackItemData>, rows: &[TrackItemData]| {
+                    model.row_count() != rows.len() || !model.iter().eq(rows.iter().cloned())
+                };
+                if changed(ov.get_audio_tracks(), &audio) {
+                    ov.set_audio_tracks(ModelRc::from(Rc::new(VecModel::from(audio))));
+                }
+                if changed(ov.get_subtitle_tracks(), &sub) {
+                    ov.set_subtitle_tracks(ModelRc::from(Rc::new(VecModel::from(sub))));
+                    ov.invoke_refresh_online_actions();
+                }
             }
         });
     }
@@ -4143,6 +4204,7 @@ impl PlayerController {
     /// 0ms 同步隐藏播放浮层 + 拆掉视频层 + 停掉后台几何同步循环 + 隐藏主窗口并退出事件循环，
     /// 彻底杜绝「主窗关了但播放按钮还浮在屏幕上、再点退出才关软件」的残留幽灵窗口。
     pub fn shutdown_app(&self, ctx: &AppCtx) {
+        self.reset_online();
         let was_playing = {
             let mut g = self.playing.lock().unwrap();
             let w = *g;
@@ -4203,6 +4265,7 @@ impl PlayerController {
     }
 
     fn stop_inner(&self, ctx: &AppCtx, wait_report: bool) {
+        self.reset_online();
         let was_playing = {
             let mut g = self.playing.lock().unwrap();
             let w = *g;

@@ -8,6 +8,7 @@ pub static NvOptimusEnablement: u32 = 1;
 pub static AmdPowerXpressRequestHighPerformance: u32 = 1;
 
 mod core;
+mod online_sub;
 mod pages;
 mod perf_bench;
 mod player;
