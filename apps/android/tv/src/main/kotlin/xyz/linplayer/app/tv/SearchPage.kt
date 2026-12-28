@@ -37,6 +37,8 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import xyz.linplayer.app.data.Account
 import xyz.linplayer.app.data.Block
 import xyz.linplayer.app.data.Item
@@ -95,6 +97,8 @@ fun SearchPage() {
     var aggBusy by remember { mutableStateOf(false) }
     var withEps by keepState("tv.search.eps") { false }
     var history by remember { mutableStateOf<List<String>>(emptyList()) }
+    var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+    var suppressSuggestFor by remember { mutableStateOf<String?>(null) }
     var servers by remember { mutableIntStateOf(0) }
     var result by remember { mutableStateOf<Block<List<Hit>>?>(null) }
     var retry by remember { mutableIntStateOf(0) }
@@ -119,6 +123,29 @@ fun SearchPage() {
                         }
                     }
                 }
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        snapshotFlow { q.trim() }.distinctUntilChanged().debounce(180).collect { text ->
+            if (text.isEmpty()) {
+                suggestions = emptyList()
+                suppressSuggestFor = null
+                return@collect
+            }
+            if (text == suppressSuggestFor) {
+                suggestions = emptyList()
+                return@collect
+            }
+            suppressSuggestFor = null
+            val list = runCatching {
+                app.call("emby.searchSuggest", args("query" to text, "limit" to 8))
+                    .arr()
+                    .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }
+                    .filter { it.isNotEmpty() }
+            }.getOrDefault(emptyList())
+            if (q.trim() == text && suppressSuggestFor != text) {
+                suggestions = list
             }
         }
     }
@@ -168,35 +195,64 @@ fun SearchPage() {
         Row(Modifier.contentArea()) {
             Column(Modifier.width(300.dp)) {
                 TvTextField(
-                    q, { q = it }, "搜索片名", 300.dp,
+                    q, { q = it }, "搜索片名 / 首字母", 300.dp,
                     Modifier.memo("search.input", initial = true).focusProperties { if (rail != null) up = rail },
-                    icon = LpIcons.search, onSubmit = { remember(it); aggQ = it.trim() },
+                    icon = LpIcons.search, onSubmit = {
+                        val w = it.trim()
+                        suppressSuggestFor = w.takeIf { s -> s.isNotEmpty() }
+                        suggestions = emptyList()
+                        remember(it)
+                        aggQ = w
+                    },
                 )
                 Spacer(Modifier.height(TvSp.x16))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TvText("搜索历史", t.meta, TvC.fg3)
-                    Spacer(Modifier.weight(1f))
-                    // 「清空」是看得见的按钮,不藏进菜单键【用户定 2026-07-20】
-                    if (history.isNotEmpty()) TvButton("清空", LpIcons.trash, modifier = Modifier.memo("search.clear"), onClick = {
-                        scope.launch {
-                            runCatching { app.call("prefs.setPrefs", args("search_history" to JsonArray(emptyList()))) }
-                                .onSuccess {
-                                    history = emptyList()
-                                    mem.restore("search.input")
-                                }.onFailure { app.report(it) }
+                val showSuggest = q.trim().isNotEmpty() && suggestions.isNotEmpty()
+                if (showSuggest) {
+                    TvText("搜索联想", t.meta, TvC.fg3)
+                    Spacer(Modifier.height(TvSp.x6))
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(TvSp.x2)) {
+                        items(suggestions, key = { "sug:$it" }) { term ->
+                            TvListRow(Modifier.memo("search.sug.$term"), height = t.rowH, onClick = {
+                                suppressSuggestFor = term
+                                suggestions = emptyList()
+                                q = term
+                                remember(term)
+                                if (aggregate) aggQ = term
+                            }) {
+                                Icon(LpIcons.search, null, Modifier.size(t.iconS))
+                                Spacer(Modifier.width(TvSp.x8))
+                                RowText(term, t.body)
+                            }
                         }
-                    })
-                }
-                Spacer(Modifier.height(TvSp.x6))
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(TvSp.x2)) {
-                    items(history, key = { it }) { term ->
-                        TvListRow(Modifier.memo("search.h.$term"), height = t.rowH, onClick = {
-                            q = term
-                            if (aggregate) aggQ = term.trim()
-                        }) {
-                            Icon(LpIcons.search, null, Modifier.size(t.iconS))
-                            Spacer(Modifier.width(TvSp.x8))
-                            RowText(term, t.body)
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TvText("搜索历史", t.meta, TvC.fg3)
+                        Spacer(Modifier.weight(1f))
+                        // 「清空」是看得见的按钮,不藏进菜单键【用户定 2026-07-20】
+                        if (history.isNotEmpty()) TvButton("清空", LpIcons.trash, modifier = Modifier.memo("search.clear"), onClick = {
+                            scope.launch {
+                                runCatching { app.call("prefs.setPrefs", args("search_history" to JsonArray(emptyList()))) }
+                                    .onSuccess {
+                                        history = emptyList()
+                                        mem.restore("search.input")
+                                    }.onFailure { app.report(it) }
+                            }
+                        })
+                    }
+                    Spacer(Modifier.height(TvSp.x6))
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(TvSp.x2)) {
+                        items(history, key = { it }) { term ->
+                            TvListRow(Modifier.memo("search.h.$term"), height = t.rowH, onClick = {
+                                suppressSuggestFor = term.trim()
+                                suggestions = emptyList()
+                                q = term
+                                if (aggregate) aggQ = term.trim()
+                            }) {
+                                Icon(LpIcons.search, null, Modifier.size(t.iconS))
+                                Spacer(Modifier.width(TvSp.x8))
+                                RowText(term, t.body)
+                            }
                         }
                     }
                 }

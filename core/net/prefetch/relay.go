@@ -142,19 +142,56 @@ var relayLogf = bus.Logf
 //  1. 内存开销极低（单连接仅 32KB，避免 StartPassthrough 的 4MB 缓冲尖峰）；
 //  2. 上游统一走 Go httpx.MediaTransport()，彻底解决 Android 9 系统根证书过期导致 ExoPlayer
 //     直连 HTTPS 握手失败、以及 Mihomo SOCKS5 代理 / 反代 302 重定向在播放器原生网络栈失效的问题。
-func StartStreamRelay(_ context.Context, upstreamURL string) (*Handle, error) {
+func StartStreamRelay(ctx context.Context, upstreamURL string) (*Handle, error) {
+	return StartStreamRelayWithHeaders(ctx, upstreamURL, nil)
+}
+
+// StartStreamRelayWithHeaders 同 StartStreamRelay，但会在转发每个上游 Range 请求及重定向时
+// 自动附加自定义 HTTP 头（如网盘直链必需的 Cookie / Referer / User-Agent / Authorization），
+// 让 mpv / ExoPlayer 只需请求本机 127.0.0.1 短地址，彻底避开 libavformat 超长 Cookie/URL 挂死与逗号截断。
+func StartStreamRelayWithHeaders(_ context.Context, upstreamURL string, headers map[string]string) (*Handle, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("流式透传监听失败: %w", err)
 	}
 
+	hdrCopy := make(map[string]string, len(headers))
+	hasCustomUA := false
+	for k, v := range headers {
+		k = strings.TrimSpace(k)
+		if k == "" || v == "" {
+			continue
+		}
+		if strings.EqualFold(k, "User-Agent") {
+			hasCustomUA = true
+		}
+		hdrCopy[k] = v
+	}
+	defaultUA := httpx.UA()
+
+	applyHeaders := func(req *http.Request) {
+		if !hasCustomUA {
+			req.Header.Set("User-Agent", defaultUA)
+		}
+		for k, v := range hdrCopy {
+			req.Header.Set(k, v)
+		}
+	}
+
 	client := &http.Client{
 		Transport: httpx.MediaTransport(),
 		// 不设整段 Timeout（流媒体播放可持续数小时），连接/响应头超时由 Transport 兜底。
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			applyHeaders(req)
+			return nil
+		},
 	}
 	o := &origin{
 		url:    upstreamURL,
-		ua:     httpx.UA(),
+		ua:     defaultUA,
 		client: client,
 	}
 
@@ -173,7 +210,7 @@ func StartStreamRelay(_ context.Context, upstreamURL string) (*Handle, error) {
 			http.Error(w, "invalid upstream url", http.StatusBadGateway)
 			return
 		}
-		req.Header.Set("User-Agent", o.ua)
+		applyHeaders(req)
 		rng := r.Header.Get("Range")
 		if rng != "" {
 			req.Header.Set("Range", rng)

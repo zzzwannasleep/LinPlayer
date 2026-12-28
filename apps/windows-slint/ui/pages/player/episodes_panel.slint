@@ -1,0 +1,131 @@
+import { EpisodeItemData } from "../../tokens.slint";
+
+// ── 选集面板（无框通透 16:9 封面行，正在播放温金高亮）──
+export component PlayerEpisodesPanel inherits VerticalLayout {
+    in property <[EpisodeItemData]> drawer-episodes;
+
+    callback play-episode-id(string);
+    callback open-drawer(string);
+    callback pointer-activity();
+
+    spacing: 4px;
+
+    if root.drawer-episodes.length == 0: Rectangle {
+        height: 120px;
+        Text {
+            text: "当前影片没有更多分集";
+            color: #8E95A5;
+            font-size: 12.5px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    for ep in root.drawer-episodes: Rectangle {
+        height: 66px;
+        border-radius: 9px;
+        background: ep.current
+            ? #FFFFFF1A
+            : (ep-ta.pressed ? #FFFFFF1C : (ep-ta.has-hover ? #FFFFFF10 : transparent));
+        animate background { duration: 110ms; }
+
+        if ep.current: Rectangle {
+            x: 3px;
+            y: 12px;
+            width: 2.5px;
+            height: parent.height - 24px;
+            border-radius: 1.5px;
+            background: #F3CA7A;
+        }
+
+        HorizontalLayout {
+            padding-left: ep.current ? 10px : 7px;
+            padding-right: 8px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            spacing: 10px;
+
+            // 16:9 封面缩略图 + 角标集数/播放指示
+            Rectangle {
+                width: 96px;
+                height: 54px;
+                border-radius: 6px;
+                clip: true;
+                background: #171921;
+                if ep.has-thumb: Image {
+                    source: ep.thumb;
+                    width: 100%;
+                    height: 100%;
+                    image-fit: cover;
+                }
+                if !ep.has-thumb: Image {
+                    source: @image-url("../../icons/play.svg");
+                    width: 16px;
+                    height: 16px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    colorize: #FFFFFF40;
+                }
+                // 左下角极简集号角标
+                Rectangle {
+                    x: 4px;
+                    y: parent.height - 20px;
+                    height: 16px;
+                    width: ep-idx-t.preferred-width + 8px;
+                    border-radius: 4px;
+                    background: ep.current ? #F3CA7AE6 : #0B0D13CC;
+                    ep-idx-t := Text {
+                        text: ep.index-label;
+                        color: ep.current ? #0E1016 : #FFFFFF;
+                        font-size: 9.5px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 4px;
+                Text {
+                    text: ep.name != "" ? ep.name : ep.index-label;
+                    color: ep.current ? #FFFFFF : (ep-ta.has-hover ? #FFFFFF : #E2E5EC);
+                    font-size: 12.5px;
+                    font-weight: ep.current ? 600 : 500;
+                    overflow: elide;
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    if ep.current: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 5px;
+                            height: 5px;
+                            border-radius: 2.5px;
+                            background: #F3CA7A;
+                        }
+                    }
+                    Text {
+                        text: ep.current ? "正在播放" : ep.duration;
+                        color: ep.current ? #F3CA7A : #8E95A5;
+                        font-size: 11px;
+                        font-weight: ep.current ? 600 : 400;
+                    }
+                }
+            }
+        }
+        ep-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.play-episode-id(ep.id);
+                root.open-drawer("");
+            }
+            pointer-event(ev) => {
+                if ev.kind == PointerEventKind.move { root.pointer-activity(); }
+            }
+        }
+    }
+}

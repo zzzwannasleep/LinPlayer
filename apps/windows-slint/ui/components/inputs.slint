@@ -1,0 +1,309 @@
+import { Theme } from "../tokens.slint";
+
+// ── 精致输入框(深色炭黑槽 · 浅色柔灰槽) ────────────────────────────────────
+export component CinemaInput inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <bool> password: false;
+    in property <bool> has-icon: false;
+    in property <image> icon;
+    in property <length> input-height: 40px;
+    in property <bool> pill: false;
+    callback accepted(string);
+    callback edited(string);
+
+    height: root.input-height;
+    border-radius: root.pill ? Theme.radius-pill : Theme.radius-sm;
+    background: ti.has-focus ? Theme.surface-card : Theme.input-bg;
+    border-width: 1px;
+    border-color: ti.has-focus ? Theme.accent-border : (hover.has-hover ? Theme.border-strong : Theme.border);
+    animate border-color { duration: Theme.dur-fast; }
+    animate background { duration: Theme.dur-fast; }
+
+    hover := TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => { ti.focus(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 9px;
+
+        if root.has-icon: VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 15px;
+                height: 15px;
+                colorize: ti.has-focus ? Theme.text : Theme.text-muted;
+            }
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+            clip: true;
+
+            if root.text == "": Text {
+                text: root.placeholder;
+                color: Theme.text-muted;
+                font-size: 13px;
+                vertical-alignment: center;
+                x: 0;
+                width: parent.width;
+                height: parent.height;
+            }
+
+            ti := TextInput {
+                text <=> root.text;
+                color: Theme.text;
+                font-size: 13px;
+                vertical-alignment: center;
+                input-type: root.password ? InputType.password : InputType.text;
+                single-line: true;
+                selection-background-color: Theme.accent-soft;
+                selection-foreground-color: Theme.text;
+                x: 0;
+                width: parent.width;
+                height: parent.height;
+                accepted => { root.accepted(root.text); }
+                edited => { root.edited(root.text); }
+            }
+        }
+    }
+}
+
+// ── 苹果风格滑动开关(开启翡翠绿 / 顺滑回弹动画) ────────────────────────────
+export component CinemaToggle inherits Rectangle {
+    in property <bool> checked: false;
+    callback toggled(bool);
+
+    width: 44px;
+    height: 25px;
+    border-radius: 12.5px;
+    background: root.checked ? Theme.success : Theme.surface-pill-h;
+    border-width: 1px;
+    border-color: root.checked ? Theme.success : Theme.border-strong;
+    animate background { duration: Theme.dur-fast; }
+
+    Rectangle {
+        width: 19px;
+        height: 19px;
+        border-radius: 9.5px;
+        background: #FFFFFF;
+        drop-shadow-blur: 4px;
+        drop-shadow-color: #00000044;
+        x: root.checked ? parent.width - self.width - 3px : 3px;
+        y: 3px;
+        animate x { duration: 160ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(!root.checked); }
+    }
+}
+
+// ── 无彩色高质感滑块(悬停丝滑加粗 + 跟手零延迟拖动) ────────────────────────
+export component CinemaSlider inherits Rectangle {
+    in property <float> value: 0;
+    in property <float> buffered: 0;
+    in property <float> max-value: 100;
+    in property <length> track-h: 4px;
+    in property <length> hover-track-h: 7px;
+    in property <bool> on-dark-media: false;
+    callback changed(float);
+
+    height: 24px;
+    background: transparent;
+
+    property <float> ratio: root.max-value > 0 ? clamp(root.value / root.max-value, 0, 1) : 0;
+    property <float> buf-ratio: root.max-value > 0 ? clamp(root.buffered / root.max-value, 0, 1) : 0;
+    property <bool> hot: ta.has-hover || ta.pressed;
+    property <length> cur-h: hot ? root.hover-track-h : root.track-h;
+
+    Rectangle {
+        x: 0;
+        y: (parent.height - root.cur-h) / 2;
+        width: parent.width;
+        height: root.cur-h;
+        border-radius: root.cur-h / 2;
+        background: root.on-dark-media ? #FFFFFF28 : Theme.progress-track;
+        clip: true;
+        animate height { duration: Theme.dur-fast; }
+
+        if root.buf-ratio > 0: Rectangle {
+            x: 0;
+            y: 0;
+            width: parent.width * root.buf-ratio;
+            height: parent.height;
+            background: root.on-dark-media ? #FFFFFF44 : Theme.border-strong;
+        }
+
+        Rectangle {
+            x: 0;
+            y: 0;
+            width: parent.width * root.ratio;
+            height: parent.height;
+            background: root.on-dark-media ? #FFFFFF : Theme.progress-fill;
+        }
+    }
+
+    Rectangle {
+        width: root.hot ? 14px : 0px;
+        height: root.hot ? 14px : 0px;
+        border-radius: 7px;
+        background: root.on-dark-media ? #FFFFFF : Theme.primary-bg;
+        drop-shadow-blur: 8px;
+        drop-shadow-color: Theme.shadow-card;
+        x: clamp(parent.width * root.ratio - self.width / 2, 0px, max(0px, parent.width - self.width));
+        y: (parent.height - self.height) / 2;
+        animate width { duration: Theme.dur-fast; }
+        animate height { duration: Theme.dur-fast; }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
+                if (parent.width > 0px && root.max-value > 0) {
+                    root.changed(clamp(self.mouse-x / parent.width, 0, 1) * root.max-value);
+                }
+            }
+        }
+    }
+}
+
+// ── GPU VSync 原生临界阻尼弹簧平滑滚动容器 ─────────────────────────────────
+// 单层物理驱动，彻底规避 Win32 WM_TIMER 拆包与 Flickable 内置 180ms 动画互相打架产生的分段卡顿：
+// - 临界阻尼弹簧(bounce=0)：单格滚轮柔顺启动并平稳减速落地，无回弹抖动；
+// - 连续滚轮 retarget 自动继承当前帧实时速度(C1 连续)，连滚丝滑提速、松手优雅滑行停顿；
+// - 自带悬浮极细滚动条，支持点击跳转与零延迟拖拽，自动适配深浅主题。
+export component SmoothScroll inherits Rectangle {
+    in property <length> content-width: root.width;
+    in property <length> content-height: 0px;
+    in-out property <length> content-y: 0px;
+    in property <bool> show-scrollbar: true;
+    in property <bool> consume-scroll: false;
+    // 供虚拟列表与卡片悬停抑制使用的实时视口范围与滚动态
+    out property <length> visual-y: content-box.y;
+    out property <length> vis-top: min(-content-box.y, -root.clamped-y);
+    out property <length> vis-bottom: max(-content-box.y, -root.clamped-y) + root.height;
+    out property <bool> is-scrolling: (content-box.y - root.clamped-y) > 1px
+        || (root.clamped-y - content-box.y) > 1px
+        || root.bar-dragging;
+    callback flicked();
+    callback scrolling-changed(bool);
+
+    changed is-scrolling => {
+        root.scrolling-changed(root.is-scrolling);
+    }
+
+    private property <length> max-scroll: max(0px, root.content-height - root.height);
+    private property <length> clamped-y: clamp(root.content-y, -root.max-scroll, 0px);
+    private property <bool> bar-dragging: false;
+    private property <length> drag-start-y: 0px;
+    private property <length> drag-start-scroll: 0px;
+
+    clip: true;
+    background: transparent;
+
+    changed max-scroll => {
+        if root.content-y < -root.max-scroll {
+            root.content-y = -root.max-scroll;
+        }
+    }
+
+    scroll-ta := TouchArea {
+        width: 100%;
+        height: 100%;
+
+        scroll-event(ev) => {
+            if ev.modifiers.shift || ev.delta-y == 0px {
+                return root.consume-scroll ? accept : reject;
+            }
+            if root.max-scroll <= 0px {
+                return root.consume-scroll ? accept : reject;
+            }
+            let next-y = clamp(root.clamped-y + ev.delta-y, -root.max-scroll, 0px);
+            if next-y == root.content-y {
+                return root.consume-scroll ? accept : reject;
+            }
+            root.content-y = next-y;
+            root.flicked();
+            accept
+        }
+
+        content-box := Rectangle {
+            x: 0px;
+            y: root.clamped-y;
+            width: root.content-width;
+            height: root.content-height;
+            background: transparent;
+            animate y {
+                duration: root.bar-dragging ? 0ms : 380ms;
+                easing: spring;
+            }
+
+            @children
+        }
+    }
+
+    if root.show-scrollbar && root.max-scroll > 4px: Rectangle {
+        property <length> track-h: max(1px, root.height - 16px);
+        property <length> thumb-h: clamp(track-h * (root.height / max(root.height, root.content-height)), 36px, track-h * 0.72);
+        property <length> travel: max(1px, track-h - thumb-h);
+        property <float> ratio: clamp(-content-box.y / root.max-scroll, 0.0, 1.0);
+
+        x: parent.width - 12px;
+        y: 8px;
+        width: 10px;
+        height: track-h;
+        background: transparent;
+
+        Rectangle {
+            x: bar-ta.has-hover || root.bar-dragging ? 2px : 4px;
+            y: parent.travel * parent.ratio;
+            width: bar-ta.has-hover || root.bar-dragging ? 6px : 4px;
+            height: parent.thumb-h;
+            border-radius: 3px;
+            background: Theme.text-muted.with-alpha(root.bar-dragging ? 0.78 : (bar-ta.has-hover ? 0.54 : 0.24));
+            animate x { duration: 140ms; }
+            animate width { duration: 140ms; }
+            animate background { duration: 140ms; }
+        }
+
+        bar-ta := TouchArea {
+            width: 100%;
+            height: 100%;
+            mouse-cursor: pointer;
+            pointer-event(ev) => {
+                if ev.button == PointerEventButton.left {
+                    if ev.kind == PointerEventKind.down {
+                        root.bar-dragging = true;
+                        root.drag-start-y = self.mouse-y;
+                        let thumb-top = parent.travel * parent.ratio;
+                        if self.mouse-y < thumb-top || self.mouse-y > thumb-top + parent.thumb-h {
+                            let target-ratio = clamp((self.mouse-y - parent.thumb-h / 2) / parent.travel, 0.0, 1.0);
+                            root.content-y = -root.max-scroll * target-ratio;
+                            root.drag-start-scroll = root.content-y;
+                            root.flicked();
+                        } else {
+                            root.drag-start-scroll = root.clamped-y;
+                        }
+                    } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                        root.bar-dragging = false;
+                    }
+                }
+            }
+            moved => {
+                if root.bar-dragging {
+                    let dy = self.mouse-y - root.drag-start-y;
+                    let delta-scroll = (dy / parent.travel) * root.max-scroll;
+                    root.content-y = clamp(root.drag-start-scroll - delta-scroll, -root.max-scroll, 0px);
+                    root.flicked();
+                }
+            }
+        }
+    }
+}

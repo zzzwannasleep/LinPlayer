@@ -1,0 +1,228 @@
+import { Theme, MediaItemData } from "../tokens.slint";
+import { CircleIconButton } from "buttons.slint";
+import { SmoothScroll } from "inputs.slint";
+import { CinemaPosterCard } from "cards.slint";
+
+// ── 响应式海报多列网格(随窗口宽度自动 3~7 列铺满 + 按行窗口虚拟化释放离屏 FBO) ──
+export component ResponsivePosterGrid inherits Rectangle {
+    in property <[MediaItemData]> items;
+    in property <bool> show-ranks: false;
+    in property <length> min-card-width: 196px;
+    in property <int> max-cols: 7;
+    // 可选视口范围（来自外层 SmoothScroll.vis-top / vis-bottom）：
+    // 传入后仅挂载可视区上下各 2 行缓冲窗口内的卡片，远离视口自动释放 GPU FBO，上千条目仍稳跑 180Hz
+    in property <length> viewport-top: 0px;
+    in property <length> viewport-bottom: 0px;
+    in property <length> grid-offset-y: 0px;
+    in property <bool> scrolling: false;
+    callback open-item(string);
+    callback play-item(string);
+    callback context-requested(string, string, length, length);
+
+    property <length> gap: 18px;
+    property <int> cols: max(3, min(root.max-cols, floor((root.width + root.gap) / (root.min-card-width + root.gap))));
+    property <length> card-w: (root.width - root.gap * (root.cols - 1)) / root.cols;
+    property <length> card-h: root.card-w * 1.48 + 56px;
+    property <length> row-stride: root.card-h + 18px;
+    property <int> rows: root.items.length > 0 ? floor((root.items.length + root.cols - 1) / root.cols) : 0;
+    property <bool> virtualize: root.viewport-bottom > root.viewport-top;
+    // 量化为整数行边界：仅在滚动跨过整行（~400px）时才变更，其余 99% 帧零属性传播开销
+    property <int> first-vis-row: root.virtualize
+        ? max(0, floor((root.viewport-top - root.grid-offset-y) / max(1px, root.row-stride)) - 2)
+        : 0;
+    property <int> last-vis-row: root.virtualize
+        ? ceil((root.viewport-bottom - root.grid-offset-y) / max(1px, root.row-stride)) + 2
+        : 999999;
+
+    height: root.rows > 0 ? (root.rows * root.card-h + (root.rows - 1) * 18px) : 0px;
+    background: transparent;
+
+    for item[idx] in root.items: Rectangle {
+        property <int> row-i: floor(idx / root.cols);
+        property <bool> in-window: row-i >= root.first-vis-row && row-i <= root.last-vis-row;
+        x: mod(idx, root.cols) * (root.card-w + root.gap);
+        y: row-i * root.row-stride;
+        width: root.card-w;
+        height: root.card-h;
+        background: transparent;
+        visible: in-window;
+        clip: true;
+
+        CinemaPosterCard {
+            x: 0px;
+            y: 0px;
+            item: item;
+            card-width: root.card-w;
+            rank-badge: root.show-ranks ? ("#" + (idx + 1)) : "";
+            scrolling: root.scrolling;
+            clicked(id) => { root.open-item(id); }
+            play-clicked(id) => { root.play-item(id); }
+            context-requested(id, title, mx, my) => { root.context-requested(id, title, mx, my); }
+        }
+    }
+}
+
+// ── 轻量零 FBO 骨架屏网格（仅首次无缓存加载中展示，零动画零离屏图层，彻底消除白屏跳动） ──
+export component PosterGridSkeleton inherits Rectangle {
+    in property <length> min-card-width: 196px;
+    in property <int> max-cols: 7;
+
+    property <length> gap: 18px;
+    property <int> cols: max(3, min(root.max-cols, floor((root.width + root.gap) / (root.min-card-width + root.gap))));
+    property <length> card-w: (root.width - root.gap * (root.cols - 1)) / root.cols;
+    property <length> poster-h: root.card-w * 1.48;
+    property <length> card-h: root.poster-h + 56px;
+
+    height: 2 * root.card-h + 18px;
+    background: transparent;
+
+    for idx in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]: Rectangle {
+        visible: idx < root.cols * 2;
+        x: mod(idx, root.cols) * (root.card-w + root.gap);
+        y: floor(idx / root.cols) * (root.card-h + 18px);
+        width: root.card-w;
+        height: root.card-h;
+        background: transparent;
+
+        Rectangle {
+            x: 0;
+            y: 5px;
+            width: parent.width;
+            height: root.poster-h;
+            border-radius: Theme.radius-md;
+            background: Theme.placeholder-bg;
+            border-width: 1px;
+            border-color: Theme.border;
+        }
+        Rectangle {
+            x: 0;
+            y: root.poster-h + 15px;
+            width: parent.width * 0.72;
+            height: 12px;
+            border-radius: 4px;
+            background: Theme.surface-pill;
+        }
+        Rectangle {
+            x: 0;
+            y: root.poster-h + 33px;
+            width: parent.width * 0.42;
+            height: 10px;
+            border-radius: 4px;
+            background: Theme.border-subtle;
+        }
+    }
+}
+
+// ── 章节标题栏(支持点击进全部 + 丝滑左右翻页键) ────────────────────────────
+export component ShelfHeader inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> subtitle: "";
+    in property <bool> clickable: false;
+    in property <bool> show-arrows: false;
+    callback title-clicked();
+    callback scroll-left();
+    callback scroll-right();
+
+    height: 32px;
+    alignment: space-between;
+
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: start;
+
+        Rectangle {
+            width: self.preferred-width;
+            height: 32px;
+            background: transparent;
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Text {
+                    text: root.title;
+                    color: title-ta.has-hover && root.clickable ? Theme.text-secondary : Theme.text;
+                    font-size: 19px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    animate color { duration: Theme.dur-fast; }
+                }
+                if root.clickable: VerticalLayout {
+                    alignment: center;
+                    Image {
+                        source: @image-url("../icons/chevron-right.svg");
+                        width: 17px;
+                        height: 17px;
+                        colorize: title-ta.has-hover ? Theme.text : Theme.text-muted;
+                    }
+                }
+            }
+            title-ta := TouchArea {
+                enabled: root.clickable;
+                mouse-cursor: root.clickable ? pointer : default;
+                clicked => { root.title-clicked(); }
+            }
+        }
+
+        if root.subtitle != "": Text {
+            text: root.subtitle;
+            color: Theme.text-muted;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+    }
+
+    if root.show-arrows: HorizontalLayout {
+        spacing: 8px;
+        alignment: end;
+        CircleIconButton {
+            icon: @image-url("../icons/chevron-left.svg");
+            size: 30px;
+            icon-size: 14px;
+            clicked => { root.scroll-left(); }
+        }
+        CircleIconButton {
+            icon: @image-url("../icons/chevron-right.svg");
+            size: 30px;
+            icon-size: 14px;
+            clicked => { root.scroll-right(); }
+        }
+    }
+}
+
+// ── 悬浮通知条(平滑淡入 + 12px 上滑进场,对齐 UI_PC.md §2.2) ────────────────
+export component ToastBanner inherits Rectangle {
+    in property <string> message;
+    property <bool> active: root.message != "";
+
+    height: 40px;
+    width: self.preferred-width;
+    border-radius: Theme.radius-pill;
+    background: Theme.surface-glass;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: Theme.shadow-card;
+    opacity: root.active ? 1.0 : 0.0;
+    visible: self.opacity > 0.01;
+    animate opacity { duration: Theme.dur-med; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 8px;
+        alignment: center;
+        Rectangle {
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            background: Theme.primary-bg;
+            y: (parent.height - self.height) / 2;
+        }
+        Text {
+            text: root.message;
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+    }
+}

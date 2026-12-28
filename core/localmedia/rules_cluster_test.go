@@ -194,3 +194,82 @@ func TestClusterNonStandardPaths(t *testing.T) {
 		t.Fatalf("expected existing Probed to be preserved on unchanged fingerprint")
 	}
 }
+
+func TestRulesAndClusterChineseAndAnimeNonStandard(t *testing.T) {
+	r := DefaultCompiledRules()
+
+	// 1. Fansub anime: [VCB-Studio] 剧名 [01][Ma10p_1080p][x265_flac].mkv
+	pfAnime := r.ParseFile("Anime/[VCB-Studio] 葬送的芙莉莲 [01][Ma10p_1080p][x265_flac].mkv")
+	if pfAnime.CleanTitle != "葬送的芙莉莲" || !pfAnime.HasEpisode || pfAnime.Episode != 1 {
+		t.Fatalf("fansub anime parse mismatch: %+v", pfAnime)
+	}
+	if pfAnime.ParsedHeight == nil || *pfAnime.ParsedHeight != 1080 {
+		t.Fatalf("expected height 1080, got %v", pfAnime.ParsedHeight)
+	}
+	if pfAnime.ParsedCodec == nil || *pfAnime.ParsedCodec != "HEVC" {
+		t.Fatalf("expected codec HEVC, got %v", pfAnime.ParsedCodec)
+	}
+
+	// 2. Chinese season & episode + 全24集 noise stripping
+	pfCN := r.ParseFile("TV/庆余年.第二季.第12话.全24集.2160p.HDR10.x265.mkv")
+	if pfCN.CleanTitle != "庆余年" || !pfCN.HasSeason || pfCN.Season != 2 || !pfCN.HasEpisode || pfCN.Episode != 12 {
+		t.Fatalf("chinese season/ep parse mismatch: %+v", pfCN)
+	}
+	if pfCN.ParsedRange == nil || *pfCN.ParsedRange != "HDR10" {
+		t.Fatalf("expected HDR10, got %v", pfCN.ParsedRange)
+	}
+
+	// 3. Chinese numeral episode (第十二集)
+	pfCNNum := r.ParseFile("TV/三体 第十二集.mp4")
+	if pfCNNum.CleanTitle != "三体" || !pfCNNum.HasEpisode || pfCNNum.Episode != 12 {
+		t.Fatalf("chinese numeral episode parse mismatch: %+v", pfCNNum)
+	}
+
+	// 4. Bare versioned episode (01v2.mkv) under inline-season dir
+	filesInline := []FileNode{
+		{ID: "a1", Name: "01.mp4", RelPath: "三体 第一季 (2023)/01.mp4", Size: 500 << 20},
+		{ID: "a2", Name: "02v2.mkv", RelPath: "三体 第一季 (2023)/02v2.mkv", Size: 510 << 20},
+	}
+	gInline := ClusterFiles(filesInline, r)
+	if len(gInline) != 1 || gInline[0].MediaType != "tv" || gInline[0].Title != "三体" || gInline[0].Year != 2023 {
+		t.Fatalf("inline-season bare cluster mismatch: %+v", gInline)
+	}
+	if gInline[0].Items[0].Season != 1 || gInline[0].Items[1].Ep != 2 {
+		t.Fatalf("inline-season ep assignment mismatch: %+v", gInline[0].Items)
+	}
+
+	// 5. OVA / SP / Specials -> Season 0
+	pfOVA := r.ParseFile("Anime/[VCB-Studio] 进击的巨人 [OVA02][1080p].mkv")
+	if pfOVA.CleanTitle != "进击的巨人" || !pfOVA.HasSeason || pfOVA.Season != 0 || pfOVA.Episode != 2 {
+		t.Fatalf("OVA parse mismatch: %+v", pfOVA)
+	}
+	specialsFiles := []FileNode{
+		{ID: "sp1", Name: "01.mkv", RelPath: "进击的巨人/Specials/01.mkv", Size: 300 << 20},
+		{ID: "sp2", Name: "02.mkv", RelPath: "进击的巨人/Specials/02.mkv", Size: 310 << 20},
+	}
+	gSP := ClusterFiles(specialsFiles, r)
+	if len(gSP) != 1 || gSP[0].MediaType != "tv" || gSP[0].Title != "进击的巨人" || !gSP[0].Items[0].HasSeason || gSP[0].Items[0].Season != 0 {
+		t.Fatalf("Specials dir cluster mismatch: %+v", gSP)
+	}
+
+	// 6. Multi-version movie merge in same folder (4K HDR + 1080p without year)
+	multiVer := []FileNode{
+		{ID: "mv1", Name: "流浪地球2.2160p.HDR10.x265.mkv", RelPath: "Movies/流浪地球2.2160p.HDR10.x265.mkv", Size: 12 << 30},
+		{ID: "mv2", Name: "流浪地球2.1080p.WEB-DL.x264.mkv", RelPath: "Movies/流浪地球2.1080p.WEB-DL.x264.mkv", Size: 4 << 30},
+	}
+	gMV := ClusterFiles(multiVer, r)
+	if len(gMV) != 1 || gMV[0].MediaType != "movie" || gMV[0].Title != "流浪地球2" || len(gMV[0].Items) != 2 {
+		t.Fatalf("multi-version movie cluster mismatch: %+v", gMV)
+	}
+
+	// 7. Flat mixed dir with trailing-number TV episodes + unrelated movie must NOT merge movie into TV
+	mixedFlat := []FileNode{
+		{ID: "f1", Name: "狂飙 01.mkv", RelPath: "杂片/狂飙 01.mkv", Size: 1 << 30},
+		{ID: "f2", Name: "狂飙 02.mkv", RelPath: "杂片/狂飙 02.mkv", Size: 1 << 30},
+		{ID: "f3", Name: "奥本海默.2023.2160p.mkv", RelPath: "杂片/奥本海默.2023.2160p.mkv", Size: 8 << 30},
+	}
+	gMix := ClusterFiles(mixedFlat, r)
+	if len(gMix) != 2 {
+		t.Fatalf("expected 2 distinct groups (TV + movie), got %d: %+v", len(gMix), gMix)
+	}
+}

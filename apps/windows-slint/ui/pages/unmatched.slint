@@ -1,0 +1,367 @@
+import { Theme, UnmatchedFileRow } from "../tokens.slint";
+import { AccentButton, GlassButton, SmoothScroll } from "../components.slint";
+
+// ── 独立「未识别文件」管理页（顶栏「未识别」入口直达）──────────────────────
+export component UnmatchedPage inherits Rectangle {
+    in property <[UnmatchedFileRow]> items;
+    in property <int> total-count: 0;
+    in property <bool> loading: false;
+
+    // 实时扫描 / AI 识别进度
+    in property <bool> scan-active: false;
+    in property <string> scan-phase-text: "";
+    in property <int> scan-scanned: 0;
+    in property <int> scan-total: 0;
+    in property <int> scan-matched: 0;
+    in property <string> scan-current-name: "";
+    in property <float> scan-progress-frac: 0.0;
+
+    callback ai-recognize-all();
+    callback rescan();
+    callback cancel-scan();
+    callback play-file(string, string);
+    callback manual-match(string, string);
+
+    background: Theme.bg;
+
+    SmoothScroll {
+        width: 100%;
+        height: 100%;
+        content-width: root.width;
+        content-height: col.preferred-height + 64px;
+
+        col := VerticalLayout {
+            x: 32px;
+            width: root.width - 64px;
+            height: self.preferred-height;
+            alignment: start;
+            padding-top: Theme.topbar-h + 22px;
+            padding-bottom: 56px;
+            spacing: 18px;
+
+            // ── 页头：标题 + 数量 + 右侧操作组（AI 一键识别全部 / 重新扫描）──
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 16px;
+
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 4px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        Text {
+                            text: "未识别文件";
+                            color: Theme.text;
+                            font-size: 22px;
+                            font-weight: 800;
+                            vertical-alignment: center;
+                        }
+                        if root.total-count > 0: VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                height: 22px;
+                                width: max(26px, cnt-txt.preferred-width + 14px);
+                                border-radius: Theme.radius-pill;
+                                background: Theme.gold-soft;
+                                border-width: 1px;
+                                border-color: Theme.gold-border;
+                                cnt-txt := Text {
+                                    text: root.total-count;
+                                    color: Theme.gold;
+                                    font-size: 11.5px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    width: 100%;
+                                    height: 100%;
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        text: root.total-count > 0
+                            ? "可使用 AI 一键批量识别，或逐条手动匹配 TMDB 影视元数据，也可直接播放原文件"
+                            : "所有已扫描的视频文件均已成功匹配元数据";
+                        color: Theme.text-muted;
+                        font-size: 12.5px;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: end;
+
+                    VerticalLayout {
+                        alignment: center;
+                        AccentButton {
+                            label: "AI 一键识别全部";
+                            icon: @image-url("../icons/sparkles.svg");
+                            has-icon: true;
+                            btn-height: 34px;
+                            enabled: !root.scan-active && root.items.length > 0;
+                            clicked => { root.ai-recognize-all(); }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        if !root.scan-active: GlassButton {
+                            label: "重新扫描";
+                            icon: @image-url("../icons/refresh.svg");
+                            has-icon: true;
+                            btn-height: 34px;
+                            clicked => { root.rescan(); }
+                        }
+                        if root.scan-active: GlassButton {
+                            label: "停止";
+                            icon: @image-url("../icons/close.svg");
+                            has-icon: true;
+                            danger: true;
+                            btn-height: 34px;
+                            clicked => { root.cancel-scan(); }
+                        }
+                    }
+                }
+            }
+
+            // ── 纤细实时扫描 / AI 识别进度条 ─────────────────────────────────
+            if root.scan-active: Rectangle {
+                height: scan-bar-col.preferred-height;
+                border-radius: Theme.radius-sm;
+                background: Theme.surface-card;
+                border-width: 1px;
+                border-color: Theme.gold-border;
+
+                scan-bar-col := VerticalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    padding-top: 9px;
+                    padding-bottom: 9px;
+                    spacing: 7px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        spacing: 12px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+
+                            Rectangle {
+                                height: 20px;
+                                width: ph-lbl.preferred-width + 14px;
+                                border-radius: Theme.radius-pill;
+                                background: Theme.gold-soft;
+                                ph-lbl := Text {
+                                    text: root.scan-phase-text != "" ? root.scan-phase-text : "识别中";
+                                    color: Theme.gold;
+                                    font-size: 10.5px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    width: 100%;
+                                    height: 100%;
+                                }
+                            }
+
+                            Text {
+                                text: "已处理 " + root.scan-scanned
+                                    + (root.scan-total > 0 ? (" / " + root.scan-total) : "")
+                                    + " · 已匹配 " + root.scan-matched;
+                                color: Theme.text;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        if root.scan-current-name != "": Text {
+                            text: root.scan-current-name;
+                            color: Theme.text-muted;
+                            font-size: 11.5px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            horizontal-alignment: right;
+                            overflow: elide;
+                        }
+                    }
+
+                    Rectangle {
+                        height: 3px;
+                        border-radius: 1.5px;
+                        background: Theme.progress-track;
+                        clip: true;
+
+                        Rectangle {
+                            x: 0;
+                            y: 0;
+                            width: parent.width * clamp(root.scan-progress-frac > 0.01 ? root.scan-progress-frac : 0.06, 0.0, 1.0);
+                            height: parent.height;
+                            border-radius: 1.5px;
+                            background: @linear-gradient(90deg, Theme.gold 0%, Theme.accent 100%);
+                            animate width { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                        }
+                    }
+                }
+            }
+
+            // ── 加载中占位 ────────────────────────────────────────────────────
+            if root.loading && root.items.length == 0: Rectangle {
+                height: 180px;
+                Text {
+                    text: "正在加载未识别文件列表...";
+                    color: Theme.text-muted;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            // ── 空状态 ────────────────────────────────────────────────────────
+            if !root.loading && root.items.length == 0: Rectangle {
+                height: 260px;
+                border-radius: Theme.radius-lg;
+                background: Theme.surface-card;
+                border-width: 1px;
+                border-color: Theme.border;
+
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 12px;
+                    HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 52px;
+                            height: 52px;
+                            border-radius: 26px;
+                            background: Theme.success-soft;
+                            Image {
+                                source: @image-url("../icons/check.svg");
+                                width: 24px;
+                                height: 24px;
+                                x: 14px;
+                                y: 14px;
+                                colorize: Theme.success;
+                            }
+                        }
+                    }
+                    Text {
+                        text: "当前没有未识别的视频文件";
+                        color: Theme.text;
+                        font-size: 16px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: "所有扫描到的视频均已匹配到 TMDB 元数据，可在「海报墙」直接浏览观看";
+                        color: Theme.text-muted;
+                        font-size: 12.5px;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+
+            // ── 未识别文件列表 ────────────────────────────────────────────────
+            if root.items.length > 0: VerticalLayout {
+                spacing: 8px;
+
+                for u in root.items: Rectangle {
+                    height: 62px;
+                    border-radius: Theme.radius-md;
+                    background: row-ta.has-hover ? Theme.surface-hover : Theme.surface-card;
+                    border-width: 1px;
+                    border-color: row-ta.has-hover ? Theme.border-strong : Theme.border;
+                    animate background { duration: Theme.dur-fast; }
+                    animate border-color { duration: Theme.dur-fast; }
+
+                    row-ta := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 14px;
+                        spacing: 14px;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 34px;
+                                height: 34px;
+                                border-radius: Theme.radius-xs;
+                                background: Theme.gold-soft;
+                                Image {
+                                    source: @image-url("../icons/info.svg");
+                                    width: 16px;
+                                    height: 16px;
+                                    x: 9px;
+                                    y: 9px;
+                                    colorize: Theme.gold;
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 3px;
+
+                            Text {
+                                text: u.file-name;
+                                color: Theme.text;
+                                font-size: 13.5px;
+                                font-weight: 600;
+                                overflow: elide;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Text {
+                                    text: u.rel-path;
+                                    color: Theme.text-muted;
+                                    font-size: 11.5px;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                                if u.size-text != "": Text {
+                                    text: u.size-text;
+                                    color: Theme.text-secondary;
+                                    font-size: 11.5px;
+                                    font-weight: 500;
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+
+                            VerticalLayout {
+                                alignment: center;
+                                GlassButton {
+                                    label: "播放";
+                                    icon: @image-url("../icons/play.svg");
+                                    has-icon: true;
+                                    btn-height: 30px;
+                                    clicked => { root.play-file(u.file-id, u.file-name); }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                AccentButton {
+                                    label: "手动匹配";
+                                    btn-height: 30px;
+                                    clicked => { root.manual-match(u.file-id, u.file-name); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

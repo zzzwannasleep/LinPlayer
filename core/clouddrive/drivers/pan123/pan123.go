@@ -116,6 +116,9 @@ func (d *Driver) signIn(ctx context.Context, c *http.Client, username, password 
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		return "", source.Auth("123 云盘账号或密码错误")
 	}
+	if status < 200 || status >= 300 {
+		return "", source.Msg("123 云盘登录服务异常 (HTTP %d)", status)
+	}
 	var resp struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
@@ -123,7 +126,7 @@ func (d *Driver) signIn(ctx context.Context, c *http.Client, username, password 
 			Token string `json:"token"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := drv.UnmarshalJSON(raw, &resp, "123 云盘登录"); err != nil {
 		return "", err
 	}
 	if resp.Code != 200 || resp.Data.Token == "" {
@@ -152,7 +155,7 @@ func (d *Driver) StartQR(ctx context.Context, c *http.Client, _ string) (*drv.QR
 			QRCodeURL string `json:"qrcode_url"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := drv.UnmarshalJSON(raw, &resp, "123 云盘获取二维码"); err != nil {
 		return nil, err
 	}
 	if resp.Code != 0 && resp.Code != 200 {
@@ -192,7 +195,7 @@ func (d *Driver) PollQR(ctx context.Context, c *http.Client, state map[string]st
 			UserName string `json:"username"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := drv.UnmarshalJSON(raw, &resp, "123 云盘查询扫码状态"); err != nil {
 		return nil, err
 	}
 	switch resp.Data.Status {
@@ -201,6 +204,9 @@ func (d *Driver) PollQR(ctx context.Context, c *http.Client, state map[string]st
 	case 1:
 		return &drv.QRPollResult{Status: drv.QRStatusScanned, Message: "已扫码，请在 123 云盘 App 确认"}, nil
 	case 2:
+		if strings.TrimSpace(resp.Data.Token) == "" {
+			return &drv.QRPollResult{Status: drv.QRStatusError, Message: "123 云盘扫码确认成功但未返回 Token"}, nil
+		}
 		user := resp.Data.UserName
 		if user == "" {
 			user = "123pan"
@@ -262,28 +268,38 @@ func (d *Driver) ProbeRoot(ctx context.Context, c *http.Client, s *source.Server
 	return err
 }
 
+func (d *Driver) refreshForServer(ctx context.Context, c *http.Client, s *source.Server) error {
+	if s.Username == nil || *s.Username == "" || s.Password == nil || *s.Password == "" {
+		return source.Auth("123 云盘 Token 已过期，请重新登录")
+	}
+	updates, err := d.rotator.Refresh(s.ID, func() (map[string]string, error) {
+		tok, aerr := d.signIn(ctx, c, *s.Username, *s.Password)
+		if aerr != nil {
+			return nil, aerr
+		}
+		return map[string]string{"access_token": tok}, nil
+	})
+	if err != nil {
+		return err
+	}
+	if tok := updates["access_token"]; tok != "" {
+		if s.Extra == nil {
+			s.Extra = map[string]string{}
+		}
+		s.Extra["access_token"] = tok
+		s.Token = &tok
+	}
+	return nil
+}
+
 func (d *Driver) ListDir(ctx context.Context, c *http.Client, s *source.Server, dirID string) ([]drv.FileNode, error) {
 	if err := d.rl.Wait(ctx, s.ID); err != nil {
 		return nil, err
 	}
 	nodes, needRenew, err := d.listDirOnce(ctx, c, s, dirID)
 	if err != nil && needRenew && s.Username != nil && *s.Username != "" && s.Password != nil && *s.Password != "" {
-		updates, rerr := d.rotator.Refresh(s.ID, func() (map[string]string, error) {
-			tok, aerr := d.signIn(ctx, c, *s.Username, *s.Password)
-			if aerr != nil {
-				return nil, aerr
-			}
-			return map[string]string{"access_token": tok}, nil
-		})
-		if rerr != nil {
+		if rerr := d.refreshForServer(ctx, c, s); rerr != nil {
 			return nil, rerr
-		}
-		if tok := updates["access_token"]; tok != "" {
-			if s.Extra == nil {
-				s.Extra = map[string]string{}
-			}
-			s.Extra["access_token"] = tok
-			s.Token = &tok
 		}
 		nodes, _, err = d.listDirOnce(ctx, c, s, dirID)
 	}
@@ -292,77 +308,98 @@ func (d *Driver) ListDir(ctx context.Context, c *http.Client, s *source.Server, 
 
 func (d *Driver) listDirOnce(ctx context.Context, c *http.Client, s *source.Server, dirID string) ([]drv.FileNode, bool, error) {
 	parentID := strings.TrimSpace(dirID)
-	if parentID == "" || parentID == "/" {
+	if parentID == "" || parentID == "/" || strings.EqualFold(parentID, "root") {
 		parentID = "0"
 	}
 	apiPath := "/b/api/file/list/new"
-	sk, sv := signPath(apiPath, time.Now())
-	endpoint := fmt.Sprintf("%s%s?driveId=0&limit=100&next=0&orderBy=file_name&orderDirection=asc&parentFileId=%s&trashed=false&Page=1&%s=%s",
-		d.APIBase, apiPath, url.QueryEscape(parentID), url.QueryEscape(sk), url.QueryEscape(sv))
+	const maxPages = 100
+	var out []drv.FileNode
+	nextCursor := "0"
+	seenCursors := map[string]bool{}
 
-	raw, status, _, err := drv.DoJSON(ctx, c, http.MethodGet, endpoint, nil, map[string]string{
-		"Authorization": "Bearer " + d.tokenOf(s),
-		"Platform":      platform,
-		"App-Version":   appVersion,
-	})
-	if err != nil {
-		return nil, false, err
-	}
-	if err := drv.CheckStatus(d.rl, s.ID, status, raw); err != nil {
-		return nil, status == http.StatusUnauthorized, err
-	}
-
-	var resp struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-		Data    struct {
-			InfoList []struct {
-				FileId     int64  `json:"FileId"`
-				FileName   string `json:"FileName"`
-				Type       int    `json:"Type"` // 1=folder, 0=file
-				Size       int64  `json:"Size"`
-				Etag       string `json:"Etag"`
-				S3KeyFlag  string `json:"S3KeyFlag"`
-				UpdateAt   string `json:"UpdateAt"`
-				DownloadUrl string `json:"DownloadUrl"`
-			} `json:"InfoList"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, false, err
-	}
-	if resp.Code == 401 {
-		return nil, true, source.Auth("123 云盘 Token 已过期")
-	}
-	if resp.Code != 0 {
-		return nil, false, source.Msg("123 云盘列目录失败(%d): %s", resp.Code, resp.Message)
-	}
-
-	out := make([]drv.FileNode, 0, len(resp.Data.InfoList))
-	for _, item := range resp.Data.InfoList {
-		var modUnix int64
-		if item.UpdateAt != "" {
-			if t, err := time.Parse(time.RFC3339, item.UpdateAt); err == nil {
-				modUnix = t.Unix()
+	for page := 1; page <= maxPages; page++ {
+		if page > 1 {
+			if err := d.rl.Wait(ctx, s.ID); err != nil {
+				return nil, false, err
 			}
 		}
-		metaRaw, _ := json.Marshal(map[string]any{
-			"file_id":     item.FileId,
-			"etag":        item.Etag,
-			"s3_key_flag": item.S3KeyFlag,
-			"size":        item.Size,
+		sk, sv := signPath(apiPath, time.Now())
+		endpoint := fmt.Sprintf("%s%s?driveId=0&limit=100&next=%s&orderBy=file_name&orderDirection=asc&parentFileId=%s&trashed=false&Page=%d&%s=%s",
+			d.APIBase, apiPath, url.QueryEscape(nextCursor), url.QueryEscape(parentID), page, url.QueryEscape(sk), url.QueryEscape(sv))
+
+		raw, status, _, err := drv.DoJSON(ctx, c, http.MethodGet, endpoint, nil, map[string]string{
+			"Authorization": "Bearer " + d.tokenOf(s),
+			"Platform":      platform,
+			"App-Version":   appVersion,
 		})
-		out = append(out, drv.FileNode{
-			ID:       strconv.FormatInt(item.FileId, 10),
-			Name:     item.FileName,
-			RelPath:  item.FileName,
-			IsDir:    item.Type == 1,
-			Size:     item.Size,
-			ModTime:  modUnix,
-			ETag:     item.Etag,
-			ParentID: parentID,
-			Raw:      metaRaw,
-		})
+		if err != nil {
+			return nil, false, err
+		}
+		if err := drv.CheckStatus(d.rl, s.ID, status, raw); err != nil {
+			return nil, status == http.StatusUnauthorized, err
+		}
+
+		var resp struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+			Data    struct {
+				Next     string `json:"Next"`
+				InfoList []struct {
+					FileId      int64  `json:"FileId"`
+					FileName    string `json:"FileName"`
+					Type        int    `json:"Type"` // 1=folder, 0=file
+					Size        int64  `json:"Size"`
+					Etag        string `json:"Etag"`
+					S3KeyFlag   string `json:"S3KeyFlag"`
+					Trashed     int    `json:"Trashed"`
+					UpdateAt    string `json:"UpdateAt"`
+					DownloadUrl string `json:"DownloadUrl"`
+				} `json:"InfoList"`
+			} `json:"data"`
+		}
+		if err := drv.UnmarshalJSON(raw, &resp, "123 云盘列目录"); err != nil {
+			return nil, false, err
+		}
+		if resp.Code == 401 {
+			return nil, true, source.Auth("123 云盘 Token 已过期")
+		}
+		if resp.Code != 0 {
+			return nil, false, source.Msg("123 云盘列目录失败(%d): %s", resp.Code, resp.Message)
+		}
+
+		for _, item := range resp.Data.InfoList {
+			if item.Trashed != 0 {
+				continue
+			}
+			var modUnix int64
+			if item.UpdateAt != "" {
+				if t, err := time.Parse(time.RFC3339, item.UpdateAt); err == nil {
+					modUnix = t.Unix()
+				}
+			}
+			metaRaw, _ := json.Marshal(map[string]any{
+				"file_id":     item.FileId,
+				"etag":        item.Etag,
+				"s3_key_flag": item.S3KeyFlag,
+				"size":        item.Size,
+			})
+			out = append(out, drv.FileNode{
+				ID:       strconv.FormatInt(item.FileId, 10),
+				Name:     item.FileName,
+				RelPath:  item.FileName,
+				IsDir:    item.Type == 1,
+				Size:     item.Size,
+				ModTime:  modUnix,
+				ETag:     item.Etag,
+				ParentID: parentID,
+				Raw:      metaRaw,
+			})
+		}
+		if resp.Data.Next == "" || resp.Data.Next == "-1" || len(resp.Data.InfoList) == 0 || seenCursors[resp.Data.Next] {
+			break
+		}
+		seenCursors[resp.Data.Next] = true
+		nextCursor = resp.Data.Next
 	}
 	return out, false, nil
 }
@@ -371,6 +408,17 @@ func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Serv
 	if err := d.rl.Wait(ctx, s.ID); err != nil {
 		return nil, err
 	}
+	rp, needRenew, err := d.resolvePlayOnce(ctx, c, s, node)
+	if err != nil && needRenew && s.Username != nil && *s.Username != "" && s.Password != nil && *s.Password != "" {
+		if rerr := d.refreshForServer(ctx, c, s); rerr != nil {
+			return nil, rerr
+		}
+		rp, _, err = d.resolvePlayOnce(ctx, c, s, node)
+	}
+	return rp, err
+}
+
+func (d *Driver) resolvePlayOnce(ctx context.Context, c *http.Client, s *source.Server, node drv.FileNode) (*source.ResolvedPlay, bool, error) {
 	var meta struct {
 		FileID    int64  `json:"file_id"`
 		Etag      string `json:"etag"`
@@ -400,10 +448,10 @@ func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Serv
 		"App-Version":   appVersion,
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := drv.CheckStatus(d.rl, s.ID, status, raw); err != nil {
-		return nil, err
+		return nil, status == http.StatusUnauthorized, err
 	}
 
 	var resp struct {
@@ -413,17 +461,17 @@ func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Serv
 			DownloadURL string `json:"DownloadUrl"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, err
+	if err := drv.UnmarshalJSON(raw, &resp, "123 云盘获取直链"); err != nil {
+		return nil, false, err
 	}
 	if resp.Code == 401 {
-		return nil, source.Auth("123 云盘 Token 已过期")
+		return nil, true, source.Auth("123 云盘 Token 已过期")
 	}
 	if resp.Code != 0 || resp.Data.DownloadURL == "" {
-		return nil, source.Msg("123 云盘获取直链失败(%d): %s", resp.Code, resp.Message)
+		return nil, false, source.Msg("123 云盘获取直链失败(%d): %s", resp.Code, resp.Message)
 	}
 	rp := source.Simple(resp.Data.DownloadURL, node.Name, map[string]string{
 		"Referer": "https://www.123pan.com/",
 	})
-	return &rp, nil
+	return &rp, false, nil
 }

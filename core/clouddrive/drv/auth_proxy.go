@@ -47,7 +47,7 @@ func (p *AuthProxy) RefreshToken(ctx context.Context, c *http.Client, kind, refr
 	}
 	refreshToken = strings.TrimSpace(refreshToken)
 	if refreshToken == "" {
-		return nil, source.Auth("missing refresh_token")
+		return nil, source.Auth("缺少 refresh_token，请重新登录")
 	}
 
 	var endpoint string
@@ -117,15 +117,15 @@ func (p *AuthProxy) RefreshToken(ctx context.Context, c *http.Client, kind, refr
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusBadRequest {
-		return nil, source.Auth("auth proxy rejected refresh_token (%d): %s", resp.StatusCode, truncate(string(raw), 200))
+		return nil, source.Auth("授权令牌已失效或被拒绝 (HTTP %d): %s", resp.StatusCode, truncate(string(raw), 200))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, source.Msg("auth proxy error (%d): %s", resp.StatusCode, truncate(string(raw), 200))
+		return nil, source.Msg("授权代理服务异常 (HTTP %d): %s", resp.StatusCode, truncate(string(raw), 200))
 	}
 
 	var tok AuthProxyToken
-	if err := json.Unmarshal(raw, &tok); err != nil {
-		return nil, fmt.Errorf("auth proxy invalid JSON: %w", err)
+	if err := UnmarshalJSON(raw, &tok, "授权代理"); err != nil {
+		return nil, err
 	}
 	if tok.AccessToken == "" {
 		// Some proxy responses wrap error in JSON with 200 status.

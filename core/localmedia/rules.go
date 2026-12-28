@@ -76,6 +76,7 @@ type CompiledRules struct {
 	Pack       RulePack
 	ETag       string
 	UpdatedAt  int64
+	MPWords    *MPWordEngine
 	ignoreDirs map[string]bool
 	ignoreKeys []string
 
@@ -90,29 +91,46 @@ type CompiledRules struct {
 
 // ParsedFile 单文件基于规则包解析出的结构化信息。
 type ParsedFile struct {
-	RelPath        string
-	FileName       string
-	CleanTitle     string
-	Year           int
-	Season         int
-	Episode        int
-	HasSeason      bool
-	HasEpisode     bool
-	ExplicitTMDBID int64
-	ExplicitIMDBID string
-	ParsedHeight   *int64
-	ParsedRange    *string
-	IsIgnored      bool
-	Confidence     float64
-	BareEpNumber   int // 裸序号（如 01.mp4 / E01.mkv / 第01集）用于目录上下文聚类
-	HasBareNumber  bool
+	RelPath           string
+	FileName          string
+	CleanTitle        string
+	Year              int
+	Season            int
+	Episode           int
+	HasSeason         bool
+	HasEpisode        bool
+	ExplicitTMDBID    int64
+	ExplicitIMDBID    string
+	ExplicitMediaType string // "tv" | "movie"（来自 MoviePilot {[tmdbid=...;type=...]} 标签）
+	ParsedHeight      *int64
+	ParsedRange       *string
+	ParsedCodec       *string
+	IsIgnored         bool
+	Confidence        float64
+	BareEpNumber      int    // 裸序号（如 01.mp4 / 01v2.mkv / E01.mkv / 三体 05）用于目录上下文聚类
+	BareTitle         string // 去除尾部裸序号后的片名候选（用于同目录兄弟文件聚类）
+	HasBareNumber     bool
 }
 
 var (
-	yearRe        = regexp.MustCompile(`(?:^|[\s._\-\[\(（【])((?:19|20)\d{2})(?:$|[\s._\-\]\)）】])`)
-	bareNumRe     = regexp.MustCompile(`^(?:[Ee][Pp]?\.?\s*)?(\d{1,4})(?:\s*[vV]\d)?$`)
-	trailingNumRe = regexp.MustCompile(`[\s._\-]+(\d{1,3})$`)
-	multiSpaceRe  = regexp.MustCompile(`\s+`)
+	yearRe           = regexp.MustCompile(`(?:^|[\s._\-\[\(（【])((?:19|20)\d{2})(?:$|[\s._\-\]\)）】])`)
+	bareNumRe        = regexp.MustCompile(`^(?:[Ee][Pp]?\.?\s*)?(\d{1,4})(?:\s*[vV]\d)?$`)
+	trailingNumRe    = regexp.MustCompile(`[\s._\-]+(\d{1,3})(?:[vV]\d)?$`)
+	multiSpaceRe     = regexp.MustCompile(`\s+`)
+	inlineSeasonCNRe = regexp.MustCompile(`第\s*([0-9一二三四五六七八九十两]+)\s*季`)
+	inlineSeasonENRe = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(（【])(?:season[ ._-]*(\d{1,2})|s(\d{1,2})(?:$|[\s._\-\]\)）】]))`)
+	cnEpisodeRe      = regexp.MustCompile(`第\s*([一二三四五六七八九十百零两]+)\s*[集话話期]`)
+	specialEpRe      = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(（【])(?:SP|OVA|OAD|Special|特别篇|番外)[ ._-]*(\d{1,3})(?:[vV]\d)?(?:$|[\s._\-\]\)）】])`)
+	specialDirRe     = regexp.MustCompile(`(?i)^(?:specials?|sp|sps|ova|oad|特别篇|番外)(?:$|\s|\(|\[|（|【)`)
+	codecExtractors  = []struct {
+		re    *regexp.Regexp
+		label string
+	}{
+		{regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(hevc|h\.?265|x265|ma10p)(?:$|[^a-z0-9])`), "HEVC"},
+		{regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(av1)(?:$|[^a-z0-9])`), "AV1"},
+		{regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(avc|h\.?264|x264|hi10p)(?:$|[^a-z0-9])`), "AVC"},
+		{regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(vp9)(?:$|[^a-z0-9])`), "VP9"},
+	}
 
 	rulesMu     sync.RWMutex
 	activeRules *CompiledRules
@@ -227,7 +245,7 @@ func CompileRulePack(pack RulePack) (*CompiledRules, error) {
 	}, nil
 }
 
-// DefaultCompiledRules 编译内置基线规则包。
+// DefaultCompiledRules 编译内置基线规则包（含内置 MoviePilot 离线识别词）。
 func DefaultCompiledRules() *CompiledRules {
 	var pack RulePack
 	if err := json.Unmarshal(embeddedRulesJSON, &pack); err != nil {
@@ -237,6 +255,7 @@ func DefaultCompiledRules() *CompiledRules {
 	if err != nil {
 		panic("localmedia: embedded default_rules.json compile failed: " + err.Error())
 	}
+	c.MPWords = DefaultMPWordEngine()
 	return c
 }
 
@@ -244,7 +263,7 @@ func rulesCachePath() string {
 	return filepath.Join(paths.Root(), "local_media", "rules_cache.json")
 }
 
-// CurrentRules 返回当前生效的编译后规则包（优先缓存，失败回落内置基线）。
+// CurrentRules 返回当前生效的编译后规则包（优先缓存，失败回落内置基线，并挂载 MoviePilot 识别词引擎）。
 func CurrentRules() *CompiledRules {
 	rulesMu.RLock()
 	if activeRules != nil {
@@ -259,11 +278,14 @@ func CurrentRules() *CompiledRules {
 	if activeRules != nil {
 		return activeRules
 	}
+	var loaded *CompiledRules
 	if cached, err := loadRulesCache(rulesCachePath()); err == nil && cached != nil {
-		activeRules = cached
-		return activeRules
+		loaded = cached
+	} else {
+		loaded = DefaultCompiledRules()
 	}
-	activeRules = DefaultCompiledRules()
+	loaded.MPWords = CurrentMPWords()
+	activeRules = loaded
 	return activeRules
 }
 
@@ -289,67 +311,112 @@ func loadRulesCache(p string) (*CompiledRules, error) {
 	return CompileRulePack(raw)
 }
 
-// RefreshRules 从云端拉取规则包并做大小上限 + 正则编译校验，校验通过后原子落盘。
+// RefreshRules 从云端拉取规则包与/或 MoviePilot 识别词并做安全校验，通过后原子落盘。
+// 支持：
+//   - rulesURL 为空：刷新默认 MoviePilot 社区识别词（TV.txt + anime.txt）
+//   - rulesURL 含多个逗号/换行分隔 URL：.txt 走 MoviePilot 识别词引擎，其余走 JSON RulePack
+//
 // 若校验或网络失败，保持上一份可用规则不变并返回错误。
 func RefreshRules(ctx context.Context, rulesURL string, client *http.Client) (version string, updated bool, err error) {
 	cur := CurrentRules()
-	u := strings.TrimSpace(rulesURL)
-	if u == "" {
-		return cur.Pack.Version, false, nil
+	urls := splitRulesURLs(rulesURL)
+	if len(urls) == 0 {
+		eng, mpErr := RefreshMPWords(ctx, DefaultMPWordsURLs, client)
+		if mpErr != nil {
+			return cur.Pack.Version, false, mpErr
+		}
+		rulesMu.Lock()
+		next := *cur
+		next.MPWords = eng
+		next.UpdatedAt = time.Now().Unix()
+		activeRules = &next
+		rulesMu.Unlock()
+		return next.Pack.Version, true, nil
 	}
-	if client == nil {
-		client = httpx.Client()
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return cur.Pack.Version, false, err
-	}
-	if cur.ETag != "" {
-		req.Header.Set("If-None-Match", cur.ETag)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return cur.Pack.Version, false, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotModified {
-		return cur.Pack.Version, false, nil
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return cur.Pack.Version, false, fmt.Errorf("localmedia: rules fetch HTTP %d", resp.StatusCode)
-	}
-	limited := io.LimitReader(resp.Body, maxRulePackBytes+1)
-	body, err := io.ReadAll(limited)
-	if err != nil {
-		return cur.Pack.Version, false, err
-	}
-	if len(body) > maxRulePackBytes {
-		return cur.Pack.Version, false, fmt.Errorf("localmedia: rules pack exceeds 1MB limit")
-	}
-	var pack RulePack
-	if err := json.Unmarshal(body, &pack); err != nil {
-		return cur.Pack.Version, false, fmt.Errorf("localmedia: invalid rules JSON: %w", err)
-	}
-	compiled, err := CompileRulePack(pack)
-	if err != nil {
-		return cur.Pack.Version, false, err
-	}
-	compiled.ETag = strings.TrimSpace(resp.Header.Get("ETag"))
-	compiled.UpdatedAt = time.Now().Unix()
 
-	changed := pack.Version != cur.Pack.Version || compiled.ETag != cur.ETag
-	env := rulesCacheEnvelope{
-		ETag:      compiled.ETag,
-		UpdatedAt: compiled.UpdatedAt,
-		Pack:      pack,
+	var jsonURLs, txtURLs []string
+	for _, u := range urls {
+		if isTXTURL(u) {
+			txtURLs = append(txtURLs, u)
+		} else {
+			jsonURLs = append(jsonURLs, u)
+		}
 	}
-	if out, err := json.MarshalIndent(env, "", "  "); err == nil {
-		_ = fsx.WriteFileAtomic(rulesCachePath(), out, 0o644)
+
+	next := *cur
+	anyChanged := false
+
+	if len(jsonURLs) > 0 {
+		u := jsonURLs[0]
+		if client == nil {
+			client = httpx.Client()
+		}
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if reqErr != nil {
+			return cur.Pack.Version, false, reqErr
+		}
+		if cur.ETag != "" {
+			req.Header.Set("If-None-Match", cur.ETag)
+		}
+		resp, doErr := client.Do(req)
+		if doErr != nil {
+			return cur.Pack.Version, false, doErr
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRulePackBytes+1))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			return cur.Pack.Version, false, readErr
+		}
+		if resp.StatusCode != http.StatusNotModified {
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				return cur.Pack.Version, false, fmt.Errorf("localmedia: rules fetch HTTP %d", resp.StatusCode)
+			}
+			if len(body) > maxRulePackBytes {
+				return cur.Pack.Version, false, fmt.Errorf("localmedia: rules pack exceeds 1MB limit")
+			}
+			var pack RulePack
+			if jsonErr := json.Unmarshal(body, &pack); jsonErr != nil {
+				return cur.Pack.Version, false, fmt.Errorf("localmedia: invalid rules JSON: %w", jsonErr)
+			}
+			compiled, compErr := CompileRulePack(pack)
+			if compErr != nil {
+				return cur.Pack.Version, false, compErr
+			}
+			compiled.ETag = strings.TrimSpace(resp.Header.Get("ETag"))
+			compiled.UpdatedAt = time.Now().Unix()
+			compiled.MPWords = cur.MPWords
+
+			if pack.Version != cur.Pack.Version || compiled.ETag != cur.ETag {
+				anyChanged = true
+			}
+			env := rulesCacheEnvelope{
+				ETag:      compiled.ETag,
+				UpdatedAt: compiled.UpdatedAt,
+				Pack:      pack,
+			}
+			if out, mErr := json.MarshalIndent(env, "", "  "); mErr == nil {
+				_ = fsx.WriteFileAtomic(rulesCachePath(), out, 0o644)
+			}
+			next = *compiled
+		}
 	}
-	rulesMu.Lock()
-	activeRules = compiled
-	rulesMu.Unlock()
-	return compiled.Pack.Version, changed, nil
+
+	if len(txtURLs) > 0 {
+		eng, mpErr := RefreshMPWords(ctx, txtURLs, client)
+		if mpErr != nil {
+			return cur.Pack.Version, false, mpErr
+		}
+		next.MPWords = eng
+		next.UpdatedAt = time.Now().Unix()
+		anyChanged = true
+	}
+
+	if anyChanged {
+		rulesMu.Lock()
+		activeRules = &next
+		rulesMu.Unlock()
+	}
+	return next.Pack.Version, anyChanged, nil
 }
 
 // ResetRulesCacheForTest 仅用于测试重置内存中的规则缓存。
@@ -407,12 +474,15 @@ func containsWordToken(s, kw string) bool {
 	return false
 }
 
-// ParseSeasonDir 尝试从目录名中提取季号（如 "Season 1"、"S02"、"第二季"）。
+// ParseSeasonDir 尝试从目录名中提取季号（如 "Season 1"、"S02"、"第二季"、"Specials" -> 0）。
 func (r *CompiledRules) ParseSeasonDir(dirName string) (int, bool) {
 	if r == nil {
 		return 0, false
 	}
 	name := strings.TrimSpace(dirName)
+	if specialDirRe.MatchString(name) {
+		return 0, true
+	}
 	for _, re := range r.seasonDirRes {
 		m, err := re.FindStringMatch(name)
 		if err != nil || m == nil {
@@ -422,9 +492,46 @@ func (r *CompiledRules) ParseSeasonDir(dirName string) (int, bool) {
 			if n, ok := parseSeasonNumber(g.String()); ok {
 				return n, true
 			}
+		} else if specialDirRe.MatchString(m.String()) {
+			return 0, true
 		}
 	}
 	return 0, false
+}
+
+// ExtractInlineSeason 从包含片名的目录名或文件名中提取内联季号（如 "三体 第一季"、"Show Season 2"）。
+func ExtractInlineSeason(text string) (season int, hasSeason bool, stripped string) {
+	s := strings.TrimSpace(text)
+	if m := inlineSeasonCNRe.FindStringSubmatchIndex(s); m != nil {
+		if n, ok := parseSeasonNumber(s[m[2]:m[3]]); ok {
+			stripped = strings.TrimSpace(s[:m[0]] + " " + s[m[1]:])
+			return n, true, stripped
+		}
+	}
+	if m := inlineSeasonENRe.FindStringSubmatchIndex(s); m != nil {
+		numStr := ""
+		if m[2] >= 0 && m[3] > m[2] {
+			numStr = s[m[2]:m[3]]
+		} else if m[4] >= 0 && m[5] > m[4] {
+			numStr = s[m[4]:m[5]]
+		}
+		if n, err := strconv.Atoi(numStr); err == nil && n >= 0 {
+			stripped = strings.TrimSpace(s[:m[0]] + " " + s[m[1]:])
+			return n, true, stripped
+		}
+	}
+	return 0, false, s
+}
+
+// ExtractCodec 从文件名中提取视频编码标签（HEVC / AVC / AV1 / VP9）。
+func ExtractCodec(text string) *string {
+	for _, ext := range codecExtractors {
+		if ext.re.MatchString(text) {
+			lbl := ext.label
+			return &lbl
+		}
+	}
+	return nil
 }
 
 func parseSeasonNumber(s string) (int, bool) {
@@ -528,8 +635,17 @@ func (r *CompiledRules) CleanTitleString(raw string) (title string, year int) {
 				break
 			}
 		}
+		// 将下划线先替换为空格，确保 \b 边界噪声正则能命中 Ma10p_1080p 等字幕组标签
+		s = strings.ReplaceAll(s, "_", " ")
 		for _, re := range r.noiseRes {
 			s, _ = re.Replace(s, " ", -1, -1)
+		}
+	}
+
+	// 清理内联季标注（如 "三体 第一季" -> "三体"），仅在剥离后仍有实质片名时生效
+	if _, ok, stripped := ExtractInlineSeason(s); ok {
+		if len([]rune(normalizeSeparators(stripped))) >= 1 {
+			s = stripped
 		}
 	}
 
@@ -581,11 +697,40 @@ func (r *CompiledRules) ParseFile(relPath string) ParsedFile {
 	// 1. 显式 ID（整个相对路径都扫描）
 	pf.ExplicitTMDBID, pf.ExplicitIMDBID = r.ExtractExplicitIDs(norm)
 
-	// 2. 分辨率与动态范围标签
+	// 1.5 应用 MoviePilot 识别词预处理（屏蔽词 / 替换词 / 集偏移 / {[tmdbid=...;type=...;s=...;e=...]}）
+	work := strings.TrimSpace(stem)
+	var mpRes MPApplyResult
+	if r != nil && r.MPWords != nil {
+		mpRes = r.MPWords.Apply(work)
+		work = strings.TrimSpace(mpRes.Text)
+	} else {
+		mpRes = extractMPOverrideTags(MPApplyResult{Text: work})
+		work = strings.TrimSpace(mpRes.Text)
+	}
+	if mpRes.TMDBID > 0 {
+		pf.ExplicitTMDBID = mpRes.TMDBID
+	}
+	if mpRes.MediaType != "" {
+		pf.ExplicitMediaType = mpRes.MediaType
+	}
+
+	// 2. 分辨率、动态范围与编码标签（优先原文件名，再用 MP 改写后结果补全）
 	pf.ParsedHeight, pf.ParsedRange = r.ExtractTags(fileName)
+	pf.ParsedCodec = ExtractCodec(fileName)
+	if work != stem {
+		h2, r2 := r.ExtractTags(work)
+		if pf.ParsedHeight == nil {
+			pf.ParsedHeight = h2
+		}
+		if pf.ParsedRange == nil {
+			pf.ParsedRange = r2
+		}
+		if pf.ParsedCodec == nil {
+			pf.ParsedCodec = ExtractCodec(work)
+		}
+	}
 
 	// 3. 剥离片头字幕组标签
-	work := strings.TrimSpace(stem)
 	if r != nil {
 		for _, re := range r.explicitIDRes {
 			work, _ = re.Replace(work, " ", -1, -1)
@@ -607,17 +752,33 @@ func (r *CompiledRules) ParseFile(relPath string) ParsedFile {
 		}
 	}
 
-	// 4. 检测裸编号（如 "01"、"E02"、"EP03"）
+	// 4. 检测裸编号（如 "01"、"01v2"、"E02"、"EP03"）
+	titlePart := work
 	if m := bareNumRe.FindStringSubmatch(strings.TrimSpace(work)); m != nil {
 		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 && n < 2000 {
 			pf.BareEpNumber = n
 			pf.HasBareNumber = true
+			titlePart = ""
 		}
 	}
 
-	// 5. 匹配季/集正则
-	titlePart := work
-	if r != nil {
+	// 5. 匹配季/集正则（含 OVA/SP/Specials -> Season 0 与中文数字集数）
+	if !pf.HasBareNumber {
+		if m := specialEpRe.FindStringSubmatchIndex(work); m != nil {
+			if en, err := strconv.Atoi(work[m[2]:m[3]]); err == nil && en > 0 {
+				pf.Season = 0
+				pf.HasSeason = true
+				pf.Episode = en
+				pf.HasEpisode = true
+				if m[0] > 0 {
+					titlePart = work[:m[0]]
+				} else {
+					titlePart = ""
+				}
+			}
+		}
+	}
+	if !pf.HasBareNumber && !pf.HasEpisode && r != nil {
 		for _, re := range r.episodeRes {
 			m, err := re.FindStringMatch(work)
 			if err != nil || m == nil {
@@ -646,20 +807,55 @@ func (r *CompiledRules) ParseFile(relPath string) ParsedFile {
 			}
 		}
 	}
+	// 中文数字集数兜底（如 "第一集"、"第十二话"）
+	if !pf.HasBareNumber && !pf.HasEpisode {
+		if m := cnEpisodeRe.FindStringSubmatchIndex(work); m != nil {
+			if en, ok := parseSeasonNumber(work[m[2]:m[3]]); ok && en > 0 {
+				pf.Episode = en
+				pf.HasEpisode = true
+				if m[0] > 0 {
+					titlePart = work[:m[0]]
+				} else {
+					titlePart = ""
+				}
+			}
+		}
+	}
+	// 内联季号（如 "三体.第二季.第05集.mkv"）
+	if !pf.HasSeason && titlePart != "" {
+		if sn, ok, stripped := ExtractInlineSeason(titlePart); ok {
+			pf.Season = sn
+			pf.HasSeason = true
+			titlePart = stripped
+		}
+	}
 
-	// 若未命中显式集号但尾部带序号（如 "三体 05"），记录 BareEpNumber 供同目录兄弟文件聚类判断
+	// 若未命中显式集号但尾部带序号（如 "三体 05"），记录 BareEpNumber 与去尾号片名供同目录兄弟文件聚类判断
 	if !pf.HasEpisode && !pf.HasBareNumber {
 		cleanedForTrail, _ := r.CleanTitleString(work)
-		if m := trailingNumRe.FindStringSubmatch(cleanedForTrail); m != nil {
-			if n, err := strconv.Atoi(m[1]); err == nil && n > 0 && n <= 999 {
+		if m := trailingNumRe.FindStringSubmatchIndex(cleanedForTrail); m != nil {
+			if n, err := strconv.Atoi(cleanedForTrail[m[2]:m[3]]); err == nil && n > 0 && n <= 999 {
 				pf.BareEpNumber = n
 				pf.HasBareNumber = true
+				pf.BareTitle = strings.TrimSpace(cleanedForTrail[:m[0]])
 			}
 		}
 	}
 
 	// 6. 清洗片名与年份
-	pf.CleanTitle, pf.Year = r.CleanTitleString(titlePart)
+	if titlePart != "" {
+		pf.CleanTitle, pf.Year = r.CleanTitleString(titlePart)
+	}
+
+	// 6.5 应用 MoviePilot 直连标签的季/集强制覆写（如 {[tmdbid=113808;type=tv;s=2]}）
+	if mpRes.HasSeason {
+		pf.Season = mpRes.Season
+		pf.HasSeason = true
+	}
+	if mpRes.HasEpisode {
+		pf.Episode = mpRes.Episode
+		pf.HasEpisode = true
+	}
 
 	// 7. 计算初始置信度
 	pf.Confidence = scoreParsedConfidence(pf)

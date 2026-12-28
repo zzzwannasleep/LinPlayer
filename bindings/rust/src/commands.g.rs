@@ -40,6 +40,7 @@ pub const ALL_COMMANDS: &[&str] = &[
     "emby.reportProgress",
     "emby.scanLibraries",
     "emby.search",
+    "emby.searchSuggest",
     "emby.seasonEpisodes",
     "emby.seriesSeasons",
     "emby.providers",
@@ -430,7 +431,7 @@ pub trait LinPlayerCommands {
     /// 发一条命令并等待 result 事件返回。
     fn call(&self, command: &str, args: Value) -> Result<Value, Self::Error>;
 
-    // ---- Emby 浏览与详情 · emby.* (48 条) ----
+    // ---- Emby 浏览与详情 · emby.* (49 条) ----
     fn emby_aggregate_overview(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("emby.aggregateOverview", args)
     }
@@ -523,6 +524,9 @@ pub trait LinPlayerCommands {
     }
     fn emby_search(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("emby.search", args)
+    }
+    fn emby_search_suggest(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("emby.searchSuggest", args)
     }
     fn emby_season_episodes(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("emby.seasonEpisodes", args)

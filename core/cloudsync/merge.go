@@ -82,9 +82,9 @@ func (e *Envelope) SetTombstone(key string, hlc string) {
 
 // MergeResult 描述一次按 key 合并的结果及双方是否需要更新。
 type MergeResult struct {
-	Merged      Envelope
-	NeedApply   bool // 合并结果与 local 不同（需要应用到本地存储）
-	NeedUpload  bool // 合并结果与 remote 不同（需要推送到云端）
+	Merged     Envelope
+	NeedApply  bool // 合并结果与 local 不同（需要应用到本地存储）
+	NeedUpload bool // 合并结果与 remote 不同（需要推送到云端）
 }
 
 // MergeEnvelopes 对本地与远端 Envelope 按 key 独立执行 HLC + Tombstone 合并（SPEC §4.4）。
@@ -93,7 +93,7 @@ type MergeResult struct {
 //  1. 仅一侧存在：保留该侧（含 tombstone）。
 //  2. 两侧均存在：
 //     - 对 domain == "history" 且两侧均未删除、物理时间相差 <= 60s 时：
-//       Played=true 优先于 false；均未看完时取较大 LastPositionTicks。
+//     Played=true 优先于 false；均未看完时取较大 LastPositionTicks。
 //     - 其余情况：HLC 全序大者胜；较新侧若为 deleted: true，则墓碑胜出，彻底防删除复活。
 //     - HLC 完全相同时：deleted: true 优先。
 func MergeEnvelopes(local, remote Envelope, domain string) MergeResult {

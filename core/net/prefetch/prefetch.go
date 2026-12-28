@@ -228,6 +228,8 @@ type origin struct {
 	// ua 上游请求的 User-Agent。旁路模式下**它就是用户正在看的那一路**,
 	// 用 LinPlayerPreload 那条道会让服主在日志里把它错认成一次旁路预取。
 	ua string
+	// headers 可选的附加请求头（网盘直链必需的 Cookie / Referer / Authorization 等）。
+	headers map[string]string
 	closed          atomic.Bool
 	stop            notifier
 	client          *http.Client
@@ -247,6 +249,24 @@ type origin struct {
 //
 // threads 会被钳进 2~4;cacheLimit 是用户设的视频缓存上限(决定环形槽位数)。
 func Start(ctx context.Context, upstreamURL string, threads int, cacheLimit int64, onInvalid ResignFn) (*Handle, error) {
+	return StartWithHeaders(ctx, upstreamURL, threads, cacheLimit, nil, onInvalid)
+}
+
+// StartWithHeaders 同 Start，但会在探测与每个 4MB 分片 Range 请求及 302 跳转时自动附加
+// 自定义 HTTP 头（如网盘直链必需的 Cookie / Referer / User-Agent / Authorization）。
+// 使用有界 Range（bytes=start-end）拉取，彻底避开网盘 CDN 对开放式 bytes=0- 的限速与 libavformat 挂死。
+// 网盘场景严格控制并发拉取线程数（threads 钳进 1~2），避免触发 115 等网盘风控；超前缓存窗口仍按用户缓存设置走。
+func StartWithHeaders(ctx context.Context, upstreamURL string, threads int, cacheLimit int64, headers map[string]string, onInvalid ResignFn) (*Handle, error) {
+	if len(headers) > 0 {
+		if threads < 1 {
+			threads = 1
+		}
+		if threads > 2 {
+			threads = 2
+		}
+		readAhead := max64(readAheadBytes(threads, cacheLimit)/ChunkSize, 1)
+		return start(ctx, upstreamURL, threads, cacheLimit, readAhead, httpx.UA(), headers, onInvalid)
+	}
 	if threads < 2 {
 		threads = 2
 	}
@@ -254,7 +274,7 @@ func Start(ctx context.Context, upstreamURL string, threads int, cacheLimit int6
 		threads = 4
 	}
 	readAhead := max64(readAheadBytes(threads, cacheLimit)/ChunkSize, 1)
-	return start(ctx, upstreamURL, threads, cacheLimit, readAhead, httpx.PreloadUA(), onInvalid)
+	return start(ctx, upstreamURL, threads, cacheLimit, readAhead, httpx.PreloadUA(), headers, onInvalid)
 }
 
 // StartPassthrough 起一个**只旁路落盘**的代理:mpv 要哪一段就拉哪一段,顺手写进
@@ -266,27 +286,57 @@ func Start(ctx context.Context, upstreamURL string, threads int, cacheLimit int6
 // ★ worker 仍然是 2 个:超前窗口只有一段时它们本来就只有一段在飞,
 // 而把 worker 压到 1 会碰上当初把 threads 钳进 2~4 的那个竞态修复。
 func StartPassthrough(ctx context.Context, upstreamURL string, cacheLimit int64, onInvalid ResignFn) (*Handle, error) {
-	return start(ctx, upstreamURL, 2, cacheLimit, 1, httpx.UA(), onInvalid)
+	return StartPassthroughWithHeaders(ctx, upstreamURL, cacheLimit, nil, onInvalid)
+}
+
+// StartPassthroughWithHeaders 同 StartPassthrough，支持附带网盘直链所需的自定义 HTTP Headers。
+func StartPassthroughWithHeaders(ctx context.Context, upstreamURL string, cacheLimit int64, headers map[string]string, onInvalid ResignFn) (*Handle, error) {
+	return start(ctx, upstreamURL, 2, cacheLimit, 1, httpx.UA(), headers, onInvalid)
 }
 
 func start(ctx context.Context, upstreamURL string, threads int, cacheLimit int64,
-	readAheadChunks int64, ua string, onInvalid ResignFn) (*Handle, error) {
+	readAheadChunks int64, ua string, headers map[string]string, onInvalid ResignFn) (*Handle, error) {
+	var hdrCopy map[string]string
+	if len(headers) > 0 {
+		hdrCopy = make(map[string]string, len(headers))
+		for k, v := range headers {
+			k = strings.TrimSpace(k)
+			if k == "" || v == "" {
+				continue
+			}
+			if strings.EqualFold(k, "User-Agent") {
+				ua = v
+				continue
+			}
+			hdrCopy[k] = v
+		}
+	}
 	var transports []*http.Transport
 	rt := tlspolicy.TransportWith(func(tr *http.Transport) {
 		transports = append(transports, tr)
 	})
 	o := &origin{
 		url: upstreamURL, threads: threads, ua: ua,
+		headers:         hdrCopy,
 		readAheadChunks: readAheadChunks,
 		// ★ 预取拉上游用 LinPlayerPreload 这条 UA 道(SPEC §14.1):
 		//   服主要能把「替 mpv 提前拉的旁路请求」和「用户正在看的那一路」在日志里分开。
 		// ★ 走 tlspolicy:不走的话自签名服务器上「多线程加载」一开就取不到流
 		// ★ CheckRedirect 不是为了拦跳转,是为了**顺路把 302 的 Cache-Control 收下来**
 		//   —— 直链落点能缓存多久,只有那一跳自己知道。见 resolve.go。
-		client:     &http.Client{Transport: rt, CheckRedirect: captureRedirectTTL},
 		transports: transports,
 		onInvalid:  onInvalid,
 		liveMap:    map[int64]*live{},
+	}
+	o.client = &http.Client{
+		Transport: rt,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if err := captureRedirectTTL(req, via); err != nil {
+				return err
+			}
+			o.applyHeaders(req)
+			return nil
+		},
 	}
 	if err := o.probe(ctx, upstreamURL); err != nil {
 		o.closeIdleConns()
@@ -328,6 +378,13 @@ func start(ctx context.Context, upstreamURL string, threads int, cacheLimit int6
 	return h, nil
 }
 
+func (o *origin) applyHeaders(req *http.Request) {
+	req.Header.Set("User-Agent", o.ua)
+	for k, v := range o.headers {
+		req.Header.Set(k, v)
+	}
+}
+
 // probe 探总大小 + Content-Type:`Range: bytes=0-0` → 206 + `Content-Range: bytes 0-0/<total>`。
 func (o *origin) probe(ctx context.Context, u string) error {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -338,7 +395,7 @@ func (o *origin) probe(ctx context.Context, u string) error {
 		return err
 	}
 	req.Header.Set("Range", "bytes=0-0")
-	req.Header.Set("User-Agent", o.ua)
+	o.applyHeaders(req)
 	resp, err := o.client.Do(req)
 	if err != nil {
 		return fmt.Errorf("探测文件大小失败: %w", err)
@@ -472,7 +529,7 @@ func (o *origin) fetchOnce(ctx context.Context, u string, start, end int64, l *l
 		return true, false
 	}
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
-	req.Header.Set("User-Agent", o.ua)
+	o.applyHeaders(req)
 
 	// 单 Timer 看门狗：覆盖建连/响应头与整个收体过程，每收到字节即 Reset，
 	// 0 额外 goroutine、1 个 Timer/chunk，彻底消除每 64KB 派生 goroutine 与 time.After 风暴。

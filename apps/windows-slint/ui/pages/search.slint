@@ -14,6 +14,7 @@ export component SearchPage inherits Rectangle {
     in property <string> scope-id: "";
     in property <string> scope-name: "";
     in property <[string]> history;
+    in property <[string]> suggestions;
     in property <[MediaItemData]> results;
     in property <[AggregateSearchGroup]> agg-groups;
     in property <string> error-text: "";
@@ -35,6 +36,7 @@ export component SearchPage inherits Rectangle {
     }
 
     callback search(string, string);
+    callback query-edited(string);
     callback toggle-include-episodes(bool);
     callback toggle-aggregate(bool);
     callback clear-scope();
@@ -329,14 +331,47 @@ export component SearchPage inherits Rectangle {
                     spacing: 10px;
                     CinemaInput {
                         text <=> root.query;
-                        placeholder: "输入片名、剧名或关键词后按回车搜索...";
+                        placeholder: "输入片名、剧名、首字母或关键词后按回车搜索...";
                         horizontal-stretch: 1;
+                        edited(t) => { root.query-edited(t); }
                         accepted => { root.search(root.query, root.filter-type); }
                     }
                     AccentButton {
                         label: root.loading ? "搜索中..." : "搜索";
                         btn-height: 40px;
                         clicked => { root.search(root.query, root.filter-type); }
+                    }
+                }
+
+                // 首字母 / 关键词在线联想胶囊条
+                if root.query != "" && root.suggestions.length > 0: HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    height: 32px;
+                    Text {
+                        text: "联想";
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    Flickable {
+                        horizontal-stretch: 1;
+                        height: 32px;
+                        interactive: true;
+                        content-height: 32px;
+                        content-width: sug-row.preferred-width;
+                        sug-row := HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            for term in root.suggestions: PillChip {
+                                label: term;
+                                clicked => {
+                                    root.query = term;
+                                    root.search(term, root.filter-type);
+                                }
+                            }
+                        }
                     }
                 }
 

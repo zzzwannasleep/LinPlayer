@@ -2,6 +2,7 @@ package clouddrive_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -274,6 +275,51 @@ func TestAliyunDriverRotationAndSpaces(t *testing.T) {
 	rp, err := d.ResolvePlay(ctx, srv.Client(), s, nodes[0], "")
 	if err != nil || rp.URL != "https://cdn.alipan.com/4k.mp4" {
 		t.Fatalf("ResolvePlay failed: %+v, err=%v", rp, err)
+	}
+}
+
+func TestAliyunPollQR_BizExtBase64(t *testing.T) {
+	bizJSON := `{"pds_login_result":{"refreshToken":"rt-from-bizext","accessToken":"at-from-bizext","userId":"u-biz","nickName":"AliUser"}}`
+	bizB64 := base64.StdEncoding.EncodeToString([]byte(bizJSON))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/newlogin/qrcode/query.do":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"content": map[string]any{
+					"data": map[string]any{
+						"qrCodeStatus": "CONFIRMED",
+						"bizExt":       bizB64,
+					},
+				},
+			})
+		case "/v2/user/get":
+			if r.Header.Get("Authorization") != "Bearer at-from-bizext" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"user_id":           "u-biz",
+				"nick_name":         "AliUser",
+				"resource_drive_id": "res-biz",
+			})
+		}
+	}))
+	defer srv.Close()
+
+	d := aliyun.New(nil)
+	d.TVQRBase = srv.URL
+	d.APIBase = srv.URL
+	d.AuthBase = srv.URL
+
+	res, err := d.PollQR(context.Background(), srv.Client(), map[string]string{"t": "1", "ck": "ck1"})
+	if err != nil {
+		t.Fatalf("PollQR err: %v", err)
+	}
+	if res.Status != drv.QRStatusConfirmed || res.Login == nil {
+		t.Fatalf("expected confirmed login, got %+v", res)
+	}
+	if res.Login.Extra["refresh_token"] != "rt-from-bizext" || res.Login.Extra["drive_id"] != "res-biz" {
+		t.Fatalf("unexpected login extra: %+v", res.Login.Extra)
 	}
 }
 
@@ -561,5 +607,274 @@ func TestThunderPikPakOverseasDrivers(t *testing.T) {
 	gdrp, err := gd.ResolvePlay(ctx, srv.Client(), gds, gdn[0], "")
 	if err != nil || gdrp.HTTPHeaders["Authorization"] != "Bearer at-ov" {
 		t.Fatalf("GDrive ResolvePlay failed: %+v, err=%v", gdrp, err)
+	}
+}
+
+func TestSanitizeCookieAndQuarkDownloadRotation(t *testing.T) {
+	cleaned := drv.SanitizeCookie("Cookie: __puus=old_val;\r\n __pus=keep_me")
+	if drv.ExtractCookieKey(cleaned, "__puus") != "old_val" || drv.ExtractCookieKey(cleaned, "__pus") != "keep_me" {
+		t.Fatalf("SanitizeCookie failed: %q", cleaned)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/1/clouddrive/file/sort":
+			w.Header().Add("Set-Cookie", "__puus=rotated_on_login; Path=/")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": 200,
+				"data":   map[string]any{"list": []map[string]any{}},
+			})
+		case "/1/clouddrive/file/download":
+			w.Header().Add("Set-Cookie", "__puus=rotated_on_download; Path=/")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": 200,
+				"data": []map[string]any{
+					{"fid": "q1", "file_name": "ep.mkv", "download_url": "https://dl.quark.cn/ep.mkv"},
+				},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	d := quark.NewQuark(nil)
+	d.Cfg.APIBase = srv.URL
+	ctx := context.Background()
+
+	res, err := d.LoginCookie(ctx, srv.Client(), "Cookie: __puus=initial; __pus=keep", "", nil)
+	if err != nil {
+		t.Fatalf("LoginCookie failed: %v", err)
+	}
+	if drv.ExtractCookieKey(res.Extra["cookie"], "__puus") != "rotated_on_login" {
+		t.Fatalf("expected rotated __puus from LoginCookie probe, got %q", res.Extra["cookie"])
+	}
+
+	s := &source.Server{ID: res.ServerID, Extra: res.Extra}
+	rp, err := d.ResolvePlay(ctx, srv.Client(), s, drv.FileNode{ID: "q1", Name: "ep.mkv"}, "")
+	if err != nil {
+		t.Fatalf("ResolvePlay failed: %v", err)
+	}
+	if drv.ExtractCookieKey(rp.HTTPHeaders["Cookie"], "__puus") != "rotated_on_download" {
+		t.Fatalf("expected freshly rotated __puus in play Cookie, got %q", rp.HTTPHeaders["Cookie"])
+	}
+	if drv.ExtractCookieKey(s.Extra["cookie"], "__puus") != "rotated_on_download" {
+		t.Fatalf("expected s.Extra[cookie] updated in memory, got %q", s.Extra["cookie"])
+	}
+}
+
+func TestPaginationAndTrashedFiltering(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/adrive/v3/file/list":
+			var req map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req["parent_file_id"] != "root" {
+				t.Errorf("expected normalized root parent_file_id, got %v", req["parent_file_id"])
+			}
+			if req["marker"] == nil || req["marker"] == "" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"next_marker": "m2",
+					"items":       []map[string]any{{"file_id": "a1", "name": "1.mkv", "type": "file", "size": 10}},
+				})
+			} else {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"next_marker": "",
+					"items":       []map[string]any{{"file_id": "a2", "name": "2.mkv", "type": "file", "size": 20}},
+				})
+			}
+		case "/b/api/file/list/new":
+			next := r.URL.Query().Get("next")
+			if next == "0" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"code": 0,
+					"data": map[string]any{
+						"Next": "c2",
+						"InfoList": []map[string]any{
+							{"FileId": 1, "FileName": "keep.mp4", "Type": 0, "Size": 10, "Trashed": 0},
+							{"FileId": 2, "FileName": "deleted.mp4", "Type": 0, "Size": 10, "Trashed": 1},
+						},
+					},
+				})
+			} else {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"code": 0,
+					"data": map[string]any{
+						"Next":     "-1",
+						"InfoList": []map[string]any{{"FileId": 3, "FileName": "page2.mp4", "Type": 0, "Size": 20, "Trashed": 0}},
+					},
+				})
+			}
+		case "/api/open/file/listFiles.action":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"res_code": 0,
+				"fileListAO": map[string]any{
+					"count": 1,
+					"fileList": []map[string]any{
+						{"id": "f1", "name": "clip.mp4", "size": 99, "lastOpTime": "2026-05-01 12:30:00"},
+					},
+				},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+
+	// Aliyun pagination + "0" -> "root"
+	ali := aliyun.New(nil)
+	ali.APIBase = srv.URL
+	aliNodes, err := ali.ListDir(ctx, srv.Client(), &source.Server{
+		ID:    "aliyun://p",
+		Extra: map[string]string{"access_token": "at", "drive_id": "d1"},
+	}, "0")
+	if err != nil || len(aliNodes) != 2 {
+		t.Fatalf("Aliyun paginated ListDir want 2 nodes, got %d, err=%v", len(aliNodes), err)
+	}
+
+	// 123Pan pagination + trashed filtering
+	p123 := pan123.New(nil)
+	p123.APIBase = srv.URL
+	p123Nodes, err := p123.ListDir(ctx, srv.Client(), &source.Server{
+		ID:    "123pan://p",
+		Extra: map[string]string{"access_token": "tok"},
+	}, "root")
+	if err != nil || len(p123Nodes) != 2 {
+		t.Fatalf("123pan paginated ListDir want 2 non-trashed nodes, got %d, err=%v", len(p123Nodes), err)
+	}
+
+	// Cloud189 ModTime parsing
+	c189 := cloud189.New(nil)
+	c189.APIBase = srv.URL
+	c189Nodes, err := c189.ListDir(ctx, srv.Client(), &source.Server{
+		ID:    "cloud189://p",
+		Extra: map[string]string{"cookie": "SSON=ok"},
+	}, "0")
+	if err != nil || len(c189Nodes) != 1 || c189Nodes[0].ModTime == 0 {
+		t.Fatalf("Cloud189 ModTime parse failed: %+v, err=%v", c189Nodes, err)
+	}
+}
+
+func TestResolvePlayAutoRefreshAndTransientRetry(t *testing.T) {
+	var openlistGetCalls atomic.Int32
+	var baiduPlayCalls atomic.Int32
+	var thunderCaptchaCalls atomic.Int32
+	var gdriveRefreshCalls atomic.Int32
+	var get502Calls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/auth/login":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": map[string]string{"token": "ol-fresh"}})
+		case "/api/fs/get":
+			if openlistGetCalls.Add(1) == 1 || r.Header.Get("Authorization") != "ol-fresh" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 200,
+				"data": map[string]any{"name": "ok.mkv", "raw_url": "https://cdn.example.com/ok.mkv"},
+			})
+		case "/alist/baidu/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "bd-fresh", "refresh_token": "bd-rt2"})
+		case "/rest/2.0/xpan/multimedia":
+			if baiduPlayCalls.Add(1) == 1 {
+				_ = json.NewEncoder(w).Encode(map[string]any{"errno": 111})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"errno": 0,
+				"list":  []map[string]any{{"filename": "b.mkv", "dlink": "https://d.pcs.baidu.com/b"}},
+			})
+		case "/v1/auth/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "th-fresh", "refresh_token": "th-rt2"})
+		case "/v1/shield/captcha/init":
+			thunderCaptchaCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"captcha_token": "cap-fresh"})
+		case "/drive/v1/files/f1":
+			if r.Header.Get("Authorization") != "Bearer th-fresh" || r.Header.Get("X-Captcha-Token") != "cap-fresh" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "t.mp4", "web_content_link": "https://th.cdn/t.mp4"})
+		case "/alist/google/token":
+			gdriveRefreshCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "gd-fresh", "refresh_token": "gd-rt2", "expires_in": 3600})
+		case "/flaky":
+			if get502Calls.Add(1) == 1 {
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = w.Write([]byte("<html>502 Bad Gateway</html>"))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		}
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+
+	// 1. OpenList ResolvePlay 401 -> auto relogin + retry
+	ol := openlist.New(nil)
+	user, pass, oldTok := "admin", "secret", "ol-expired"
+	olSrv := &source.Server{ID: srv.URL, BaseURL: srv.URL, Username: &user, Password: &pass, Token: &oldTok}
+	if rp, err := ol.ResolvePlay(ctx, srv.Client(), olSrv, drv.FileNode{ID: "/ok.mkv", Name: "ok.mkv"}, ""); err != nil || rp.URL != "https://cdn.example.com/ok.mkv" {
+		t.Fatalf("OpenList ResolvePlay auto-relogin failed: %+v, err=%v", rp, err)
+	}
+
+	// 2. Baidu oplist ResolvePlay errno=111 -> auto refresh + retry
+	bd := baidu.New(nil)
+	bd.PanBase = srv.URL
+	bdSrv := &source.Server{
+		ID: "baidu://open",
+		Extra: map[string]string{
+			"auth_mode":       "oplist",
+			"access_token":    "bd-expired",
+			"refresh_token":   "bd-rt1",
+			"auth_proxy_base": srv.URL,
+		},
+	}
+	if rp, err := bd.ResolvePlay(ctx, srv.Client(), bdSrv, drv.FileNode{ID: "123", Name: "b.mkv"}, ""); err != nil || !strings.Contains(rp.URL, "access_token=bd-fresh") {
+		t.Fatalf("Baidu oplist ResolvePlay refresh failed: %+v, err=%v", rp, err)
+	}
+
+	// 3. Thunder ResolvePlay 401 -> refresh token + captcha_token written to s.Extra -> retry succeeds
+	th := thunder.New(nil)
+	th.APIBase = srv.URL
+	th.AuthBase = srv.URL
+	thSrv := &source.Server{
+		ID: "thunder://u1",
+		Extra: map[string]string{
+			"access_token":  "th-expired",
+			"refresh_token": "th-rt1",
+			"device_id":     "dev1",
+		},
+	}
+	if rp, err := th.ResolvePlay(ctx, srv.Client(), thSrv, drv.FileNode{ID: "f1", Name: "t.mp4"}, ""); err != nil || rp.URL != "https://th.cdn/t.mp4" || thunderCaptchaCalls.Load() != 1 {
+		t.Fatalf("Thunder ResolvePlay captcha refresh failed: %+v, err=%v, capCalls=%d", rp, err, thunderCaptchaCalls.Load())
+	}
+
+	// 4. Google Drive ResolvePlay proactive refresh when token_expires_at is expired
+	gd := overseas.NewGDrive(nil)
+	gd.GDriveBase = srv.URL
+	gdSrv := &source.Server{
+		ID: "gdrive://default",
+		Extra: map[string]string{
+			"access_token":     "gd-expired",
+			"refresh_token":    "gd-rt1",
+			"auth_proxy_base":  srv.URL,
+			"token_expires_at": "1",
+		},
+	}
+	if rp, err := gd.ResolvePlay(ctx, srv.Client(), gdSrv, drv.FileNode{ID: "gf1", Name: "g.mkv"}, ""); err != nil || rp.HTTPHeaders["Authorization"] != "Bearer gd-fresh" || gdriveRefreshCalls.Load() != 1 {
+		t.Fatalf("GDrive proactive refresh failed: %+v, err=%v", rp, err)
+	}
+
+	// 5. Transient 502 on GET retries once and succeeds
+	raw, status, _, err := drv.DoJSON(ctx, srv.Client(), http.MethodGet, srv.URL+"/flaky", nil, nil)
+	if err != nil || status != http.StatusOK || !strings.Contains(string(raw), `"ok":true`) {
+		t.Fatalf("GET 502 retry failed: status=%d raw=%s err=%v", status, raw, err)
+	}
+
+	// 6. Friendly Chinese error on HTML/non-JSON body
+	if err := drv.UnmarshalJSON([]byte("<html>502 Bad Gateway</html>"), &map[string]any{}, "测试网盘"); err == nil || !strings.Contains(err.Error(), "响应格式异常") {
+		t.Fatalf("expected friendly Chinese JSON error, got %v", err)
 	}
 }

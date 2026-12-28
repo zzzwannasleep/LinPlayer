@@ -7,10 +7,11 @@ import (
 	"strings"
 
 	"linplayer/core/bus"
+	"linplayer/core/config"
 	"linplayer/core/emby"
 )
 
-// RegisterCommands 注册全部 12 条 localmedia.* Bus 命令，并登记 LocalFS 与 local emby.Backend。
+// RegisterCommands 注册全部 13 条 localmedia.* Bus 命令，并登记 LocalFS 与 local emby.Backend。
 func RegisterCommands() {
 	RegisterFS(NewLocalFS())
 	emby.RegisterBackend("local", DefaultAdapter())
@@ -23,6 +24,7 @@ func RegisterCommands() {
 	bus.Register("localmedia.cancelScan", cmdCancelScan)
 	bus.Register("localmedia.scanStatus", cmdScanStatus)
 	bus.Register("localmedia.unmatched", cmdUnmatched)
+	bus.Register("localmedia.aiRecognizeUnmatched", cmdAIRecognizeUnmatched)
 	bus.Register("localmedia.searchMatch", cmdSearchMatch)
 	bus.Register("localmedia.applyMatch", cmdApplyMatch)
 	bus.Register("localmedia.reportMediaInfo", cmdReportMediaInfo)
@@ -103,6 +105,15 @@ func cmdSetSourceConfig(_ context.Context, _ int64, a map[string]any) (any, erro
 			cur.ScanRoots = list
 		}
 	}
+	if rawNames, ok := a["scan_root_names"].(map[string]any); ok {
+		names := make(map[string]string, len(rawNames))
+		for k, v := range rawNames {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				names[k] = strings.TrimSpace(s)
+			}
+		}
+		cur.ScanRootNames = names
+	}
 	if v, ok := argStr(a, "default_view"); ok {
 		dv := strings.ToLower(strings.TrimSpace(v))
 		if dv != "library" && dv != "folder" {
@@ -117,13 +128,13 @@ func cmdSetSourceConfig(_ context.Context, _ int64, a map[string]any) (any, erro
 	return saved, nil
 }
 
-func cmdScan(ctx context.Context, _ int64, a map[string]any) (any, error) {
+func cmdScan(_ context.Context, _ int64, a map[string]any) (any, error) {
 	sid, _ := argStr(a, "server_id")
 	if strings.TrimSpace(sid) == "" {
 		return nil, bus.NewErr(bus.EInvalid, "缺少 server_id")
 	}
 	full, _ := a["full"].(bool)
-	started, err := DefaultScanner().StartScan(ctx, sid, full)
+	started, err := DefaultScanner().StartScan(context.Background(), sid, full)
 	if err != nil {
 		return nil, bus.NewErr(bus.EInternal, "启动扫描失败: %v", err)
 	}
@@ -152,11 +163,13 @@ func cmdUnmatched(_ context.Context, _ int64, a map[string]any) (any, error) {
 	if strings.TrimSpace(sid) == "" {
 		return nil, bus.NewErr(bus.EInvalid, "缺少 server_id")
 	}
-	idx := DefaultStore().LoadIndex(sid)
-	all := make([]FileBinding, 0, len(idx.Unmatched))
-	for _, u := range idx.Unmatched {
-		all = append(all, *u)
-	}
+	var all []FileBinding
+	DefaultStore().WithReadIndex(sid, func(idx *MediaIndex) {
+		all = make([]FileBinding, 0, len(idx.Unmatched))
+		for _, u := range idx.Unmatched {
+			all = append(all, *u)
+		}
+	})
 	sort.Slice(all, func(i, j int) bool { return all[i].RelPath < all[j].RelPath })
 	total := len(all)
 	start, _ := argInt(a, "start")
@@ -176,6 +189,24 @@ func cmdUnmatched(_ context.Context, _ int64, a map[string]any) (any, error) {
 		items = []FileBinding{}
 	}
 	return map[string]any{"items": items, "total": total}, nil
+}
+
+func cmdAIRecognizeUnmatched(_ context.Context, _ int64, a map[string]any) (any, error) {
+	sid, _ := argStr(a, "server_id")
+	sid = strings.TrimSpace(sid)
+	if sid == "" {
+		if acc := config.Current().ActiveAccount(); acc != nil {
+			sid = strings.TrimSpace(acc.Server)
+		}
+	}
+	if sid == "" {
+		return nil, bus.NewErr(bus.EInvalid, "缺少 server_id 且当前无活跃源")
+	}
+	started, total, err := DefaultScanner().AIRecognizeUnmatched(context.Background(), sid)
+	if err != nil {
+		return nil, bus.NewErr(bus.EInvalid, "%s", err.Error())
+	}
+	return map[string]any{"started": started, "total": total}, nil
 }
 
 func cmdSearchMatch(ctx context.Context, _ int64, a map[string]any) (any, error) {

@@ -46,9 +46,15 @@ echo "目录: $STAGE"
 
 # 仅在本地开发环境且存在被 .gitignore 忽略的 dev-test-account.local 时,
 # 在纯净分发 zip 打完之后才把测试账号写进本地运行目录 userdata/,确保 zip 永远零隐私。
-if [ -z "${CI:-}" ] && [ -f "$ROOT/dev-test-account.local" ]; then
+DEV_CRED=""
+if [ -f "$ROOT/scripts/.local/dev-test-account.local" ]; then
+  DEV_CRED="$ROOT/scripts/.local/dev-test-account.local"
+elif [ -f "$ROOT/dev-test-account.local" ]; then
+  DEV_CRED="$ROOT/dev-test-account.local"
+fi
+if [ -z "${CI:-}" ] && [ -n "$DEV_CRED" ]; then
   echo "== 本地测试凭据注入(不进 zip、不进仓库) =="
-  python "$ROOT/scripts/seed-dev-account.py" "$STAGE" || true
+  python "$ROOT/scripts/seed-dev-account.py" "$STAGE" "$DEV_CRED" || true
 fi
 
 ls -lh "$STAGE"

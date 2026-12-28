@@ -164,7 +164,7 @@ fun LocalPickerPage(onDone: (() -> Unit)? = null) {
                                         ToastKind.Ok,
                                     )
                                     app.refreshSession()
-                                    if (onDone != null) onDone() else nav?.rail(TvRoute.Servers)
+                                    if (onDone != null) onDone() else nav?.rail(TvRoute.Home)
                                 }.onFailure { app.report(it) }
                         }
                     })

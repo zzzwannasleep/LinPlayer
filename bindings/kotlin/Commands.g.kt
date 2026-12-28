@@ -60,6 +60,7 @@ object LinPlayerCommandNames {
         "emby.reportProgress",
         "emby.scanLibraries",
         "emby.search",
+        "emby.searchSuggest",
         "emby.seasonEpisodes",
         "emby.seriesSeasons",
         "emby.providers",
@@ -441,7 +442,7 @@ object LinPlayerCommandNames {
     )
 }
 
-// ---- Emby 浏览与详情 · emby.* (48 条) ----
+// ---- Emby 浏览与详情 · emby.* (49 条) ----
 suspend fun LinPlayerCommands.embyAggregateOverview(args: Map<String, Any?>? = null): JsonElement =
     call("emby.aggregateOverview", args)
 suspend fun LinPlayerCommands.embyAggregateSearch(args: Map<String, Any?>? = null): JsonElement =
@@ -504,6 +505,8 @@ suspend fun LinPlayerCommands.embyScanLibraries(args: Map<String, Any?>? = null)
     call("emby.scanLibraries", args)
 suspend fun LinPlayerCommands.embySearch(args: Map<String, Any?>? = null): JsonElement =
     call("emby.search", args)
+suspend fun LinPlayerCommands.embySearchSuggest(args: Map<String, Any?>? = null): JsonElement =
+    call("emby.searchSuggest", args)
 suspend fun LinPlayerCommands.embySeasonEpisodes(args: Map<String, Any?>? = null): JsonElement =
     call("emby.seasonEpisodes", args)
 suspend fun LinPlayerCommands.embySeriesSeasons(args: Map<String, Any?>? = null): JsonElement =

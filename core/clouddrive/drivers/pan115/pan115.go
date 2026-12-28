@@ -110,7 +110,7 @@ func (d *Driver) StartQR(ctx context.Context, c *http.Client, qrClient string) (
 			QRCode string `json:"qrcode"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := drv.UnmarshalJSON(raw, &resp, "115 获取二维码"); err != nil {
 		return nil, err
 	}
 	if resp.State != 1 || resp.Data.UID == "" {
@@ -163,7 +163,7 @@ func (d *Driver) PollQR(ctx context.Context, c *http.Client, state map[string]st
 			Msg    string `json:"msg"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &stResp); err != nil {
+	if err := drv.UnmarshalJSON(raw, &stResp, "115 查询扫码状态"); err != nil {
 		return nil, err
 	}
 	if stResp.State == 0 {
@@ -201,11 +201,15 @@ func (d *Driver) PollQR(ctx context.Context, c *http.Client, state map[string]st
 				} `json:"cookie"`
 			} `json:"data"`
 		}
-		if err := json.Unmarshal(lRaw, &lResp); err != nil {
+		if err := drv.UnmarshalJSON(lRaw, &lResp, "115 换取登录态"); err != nil {
 			return nil, err
 		}
 		if lResp.State != 1 || lResp.Data.Cookie.UID == "" {
-			return &drv.QRPollResult{Status: drv.QRStatusError, Message: lResp.Message}, nil
+			msg := lResp.Message
+			if msg == "" {
+				msg = "115 换取登录态失败"
+			}
+			return &drv.QRPollResult{Status: drv.QRStatusError, Message: msg}, nil
 		}
 		cookie := fmt.Sprintf("UID=%s; CID=%s; SEID=%s", lResp.Data.Cookie.UID, lResp.Data.Cookie.CID, lResp.Data.Cookie.SEID)
 		if lResp.Data.Cookie.KID != "" {
@@ -241,7 +245,7 @@ func (d *Driver) PollQR(ctx context.Context, c *http.Client, state map[string]st
 
 // LoginCookie validates a 115 cookie containing UID, CID, and SEID.
 func (d *Driver) LoginCookie(ctx context.Context, c *http.Client, cookie, name string, extra map[string]string) (*drv.LoginResult, error) {
-	cookie = strings.TrimSpace(cookie)
+	cookie = drv.SanitizeCookie(cookie)
 	uid := drv.ExtractCookieKey(cookie, "UID")
 	cid := drv.ExtractCookieKey(cookie, "CID")
 	seid := drv.ExtractCookieKey(cookie, "SEID")
@@ -333,6 +337,41 @@ func (d *Driver) headersFor(s *source.Server) map[string]string {
 	return h
 }
 
+func (d *Driver) isOplistMode(s *source.Server) bool {
+	return drv.ExtraGet(s, "auth_mode") == "oplist"
+}
+
+func (d *Driver) refreshForServer(ctx context.Context, c *http.Client, s *source.Server) error {
+	updates, err := d.rotator.Refresh(s.ID, func() (map[string]string, error) {
+		rt := drv.ExtraGet(s, "refresh_token")
+		if rt == "" {
+			return nil, source.Auth("115 缺少 refresh_token，请重新登录")
+		}
+		proxy := drv.NewAuthProxy(drv.ExtraGet(s, "auth_proxy_base"))
+		tok, err := proxy.RefreshToken(ctx, c, Kind, rt)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]string{
+			"access_token":  tok.AccessToken,
+			"refresh_token": tok.RefreshToken,
+		}, nil
+	})
+	if err != nil {
+		return err
+	}
+	if s.Extra == nil {
+		s.Extra = map[string]string{}
+	}
+	for k, v := range updates {
+		s.Extra[k] = v
+	}
+	if at := updates["access_token"]; at != "" {
+		s.Token = &at
+	}
+	return nil
+}
+
 func (d *Driver) ProbeRoot(ctx context.Context, c *http.Client, s *source.Server, rootID string) error {
 	_, err := d.ListDir(ctx, c, s, rootID)
 	return err
@@ -342,88 +381,132 @@ func (d *Driver) ListDir(ctx context.Context, c *http.Client, s *source.Server, 
 	if err := d.rl.Wait(ctx, s.ID); err != nil {
 		return nil, err
 	}
+	nodes, status, err := d.listDirAll(ctx, c, s, dirID)
+	if err != nil && status == http.StatusUnauthorized && d.isOplistMode(s) {
+		if rerr := d.refreshForServer(ctx, c, s); rerr != nil {
+			return nil, rerr
+		}
+		nodes, _, err = d.listDirAll(ctx, c, s, dirID)
+	}
+	return nodes, err
+}
+
+func (d *Driver) listDirAll(ctx context.Context, c *http.Client, s *source.Server, dirID string) ([]drv.FileNode, int, error) {
 	cid := strings.TrimSpace(dirID)
-	if cid == "" || cid == "/" {
+	if cid == "" || cid == "/" || strings.EqualFold(cid, "root") {
 		cid = "0"
 	}
 
-	endpoint := fmt.Sprintf("%s/files?aid=1&cid=%s&o=file_name&asc=1&offset=0&show_dir=1&limit=1000&snap=0&record_open_time=1&format=json",
-		d.WebAPIBase, url.QueryEscape(cid))
-	raw, status, _, err := drv.DoJSON(ctx, c, http.MethodGet, endpoint, nil, d.headersFor(s))
-	if err != nil {
-		return nil, err
-	}
-	if err := drv.CheckStatus(d.rl, s.ID, status, raw); err != nil {
-		return nil, err
-	}
+	const pageSize = 1000
+	const maxPages = 50
+	var out []drv.FileNode
+	offset := 0
 
-	var resp struct {
-		State   bool   `json:"state"`
-		ErrNo   int    `json:"errNo"`
-		ErrCode int    `json:"errno"`
-		Error   string `json:"error"`
-		Data    []struct {
-			CID  string `json:"cid"`
-			FID  string `json:"fid"`
-			PID  string `json:"pid"`
-			Name string `json:"n"`
-			Size int64  `json:"s"`
-			PC   string `json:"pc"`
-			SHA1 string `json:"sha"`
-			Te   string `json:"te"`
-			U    string `json:"u"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, fmt.Errorf("115 files invalid JSON: %w", err)
-	}
-	code := resp.ErrNo
-	if code == 0 {
-		code = resp.ErrCode
-	}
-	if !resp.State {
-		if code == 99 || code == 990001 || code == 990002 {
-			return nil, source.Auth("115 登录已失效(%d): %s", code, resp.Error)
+	for page := 0; page < maxPages; page++ {
+		if page > 0 {
+			if err := d.rl.Wait(ctx, s.ID); err != nil {
+				return nil, 0, err
+			}
 		}
-		if code == 405 || code == 429 || strings.Contains(resp.Error, "风控") || strings.Contains(resp.Error, "频繁") {
-			d.rl.TripCircuit(s.ID)
-			return nil, fmt.Errorf("%w: 115 risk control (%d): %s", drv.ErrCircuitOpen, code, resp.Error)
+		endpoint := fmt.Sprintf("%s/files?aid=1&cid=%s&o=file_name&asc=1&offset=%d&show_dir=1&limit=%d&snap=0&record_open_time=1&format=json",
+			d.WebAPIBase, url.QueryEscape(cid), offset, pageSize)
+		raw, status, _, err := drv.DoJSON(ctx, c, http.MethodGet, endpoint, nil, d.headersFor(s))
+		if err != nil {
+			return nil, status, err
 		}
-		return nil, source.Msg("115 列目录失败(%d): %s", code, resp.Error)
-	}
+		if err := drv.CheckStatus(d.rl, s.ID, status, raw); err != nil {
+			return nil, status, err
+		}
 
-	out := make([]drv.FileNode, 0, len(resp.Data))
-	for _, item := range resp.Data {
-		isDir := item.FID == ""
-		id := item.FID
-		if isDir {
-			id = item.CID
+		var resp struct {
+			State   bool   `json:"state"`
+			ErrNo   int    `json:"errNo"`
+			ErrCode int    `json:"errno"`
+			Error   string `json:"error"`
+			Count   int    `json:"count"`
+			Data    []struct {
+				CID  string `json:"cid"`
+				FID  string `json:"fid"`
+				PID  string `json:"pid"`
+				Name string `json:"n"`
+				Size int64  `json:"s"`
+				PC   string `json:"pc"`
+				SHA1 string `json:"sha"`
+				Te   string `json:"te"`
+				Tp   string `json:"tp"`
+				U    string `json:"u"`
+			} `json:"data"`
 		}
-		modTime, _ := strconv.ParseInt(item.Te, 10, 64)
-		metaRaw, _ := json.Marshal(map[string]string{
-			"pick_code": item.PC,
-			"sha1":      item.SHA1,
-		})
-		out = append(out, drv.FileNode{
-			ID:       id,
-			Name:     item.Name,
-			RelPath:  item.Name,
-			IsDir:    isDir,
-			Size:     item.Size,
-			ModTime:  modTime,
-			ETag:     item.SHA1,
-			ParentID: cid,
-			ThumbURL: item.U,
-			Raw:      metaRaw,
-		})
+		if err := drv.UnmarshalJSON(raw, &resp, "115 列目录"); err != nil {
+			return nil, status, err
+		}
+		code := resp.ErrNo
+		if code == 0 {
+			code = resp.ErrCode
+		}
+		if !resp.State {
+			if code == 99 || code == 990001 || code == 990002 {
+				return nil, http.StatusUnauthorized, source.Auth("115 登录已失效(%d): %s", code, resp.Error)
+			}
+			if code == 405 || code == 429 || strings.Contains(resp.Error, "风控") || strings.Contains(resp.Error, "频繁") {
+				d.rl.TripCircuit(s.ID)
+				return nil, status, fmt.Errorf("%w: 115 risk control (%d): %s", drv.ErrCircuitOpen, code, resp.Error)
+			}
+			return nil, status, source.Msg("115 列目录失败(%d): %s", code, resp.Error)
+		}
+
+		for _, item := range resp.Data {
+			isDir := item.FID == ""
+			id := item.FID
+			if isDir {
+				id = item.CID
+			}
+			tsStr := item.Te
+			if tsStr == "" {
+				tsStr = item.Tp
+			}
+			modTime, _ := strconv.ParseInt(tsStr, 10, 64)
+			metaRaw, _ := json.Marshal(map[string]string{
+				"pick_code": item.PC,
+				"sha1":      item.SHA1,
+			})
+			out = append(out, drv.FileNode{
+				ID:       id,
+				Name:     item.Name,
+				RelPath:  item.Name,
+				IsDir:    isDir,
+				Size:     item.Size,
+				ModTime:  modTime,
+				ETag:     item.SHA1,
+				ParentID: cid,
+				ThumbURL: item.U,
+				Raw:      metaRaw,
+			})
+		}
+
+		offset += len(resp.Data)
+		if len(resp.Data) < pageSize || (resp.Count > 0 && offset >= resp.Count) {
+			break
+		}
 	}
-	return out, nil
+	return out, http.StatusOK, nil
 }
 
 func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Server, node drv.FileNode, _ string) (*source.ResolvedPlay, error) {
 	if err := d.rl.Wait(ctx, s.ID); err != nil {
 		return nil, err
 	}
+	rp, status, err := d.resolvePlayOnce(ctx, c, s, node)
+	if err != nil && status == http.StatusUnauthorized && d.isOplistMode(s) {
+		if rerr := d.refreshForServer(ctx, c, s); rerr != nil {
+			return nil, rerr
+		}
+		rp, _, err = d.resolvePlayOnce(ctx, c, s, node)
+	}
+	return rp, err
+}
+
+func (d *Driver) resolvePlayOnce(ctx context.Context, c *http.Client, s *source.Server, node drv.FileNode) (*source.ResolvedPlay, int, error) {
 	var meta struct {
 		PickCode string `json:"pick_code"`
 	}
@@ -437,16 +520,18 @@ func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Serv
 	endpoint := fmt.Sprintf("%s/files/download?pickcode=%s", d.WebAPIBase, url.QueryEscape(pickCode))
 	raw, status, _, err := drv.DoJSON(ctx, c, http.MethodGet, endpoint, nil, hdrs)
 	if err != nil {
-		return nil, err
+		return nil, status, err
 	}
 	if err := drv.CheckStatus(d.rl, s.ID, status, raw); err != nil {
-		return nil, err
+		return nil, status, err
 	}
 
 	var resp struct {
 		State   bool   `json:"state"`
 		ErrNo   int    `json:"errNo"`
+		ErrCode int    `json:"errno"`
 		Msg     string `json:"msg"`
+		Error   string `json:"error"`
 		FileURL string `json:"file_url"`
 		Data    struct {
 			URL struct {
@@ -454,18 +539,26 @@ func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Serv
 			} `json:"url"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, fmt.Errorf("115 download invalid JSON: %w", err)
+	if err := drv.UnmarshalJSON(raw, &resp, "115 获取直链"); err != nil {
+		return nil, status, err
+	}
+	code := resp.ErrNo
+	if code == 0 {
+		code = resp.ErrCode
 	}
 	playURL := resp.FileURL
 	if playURL == "" {
 		playURL = resp.Data.URL.URL
 	}
 	if !resp.State || playURL == "" {
-		if resp.ErrNo == 99 {
-			return nil, source.Auth("115 登录已失效")
+		if code == 99 || code == 990001 || code == 990002 {
+			return nil, http.StatusUnauthorized, source.Auth("115 登录已失效")
 		}
-		return nil, source.Msg("115 获取直链失败: %s", resp.Msg)
+		msg := resp.Msg
+		if msg == "" {
+			msg = resp.Error
+		}
+		return nil, status, source.Msg("115 获取直链失败: %s", msg)
 	}
 
 	// 115 direct links strictly require the exact matching User-Agent and Cookie.
@@ -479,5 +572,5 @@ func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Serv
 	ua := hdrs["User-Agent"]
 	rp := source.Simple(playURL, node.Name, playHeaders)
 	rp.UserAgentOverride = &ua
-	return &rp, nil
+	return &rp, status, nil
 }

@@ -78,7 +78,7 @@ func (d *Driver) StartQR(ctx context.Context, c *http.Client, _ string) (*drv.QR
 		UUID      string `json:"uuid"`
 		EncodeURL string `json:"encodeuuid"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := drv.UnmarshalJSON(raw, &resp, "天翼云盘获取二维码"); err != nil {
 		return nil, err
 	}
 	if resp.UUID == "" {
@@ -114,7 +114,7 @@ func (d *Driver) PollQR(ctx context.Context, c *http.Client, state map[string]st
 		SSON        string `json:"sson"`
 		Msg         string `json:"msg"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := drv.UnmarshalJSON(raw, &resp, "天翼云盘查询扫码状态"); err != nil {
 		return nil, err
 	}
 	switch resp.Status {
@@ -154,30 +154,9 @@ func (d *Driver) LoginPassword(ctx context.Context, c *http.Client, _, username,
 	if username == "" || password == "" {
 		return nil, source.Auth("请输入天翼云盘账号和密码")
 	}
-	raw, status, respHdr, err := drv.DoForm(ctx, c, d.AuthBase+"/api/logbox/oauth2/loginSubmit.do", url.Values{
-		"userName": {username},
-		"password": {password},
-	}, nil)
+	cookie, err := d.passwordAuth(ctx, c, username, password)
 	if err != nil {
 		return nil, err
-	}
-	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		return nil, source.Auth("天翼云盘账号或密码错误")
-	}
-	var resp struct {
-		Result int    `json:"result"`
-		Msg    string `json:"msg"`
-		SSON   string `json:"sson"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, err
-	}
-	if resp.Result != 0 {
-		return nil, source.Auth("天翼云盘登录失败(%d): %s", resp.Result, resp.Msg)
-	}
-	cookie := drv.MergeSetCookies("", respHdr.Values("Set-Cookie"))
-	if resp.SSON != "" {
-		cookie = drv.MergeSetCookies(cookie, []string{"SSON=" + resp.SSON})
 	}
 	name := "天翼云盘 (" + username + ")"
 	if extra != nil && strings.TrimSpace(extra["name"]) != "" {
@@ -196,11 +175,48 @@ func (d *Driver) LoginPassword(ctx context.Context, c *http.Client, _, username,
 	}, nil
 }
 
+func (d *Driver) passwordAuth(ctx context.Context, c *http.Client, username, password string) (string, error) {
+	raw, status, respHdr, err := drv.DoForm(ctx, c, d.AuthBase+"/api/logbox/oauth2/loginSubmit.do", url.Values{
+		"userName": {username},
+		"password": {password},
+	}, nil)
+	if err != nil {
+		return "", err
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return "", source.Auth("天翼云盘账号或密码错误")
+	}
+	if status < 200 || status >= 300 {
+		return "", source.Msg("天翼云盘登录服务异常 (HTTP %d)", status)
+	}
+	var resp struct {
+		Result int    `json:"result"`
+		Msg    string `json:"msg"`
+		SSON   string `json:"sson"`
+	}
+	if err := drv.UnmarshalJSON(raw, &resp, "天翼云盘登录"); err != nil {
+		return "", err
+	}
+	if resp.Result != 0 {
+		return "", source.Auth("天翼云盘登录失败(%d): %s", resp.Result, resp.Msg)
+	}
+	cookie := drv.MergeSetCookies("", respHdr.Values("Set-Cookie"))
+	if resp.SSON != "" {
+		cookie = drv.MergeSetCookies(cookie, []string{"SSON=" + resp.SSON})
+	}
+	if cookie == "" {
+		return "", source.Auth("天翼云盘登录成功但未返回有效会话 Cookie")
+	}
+	return cookie, nil
+}
+
 // LoginCookie validates a Cloud 189 SSON cookie.
 func (d *Driver) LoginCookie(ctx context.Context, c *http.Client, cookie, name string, _ map[string]string) (*drv.LoginResult, error) {
 	cookie = strings.TrimSpace(cookie)
-	if !strings.Contains(cookie, "=") {
+	if cookie != "" && !strings.Contains(cookie, "=") {
 		cookie = "SSON=" + cookie
+	} else {
+		cookie = drv.SanitizeCookie(cookie)
 	}
 	if drv.ExtractCookieKey(cookie, "SSON") == "" && drv.ExtractCookieKey(cookie, "COOKIE_LOGIN_USER") == "" {
 		return nil, source.Auth("天翼云盘 Cookie 缺少 SSON 字段")
@@ -285,13 +301,48 @@ func (d *Driver) ProbeRoot(ctx context.Context, c *http.Client, s *source.Server
 	return err
 }
 
+func (d *Driver) refreshForServer(ctx context.Context, c *http.Client, s *source.Server) error {
+	if s.Username == nil || *s.Username == "" || s.Password == nil || *s.Password == "" {
+		return source.Auth("天翼云盘会话已失效，请重新登录")
+	}
+	updates, err := d.rotator.Refresh(s.ID, func() (map[string]string, error) {
+		cookie, aerr := d.passwordAuth(ctx, c, *s.Username, *s.Password)
+		if aerr != nil {
+			return nil, aerr
+		}
+		return map[string]string{"cookie": cookie}, nil
+	})
+	if err != nil {
+		return err
+	}
+	if cookie := updates["cookie"]; cookie != "" {
+		if s.Extra == nil {
+			s.Extra = map[string]string{}
+		}
+		s.Extra["cookie"] = cookie
+		s.Token = &cookie
+	}
+	return nil
+}
+
 func (d *Driver) ListDir(ctx context.Context, c *http.Client, s *source.Server, dirID string) ([]drv.FileNode, error) {
 	if err := d.rl.Wait(ctx, s.ID); err != nil {
 		return nil, err
 	}
+	nodes, needRenew, err := d.listDirAll(ctx, c, s, dirID)
+	if err != nil && needRenew && s.Username != nil && *s.Username != "" && s.Password != nil && *s.Password != "" {
+		if rerr := d.refreshForServer(ctx, c, s); rerr != nil {
+			return nil, rerr
+		}
+		nodes, _, err = d.listDirAll(ctx, c, s, dirID)
+	}
+	return nodes, err
+}
+
+func (d *Driver) listDirAll(ctx context.Context, c *http.Client, s *source.Server, dirID string) ([]drv.FileNode, bool, error) {
 	folderID := strings.TrimSpace(dirID)
 	familyID := drv.ExtraGet(s, "family_id")
-	if folderID == "" || folderID == "/" {
+	if folderID == "" || folderID == "/" || folderID == "0" || strings.EqualFold(folderID, "root") {
 		if familyID != "" {
 			folderID = ""
 		} else {
@@ -299,79 +350,107 @@ func (d *Driver) ListDir(ctx context.Context, c *http.Client, s *source.Server, 
 		}
 	}
 
-	var endpoint string
-	if familyID != "" {
-		endpoint = fmt.Sprintf("%s/api/open/family/file/listFiles.action?familyId=%s&folderId=%s&pageNum=1&pageSize=200&mediaType=0&orderBy=filename&descending=false",
-			d.APIBase, url.QueryEscape(familyID), url.QueryEscape(folderID))
-	} else {
-		endpoint = fmt.Sprintf("%s/api/open/file/listFiles.action?folderId=%s&pageNum=1&pageSize=200&mediaType=0&orderBy=filename&descending=false",
-			d.APIBase, url.QueryEscape(folderID))
-	}
+	const pageSize = 200
+	const maxPages = 50
+	var out []drv.FileNode
 
-	raw, status, _, err := drv.DoJSON(ctx, c, http.MethodGet, endpoint, nil, d.headersFor(s))
-	if err != nil {
-		return nil, err
-	}
-	if err := drv.CheckStatus(d.rl, s.ID, status, raw); err != nil {
-		return nil, err
-	}
-
-	var resp struct {
-		ResCode    int    `json:"res_code"`
-		ResMessage string `json:"res_message"`
-		FileListAO struct {
-			FolderList []struct {
-				ID           json.RawMessage `json:"id"`
-				Name         string          `json:"name"`
-				LastOpTime   string          `json:"lastOpTime"`
-			} `json:"folderList"`
-			FileList []struct {
-				ID         json.RawMessage `json:"id"`
-				Name       string          `json:"name"`
-				Size       int64           `json:"size"`
-				MD5        string          `json:"md5"`
-				LastOpTime string          `json:"lastOpTime"`
-			} `json:"fileList"`
-		} `json:"fileListAO"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, err
-	}
-	if resp.ResCode != 0 {
-		if strings.Contains(resp.ResMessage, "InvalidSessionKey") || resp.ResCode == 401 {
-			return nil, source.Auth("天翼云盘会话已失效: %s", resp.ResMessage)
+	for pageNum := 1; pageNum <= maxPages; pageNum++ {
+		if pageNum > 1 {
+			if err := d.rl.Wait(ctx, s.ID); err != nil {
+				return nil, false, err
+			}
 		}
-		return nil, source.Msg("天翼云盘列目录失败(%d): %s", resp.ResCode, resp.ResMessage)
-	}
+		var endpoint string
+		if familyID != "" {
+			endpoint = fmt.Sprintf("%s/api/open/family/file/listFiles.action?familyId=%s&folderId=%s&pageNum=%d&pageSize=%d&mediaType=0&orderBy=filename&descending=false",
+				d.APIBase, url.QueryEscape(familyID), url.QueryEscape(folderID), pageNum, pageSize)
+		} else {
+			endpoint = fmt.Sprintf("%s/api/open/file/listFiles.action?folderId=%s&pageNum=%d&pageSize=%d&mediaType=0&orderBy=filename&descending=false",
+				d.APIBase, url.QueryEscape(folderID), pageNum, pageSize)
+		}
 
-	out := make([]drv.FileNode, 0, len(resp.FileListAO.FolderList)+len(resp.FileListAO.FileList))
-	for _, f := range resp.FileListAO.FolderList {
-		out = append(out, drv.FileNode{
-			ID:       cleanJSONID(f.ID),
-			Name:     f.Name,
-			RelPath:  f.Name,
-			IsDir:    true,
-			ParentID: folderID,
-		})
+		raw, status, _, err := drv.DoJSON(ctx, c, http.MethodGet, endpoint, nil, d.headersFor(s))
+		if err != nil {
+			return nil, false, err
+		}
+		if err := drv.CheckStatus(d.rl, s.ID, status, raw); err != nil {
+			return nil, status == http.StatusUnauthorized || status == http.StatusForbidden, err
+		}
+
+		var resp struct {
+			ResCode    int    `json:"res_code"`
+			ResMessage string `json:"res_message"`
+			FileListAO struct {
+				Count      int `json:"count"`
+				FolderList []struct {
+					ID         json.RawMessage `json:"id"`
+					Name       string          `json:"name"`
+					LastOpTime string          `json:"lastOpTime"`
+				} `json:"folderList"`
+				FileList []struct {
+					ID         json.RawMessage `json:"id"`
+					Name       string          `json:"name"`
+					Size       int64           `json:"size"`
+					MD5        string          `json:"md5"`
+					LastOpTime string          `json:"lastOpTime"`
+				} `json:"fileList"`
+			} `json:"fileListAO"`
+		}
+		if err := drv.UnmarshalJSON(raw, &resp, "天翼云盘列目录"); err != nil {
+			return nil, false, err
+		}
+		if resp.ResCode != 0 {
+			if strings.Contains(resp.ResMessage, "InvalidSessionKey") || resp.ResCode == 401 {
+				return nil, true, source.Auth("天翼云盘会话已失效: %s", resp.ResMessage)
+			}
+			return nil, false, source.Msg("天翼云盘列目录失败(%d): %s", resp.ResCode, resp.ResMessage)
+		}
+
+		for _, f := range resp.FileListAO.FolderList {
+			out = append(out, drv.FileNode{
+				ID:       cleanJSONID(f.ID),
+				Name:     f.Name,
+				RelPath:  f.Name,
+				IsDir:    true,
+				ModTime:  parseCloud189Time(f.LastOpTime),
+				ParentID: folderID,
+			})
+		}
+		for _, f := range resp.FileListAO.FileList {
+			out = append(out, drv.FileNode{
+				ID:       cleanJSONID(f.ID),
+				Name:     f.Name,
+				RelPath:  f.Name,
+				IsDir:    false,
+				Size:     f.Size,
+				ModTime:  parseCloud189Time(f.LastOpTime),
+				ETag:     f.MD5,
+				ParentID: folderID,
+			})
+		}
+		pageItems := len(resp.FileListAO.FolderList) + len(resp.FileListAO.FileList)
+		if pageItems < pageSize || (resp.FileListAO.Count > 0 && len(out) >= resp.FileListAO.Count) {
+			break
+		}
 	}
-	for _, f := range resp.FileListAO.FileList {
-		out = append(out, drv.FileNode{
-			ID:       cleanJSONID(f.ID),
-			Name:     f.Name,
-			RelPath:  f.Name,
-			IsDir:    false,
-			Size:     f.Size,
-			ETag:     f.MD5,
-			ParentID: folderID,
-		})
-	}
-	return out, nil
+	return out, false, nil
 }
 
 func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Server, node drv.FileNode, _ string) (*source.ResolvedPlay, error) {
 	if err := d.rl.Wait(ctx, s.ID); err != nil {
 		return nil, err
 	}
+	rp, needRenew, err := d.resolvePlayOnce(ctx, c, s, node)
+	if err != nil && needRenew && s.Username != nil && *s.Username != "" && s.Password != nil && *s.Password != "" {
+		if rerr := d.refreshForServer(ctx, c, s); rerr != nil {
+			return nil, rerr
+		}
+		rp, _, err = d.resolvePlayOnce(ctx, c, s, node)
+	}
+	return rp, err
+}
+
+func (d *Driver) resolvePlayOnce(ctx context.Context, c *http.Client, s *source.Server, node drv.FileNode) (*source.ResolvedPlay, bool, error) {
 	familyID := drv.ExtraGet(s, "family_id")
 	var endpoint string
 	if familyID != "" {
@@ -383,27 +462,46 @@ func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Serv
 	}
 	raw, status, _, err := drv.DoJSON(ctx, c, http.MethodGet, endpoint, nil, d.headersFor(s))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := drv.CheckStatus(d.rl, s.ID, status, raw); err != nil {
-		return nil, err
+		return nil, status == http.StatusUnauthorized || status == http.StatusForbidden, err
 	}
 
 	var resp struct {
-		ResCode        int    `json:"res_code"`
-		ResMessage     string `json:"res_message"`
+		ResCode         int    `json:"res_code"`
+		ResMessage      string `json:"res_message"`
 		FileDownloadURL string `json:"fileDownloadUrl"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, err
+	if err := drv.UnmarshalJSON(raw, &resp, "天翼云盘获取直链"); err != nil {
+		return nil, false, err
 	}
-	if resp.ResCode != 0 || resp.FileDownloadURL == "" {
-		return nil, source.Msg("天翼云盘获取直链失败(%d): %s", resp.ResCode, resp.ResMessage)
+	if resp.ResCode != 0 {
+		if strings.Contains(resp.ResMessage, "InvalidSessionKey") || resp.ResCode == 401 {
+			return nil, true, source.Auth("天翼云盘会话已失效: %s", resp.ResMessage)
+		}
+		return nil, false, source.Msg("天翼云盘获取直链失败(%d): %s", resp.ResCode, resp.ResMessage)
+	}
+	if resp.FileDownloadURL == "" {
+		return nil, false, source.Msg("天翼云盘获取直链失败: 空链接")
 	}
 	rp := source.Simple(resp.FileDownloadURL, node.Name, map[string]string{
 		"Referer": "https://cloud.189.cn/",
 	})
-	return &rp, nil
+	return &rp, false, nil
+}
+
+func parseCloud189Time(s string) int64 {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0
+	}
+	for _, layout := range []string{"2006-01-02 15:04:05", time.RFC3339} {
+		if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
+			return t.Unix()
+		}
+	}
+	return 0
 }
 
 func cleanJSONID(raw json.RawMessage) string {

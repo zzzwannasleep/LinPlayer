@@ -80,7 +80,7 @@ func (d *Driver) StartQR(ctx context.Context, c *http.Client, _ string) (*drv.QR
 		ImgURL string `json:"imgurl"`
 		ErrNo  int    `json:"errno"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := drv.UnmarshalJSON(raw, &resp, "百度网盘获取二维码"); err != nil {
 		return nil, err
 	}
 	if resp.Sign == "" {
@@ -111,7 +111,7 @@ func (d *Driver) PollQR(ctx context.Context, c *http.Client, state map[string]st
 		ErrNo    int    `json:"errno"`
 		ChannelV string `json:"channel_v"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := drv.UnmarshalJSON(raw, &resp, "百度网盘查询扫码状态"); err != nil {
 		return nil, err
 	}
 	if resp.ErrNo == 1 {
@@ -157,7 +157,7 @@ func (d *Driver) PollQR(ctx context.Context, c *http.Client, state map[string]st
 
 // LoginCookie validates a Baidu Netdisk cookie containing BDUSS (and STOKEN).
 func (d *Driver) LoginCookie(ctx context.Context, c *http.Client, cookie, name string, _ map[string]string) (*drv.LoginResult, error) {
-	cookie = strings.TrimSpace(cookie)
+	cookie = drv.SanitizeCookie(cookie)
 	if drv.ExtractCookieKey(cookie, "BDUSS") == "" {
 		return nil, source.Auth("百度网盘 Cookie 缺少必要字段 BDUSS")
 	}
@@ -224,6 +224,37 @@ func (d *Driver) cookieOf(s *source.Server) string {
 	return ""
 }
 
+func (d *Driver) refreshForServer(ctx context.Context, c *http.Client, s *source.Server) error {
+	updates, err := d.rotator.Refresh(s.ID, func() (map[string]string, error) {
+		rt := drv.ExtraGet(s, "refresh_token")
+		if rt == "" {
+			return nil, source.Auth("百度网盘缺少 refresh_token，请重新登录")
+		}
+		proxy := drv.NewAuthProxy(drv.ExtraGet(s, "auth_proxy_base"))
+		tok, err := proxy.RefreshToken(ctx, c, Kind, rt)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]string{
+			"access_token":  tok.AccessToken,
+			"refresh_token": tok.RefreshToken,
+		}, nil
+	})
+	if err != nil {
+		return err
+	}
+	if s.Extra == nil {
+		s.Extra = map[string]string{}
+	}
+	for k, v := range updates {
+		s.Extra[k] = v
+	}
+	if at := updates["access_token"]; at != "" {
+		s.Token = &at
+	}
+	return nil
+}
+
 func (d *Driver) ProbeRoot(ctx context.Context, c *http.Client, s *source.Server, rootID string) error {
 	_, err := d.ListDir(ctx, c, s, rootID)
 	return err
@@ -233,91 +264,128 @@ func (d *Driver) ListDir(ctx context.Context, c *http.Client, s *source.Server, 
 	if err := d.rl.Wait(ctx, s.ID); err != nil {
 		return nil, err
 	}
+	nodes, needRefresh, err := d.listDirAll(ctx, c, s, dirID)
+	if err != nil && needRefresh && d.isOplistMode(s) {
+		if rerr := d.refreshForServer(ctx, c, s); rerr != nil {
+			return nil, rerr
+		}
+		nodes, _, err = d.listDirAll(ctx, c, s, dirID)
+	}
+	return nodes, err
+}
+
+func (d *Driver) listDirAll(ctx context.Context, c *http.Client, s *source.Server, dirID string) ([]drv.FileNode, bool, error) {
 	dirPath := strings.TrimSpace(dirID)
-	if dirPath == "" {
+	if dirPath == "" || dirPath == "0" || strings.EqualFold(dirPath, "root") {
 		dirPath = "/"
 	}
 	if !strings.HasPrefix(dirPath, "/") {
 		dirPath = "/" + dirPath
 	}
 
-	var endpoint string
-	hdrs := map[string]string{
-		"User-Agent": defaultDownloadUA,
-		"Referer":    "https://pan.baidu.com/disk/main",
-	}
-	if d.isOplistMode(s) {
-		endpoint = fmt.Sprintf("%s/rest/2.0/xpan/file?method=list&dir=%s&order=name&limit=1000&access_token=%s",
-			d.PanBase, url.QueryEscape(dirPath), url.QueryEscape(drv.ExtraGet(s, "access_token")))
-	} else {
-		endpoint = fmt.Sprintf("%s/api/list?dir=%s&order=name&num=1000&page=1&web=1",
-			d.PanBase, url.QueryEscape(dirPath))
-		hdrs["Cookie"] = d.cookieOf(s)
-	}
+	const pageSize = 1000
+	const maxPages = 50
+	var out []drv.FileNode
+	oplist := d.isOplistMode(s)
 
-	raw, status, _, err := drv.DoJSON(ctx, c, http.MethodGet, endpoint, nil, hdrs)
-	if err != nil {
-		return nil, err
-	}
-	if err := drv.CheckStatus(d.rl, s.ID, status, raw); err != nil {
-		return nil, err
-	}
-
-	var resp struct {
-		ErrNo int `json:"errno"`
-		List  []struct {
-			FSID           int64  `json:"fs_id"`
-			Path           string `json:"path"`
-			ServerFilename string `json:"server_filename"`
-			Size           int64  `json:"size"`
-			IsDir          int    `json:"isdir"`
-			ServerMtime    int64  `json:"server_mtime"`
-			MD5            string `json:"md5"`
-			Thumbs         struct {
-				URL3 string `json:"url3"`
-			} `json:"thumbs"`
-		} `json:"list"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, fmt.Errorf("baidu list invalid JSON: %w", err)
-	}
-	if resp.ErrNo == -6 || resp.ErrNo == 111 {
-		return nil, source.Auth("百度网盘登录已失效 (errno=%d)", resp.ErrNo)
-	}
-	if resp.ErrNo != 0 {
-		return nil, source.Msg("百度网盘列目录失败 (errno=%d)", resp.ErrNo)
-	}
-
-	out := make([]drv.FileNode, 0, len(resp.List))
-	for _, item := range resp.List {
-		metaRaw, _ := json.Marshal(map[string]any{
-			"fs_id": item.FSID,
-			"path":  item.Path,
-		})
-		id := item.Path
-		if item.IsDir == 0 && item.FSID > 0 {
-			id = strconv.FormatInt(item.FSID, 10)
+	for page := 1; page <= maxPages; page++ {
+		if page > 1 {
+			if err := d.rl.Wait(ctx, s.ID); err != nil {
+				return nil, false, err
+			}
 		}
-		out = append(out, drv.FileNode{
-			ID:       id,
-			Name:     item.ServerFilename,
-			RelPath:  strings.TrimPrefix(item.Path, "/"),
-			IsDir:    item.IsDir == 1,
-			Size:     item.Size,
-			ModTime:  item.ServerMtime,
-			ETag:     item.MD5,
-			ParentID: dirPath,
-			ThumbURL: item.Thumbs.URL3,
-			Raw:      metaRaw,
-		})
+		var endpoint string
+		hdrs := map[string]string{
+			"User-Agent": defaultDownloadUA,
+			"Referer":    "https://pan.baidu.com/disk/main",
+		}
+		if oplist {
+			start := (page - 1) * pageSize
+			endpoint = fmt.Sprintf("%s/rest/2.0/xpan/file?method=list&dir=%s&order=name&start=%d&limit=%d&access_token=%s",
+				d.PanBase, url.QueryEscape(dirPath), start, pageSize, url.QueryEscape(drv.ExtraGet(s, "access_token")))
+		} else {
+			endpoint = fmt.Sprintf("%s/api/list?dir=%s&order=name&num=%d&page=%d&web=1",
+				d.PanBase, url.QueryEscape(dirPath), pageSize, page)
+			hdrs["Cookie"] = d.cookieOf(s)
+		}
+
+		raw, status, _, err := drv.DoJSON(ctx, c, http.MethodGet, endpoint, nil, hdrs)
+		if err != nil {
+			return nil, false, err
+		}
+		if err := drv.CheckStatus(d.rl, s.ID, status, raw); err != nil {
+			return nil, status == http.StatusUnauthorized, err
+		}
+
+		var resp struct {
+			ErrNo int `json:"errno"`
+			List  []struct {
+				FSID           int64  `json:"fs_id"`
+				Path           string `json:"path"`
+				ServerFilename string `json:"server_filename"`
+				Size           int64  `json:"size"`
+				IsDir          int    `json:"isdir"`
+				ServerMtime    int64  `json:"server_mtime"`
+				MD5            string `json:"md5"`
+				Thumbs         struct {
+					URL3 string `json:"url3"`
+				} `json:"thumbs"`
+			} `json:"list"`
+		}
+		if err := drv.UnmarshalJSON(raw, &resp, "百度网盘列目录"); err != nil {
+			return nil, false, err
+		}
+		if resp.ErrNo == -6 || resp.ErrNo == 111 {
+			return nil, true, source.Auth("百度网盘登录已失效 (errno=%d)", resp.ErrNo)
+		}
+		if resp.ErrNo != 0 {
+			return nil, false, source.Msg("百度网盘列目录失败 (errno=%d)", resp.ErrNo)
+		}
+
+		for _, item := range resp.List {
+			metaRaw, _ := json.Marshal(map[string]any{
+				"fs_id": item.FSID,
+				"path":  item.Path,
+			})
+			id := item.Path
+			if item.IsDir == 0 && item.FSID > 0 {
+				id = strconv.FormatInt(item.FSID, 10)
+			}
+			out = append(out, drv.FileNode{
+				ID:       id,
+				Name:     item.ServerFilename,
+				RelPath:  strings.TrimPrefix(item.Path, "/"),
+				IsDir:    item.IsDir == 1,
+				Size:     item.Size,
+				ModTime:  item.ServerMtime,
+				ETag:     item.MD5,
+				ParentID: dirPath,
+				ThumbURL: item.Thumbs.URL3,
+				Raw:      metaRaw,
+			})
+		}
+		if len(resp.List) < pageSize {
+			break
+		}
 	}
-	return out, nil
+	return out, false, nil
 }
 
 func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Server, node drv.FileNode, _ string) (*source.ResolvedPlay, error) {
 	if err := d.rl.Wait(ctx, s.ID); err != nil {
 		return nil, err
 	}
+	rp, needRefresh, err := d.resolvePlayOnce(ctx, c, s, node)
+	if err != nil && needRefresh && d.isOplistMode(s) {
+		if rerr := d.refreshForServer(ctx, c, s); rerr != nil {
+			return nil, rerr
+		}
+		rp, _, err = d.resolvePlayOnce(ctx, c, s, node)
+	}
+	return rp, err
+}
+
+func (d *Driver) resolvePlayOnce(ctx context.Context, c *http.Client, s *source.Server, node drv.FileNode) (*source.ResolvedPlay, bool, error) {
 	var meta struct {
 		FSID int64  `json:"fs_id"`
 		Path string `json:"path"`
@@ -344,10 +412,10 @@ func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Serv
 
 	raw, status, _, err := drv.DoJSON(ctx, c, http.MethodGet, endpoint, nil, hdrs)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := drv.CheckStatus(d.rl, s.ID, status, raw); err != nil {
-		return nil, err
+		return nil, status == http.StatusUnauthorized, err
 	}
 
 	var resp struct {
@@ -357,14 +425,14 @@ func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Serv
 			DLink    string `json:"dlink"`
 		} `json:"list"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, err
+	if err := drv.UnmarshalJSON(raw, &resp, "百度网盘获取直链"); err != nil {
+		return nil, false, err
 	}
 	if resp.ErrNo == -6 || resp.ErrNo == 111 {
-		return nil, source.Auth("百度网盘登录已失效 (errno=%d)", resp.ErrNo)
+		return nil, true, source.Auth("百度网盘登录已失效 (errno=%d)", resp.ErrNo)
 	}
 	if len(resp.List) == 0 || resp.List[0].DLink == "" {
-		return nil, source.Msg("百度网盘获取直链失败 (errno=%d)", resp.ErrNo)
+		return nil, false, source.Msg("百度网盘获取直链失败 (errno=%d)", resp.ErrNo)
 	}
 
 	dlink := resp.List[0].DLink
@@ -391,5 +459,5 @@ func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Serv
 	}
 	rp := source.Simple(dlink, title, playHeaders)
 	rp.UserAgentOverride = &ua
-	return &rp, nil
+	return &rp, false, nil
 }

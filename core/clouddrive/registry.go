@@ -205,6 +205,12 @@ func PersistExtraUpdates(serverID string, updates map[string]string) error {
 		if tok, ok := updates["access_token"]; ok && tok != "" {
 			t := tok
 			srv.Token = &t
+		} else if tok, ok := updates["cookie"]; ok && tok != "" {
+			t := tok
+			srv.Token = &t
+		} else if tok, ok := updates["authorization"]; ok && tok != "" {
+			t := tok
+			srv.Token = &t
 		}
 		acc.SetRestValue("source", &srv)
 		return nil

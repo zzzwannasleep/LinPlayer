@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,8 +29,10 @@ func TestAIRecognizerBatchAndTemplateCache(t *testing.T) {
 
 	// Mock OpenAI-compatible Chat Completions endpoint
 	var calls atomic.Int32
+	var gotReqBody map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+		_ = json.NewDecoder(r.Body).Decode(&gotReqBody)
 		resp := map[string]any{
 			"choices": []map[string]any{
 				{
@@ -60,6 +63,12 @@ func TestAIRecognizerBatchAndTemplateCache(t *testing.T) {
 	res, err := rec.RecognizeBatch(context.Background(), []string{"杂乱目录/MCJJ_01.mp4"})
 	if err != nil {
 		t.Fatalf("RecognizeBatch failed: %v", err)
+	}
+	if _, hasRespFmt := gotReqBody["response_format"]; hasRespFmt {
+		t.Fatalf("callBatch must NOT send response_format, got request body: %+v", gotReqBody)
+	}
+	if temp, ok := gotReqBody["temperature"].(float64); !ok || temp != 0.1 {
+		t.Fatalf("callBatch must preserve temperature=0.1, got: %+v", gotReqBody["temperature"])
 	}
 	if it, ok := res[0]; !ok || it.Title != "漫长的季节" || it.MediaType != "tv" {
 		t.Fatalf("unexpected AI result: %+v", res)
@@ -206,5 +215,144 @@ func TestSchedulerRateLimitDropAndCircuitBreaker(t *testing.T) {
 	}
 	if trippedReason.Load() == nil {
 		t.Fatalf("expected circuit trip callback to fire")
+	}
+}
+
+func TestAIJSONFaultToleranceAndBatchDegradation(t *testing.T) {
+	// 1. Prose + fenced JSON + stringified fields + clean_title alias
+	messy := "好的，以下是识别结果：\n```json\n" +
+		`{"items":[{"idx":"0","media_type":"series","clean_title":"葬送的芙莉莲","year":"2023","season":"1","episode":"05","confidence":"92%"}]}` +
+		"\n```\n希望有帮助！"
+	items, err := ParseAIRecognizeJSON(messy)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("ParseAIRecognizeJSON messy failed: items=%+v err=%v", items, err)
+	}
+	if items[0].Idx != 0 || items[0].Title != "葬送的芙莉莲" || items[0].Year != 2023 || items[0].Episode != 5 || items[0].Confidence < 0.9 {
+		t.Fatalf("unexpected coerced AI item: %+v", items[0])
+	}
+
+	// 2. Truncated JSON recovery (recovers complete objects before truncation)
+	truncated := `{"items":[{"idx":0,"media_type":"movie","title":"盗梦空间","year":2010,"confidence":0.95},{"idx":1,"media_type":"tv","title":"三体","year":2023,"season":1,"episode":1,"confidence":0.9},{"idx":2,"media_type":"mo`
+	recovered, err := ParseAIRecognizeJSON(truncated)
+	if err != nil || len(recovered) != 2 || recovered[0].Title != "盗梦空间" || recovered[1].Title != "三体" {
+		t.Fatalf("truncated recovery failed: recovered=%+v err=%v", recovered, err)
+	}
+
+	// 3. Bare array [...]
+	bareArr := `[{"idx":0,"media_type":"movie","title":"星际穿越","year":2014,"confidence":0.9}]`
+	arrItems, err := ParseAIRecognizeJSON(bareArr)
+	if err != nil || len(arrItems) != 1 || arrItems[0].Title != "星际穿越" {
+		t.Fatalf("bare array parse failed: items=%+v err=%v", arrItems, err)
+	}
+
+	// 4. Single-batch failure/timeout degrades gracefully without blocking remaining batches
+	var callNum atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := callNum.Add(1)
+		if n == 1 {
+			// Simulate slow/timeout first batch
+			time.Sleep(150 * time.Millisecond)
+			w.WriteHeader(http.StatusGatewayTimeout)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]string{
+					"content": `{"items":[{"idx":0,"media_type":"movie","title":"第二批成功","year":2024,"confidence":0.9}]}`,
+				}},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	paths := make([]string, aiBatchSize+1)
+	for i := range paths {
+		paths[i] = "Downloads/file_" + string(rune('a'+(i%26))) + ".mkv"
+	}
+	rec := &AIRecognizer{
+		HTTPClient:   srv.Client(),
+		BatchTimeout: 60 * time.Millisecond,
+		CachePath:    filepath.Join(t.TempDir(), "tpl.json"),
+		ConfigProvider: func() translate.Config {
+			return translate.Config{
+				Provider: translate.ProviderCustom,
+				BaseURL:  srv.URL + "/v1",
+				APIKey:   "test-key",
+				Model:    "gpt-4o-mini",
+			}
+		},
+	}
+	got, err := rec.RecognizeBatch(context.Background(), paths)
+	if err != nil {
+		t.Fatalf("expected degraded success from second batch, got err=%v", err)
+	}
+	if it, ok := got[aiBatchSize]; !ok || it.Title != "第二批成功" {
+		t.Fatalf("expected second batch item at idx %d, got %+v", aiBatchSize, got)
+	}
+}
+
+func TestTMDBLanguageFallbackAndBilingualSearch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lang := r.URL.Query().Get("language")
+		switch r.URL.Path {
+		case "/search/movie":
+			q := r.URL.Query().Get("query")
+			if q == "奥本海默" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"results": []map[string]any{
+						{"id": 872585, "title": "奥本海默", "original_title": "Oppenheimer", "release_date": "2023-07-19", "popularity": 100.0},
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": []any{}})
+		case "/movie/872585":
+			if lang == "zh-CN" {
+				// zh-CN has title but missing overview & poster_path
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"id": 872585, "title": "奥本海默", "original_title": "Oppenheimer",
+					"release_date": "2023-07-19", "overview": "", "vote_average": 8.1,
+					"images": map[string]any{
+						"posters": []map[string]string{{"file_path": "/zh_or_en_poster.jpg"}},
+					},
+				})
+				return
+			}
+			// en-US fallback fills overview and backdrop
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": 872585, "title": "Oppenheimer", "overview": "English fallback overview",
+				"backdrop_path": "/en_backdrop.jpg",
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := &TMDBClient{
+		BaseURL:    srv.URL,
+		ImgBaseURL: "https://image.tmdb.org/t/p/w500",
+		APIKey:     "test-key",
+		HTTPClient: srv.Client(),
+		CacheDir:   filepath.Join(t.TempDir(), "cache"),
+		mem:        map[string]tmdbMemEntry{},
+	}
+
+	// Bilingual query splits into "奥本海默" and matches
+	cands, err := client.Search(context.Background(), "奥本海默 Oppenheimer", "movie", 2023)
+	if err != nil || len(cands) != 1 || cands[0].TMDBID != 872585 {
+		t.Fatalf("bilingual search failed: cands=%+v err=%v", cands, err)
+	}
+
+	// zh-CN -> en-US fallback populates overview & backdrop while keeping zh-CN title and images poster
+	mov, err := client.FetchMovieDetail(context.Background(), 872585)
+	if err != nil {
+		t.Fatalf("FetchMovieDetail failed: %v", err)
+	}
+	if mov.Title != "奥本海默" || mov.Overview != "English fallback overview" {
+		t.Fatalf("expected zh-CN title + en-US overview fallback, got title=%q overview=%q", mov.Title, mov.Overview)
+	}
+	if !strings.HasSuffix(mov.PosterURL, "/zh_or_en_poster.jpg") || !strings.HasSuffix(mov.BackdropURL, "/en_backdrop.jpg") {
+		t.Fatalf("expected full poster/backdrop URLs, got poster=%q backdrop=%q", mov.PosterURL, mov.BackdropURL)
 	}
 }

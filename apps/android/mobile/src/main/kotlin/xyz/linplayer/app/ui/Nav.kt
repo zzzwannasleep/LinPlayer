@@ -18,6 +18,8 @@ object Route {
 
     @Serializable data class Library(val viewId: String, val title: String)   // U1.4
     @Serializable data class Detail(val itemId: String, val type: String)     // U1.5
+    /** 本地 / 网盘专属独立影视详情页（不复用 Emby DetailPage）。 */
+    @Serializable data class LocalDetail(val itemId: String, val type: String, val serverId: String = "")
     @Serializable data class Search(val viewId: String? = null, val q: String? = null) // U1.7
     @Serializable data object Favorites                                       // U1.9a · Tab 2
     /** 全局观看历史(SPEC 8.7)。本地库,跨服续播靠它 —— 和「全部收藏」是一对。 */

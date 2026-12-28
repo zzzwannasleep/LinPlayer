@@ -186,9 +186,26 @@ func cmdLogin(ctx context.Context, seq int64, a map[string]any) (any, error) {
 }
 
 func cmdListDir(ctx context.Context, seq int64, a map[string]any) (any, error) {
-	kind, srv, err := activeSource()
-	if err != nil {
-		return nil, err
+	var (
+		kind source.Kind
+		srv  *source.Server
+		err  error
+	)
+	if sid := strings.TrimSpace(str(a, "server_id")); sid != "" {
+		acc := config.Current().Resolve(sid)
+		if acc == nil || !acc.IsFileBrowse() {
+			return nil, bus.NewErr(bus.ENotFound, "未找到文件源: %s", sid)
+		}
+		kind = source.Kind(acc.SourceKind())
+		srv = sourceServerOf(*acc)
+		if srv == nil {
+			return nil, bus.NewErr(bus.EAuth, "这个源的连接信息不完整,请重新登录一次")
+		}
+	} else {
+		kind, srv, err = activeSource()
+		if err != nil {
+			return nil, err
+		}
 	}
 	b, err := backendFor(kind)
 	if err != nil {
@@ -233,26 +250,60 @@ func cmdSearch(ctx context.Context, seq int64, a map[string]any) (any, error) {
 }
 
 func cmdPlay(ctx context.Context, seq int64, a map[string]any) (any, error) {
-	kind, srv, err := activeSource()
-	if err != nil {
-		return nil, err
+	var (
+		kind source.Kind
+		srv  *source.Server
+		err  error
+	)
+	if sid := strings.TrimSpace(str(a, "server_id")); sid != "" {
+		acc := config.Current().Resolve(sid)
+		if acc == nil || !acc.IsFileBrowse() {
+			return nil, bus.NewErr(bus.ENotFound, "未找到文件源: %s", sid)
+		}
+		kind = source.Kind(acc.SourceKind())
+		srv = sourceServerOf(*acc)
+		if srv == nil {
+			return nil, bus.NewErr(bus.EAuth, "这个源的连接信息不完整,请重新登录一次")
+		}
+	} else {
+		kind, srv, err = activeSource()
+		if err != nil {
+			return nil, err
+		}
 	}
 	b, err := backendFor(kind)
 	if err != nil {
 		return nil, err
 	}
 	entryID := str(a, "entry_id")
+	entryName := str(a, "entry_name")
+	var nestedRaw any
+	if ent, ok := a["entry"].(map[string]any); ok {
+		if entryID == "" {
+			entryID = str(ent, "id")
+		}
+		if entryName == "" {
+			entryName = str(ent, "name")
+		}
+		if r, ok := ent["raw"]; ok && r != nil {
+			nestedRaw = r
+		}
+	}
 	if entryID == "" {
 		return nil, bus.NewErr(bus.EInvalid, "缺少 entry_id")
 	}
-	e := &source.Entry{ID: entryID, Name: str(a, "entry_name"), IsVideo: true}
-	// raw 透传源原始数据(ani-rss 的外挂字幕等靠它)
-	if raw, ok := a["raw"]; ok && raw != nil {
-		if bs, err := json.Marshal(raw); err == nil {
+	e := &source.Entry{ID: entryID, Name: entryName, IsVideo: true}
+	// raw 透传源原始数据(ani-rss 的外挂字幕、115 pick_code、123pan etag/s3_key_flag 等靠它)
+	rawVal := a["raw"]
+	if rawVal == nil {
+		rawVal = nestedRaw
+	}
+	if rawVal != nil {
+		if bs, err := json.Marshal(rawVal); err == nil {
 			e.Raw = bs
 		}
 	}
-	resolved, err := b.ResolvePlay(ctx, client(), srv, e, "")
+	resolved, err := b.ResolvePlay(ctx, client(), srv, e, str(a, "quality_id"))
 	persistRotated(b, srv)
 	if err != nil {
 		return nil, classify(err)
@@ -260,7 +311,17 @@ func cmdPlay(ctx context.Context, seq int64, a map[string]any) (any, error) {
 
 	ua := ""
 	if resolved.UserAgentOverride != nil {
-		ua = *resolved.UserAgentOverride
+		ua = strings.TrimSpace(*resolved.UserAgentOverride)
+	}
+	playHeaders := make(map[string]string, len(resolved.HTTPHeaders))
+	for k, v := range resolved.HTTPHeaders {
+		if strings.EqualFold(k, "User-Agent") {
+			if ua == "" {
+				ua = strings.TrimSpace(v)
+			}
+			continue // mpv 通过 user-agent 属性下发，避免 http-header-fields 重复发送 User-Agent
+		}
+		playHeaders[k] = v
 	}
 	subs := make([]embySub, 0, len(resolved.Subtitles))
 	for _, s := range resolved.Subtitles {
@@ -270,8 +331,12 @@ func cmdPlay(ctx context.Context, seq int64, a map[string]any) (any, error) {
 		}
 		subs = append(subs, embySub{URL: s.URL, Title: t})
 	}
-	return player.PlaySource(resolved.URL, e.Name, num(a, "resume_secs"),
-		resolved.HTTPHeaders, ua, toEmbySubs(subs))
+	title := e.Name
+	if title == "" {
+		title = resolved.Title
+	}
+	return player.PlaySource(resolved.URL, title, num(a, "resume_secs"),
+		playHeaders, ua, toEmbySubs(subs))
 }
 
 // cmdWatchdog 直链过期看门狗:播放层每隔一阵问一次「这条流还活着吗」。
@@ -309,6 +374,16 @@ func persistRotated(b source.Backend, srv *source.Server) {
 	}
 	for k, v := range updates {
 		srv.Extra[k] = v
+	}
+	if tok := updates["access_token"]; tok != "" {
+		t := tok
+		srv.Token = &t
+	} else if tok := updates["cookie"]; tok != "" {
+		t := tok
+		srv.Token = &t
+	} else if tok := updates["authorization"]; tok != "" {
+		t := tok
+		srv.Token = &t
 	}
 	c := config.Current()
 	if acc := c.Find(srv.ID); acc != nil {

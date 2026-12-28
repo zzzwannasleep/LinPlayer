@@ -48,6 +48,7 @@ func registerTransport() {
 			out, err = Play(ctx, s, id, resume, msid)
 		}
 		if err != nil {
+			bus.Logf("error", "player.play 失败 item=%s: %v", id, err)
 			return nil, &bus.Err{Code: bus.ENetwork, Msg: err.Error(), Retryable: true}
 		}
 		return out, nil

@@ -2,6 +2,7 @@ package clouddrive
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 
@@ -177,13 +178,15 @@ func cmdLoginSMS(ctx context.Context, _ int64, args map[string]any) (any, error)
 	}
 	smsMu.Lock()
 	st := smsSessions[sid]
-	delete(smsSessions, sid)
 	smsMu.Unlock()
 
 	res, err := sd.LoginSMS(ctx, httpx.Client(), sid, phone, code, st)
 	if err != nil {
 		return nil, classifyErr(err)
 	}
+	smsMu.Lock()
+	delete(smsSessions, sid)
+	smsMu.Unlock()
 	acc, err := SaveLoginAccount(kind, res)
 	if err != nil {
 		return nil, bus.NewErr(bus.EInternal, "保存账号失败: %v", err)
@@ -230,7 +233,11 @@ func cmdLoginToken(ctx context.Context, _ int64, args map[string]any) (any, erro
 	if !ok {
 		return nil, bus.NewErr(bus.EUnsupported, "该网盘不支持 Token 登录: %s", kind)
 	}
-	res, err := td.LoginToken(ctx, httpx.Client(), rt, strArg(args, "auth_proxy_base"), strArg(args, "name"))
+	authProxyBase := strArg(args, "auth_proxy_base")
+	if authProxyBase == "" {
+		authProxyBase = strArg(args, "base_url")
+	}
+	res, err := td.LoginToken(ctx, httpx.Client(), rt, authProxyBase, strArg(args, "name"))
 	if err != nil {
 		return nil, classifyErr(err)
 	}
@@ -305,6 +312,9 @@ func classifyErr(err error) error {
 	}
 	if source.IsUnsupported(err) {
 		return &bus.Err{Code: bus.EUnsupported, Msg: err.Error()}
+	}
+	if errors.Is(err, ErrCircuitOpen) || errors.Is(err, ErrRateLimited) {
+		return &bus.Err{Code: bus.EUpstream, Msg: "请求过于频繁，已触发网盘限流保护，请稍后重试", Detail: err.Error(), Retryable: true}
 	}
 	return &bus.Err{Code: bus.EUpstream, Msg: err.Error(), Retryable: true}
 }

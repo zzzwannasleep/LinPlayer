@@ -3,7 +3,6 @@ package openlist
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -142,6 +141,9 @@ func (d *Driver) authLogin(ctx context.Context, c *http.Client, baseURL, usernam
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		return "", source.Auth("OpenList 账号或密码错误")
 	}
+	if status < 200 || status >= 300 {
+		return "", source.Msg("OpenList 登录服务异常 (HTTP %d)", status)
+	}
 	var resp struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
@@ -149,8 +151,8 @@ func (d *Driver) authLogin(ctx context.Context, c *http.Client, baseURL, usernam
 			Token string `json:"token"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return "", fmt.Errorf("openlist login invalid JSON: %w", err)
+	if err := drv.UnmarshalJSON(raw, &resp, "OpenList 登录"); err != nil {
+		return "", err
 	}
 	if resp.Code != 200 || resp.Data.Token == "" {
 		return "", source.Auth("OpenList 登录失败: %s", resp.Message)
@@ -231,8 +233,8 @@ func (d *Driver) listDirOnce(ctx context.Context, c *http.Client, s *source.Serv
 			} `json:"content"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, false, fmt.Errorf("openlist list invalid JSON: %w", err)
+	if err := drv.UnmarshalJSON(raw, &resp, "OpenList 列目录"); err != nil {
+		return nil, false, err
 	}
 	if resp.Code == 401 || resp.Code == 403 {
 		return nil, true, source.Auth("OpenList 鉴权失效: %s", resp.Message)
@@ -274,6 +276,27 @@ func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Serv
 	if base == "" {
 		return nil, source.Auth("OpenList 缺少 base_url")
 	}
+	rp, needRelogin, err := d.resolvePlayOnce(ctx, c, s, base, node)
+	if err != nil && needRelogin && s.Username != nil && *s.Username != "" && s.Password != nil {
+		updates, rerr := d.rotator.Refresh(s.ID, func() (map[string]string, error) {
+			tok, aerr := d.authLogin(ctx, c, base, *s.Username, *s.Password)
+			if aerr != nil {
+				return nil, aerr
+			}
+			return map[string]string{"access_token": tok}, nil
+		})
+		if rerr != nil {
+			return nil, rerr
+		}
+		if tok := updates["access_token"]; tok != "" {
+			s.Token = &tok
+		}
+		rp, _, err = d.resolvePlayOnce(ctx, c, s, base, node)
+	}
+	return rp, err
+}
+
+func (d *Driver) resolvePlayOnce(ctx context.Context, c *http.Client, s *source.Server, base string, node drv.FileNode) (*source.ResolvedPlay, bool, error) {
 	hdrs := map[string]string{}
 	if s.Token != nil && *s.Token != "" {
 		hdrs["Authorization"] = *s.Token
@@ -288,10 +311,10 @@ func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Serv
 		"password": "",
 	}, hdrs)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := drv.CheckStatus(d.rl, s.ID, status, raw); err != nil {
-		return nil, err
+		return nil, status == http.StatusUnauthorized || status == http.StatusForbidden, err
 	}
 	var resp struct {
 		Code    int    `json:"code"`
@@ -303,14 +326,14 @@ func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Serv
 			Header map[string]string `json:"header"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, fmt.Errorf("openlist get invalid JSON: %w", err)
+	if err := drv.UnmarshalJSON(raw, &resp, "OpenList 获取直链"); err != nil {
+		return nil, false, err
 	}
 	if resp.Code == 401 || resp.Code == 403 {
-		return nil, source.Auth("OpenList 鉴权失效: %s", resp.Message)
+		return nil, true, source.Auth("OpenList 鉴权失效: %s", resp.Message)
 	}
 	if resp.Code != 200 {
-		return nil, source.Msg("OpenList 获取直链失败(%d): %s", resp.Code, resp.Message)
+		return nil, false, source.Msg("OpenList 获取直链失败(%d): %s", resp.Code, resp.Message)
 	}
 
 	playURL := resp.Data.RawURL
@@ -321,18 +344,22 @@ func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Serv
 		}
 	}
 	playHeaders := map[string]string{}
+	var uaOverride string
 	for k, v := range resp.Data.Header {
 		playHeaders[k] = v
+		if strings.EqualFold(k, "User-Agent") && v != "" {
+			uaOverride = v
+		}
 	}
 	title := node.Name
 	if title == "" {
 		title = resp.Data.Name
 	}
 	rp := source.Simple(playURL, title, playHeaders)
-	if ua, ok := playHeaders["User-Agent"]; ok && ua != "" {
-		rp.UserAgentOverride = &ua
+	if uaOverride != "" {
+		rp.UserAgentOverride = &uaOverride
 	}
-	return &rp, nil
+	return &rp, false, nil
 }
 
 func encodeURLPath(p string) string {

@@ -1,0 +1,316 @@
+import { OsdKeyCap, OsdSectionHead, OsdSegBtn, DrawerListRow } from "osd_controls.slint";
+import { DualRangeSlider } from "osd_sliders.slint";
+
+// ── 更多控制面板（纯净中性片头片尾跳过手风琴 + 分组实用工具）──
+export component PlayerMorePanel inherits VerticalLayout {
+    in-out property <bool> skip-section-expanded: false;
+    in property <bool> skip-auto-mode: false;
+    in property <string> skip-source-text: "";
+    in property <bool> skip-has-manual: false;
+    in property <float> duration-secs: 0;
+    in property <float> position-secs: 0;
+    in-out property <float> intro-start-secs: 0;
+    in-out property <float> intro-end-secs: 0;
+    in property <float> intro-window-max: 600;
+    in property <string> intro-range-text: "未设置";
+    in property <string> intro-start-text: "00:00";
+    in property <string> intro-end-text: "00:00";
+    in-out property <float> outro-start-secs: 0;
+    in-out property <float> outro-end-secs: 0;
+    in property <float> outro-window-min: 0;
+    in property <string> outro-range-text: "未设置";
+    in property <string> outro-start-text: "00:00";
+    in property <string> outro-end-text: "00:00";
+
+    callback set-skip-auto-mode(bool);
+    callback preview-skip-range(string, float, float);
+    callback commit-skip-range(string, float, float);
+    callback mark-skip-point(string);
+    callback copy-current-time();
+    callback take-screenshot();
+    callback open-drawer(string);
+    callback pointer-activity();
+
+    spacing: 10px;
+
+    // 可折叠片头片尾跳过分组卡
+    Rectangle {
+        border-radius: 10px;
+        background: skip-hdr-ta.has-hover ? #FFFFFF12 : #FFFFFF09;
+        border-width: 1px;
+        border-color: root.skip-section-expanded ? #FFFFFF28 : #FFFFFF12;
+        animate background { duration: 110ms; }
+        animate border-color { duration: 110ms; }
+        VerticalLayout {
+            padding: 11px;
+            spacing: 4px;
+            HorizontalLayout {
+                alignment: space-between;
+                HorizontalLayout {
+                    spacing: 7px;
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            source: root.skip-section-expanded
+                                ? @image-url("../../icons/chevron-down.svg")
+                                : @image-url("../../icons/chevron-right.svg");
+                            width: 13px;
+                            height: 13px;
+                            colorize: #C7CBD4;
+                        }
+                    }
+                    Text {
+                        text: "片头片尾跳过";
+                        color: #FFFFFF;
+                        font-size: 12.5px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+                if root.skip-source-text != "": Rectangle {
+                    height: 19px;
+                    width: src-lbl.preferred-width + 10px;
+                    border-radius: 5px;
+                    background: #F3CA7A1E;
+                    src-lbl := Text {
+                        text: root.skip-source-text;
+                        color: #F3CA7A;
+                        font-size: 10.5px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            if !root.skip-section-expanded: Text {
+                text: "片头 " + root.intro-range-text + "  ·  片尾 " + root.outro-range-text;
+                color: #8E95A5;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+        skip-hdr-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.skip-section-expanded = !root.skip-section-expanded; }
+            pointer-event(ev) => {
+                if ev.kind == PointerEventKind.move { root.pointer-activity(); }
+            }
+        }
+    }
+
+    // 展开后的跳过策略与双滑块区间卡
+    if root.skip-section-expanded: VerticalLayout {
+        spacing: 8px;
+
+        Rectangle {
+            height: 32px;
+            border-radius: 8px;
+            background: #FFFFFF0D;
+            HorizontalLayout {
+                padding: 3px;
+                spacing: 3px;
+                OsdSegBtn {
+                    label: "手动确认 (Enter)";
+                    active: !root.skip-auto-mode;
+                    clicked => { root.set-skip-auto-mode(false); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+                OsdSegBtn {
+                    label: "自动跳过";
+                    active: root.skip-auto-mode;
+                    clicked => { root.set-skip-auto-mode(true); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+            }
+        }
+
+        // 片头双滑块区间调节卡
+        Rectangle {
+            border-radius: 10px;
+            background: #FFFFFF09;
+            border-width: 1px;
+            border-color: #FFFFFF12;
+            VerticalLayout {
+                padding: 10px;
+                spacing: 6px;
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text { text: "片头区间"; color: #FFFFFF; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                    Text { text: root.intro-range-text; color: #34D399; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                }
+                DualRangeSlider {
+                    min-val: 0;
+                    max-val: root.intro-window-max;
+                    start-val <=> root.intro-start-secs;
+                    end-val <=> root.intro-end-secs;
+                    current-val: root.position-secs;
+                    range-color: #34D399;
+                    enabled: root.duration-secs > 1;
+                    preview(s, e) => { root.preview-skip-range("intro", s, e); }
+                    committed(s, e) => { root.commit-skip-range("intro", s, e); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text { text: "起 " + root.intro-start-text; color: #9CA3B2; font-size: 10.5px; font-weight: 600; }
+                    Text { text: "止 " + root.intro-end-text; color: #9CA3B2; font-size: 10.5px; font-weight: 600; }
+                }
+                Rectangle {
+                    height: 28px;
+                    border-radius: 7px;
+                    background: #FFFFFF0C;
+                    HorizontalLayout {
+                        padding: 2px;
+                        spacing: 2px;
+                        OsdSegBtn { label: "当前为起"; btn-height: 24px; clicked => { root.mark-skip-point("intro_start"); } hovered-move => { root.pointer-activity(); } }
+                        OsdSegBtn { label: "当前为止"; btn-height: 24px; clicked => { root.mark-skip-point("intro_end"); } hovered-move => { root.pointer-activity(); } }
+                        OsdSegBtn { label: "清除"; btn-height: 24px; clicked => { root.mark-skip-point("intro_clear"); } hovered-move => { root.pointer-activity(); } }
+                    }
+                }
+            }
+        }
+
+        // 片尾双滑块区间调节卡
+        Rectangle {
+            border-radius: 10px;
+            background: #FFFFFF09;
+            border-width: 1px;
+            border-color: #FFFFFF12;
+            VerticalLayout {
+                padding: 10px;
+                spacing: 6px;
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text { text: "片尾区间"; color: #FFFFFF; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                    Text { text: root.outro-range-text; color: #F59E0B; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                }
+                DualRangeSlider {
+                    min-val: root.outro-window-min;
+                    max-val: max(root.outro-window-min + 1, root.duration-secs);
+                    start-val <=> root.outro-start-secs;
+                    end-val <=> root.outro-end-secs;
+                    current-val: root.position-secs;
+                    range-color: #F59E0B;
+                    enabled: root.duration-secs > 1;
+                    preview(s, e) => { root.preview-skip-range("outro", s, e); }
+                    committed(s, e) => { root.commit-skip-range("outro", s, e); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text { text: "起 " + root.outro-start-text; color: #9CA3B2; font-size: 10.5px; font-weight: 600; }
+                    Text { text: "止 " + root.outro-end-text; color: #9CA3B2; font-size: 10.5px; font-weight: 600; }
+                }
+                Rectangle {
+                    height: 28px;
+                    border-radius: 7px;
+                    background: #FFFFFF0C;
+                    HorizontalLayout {
+                        padding: 2px;
+                        spacing: 2px;
+                        OsdSegBtn { label: "当前为起"; btn-height: 24px; clicked => { root.mark-skip-point("outro_start"); } hovered-move => { root.pointer-activity(); } }
+                        OsdSegBtn { label: "当前为止"; btn-height: 24px; clicked => { root.mark-skip-point("outro_end"); } hovered-move => { root.pointer-activity(); } }
+                        OsdSegBtn { label: "清除"; btn-height: 24px; clicked => { root.mark-skip-point("outro_clear"); } hovered-move => { root.pointer-activity(); } }
+                    }
+                }
+            }
+        }
+
+        if root.skip-has-manual: DrawerListRow {
+            label: "恢复自动识别（清除手动设定）";
+            icon: @image-url("../../icons/trash.svg");
+            has-icon: true;
+            danger: true;
+            clicked => { root.mark-skip-point("clear"); }
+            hovered-move => { root.pointer-activity(); }
+        }
+    }
+
+    OsdSectionHead { title: "实用工具"; }
+    Rectangle {
+        border-radius: 10px;
+        background: #FFFFFF08;
+        border-width: 1px;
+        border-color: #FFFFFF10;
+        VerticalLayout {
+            padding: 4px;
+            spacing: 2px;
+            DrawerListRow { label: "复制当前时间"; keycap: "Ctrl+Shift+C"; icon: @image-url("../../icons/info.svg"); has-icon: true; clicked => { root.skip-section-expanded = false; root.copy-current-time(); } hovered-move => { root.pointer-activity(); } }
+            DrawerListRow { label: "画面截图"; keycap: "S"; icon: @image-url("../../icons/camera.svg"); has-icon: true; clicked => { root.skip-section-expanded = false; root.take-screenshot(); } hovered-move => { root.pointer-activity(); } }
+            DrawerListRow { label: "快捷键与手势一览"; show-chevron: true; icon: @image-url("../../icons/keyboard.svg"); has-icon: true; clicked => { root.skip-section-expanded = false; root.open-drawer("keys"); } hovered-move => { root.pointer-activity(); } }
+        }
+    }
+}
+
+// ── 快捷键与手势一览面板（分组视觉键帽，一眼可读）──
+export component PlayerShortcutsPanel inherits VerticalLayout {
+    spacing: 10px;
+
+    OsdSectionHead { title: "播放与导航"; }
+    Rectangle {
+        border-radius: 10px;
+        background: #FFFFFF08;
+        border-width: 1px;
+        border-color: #FFFFFF10;
+        VerticalLayout {
+            padding-top: 2px;
+            padding-bottom: 2px;
+            for kv in [
+                { k: "Space / K", v: "播放 / 暂停" },
+                { k: "← / →", v: "快退 / 快进 10 秒" },
+                { k: "Shift + ←/→", v: "快退 / 快进 60 秒" },
+                { k: "↑ / ↓", v: "音量 ±5%" },
+                { k: "M / F", v: "静音 / 全屏切换" },
+                { k: "P / N", v: "上一集 / 下一集" },
+                { k: "Enter", v: "跳过片头 / 片尾" },
+                { k: "[ / ] / Backspace", v: "倍速 ∓0.25× / 重置" },
+            ]: Rectangle {
+                height: 32px;
+                background: transparent;
+                HorizontalLayout {
+                    padding-left: 11px;
+                    padding-right: 10px;
+                    alignment: space-between;
+                    Text { text: kv.v; color: #E2E5EC; font-size: 12px; vertical-alignment: center; }
+                    VerticalLayout {
+                        alignment: center;
+                        OsdKeyCap { text: kv.k; text-color: #F3CA7A; }
+                    }
+                }
+            }
+        }
+    }
+
+    OsdSectionHead { title: "快捷面板与手势"; }
+    Rectangle {
+        border-radius: 10px;
+        background: #FFFFFF08;
+        border-width: 1px;
+        border-color: #FFFFFF10;
+        VerticalLayout {
+            padding-top: 2px;
+            padding-bottom: 2px;
+            for kv in [
+                { k: "S / D", v: "画面截图 / 弹幕开关" },
+                { k: "E / V / L", v: "选集 / 版本 / 线路" },
+                { k: "A / C / U", v: "音轨 / 字幕 / 画质" },
+                { k: "R / O", v: "倍速 / 更多面板" },
+                { k: "按住拖动", v: "挪动窗口（双击全屏）" },
+                { k: "长按右键", v: "临时 2.0× 快进" },
+            ]: Rectangle {
+                height: 32px;
+                background: transparent;
+                HorizontalLayout {
+                    padding-left: 11px;
+                    padding-right: 10px;
+                    alignment: space-between;
+                    Text { text: kv.v; color: #E2E5EC; font-size: 12px; vertical-alignment: center; }
+                    VerticalLayout {
+                        alignment: center;
+                        OsdKeyCap { text: kv.k; text-color: #C7CBD4; }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -61,8 +61,11 @@ import androidx.navigation.NavController
 import androidx.navigation.toRoute
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import xyz.linplayer.app.data.Block
 import xyz.linplayer.app.data.Item
 import xyz.linplayer.app.data.LocalApp
@@ -125,6 +128,8 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
     var aggBusy by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<Block<List<Item>>?>(null) }
     var history by keepState<List<String>>("search.history") { emptyList() }
+    var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+    var suppressSuggestFor by remember { mutableStateOf<String?>(route.q?.trim()?.takeIf { it.isNotEmpty() }) }
     val focus = remember { FocusRequester() }
 
     val isAggregateMode = aggregate && route.viewId == null
@@ -137,6 +142,8 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
     fun submitSearch() {
         val text = q.trim()
         if (text.isEmpty()) return
+        suppressSuggestFor = text
+        suggestions = emptyList()
         keyboard?.hide()
         if (isAggregateMode) {
             recordHistory(text)
@@ -144,8 +151,49 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
         }
     }
 
+    fun pickSuggestion(term: String) {
+        val t = term.trim()
+        if (t.isEmpty()) return
+        suppressSuggestFor = t
+        suggestions = emptyList()
+        q = t
+        keyboard?.hide()
+        if (isAggregateMode) {
+            recordHistory(t)
+            aggRun++
+        }
+    }
+
     // 预填了词就别抢焦点弹键盘 —— 用户是来看结果的,不是来打字的
     LaunchedEffect(Unit) { if (route.q.isNullOrBlank()) focus.requestFocus() }
+
+    // 任意非空输入（含单字母、中文、英文）防抖 180ms 走爱奇艺首字母/关键词联想
+    LaunchedEffect(Unit) {
+        snapshotFlow { q.trim() }
+            .distinctUntilChanged()
+            .debounce(180)
+            .collect { text ->
+                if (text.isEmpty()) {
+                    suggestions = emptyList()
+                    suppressSuggestFor = null
+                    return@collect
+                }
+                if (text == suppressSuggestFor) {
+                    suggestions = emptyList()
+                    return@collect
+                }
+                suppressSuggestFor = null
+                val list = runCatching {
+                    app.call("emby.searchSuggest", args("query" to text, "limit" to 8))
+                        .arr()
+                        .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }
+                        .filter { it.isNotEmpty() }
+                }.getOrDefault(emptyList())
+                if (q.trim() == text && suppressSuggestFor != text) {
+                    suggestions = list
+                }
+            }
+    }
 
     // 防抖 250ms 后打服务端搜索。不许本地全量过滤
     LaunchedEffect(Unit) {
@@ -251,7 +299,7 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
                             .clickable(
                                 interactionSource = clearSrc,
                                 indication = null,
-                                onClick = { q = ""; result = null },
+                                onClick = { q = ""; result = null; suggestions = emptyList(); suppressSuggestFor = null },
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -332,6 +380,26 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
                         text = a.str("title") ?: "",
                         selected = false,
                         onClick = { scope.launch { runSearchAction(app, a) } },
+                    )
+                }
+            }
+        }
+
+        // 3.5 首字母 / 关键词在线联想词条（点击即填入并搜索）
+        if (q.isNotBlank() && suggestions.isNotEmpty()) {
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = Sp.x8),
+                contentPadding = PaddingValues(horizontal = Sp.x16),
+                horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+            ) {
+                items(suggestions, key = { it }) { term ->
+                    LpPill(
+                        text = term,
+                        selected = false,
+                        icon = LpIcons.search,
+                        onClick = { pickSuggestion(term) },
                     )
                 }
             }

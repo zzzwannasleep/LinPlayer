@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"linplayer/core/config"
 	"linplayer/core/emby"
 	"linplayer/core/history"
+	"linplayer/core/httpx"
 	"linplayer/core/imgcache"
 )
 
@@ -228,7 +230,22 @@ func play(ctx context.Context, s *emby.Session, itemID string, resumeSecs float6
 	     不清的话,上一次放网盘源留下的 Authorization / Cookie 会**发给 Emby 服务器**,
 	     而且画面照放,只有服务端日志里看得出来。 */
 	if useMpv {
-		if err := loadWith(playURL, resumeSecs, target.Headers, ""); err != nil {
+		ua := ""
+		var playHeaders map[string]string
+		// 若已走本机 127.0.0.1 流式透传代理，Headers/UA 由 Go 代理注入上游，无需再塞给 libmpv
+		if !httpx.IsLoopbackURL(playURL) && len(target.Headers) > 0 {
+			playHeaders = make(map[string]string, len(target.Headers))
+			for k, v := range target.Headers {
+				if strings.EqualFold(k, "User-Agent") {
+					if ua == "" {
+						ua = v
+					}
+					continue
+				}
+				playHeaders[k] = v
+			}
+		}
+		if err := loadWith(playURL, resumeSecs, playHeaders, ua); err != nil {
 			hwdecGuardDisarm()
 			return nil, err
 		}
@@ -278,8 +295,25 @@ func play(ctx context.Context, s *emby.Session, itemID string, resumeSecs float6
 // ★ **只代理直传流**:转码 URL 是分段流,套一层字节代理没有意义。
 // ★ 起服失败一律回退直连 —— 代理是加速手段,它挂了不该让片子播不了。
 func startPrefetch(ctx context.Context, s *emby.Session, target *emby.PlaybackTarget, p config.Prefs) string {
-	if target.PlayMethod != "DirectStream" {
-		closeSharedProxy() // 转码流:停掉旧代理走直连
+	lowURL := strings.ToLower(strings.TrimSpace(target.URL))
+	isHTTP := strings.HasPrefix(lowURL, "http://") || strings.HasPrefix(lowURL, "https://")
+	if target.PlayMethod != "DirectStream" || !isHTTP {
+		closeSharedProxy()
+		return target.URL
+	}
+	// 网盘直链（携带 Cookie/Referer/UA/Authorization）优先走低并发（最多双线程）4MB 有界分片代理：
+	// 既避免 libavformat/mpv 超长 Cookie 挂死、绕开夸克开放式 bytes=0- 限速，又控制并发<=2防止触发 115 等网盘风控。
+	// 若上游不返回文件大小导致分片代理无法启动，再回退到纯流式透传代理。
+	if len(target.Headers) > 0 {
+		if h := proxyForWithHeaders(ctx, target.URL, p, true, target.Headers); h != nil {
+			bus.Logf("info", "网盘直链启用低并发分片代理(threads<=2, headers=%d)", len(target.Headers))
+			return h.URL
+		}
+		if h := relayProxyForWithHeaders(ctx, target.URL, target.Headers); h != nil {
+			bus.Logf("info", "网盘直链回退本机流式透传代理(headers=%d)", len(target.Headers))
+			return h.URL
+		}
+		closeSharedProxy()
 		return target.URL
 	}
 	acc := config.Current().ActiveAccount()

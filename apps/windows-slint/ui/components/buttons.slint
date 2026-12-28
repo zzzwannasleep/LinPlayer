@@ -1,0 +1,387 @@
+import { Theme } from "../tokens.slint";
+
+// ── 主操作按钮(悬停微抬 + 按下触感回弹 + 柔光展开) ────────────────────────
+export component CinemaPlayButton inherits Rectangle {
+    in property <string> label: "立即播放";
+    in property <image> icon: @image-url("../icons/play.svg");
+    in property <bool> show-icon: true;
+    in property <bool> enabled: true;
+    in property <bool> force-dark-hero: false;
+    callback clicked();
+
+    height: 44px;
+    width: max(124px, body.preferred-width);
+    background: transparent;
+
+    body := Rectangle {
+        x: 0;
+        y: ta.pressed ? 2.5px : (ta.has-hover ? 0px : 1.5px);
+        width: parent.width;
+        height: 41px;
+        border-radius: Theme.radius-pill;
+        background: !root.enabled
+            ? Theme.surface-pill
+            : (root.force-dark-hero
+                ? (ta.pressed ? #C8C8CE : (ta.has-hover ? #F0F0F5 : #FFFFFF))
+                : (ta.pressed ? Theme.primary-hover : (ta.has-hover ? Theme.primary-hover : Theme.primary-bg)));
+        drop-shadow-blur: ta.pressed ? 4px : (ta.has-hover ? 20px : 8px);
+        drop-shadow-offset-y: ta.pressed ? 1px : (ta.has-hover ? 6px : 2px);
+        drop-shadow-color: Theme.shadow-card;
+        animate y { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate background { duration: Theme.dur-fast; }
+        animate drop-shadow-blur { duration: 160ms; }
+
+        HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 22px;
+            spacing: 8px;
+            alignment: center;
+            if root.show-icon: VerticalLayout {
+                alignment: center;
+                Image {
+                    source: root.icon;
+                    width: 15px;
+                    height: 15px;
+                    colorize: root.force-dark-hero ? #000000 : Theme.primary-text;
+                }
+            }
+            Text {
+                text: root.label;
+                color: root.force-dark-hero ? #000000 : Theme.primary-text;
+                font-size: 13.5px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 统一规范操作按钮(高度/圆角统一,带微抬与按下回弹动效) ──────────────────
+export component AccentButton inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    in property <bool> enabled: true;
+    in property <length> btn-height: 36px;
+    callback clicked();
+
+    height: root.btn-height + 2px;
+    width: max(84px, body.preferred-width);
+    background: transparent;
+
+    body := Rectangle {
+        x: 0;
+        y: ta.pressed ? 2px : (ta.has-hover && root.enabled ? 0px : 1px);
+        width: parent.width;
+        height: root.btn-height;
+        border-radius: 8px;
+        background: !root.enabled
+            ? Theme.surface-pill
+            : (ta.pressed ? Theme.primary-hover : (ta.has-hover ? Theme.primary-hover : Theme.primary-bg));
+        drop-shadow-blur: ta.has-hover && root.enabled ? 12px : 0px;
+        drop-shadow-color: Theme.shadow-card;
+        animate y { duration: 140ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate background { duration: Theme.dur-fast; }
+        animate drop-shadow-blur { duration: Theme.dur-fast; }
+
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 7px;
+            alignment: center;
+            if root.has-icon: VerticalLayout {
+                alignment: center;
+                Image {
+                    source: root.icon;
+                    width: 14px;
+                    height: 14px;
+                    colorize: root.enabled ? Theme.primary-text : Theme.text-muted;
+                }
+            }
+            Text {
+                text: root.label;
+                color: root.enabled ? Theme.primary-text : Theme.text-muted;
+                font-size: 12.5px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 玻璃/中性次级按钮(带悬停微抬与按压反馈,支持深浅主题) ──────────────────
+export component GlassButton inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    in property <bool> pill: false;
+    in property <bool> on-dark-media: false;
+    in property <bool> enabled: true;
+    in property <length> btn-height: 36px;
+    callback clicked();
+
+    height: root.btn-height + 2px;
+    width: body.preferred-width;
+    background: transparent;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    property <color> fg: root.danger
+        ? Theme.danger
+        : (root.on-dark-media ? #FFFFFF : (root.active ? Theme.primary-text : Theme.text));
+
+    body := Rectangle {
+        x: 0;
+        y: ta.pressed ? 2px : (ta.has-hover ? 0px : 1px);
+        width: parent.width;
+        height: root.btn-height;
+        border-radius: root.pill ? Theme.radius-pill : 8px;
+        background: root.danger
+            ? (ta.has-hover ? Theme.danger-soft : Theme.danger-soft)
+            : (root.on-dark-media
+                ? (root.active ? #FFFFFF2E : (ta.pressed ? #FFFFFF28 : (ta.has-hover ? #FFFFFF22 : #141414A8)))
+                : (root.active
+                    ? Theme.primary-bg
+                    : (ta.pressed ? Theme.surface-hover : (ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill))));
+        border-width: 1px;
+        border-color: root.danger
+            ? Theme.danger
+            : (root.on-dark-media
+                ? (ta.has-hover || root.active ? #FFFFFF55 : #FFFFFF26)
+                : (root.active ? Theme.primary-bg : (ta.has-hover ? Theme.border-strong : Theme.border)));
+        animate y { duration: 140ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate background { duration: Theme.dur-fast; }
+        animate border-color { duration: Theme.dur-fast; }
+
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 7px;
+            alignment: center;
+            if root.has-icon: VerticalLayout {
+                alignment: center;
+                Image {
+                    source: root.icon;
+                    width: 14px;
+                    height: 14px;
+                    colorize: root.fg;
+                    animate colorize { duration: Theme.dur-fast; }
+                }
+            }
+            if root.label != "": Text {
+                text: root.label;
+                color: root.fg;
+                font-size: 12.5px;
+                font-weight: root.active ? 600 : 500;
+                vertical-alignment: center;
+                animate color { duration: Theme.dur-fast; }
+            }
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 圆形图标按钮(悬停微抬与按压弹性反馈) ───────────────────────────────────
+export component CircleIconButton inherits Rectangle {
+    in property <image> icon;
+    in property <length> size: 34px;
+    in property <length> icon-size: 15px;
+    in property <color> tint: Theme.text;
+    in property <bool> subtle: false;
+    in property <bool> on-dark-media: false;
+    callback clicked();
+
+    width: size;
+    height: size + 2px;
+    background: transparent;
+
+    Rectangle {
+        x: 0;
+        y: ta.pressed ? 2px : (ta.has-hover ? 0px : 1px);
+        width: root.size;
+        height: root.size;
+        border-radius: root.size / 2;
+        background: root.on-dark-media
+            ? (ta.pressed ? #FFFFFF33 : (ta.has-hover ? #FFFFFF26 : (root.subtle ? transparent : #0000008A)))
+            : (ta.pressed ? Theme.surface-hover : (ta.has-hover ? Theme.surface-pill-h : (root.subtle ? transparent : Theme.chip-bg)));
+        border-width: root.subtle && !ta.has-hover ? 0px : 1px;
+        border-color: root.on-dark-media
+            ? (ta.has-hover ? #FFFFFF55 : #FFFFFF24)
+            : (ta.has-hover ? Theme.border-strong : Theme.border);
+        animate y { duration: 130ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate background { duration: Theme.dur-fast; }
+        animate border-color { duration: Theme.dur-fast; }
+
+        Image {
+            source: root.icon;
+            width: root.icon-size;
+            height: root.icon-size;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            colorize: root.on-dark-media ? #FFFFFF : root.tint;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 统一滑动分段选择器(真正的物理滑动高亮块,用于设置/服务器/筛选等全部切换) ──
+export component SegmentedControl inherits Rectangle {
+    in property <[string]> options;
+    in property <int> active-index: 0;
+    in property <length> seg-height: 34px;
+    in property <bool> pill: false;
+    callback selected(int);
+
+    height: root.seg-height;
+    border-radius: root.pill ? Theme.radius-pill : 9px;
+    background: Theme.input-bg;
+    border-width: 1px;
+    border-color: Theme.border;
+
+    property <int> count: max(1, root.options.length);
+    property <length> item-w: (self.width - 6px) / self.count;
+
+    // 真实滑动高亮指示块
+    Rectangle {
+        x: 3px + clamp(root.active-index, 0, root.count - 1) * root.item-w;
+        y: 3px;
+        width: root.item-w;
+        height: parent.height - 6px;
+        border-radius: root.pill ? Theme.radius-pill : 6.5px;
+        background: Theme.primary-bg;
+        drop-shadow-blur: 6px;
+        drop-shadow-color: Theme.shadow-card;
+        animate x { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    }
+
+    for opt[idx] in root.options: Rectangle {
+        x: 3px + idx * root.item-w;
+        y: 3px;
+        width: root.item-w;
+        height: parent.height - 6px;
+        background: transparent;
+
+        Text {
+            text: opt;
+            color: idx == root.active-index ? Theme.primary-text : (seg-ta.has-hover ? Theme.text : Theme.text-secondary);
+            font-size: 12px;
+            font-weight: idx == root.active-index ? 700 : 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            width: 100%;
+            height: 100%;
+            animate color { duration: 160ms; }
+        }
+
+        seg-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.selected(idx); }
+        }
+    }
+}
+
+// ── 胶囊选项标签(带悬停微抬与平滑色阶过渡) ──────────────────────────────────
+export component PillChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 32px;
+    width: body.preferred-width;
+    background: transparent;
+
+    body := Rectangle {
+        x: 0;
+        y: ta.pressed ? 1.5px : (ta.has-hover ? 0px : 0.5px);
+        width: parent.width;
+        height: 30px;
+        border-radius: Theme.radius-pill;
+        background: root.active
+            ? Theme.primary-bg
+            : (ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill);
+        border-width: 1px;
+        border-color: root.active ? Theme.primary-bg : (ta.has-hover ? Theme.border-strong : Theme.border);
+        animate y { duration: 130ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate background { duration: Theme.dur-fast; }
+        animate border-color { duration: Theme.dur-fast; }
+
+        HorizontalLayout {
+            padding-left: 13px;
+            padding-right: 13px;
+            alignment: center;
+            Text {
+                text: root.label;
+                color: root.active ? Theme.primary-text : Theme.text-secondary;
+                font-size: 12px;
+                font-weight: root.active ? 700 : 500;
+                vertical-alignment: center;
+                animate color { duration: Theme.dur-fast; }
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 元信息与技术参数徽章(年份 / 香槟金评分 / 4K / DV / HEVC) ───────────────
+export component MetaTag inherits Rectangle {
+    in property <string> label;
+    in property <bool> gold: false;
+    in property <bool> accent: false;
+    in property <bool> on-dark-media: false;
+
+    height: 23px;
+    width: self.preferred-width;
+    border-radius: Theme.radius-xs;
+    background: root.gold
+        ? (root.on-dark-media ? #D9AE5F24 : Theme.gold-soft)
+        : (root.on-dark-media
+            ? (root.accent ? #FFFFFF24 : #FFFFFF14)
+            : (root.accent ? Theme.accent-soft : Theme.surface-pill));
+    border-width: 1px;
+    border-color: root.gold
+        ? (root.on-dark-media ? #D9AE5F5C : Theme.gold-border)
+        : (root.on-dark-media
+            ? (root.accent ? #FFFFFF44 : #FFFFFF24)
+            : (root.accent ? Theme.accent-border : Theme.border));
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: root.gold
+                ? (root.on-dark-media ? #E5BE73 : Theme.gold)
+                : (root.on-dark-media ? #F5F5F7 : Theme.text);
+            font-size: 11px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}

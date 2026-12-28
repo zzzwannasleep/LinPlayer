@@ -70,6 +70,7 @@ public static class LinPlayerCommandNames
         "emby.reportProgress",
         "emby.scanLibraries",
         "emby.search",
+        "emby.searchSuggest",
         "emby.seasonEpisodes",
         "emby.seriesSeasons",
         "emby.providers",
@@ -453,7 +454,7 @@ public static class LinPlayerCommandNames
 
 public static class LinPlayerCommandsExtensions
 {
-    // ---- Emby 浏览与详情 · emby.* (48 条) ----
+    // ---- Emby 浏览与详情 · emby.* (49 条) ----
     public static Task<JsonElement> EmbyAggregateOverview(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("emby.aggregateOverview", args, ct);
     public static Task<JsonElement> EmbyAggregateSearch(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
@@ -516,6 +517,8 @@ public static class LinPlayerCommandsExtensions
         => c.CallAsync("emby.scanLibraries", args, ct);
     public static Task<JsonElement> EmbySearch(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("emby.search", args, ct);
+    public static Task<JsonElement> EmbySearchSuggest(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("emby.searchSuggest", args, ct);
     public static Task<JsonElement> EmbySeasonEpisodes(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("emby.seasonEpisodes", args, ct);
     public static Task<JsonElement> EmbySeriesSeasons(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)

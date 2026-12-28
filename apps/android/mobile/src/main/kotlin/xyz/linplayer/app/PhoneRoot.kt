@@ -67,6 +67,8 @@ import xyz.linplayer.app.ui.pages.GatePage
 import xyz.linplayer.app.ui.pages.HomePage
 import xyz.linplayer.app.ui.pages.LibraryPage
 import xyz.linplayer.app.ui.pages.LinesPage
+import xyz.linplayer.app.ui.pages.LocalPosterDetailPage
+import xyz.linplayer.app.ui.pages.LocalPosterWallPage
 import xyz.linplayer.app.ui.pages.BrowsePage
 import xyz.linplayer.app.ui.pages.PluginsPage
 import xyz.linplayer.app.ui.pages.RankingPage
@@ -305,17 +307,24 @@ private fun MainShell() {
                                 slideOutHorizontally(tweenI(durMed, LinearEasing)) { it }
                             },
                         ) {
-                            // 当前是插件数据源:首页换成数据源首页(D167),Emby 那一套它一样都没有
+                            // 首页路由：插件数据源 → SourceHomePage；本地/网盘 → 独立 LocalPosterWallPage；Emby/UHD → HomePage
                             lpScreen<Route.Home> {
                                 xyz.linplayer.app.ui.plugin.Takeover("home") {
                                     val src by app.activeSource.collectAsStateWithLifecycle()
-                                    src?.let { xyz.linplayer.app.ui.pages.SourceHomePage(nav, it.id, it.name) } ?: HomePage(nav)
+                                    val sess by app.session.collectAsStateWithLifecycle()
+                                    when {
+                                        src != null -> xyz.linplayer.app.ui.pages.SourceHomePage(nav, src!!.id, src!!.name)
+                                        xyz.linplayer.app.ui.pages.isLocalOrCloudKind(sess?.sourceKind) ->
+                                            LocalPosterWallPage(nav)
+                                        else -> HomePage(nav)
+                                    }
                                 }
                             }
                             lpScreen<Route.Aggregate> { xyz.linplayer.app.ui.plugin.Takeover("aggregate") { AggregatePage(nav) } }
                             lpScreen<Route.Servers> { xyz.linplayer.app.ui.plugin.Takeover("servers") { ServersPage(nav) } }
                             lpScreen<Route.Library> { xyz.linplayer.app.ui.plugin.Takeover("library") { LibraryPage(nav, it) } }
                             lpScreen<Route.Detail> { xyz.linplayer.app.ui.plugin.Takeover("detail") { DetailPage(nav, it) } }
+                            lpScreen<Route.LocalDetail> { LocalPosterDetailPage(nav, it) }
                             lpScreen<Route.Search> { xyz.linplayer.app.ui.plugin.Takeover("search") { SearchPage(nav, it) } }
                             lpScreen<Route.Favorites> {
                                 xyz.linplayer.app.ui.plugin.Takeover("favorites") {

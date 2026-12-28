@@ -35,6 +35,7 @@ sealed interface TvRoute {
     data object LocalPicker : TvRoute { override val rail = 6 }
     data class LocalDir(val dirId: String, val trail: List<Pair<String?, String>>) : TvRoute { override val rail = 2 }
     data class Unmatched(val serverId: String) : TvRoute { override val rail = 2 }
+    data class LocalPosterDetail(val itemId: String, val type: String = "Movie") : TvRoute { override val rail = -1 }
     data class Detail(val itemId: String, val type: String) : TvRoute { override val rail = -1 }
     data class Person(val personId: String, val name: String = "", val role: String = "", val avatarUrl: String? = null) : TvRoute { override val rail = -1 }
     data class Episode(val itemId: String) : TvRoute { override val rail = -1 }

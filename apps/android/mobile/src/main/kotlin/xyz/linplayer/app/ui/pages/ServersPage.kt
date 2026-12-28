@@ -78,6 +78,7 @@ import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
 import xyz.linplayer.app.data.strList
 import xyz.linplayer.app.ui.Route
+import xyz.linplayer.app.ui.switchTab
 import xyz.linplayer.app.ui.components.Body
 import xyz.linplayer.app.ui.components.BtnKind
 import xyz.linplayer.app.ui.components.Dim2
@@ -168,6 +169,9 @@ fun ServersPage(nav: NavController) {
                     app.refreshSession()
                     reload++
                     app.toast("已切到「${a.name}」", ToastKind.Ok)
+                    if (isLocalOrCloudKind(a.kind)) {
+                        nav.switchTab(Route.Home)
+                    }
                 }
                 .onFailure { app.report(it) }
         }

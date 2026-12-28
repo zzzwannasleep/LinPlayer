@@ -399,7 +399,13 @@ private fun BoxScope.ServerPanel(o: JsonObject, index: Int, overlay: Overlay, on
             PanelGroup("使用")
             if (o.bool("active")) PanelItem("当前使用", enabled = false)
             else PanelItem("切换到此服务器", focused = true, onClick = {
-                scope.launch { if (switchServerIfNeeded(app, id)) { overlay.close(); onChanged() } }
+                scope.launch {
+                    if (switchServerIfNeeded(app, id)) {
+                        overlay.close()
+                        onChanged()
+                        if (scrapable) nav.rail(TvRoute.Home)
+                    }
+                }
             })
             if (uhd && o.bool("active")) PanelItem("UHD 中心", sub = "概览 / 媒体库 / 线路测速 / 同看", chevron = true,
                 focused = true, onClick = { overlay.close(); nav.rail(TvRoute.Uhd) })

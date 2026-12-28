@@ -13,6 +13,7 @@ dist-ssr/
 # `dist` 只匹配同名条目,匹配不到这个目录 —— 自家脚本产出的东西必须自家忽略掉。
 dist-portable/
 *.local
+scripts/.local/
 packaging/
 
 # TVBox 插件内置的 drpy 引擎与依赖库:scripts/fetch-drpy.sh 按 sha256 现拉(上游代码里有第三方域名/IP/样例密钥,不入库)

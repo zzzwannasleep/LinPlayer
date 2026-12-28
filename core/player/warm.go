@@ -37,6 +37,12 @@ var (
 // readAhead=false 时起的是**旁路代理**:只把 mpv 读过的字节顺手落进环形缓存,
 // 一段都不超前拉。见 prefetch.StartPassthrough。
 func proxyFor(ctx context.Context, upstreamURL string, p config.Prefs, readAhead bool) *prefetch.Handle {
+	return proxyForWithHeaders(ctx, upstreamURL, p, readAhead, nil)
+}
+
+// proxyForWithHeaders 同 proxyFor，支持附带网盘直链所需的自定义 HTTP Headers（Cookie/Referer/UA）。
+// 网盘场景限制为最多双线程有界 4MB 分片 Range（避免触发 115 等网盘风控，同时绕开夸克开放式 Range 限速）。
+func proxyForWithHeaders(ctx context.Context, upstreamURL string, p config.Prefs, readAhead bool, headers map[string]string) *prefetch.Handle {
 	proxyMu.Lock()
 	defer proxyMu.Unlock()
 	if sharedProxy != nil {
@@ -49,9 +55,13 @@ func proxyFor(ctx context.Context, upstreamURL string, p config.Prefs, readAhead
 	var h *prefetch.Handle
 	var err error
 	if readAhead {
-		h, err = prefetch.Start(ctx, upstreamURL, p.PrefetchThreads, p.PrefetchCacheBytes, nil)
+		threads := p.PrefetchThreads
+		if len(headers) > 0 && threads > 2 {
+			threads = 2
+		}
+		h, err = prefetch.StartWithHeaders(ctx, upstreamURL, threads, p.PrefetchCacheBytes, headers, nil)
 	} else {
-		h, err = prefetch.StartPassthrough(ctx, upstreamURL, p.PrefetchCacheBytes, nil)
+		h, err = prefetch.StartPassthroughWithHeaders(ctx, upstreamURL, p.PrefetchCacheBytes, headers, nil)
 	}
 	if err != nil {
 		bus.Logf("warn", "本地代理起不来,回退直连: %v", err)
@@ -63,16 +73,21 @@ func proxyFor(ctx context.Context, upstreamURL string, p config.Prefs, readAhead
 
 // relayProxyFor 取一个极轻量纯流式透传代理（32KB 缓冲、无磁盘缓存），专供 32 位低内存 Android TV。
 func relayProxyFor(ctx context.Context, upstreamURL string) *prefetch.Handle {
+	return relayProxyForWithHeaders(ctx, upstreamURL, nil)
+}
+
+// relayProxyForWithHeaders 同 relayProxyFor，支持附带网盘直链所需的自定义 HTTP Headers（Cookie/Referer/UA）。
+func relayProxyForWithHeaders(ctx context.Context, upstreamURL string, headers map[string]string) *prefetch.Handle {
 	proxyMu.Lock()
 	defer proxyMu.Unlock()
 	if sharedProxy != nil {
-		if sharedProxy.Upstream() == upstreamURL {
+		if len(headers) == 0 && sharedProxy.Upstream() == upstreamURL {
 			return sharedProxy
 		}
 		sharedProxy.Close()
 		sharedProxy = nil
 	}
-	h, err := prefetch.StartStreamRelay(ctx, upstreamURL)
+	h, err := prefetch.StartStreamRelayWithHeaders(ctx, upstreamURL, headers)
 	if err != nil {
 		bus.Logf("warn", "轻量透传代理起不来,回退直连: %v", err)
 		return nil
@@ -193,6 +208,11 @@ func registerWarmCommands() {
 			//   起播时 mpv 连同一个代理,预热了多少当场吐多少。
 			//   只对直传流做 —— 转码 URL 是分段流,套代理没有意义。
 			if target.PlayMethod == "DirectStream" {
+				// 网盘直链（带自定义 Headers）不做详情页后台预热，避免浏览详情页就频繁请求直链触发 115 等网盘风控。
+				if len(target.Headers) > 0 {
+					bus.Logf("info", "网盘源跳过详情页预热(风控保护) item=%s", itemID)
+					return
+				}
 				if h := proxyFor(ctx, target.URL, p, true); h != nil {
 					headURL = h.URL
 				}

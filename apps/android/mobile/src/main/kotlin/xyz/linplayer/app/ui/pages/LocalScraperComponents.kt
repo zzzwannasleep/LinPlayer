@@ -38,6 +38,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import xyz.linplayer.app.core.CoreException
 import xyz.linplayer.app.data.LocalApp
 import xyz.linplayer.app.data.ToastKind
@@ -141,6 +143,7 @@ fun ScanProgressBanner(
     }
 
     LaunchedEffect(serverId) {
+        var lastLiveRefreshMs = 0L
         app.core.events.collect { ev ->
             if (ev.name != "localmedia.scanProgress" && ev.name != "localmedia.scanFinished") return@collect
             val o = ev.data as? JsonObject ?: return@collect
@@ -149,6 +152,13 @@ fun ScanProgressBanner(
             val next = ScanStatusSnap.from(o)
             snap = next
             dismissedNotice = false
+            if (ev.name == "localmedia.scanProgress" && o.bool("index_updated")) {
+                val now = System.currentTimeMillis()
+                if (now - lastLiveRefreshMs >= 1500L) {
+                    lastLiveRefreshMs = now
+                    onFinished()
+                }
+            }
             if (ev.name == "localmedia.scanFinished") {
                 onFinished()
                 when (next.state) {
@@ -289,7 +299,38 @@ fun SourceScrapeConfigSheet(
     var saving by remember { mutableStateOf(false) }
     var enabled by remember { mutableStateOf(false) }
     var defaultView by remember { mutableStateOf("library") }
-    var scanRootsText by remember { mutableStateOf("") }
+    var selectedRoots by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var dirStack by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var dirEntries by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var dirLoading by remember { mutableStateOf(false) }
+    var dirError by remember { mutableStateOf<String?>(null) }
+
+    suspend fun loadPickerDir(dirId: String) {
+        dirLoading = true
+        dirError = null
+        val r = runCatching {
+            app.call(
+                "source.listDir",
+                args("server_id" to serverId, "dir_id" to dirId),
+            )
+        }
+        r.onSuccess { res ->
+            val arr = res.arr().ifEmpty {
+                res.obj()?.get("entries").arr().ifEmpty { res.obj()?.get("items").arr() }
+            }
+            dirEntries = arr.mapNotNull { el ->
+                val o = el.obj() ?: return@mapNotNull null
+                if (!o.bool("is_dir")) return@mapNotNull null
+                val id = o.str("id") ?: return@mapNotNull null
+                val name = o.str("name") ?: id
+                id to name
+            }
+        }.onFailure { e ->
+            dirEntries = emptyList()
+            dirError = (e as? CoreException)?.advice ?: e.message ?: "读取目录失败，请检查网络或登录状态"
+        }
+        dirLoading = false
+    }
 
     LaunchedEffect(serverId) {
         loading = true
@@ -299,15 +340,22 @@ fun SourceScrapeConfigSheet(
         if (res != null) {
             enabled = res.bool("enabled")
             defaultView = res.str("default_view")?.takeIf { it == "library" || it == "folder" } ?: "library"
-            scanRootsText = res.strList("scan_roots").joinToString("\n")
+            val namesObj = res["scan_root_names"].obj()
+            selectedRoots = res.strList("scan_roots").map { id ->
+                val label = namesObj?.str(id)?.takeIf { it.isNotBlank() } ?: id
+                id to label
+            }
         }
         loading = false
+        dirStack = emptyList()
+        loadPickerDir("")
     }
 
-    fun parseRoots(): List<String> =
-        scanRootsText.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    fun buildRootNamesJson(): JsonObject = buildJsonObject {
+        selectedRoots.forEach { (id, label) -> put(id, JsonPrimitive(label)) }
+    }
 
-    LpSheet(onDismiss = onDismiss, title = "$serverName · 刮削配置") {
+    LpSheet(onDismiss = onDismiss, title = "$serverName · 刮削目录配置") {
         if (loading) {
             Skeleton(Modifier.fillMaxWidth().height(52.dp), LpRadius.card)
             Spacer(Modifier.height(Sp.x12))
@@ -346,13 +394,176 @@ fun SourceScrapeConfigSheet(
             )
         }
         Spacer(Modifier.height(Sp.x12))
-        LpField(
-            value = scanRootsText,
-            onChange = { scanRootsText = it },
-            placeholder = "留空则扫描整个源根目录；多目录请换行分隔",
-            label = "扫描子目录（可选）",
-            lines = 3,
+        Dim3(
+            if (selectedRoots.isEmpty()) "已选刮削目录：全部根目录（未限制）"
+            else "已选刮削目录（${selectedRoots.size} 个）",
         )
+        if (selectedRoots.isNotEmpty()) {
+            Spacer(Modifier.height(Sp.x6))
+            Column(verticalArrangement = Arrangement.spacedBy(Sp.x6)) {
+                selectedRoots.forEach { (id, label) ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(LpRadius.card))
+                            .background(c.s2)
+                            .border(Dim.hairline, c.line, RoundedCornerShape(LpRadius.card))
+                            .padding(horizontal = Sp.x12, vertical = Sp.x8),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+                    ) {
+                        Body(label, Modifier.weight(1f), maxLines = 1)
+                        LpButton(
+                            text = "移除",
+                            onClick = { selectedRoots = selectedRoots.filterNot { it.first == id } },
+                            kind = BtnKind.Secondary,
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(Sp.x12))
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(c.s2)
+                .border(Dim.hairline, c.line, shape)
+                .padding(Sp.x10),
+            verticalArrangement = Arrangement.spacedBy(Sp.x8),
+        ) {
+            // 可点击层级面包屑
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Sp.x6),
+            ) {
+                LpPill(
+                    text = "根目录",
+                    selected = dirStack.isEmpty(),
+                    onClick = {
+                        if (dirStack.isNotEmpty()) {
+                            dirStack = emptyList()
+                            scope.launch { loadPickerDir("") }
+                        }
+                    },
+                )
+                dirStack.forEachIndexed { idx, (id, name) ->
+                    Text("›", color = c.fg3, style = Lp.type.meta)
+                    LpPill(
+                        text = name,
+                        selected = idx == dirStack.lastIndex,
+                        onClick = {
+                            if (idx != dirStack.lastIndex) {
+                                val next = dirStack.take(idx + 1)
+                                dirStack = next
+                                scope.launch { loadPickerDir(id) }
+                            }
+                        },
+                    )
+                }
+            }
+            if (dirStack.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+                ) {
+                    LpButton(
+                        text = "上一级",
+                        onClick = {
+                            val next = dirStack.dropLast(1)
+                            dirStack = next
+                            scope.launch { loadPickerDir(next.lastOrNull()?.first ?: "") }
+                        },
+                        kind = BtnKind.Secondary,
+                    )
+                    val curId = dirStack.last().first
+                    val curSelected = selectedRoots.any { it.first == curId }
+                    LpButton(
+                        text = if (curSelected) "✓ 已选当前目录" else "+ 选中当前目录",
+                        onClick = {
+                            val curLabel = dirStack.joinToString(" / ") { it.second }
+                            if (!curSelected) {
+                                selectedRoots = selectedRoots + (curId to curLabel)
+                            }
+                        },
+                        kind = BtnKind.Secondary,
+                    )
+                }
+            }
+            when {
+                dirLoading -> Column(verticalArrangement = Arrangement.spacedBy(Sp.x6)) {
+                    repeat(3) { Skeleton(Modifier.fillMaxWidth().height(40.dp), LpRadius.card) }
+                }
+                dirError != null -> Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(LpRadius.card))
+                        .background(c.badDim)
+                        .border(Dim.hairline, c.bad.copy(alpha = 0.45f), RoundedCornerShape(LpRadius.card))
+                        .padding(horizontal = Sp.x10, vertical = Sp.x8),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+                ) {
+                    Text(
+                        text = dirError!!,
+                        color = c.bad,
+                        style = Lp.type.meta,
+                        modifier = Modifier.weight(1f),
+                    )
+                    LpButton(
+                        text = "重试",
+                        onClick = { scope.launch { loadPickerDir(dirStack.lastOrNull()?.first ?: "") } },
+                        kind = BtnKind.Secondary,
+                    )
+                }
+                dirEntries.isEmpty() -> Dim3("当前目录下没有子文件夹")
+                else -> LazyColumn(
+                    Modifier.fillMaxWidth().heightIn(max = 200.dp),
+                    verticalArrangement = Arrangement.spacedBy(Sp.x6),
+                ) {
+                    items(dirEntries, key = { it.first }) { (id, name) ->
+                        val isPicked = selectedRoots.any { it.first == id }
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(LpRadius.card))
+                                .background(c.s1)
+                                .padding(horizontal = Sp.x10, vertical = Sp.x8),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+                        ) {
+                            Icon(LpIcons.folder, null, Modifier.size(16.dp), tint = if (isPicked) c.gold else c.fg2)
+                            Body(name, Modifier.weight(1f), maxLines = 1)
+                            LpButton(
+                                text = "进入",
+                                onClick = {
+                                    val next = dirStack + (id to name)
+                                    dirStack = next
+                                    scope.launch { loadPickerDir(id) }
+                                },
+                                kind = BtnKind.Secondary,
+                            )
+                            LpButton(
+                                text = if (isPicked) "已选" else "+ 选择",
+                                onClick = {
+                                    if (isPicked) {
+                                        selectedRoots = selectedRoots.filterNot { it.first == id }
+                                    } else {
+                                        val label = if (dirStack.isEmpty()) name
+                                        else dirStack.joinToString(" / ") { it.second } + " / " + name
+                                        selectedRoots = selectedRoots + (id to label)
+                                    }
+                                },
+                                kind = BtnKind.Secondary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
         Spacer(Modifier.height(Sp.x16))
         Row(horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
             LpButton(
@@ -367,7 +578,8 @@ fun SourceScrapeConfigSheet(
                                     "server_id" to serverId,
                                     "enabled" to enabled,
                                     "default_view" to defaultView,
-                                    "scan_roots" to jsonArrayOf(parseRoots()),
+                                    "scan_roots" to jsonArrayOf(selectedRoots.map { it.first }),
+                                    "scan_root_names" to buildRootNamesJson(),
                                 ),
                             )
                         }.onSuccess {
@@ -394,7 +606,8 @@ fun SourceScrapeConfigSheet(
                                     "server_id" to serverId,
                                     "enabled" to true,
                                     "default_view" to defaultView,
-                                    "scan_roots" to jsonArrayOf(parseRoots()),
+                                    "scan_roots" to jsonArrayOf(selectedRoots.map { it.first }),
+                                    "scan_root_names" to buildRootNamesJson(),
                                 ),
                             )
                             app.call("localmedia.scan", args("server_id" to serverId))

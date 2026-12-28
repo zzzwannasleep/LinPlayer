@@ -1,6 +1,6 @@
 import {
     Theme, ServerItemData, ServerLineItem, BatchPreviewItem,
-    CloudDriverItem, CloudSpaceItem
+    CloudDriverItem, CloudSpaceItem, ScrapeRootItem
 } from "../tokens.slint";
 import {
     CinemaInput, AccentButton, GlassButton, SegmentedControl, CinemaToggle, CircleIconButton, SmoothScroll
@@ -27,16 +27,9 @@ export component ServersPage inherits Rectangle {
 
     // 本地文件夹注册与刮削配置状态
     in-out property <string> local-add-folder-path: "";
+    in property <[ScrapeRootItem]> local-add-selected-roots;
     private property <string> local-add-name: "";
     private property <bool> local-add-scrape: true;
-    private property <string> local-add-roots: "";
-
-    in-out property <bool> scrape-cfg-modal-open: false;
-    in property <string> scrape-cfg-server-id: "";
-    in property <string> scrape-cfg-server-name: "";
-    in-out property <bool> scrape-cfg-enabled: false;
-    in-out property <string> scrape-cfg-roots: "";
-    in-out property <string> scrape-cfg-default-view: "library";
 
     // 网盘驱动、扫码/账密/短信/Cookie/Token 登录与多空间状态
     in property <[CloudDriverItem]> cloud-drivers;
@@ -66,6 +59,7 @@ export component ServersPage inherits Rectangle {
     in property <[CloudSpaceItem]> spaces-modal-items;
 
     private property <int> source-tab: 0; // 0 = Emby, 1 = UHD, 2 = 本地文件夹, 3 = 网盘
+    private property <int> safe-cloud-idx: root.cloud-drivers.length > 0 ? clamp(root.cloud-driver-idx, 0, root.cloud-drivers.length - 1) : 0;
     private property <string> form-name: "";
     private property <string> form-url: "";
     private property <string> form-user: "";
@@ -124,9 +118,10 @@ export component ServersPage inherits Rectangle {
 
     callback open-local-folder();
     callback pick-local-source-folder();
-    callback add-local-source(string, string, bool, string);
+    callback pick-local-add-subroot(string);
+    callback remove-local-add-subroot(string);
+    callback add-local-source(string, string, bool);
     callback open-scrape-config(string, string);
-    callback save-scrape-config(string, bool, string, string);
 
     callback start-cloud-qr(string, string);
     callback cancel-cloud-qr();
@@ -149,8 +144,8 @@ export component ServersPage inherits Rectangle {
         content-height: col.preferred-height + 80px;
 
         col := VerticalLayout {
-            x: max(0px, (root.width - 680px) / 2);
-            width: min(root.width - 48px, 680px);
+            x: max(0px, (root.width - 740px) / 2);
+            width: min(root.width - 48px, 740px);
             height: self.preferred-height;
             alignment: start;
             padding-top: Theme.topbar-h + 28px;
@@ -527,9 +522,51 @@ export component ServersPage inherits Rectangle {
                             }
                         }
                         if root.local-add-scrape: VerticalLayout {
-                            spacing: 6px;
-                            Text { text: "扫描子目录（可选，逗号分隔，留空扫整个根目录）"; color: Theme.text-secondary; font-size: 12px; font-weight: 500; }
-                            CinemaInput { text <=> root.local-add-roots; placeholder: "例如 Movies, TV, Anime"; }
+                            spacing: 8px;
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text {
+                                    text: "扫描子目录（可选，不选则扫描整个根目录）";
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    vertical-alignment: center;
+                                }
+                                GlassButton {
+                                    label: "+ 选择子目录";
+                                    enabled: root.local-add-folder-path != "";
+                                    btn-height: 28px;
+                                    clicked => { root.pick-local-add-subroot(root.local-add-folder-path); }
+                                }
+                            }
+                            if root.local-add-selected-roots.length > 0: VerticalLayout {
+                                spacing: 4px;
+                                for rt in root.local-add-selected-roots: Rectangle {
+                                    height: 32px;
+                                    border-radius: Theme.radius-sm;
+                                    background: Theme.surface;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 6px;
+                                        spacing: 8px;
+                                        Text {
+                                            text: rt.label;
+                                            color: Theme.text;
+                                            font-size: 12px;
+                                            vertical-alignment: center;
+                                            horizontal-stretch: 1;
+                                            overflow: elide;
+                                        }
+                                        GlassButton {
+                                            label: "移除";
+                                            btn-height: 22px;
+                                            clicked => { root.remove-local-add-subroot(rt.id); }
+                                        }
+                                    }
+                                }
+                            }
                         }
                         if root.status-text != "": Text {
                             text: root.status-text;
@@ -545,7 +582,7 @@ export component ServersPage inherits Rectangle {
                                 horizontal-stretch: 1;
                                 btn-height: 38px;
                                 clicked => {
-                                    root.add-local-source(root.local-add-folder-path, root.local-add-name, root.local-add-scrape, root.local-add-roots);
+                                    root.add-local-source(root.local-add-folder-path, root.local-add-name, root.local-add-scrape);
                                 }
                             }
                             GlassButton {
@@ -567,14 +604,16 @@ export component ServersPage inherits Rectangle {
                             wrap: word-wrap;
                         }
 
-                        // 网盘驱动选择器（规整 4 列绝对定位网格，绝不溢出）
+                        // 网盘驱动选择器（规整 4 列自适应网格，严格限制在卡片宽度内绝不溢出）
                         if root.cloud-drivers.length > 0: Rectangle {
                             private property <int> cols: 4;
                             private property <length> gap: 8px;
-                            private property <length> cell-w: (self.width - 3 * self.gap) / 4;
-                            private property <length> cell-h: 34px;
+                            private property <length> cell-w: max(80px, Math.floor(((self.width - 3 * self.gap) / 4) / 1px) * 1px);
+                            private property <length> cell-h: 36px;
                             private property <int> rows: Math.ceil(root.cloud-drivers.length / 4);
+                            width: 100%;
                             height: self.rows * self.cell-h + max(0, self.rows - 1) * self.gap;
+                            clip: true;
                             background: transparent;
 
                             for drv[di] in root.cloud-drivers: Rectangle {
@@ -583,18 +622,19 @@ export component ServersPage inherits Rectangle {
                                 width: parent.cell-w;
                                 height: parent.cell-h;
                                 border-radius: Theme.radius-sm;
-                                background: root.cloud-driver-idx == di ? Theme.primary-bg : (dta.has-hover ? Theme.surface-hover : Theme.surface);
+                                background: root.safe-cloud-idx == di ? Theme.primary-bg : (dta.has-hover ? Theme.surface-hover : Theme.surface);
                                 border-width: 1px;
-                                border-color: root.cloud-driver-idx == di ? Theme.primary-bg : Theme.border;
+                                border-color: root.safe-cloud-idx == di ? Theme.primary-bg : (dta.has-hover ? Theme.border-strong : Theme.border);
                                 animate background { duration: Theme.dur-fast; }
+                                animate border-color { duration: Theme.dur-fast; }
                                 Text {
                                     x: 8px;
                                     width: parent.width - 16px;
                                     height: parent.height;
                                     text: drv.name;
-                                    color: root.cloud-driver-idx == di ? Theme.primary-text : Theme.text;
+                                    color: root.safe-cloud-idx == di ? Theme.primary-text : Theme.text;
                                     font-size: 12px;
-                                    font-weight: root.cloud-driver-idx == di ? 700 : 500;
+                                    font-weight: root.safe-cloud-idx == di ? 700 : 500;
                                     horizontal-alignment: center;
                                     vertical-alignment: center;
                                     overflow: elide;
@@ -604,6 +644,8 @@ export component ServersPage inherits Rectangle {
                                     clicked => {
                                         root.cancel-cloud-qr();
                                         root.cloud-driver-idx = di;
+                                        root.cloud-sms-session-id = "";
+                                        root.cloud-qr-client = "web";
                                         if drv.supports-qr { root.cloud-login-mode = "qr"; }
                                         else if drv.supports-password { root.cloud-login-mode = "password"; }
                                         else if drv.supports-cookie { root.cloud-login-mode = "cookie"; }
@@ -624,31 +666,31 @@ export component ServersPage inherits Rectangle {
                         if root.cloud-drivers.length > 0: HorizontalLayout {
                             alignment: start;
                             spacing: 8px;
-                            if root.cloud-drivers[root.cloud-driver-idx].supports-qr: GlassButton {
+                            if root.cloud-drivers[root.safe-cloud-idx].supports-qr: GlassButton {
                                 label: "扫码登录";
                                 active: root.cloud-login-mode == "qr";
                                 btn-height: 32px;
                                 clicked => { root.cloud-login-mode = "qr"; }
                             }
-                            if root.cloud-drivers[root.cloud-driver-idx].supports-password: GlassButton {
+                            if root.cloud-drivers[root.safe-cloud-idx].supports-password: GlassButton {
                                 label: "账号密码";
                                 active: root.cloud-login-mode == "password";
                                 btn-height: 32px;
                                 clicked => { root.cancel-cloud-qr(); root.cloud-login-mode = "password"; }
                             }
-                            if root.cloud-drivers[root.cloud-driver-idx].supports-sms: GlassButton {
+                            if root.cloud-drivers[root.safe-cloud-idx].supports-sms: GlassButton {
                                 label: "短信验证码";
                                 active: root.cloud-login-mode == "sms";
                                 btn-height: 32px;
                                 clicked => { root.cancel-cloud-qr(); root.cloud-login-mode = "sms"; }
                             }
-                            if root.cloud-drivers[root.cloud-driver-idx].supports-cookie: GlassButton {
+                            if root.cloud-drivers[root.safe-cloud-idx].supports-cookie: GlassButton {
                                 label: "Cookie";
                                 active: root.cloud-login-mode == "cookie";
                                 btn-height: 32px;
                                 clicked => { root.cancel-cloud-qr(); root.cloud-login-mode = "cookie"; }
                             }
-                            if root.cloud-drivers[root.cloud-driver-idx].supports-token: GlassButton {
+                            if root.cloud-drivers[root.safe-cloud-idx].supports-token: GlassButton {
                                 label: "Token / 授权站";
                                 active: root.cloud-login-mode == "token";
                                 btn-height: 32px;
@@ -659,7 +701,7 @@ export component ServersPage inherits Rectangle {
                         // ── 扫码登录 ──
                         if root.cloud-drivers.length > 0 && root.cloud-login-mode == "qr": VerticalLayout {
                             spacing: 10px;
-                            if root.cloud-drivers[root.cloud-driver-idx].has-qr-clients: HorizontalLayout {
+                            if root.cloud-drivers[root.safe-cloud-idx].has-qr-clients: HorizontalLayout {
                                 alignment: start;
                                 spacing: 6px;
                                 Text { text: "登录端型（防互踢）："; color: Theme.text-secondary; font-size: 12px; vertical-alignment: center; }
@@ -667,19 +709,27 @@ export component ServersPage inherits Rectangle {
                                     label: cli;
                                     active: root.cloud-qr-client == cli;
                                     btn-height: 26px;
-                                    clicked => { root.cloud-qr-client = cli; }
+                                    clicked => {
+                                        root.cloud-qr-client = cli;
+                                        if root.cloud-qr-has-image {
+                                            root.start-cloud-qr(root.cloud-drivers[root.safe-cloud-idx].kind, cli);
+                                        }
+                                    }
                                 }
                             }
                             HorizontalLayout {
                                 alignment: start;
                                 spacing: 10px;
                                 AccentButton {
-                                    label: root.cloud-qr-has-image ? "刷新二维码" : "获取二维码";
+                                    label: root.cloud-qr-status == "loading"
+                                        ? "正在获取二维码..."
+                                        : (root.cloud-qr-has-image || root.cloud-qr-status == "expired" ? "刷新二维码" : "获取二维码");
+                                    enabled: root.cloud-qr-status != "loading";
                                     btn-height: 36px;
                                     clicked => {
                                         root.start-cloud-qr(
-                                            root.cloud-drivers[root.cloud-driver-idx].kind,
-                                            root.cloud-drivers[root.cloud-driver-idx].has-qr-clients ? root.cloud-qr-client : ""
+                                            root.cloud-drivers[root.safe-cloud-idx].kind,
+                                            root.cloud-drivers[root.safe-cloud-idx].has-qr-clients ? root.cloud-qr-client : ""
                                         );
                                     }
                                 }
@@ -692,26 +742,31 @@ export component ServersPage inherits Rectangle {
                             if root.cloud-qr-has-image: HorizontalLayout {
                                 alignment: center;
                                 Rectangle {
-                                    width: 196px;
-                                    height: 196px;
+                                    width: 204px;
+                                    height: 204px;
                                     border-radius: Theme.radius-md;
                                     background: #FFFFFF;
                                     border-width: 1px;
                                     border-color: Theme.border;
+                                    drop-shadow-blur: 16px;
+                                    drop-shadow-color: #00000040;
                                     Image {
                                         source: root.cloud-qr-image;
-                                        x: 8px;
-                                        y: 8px;
-                                        width: 180px;
-                                        height: 180px;
+                                        x: 10px;
+                                        y: 10px;
+                                        width: 184px;
+                                        height: 184px;
                                         image-fit: contain;
                                     }
                                 }
                             }
                             if root.cloud-qr-tip != "": Text {
                                 text: root.cloud-qr-tip;
-                                color: root.cloud-qr-status == "error" || root.cloud-qr-status == "expired" ? Theme.danger : Theme.text-secondary;
+                                color: root.cloud-qr-status == "error" || root.cloud-qr-status == "expired"
+                                    ? Theme.danger
+                                    : (root.cloud-qr-status == "scanned" || root.cloud-qr-status == "confirmed" ? Theme.success : Theme.text-secondary);
                                 font-size: 12.5px;
+                                font-weight: root.cloud-qr-status == "scanned" || root.cloud-qr-status == "error" ? 600 : 400;
                                 horizontal-alignment: center;
                                 wrap: word-wrap;
                             }
@@ -720,7 +775,7 @@ export component ServersPage inherits Rectangle {
                         // ── 账密登录 ──
                         if root.cloud-drivers.length > 0 && root.cloud-login-mode == "password": VerticalLayout {
                             spacing: 10px;
-                            if root.cloud-drivers[root.cloud-driver-idx].kind == "openlist": VerticalLayout {
+                            if root.cloud-drivers[root.safe-cloud-idx].kind == "openlist": VerticalLayout {
                                 spacing: 6px;
                                 Text { text: "OpenList / AList 地址"; color: Theme.text-secondary; font-size: 12px; }
                                 CinemaInput { text <=> root.cloud-base-url; placeholder: "https://alist.example.com"; }
@@ -737,16 +792,28 @@ export component ServersPage inherits Rectangle {
                                     horizontal-stretch: 1;
                                     spacing: 6px;
                                     Text { text: "密码"; color: Theme.text-secondary; font-size: 12px; }
-                                    CinemaInput { text <=> root.cloud-pass; password: true; placeholder: "密码"; }
+                                    CinemaInput {
+                                        text <=> root.cloud-pass;
+                                        password: true;
+                                        placeholder: "密码";
+                                        accepted => {
+                                            root.login-cloud-password(
+                                                root.cloud-drivers[root.safe-cloud-idx].kind,
+                                                root.cloud-base-url,
+                                                root.cloud-user,
+                                                root.cloud-pass
+                                            );
+                                        }
+                                    }
                                 }
                             }
                             AccentButton {
                                 label: root.busy ? "正在登录..." : "登录网盘";
-                                enabled: !root.busy;
+                                enabled: !root.busy && root.cloud-user != "";
                                 btn-height: 36px;
                                 clicked => {
                                     root.login-cloud-password(
-                                        root.cloud-drivers[root.cloud-driver-idx].kind,
+                                        root.cloud-drivers[root.safe-cloud-idx].kind,
                                         root.cloud-base-url,
                                         root.cloud-user,
                                         root.cloud-pass
@@ -766,7 +833,7 @@ export component ServersPage inherits Rectangle {
                                     enabled: !root.busy && root.cloud-phone != "";
                                     btn-height: 36px;
                                     clicked => {
-                                        root.send-cloud-sms(root.cloud-drivers[root.cloud-driver-idx].kind, root.cloud-phone);
+                                        root.send-cloud-sms(root.cloud-drivers[root.safe-cloud-idx].kind, root.cloud-phone);
                                     }
                                 }
                             }
@@ -777,7 +844,7 @@ export component ServersPage inherits Rectangle {
                                 btn-height: 36px;
                                 clicked => {
                                     root.login-cloud-sms(
-                                        root.cloud-drivers[root.cloud-driver-idx].kind,
+                                        root.cloud-drivers[root.safe-cloud-idx].kind,
                                         root.cloud-sms-session-id,
                                         root.cloud-phone,
                                         root.cloud-sms-code
@@ -801,7 +868,7 @@ export component ServersPage inherits Rectangle {
                                 GlassButton {
                                     label: "网页登录";
                                     btn-height: 32px;
-                                    clicked => { root.open-cloud-web-login(root.cloud-drivers[root.cloud-driver-idx].kind); }
+                                    clicked => { root.open-cloud-web-login(root.cloud-drivers[root.safe-cloud-idx].kind); }
                                 }
                                 GlassButton {
                                     label: "从剪贴板粘贴";
@@ -817,7 +884,7 @@ export component ServersPage inherits Rectangle {
                                 btn-height: 36px;
                                 clicked => {
                                     root.login-cloud-cookie(
-                                        root.cloud-drivers[root.cloud-driver-idx].kind,
+                                        root.cloud-drivers[root.safe-cloud-idx].kind,
                                         root.cloud-cookie-input,
                                         root.cloud-cookie-name
                                     );
@@ -843,7 +910,7 @@ export component ServersPage inherits Rectangle {
                                 btn-height: 36px;
                                 clicked => {
                                     root.login-cloud-token(
-                                        root.cloud-drivers[root.cloud-driver-idx].kind,
+                                        root.cloud-drivers[root.safe-cloud-idx].kind,
                                         root.cloud-token-input,
                                         root.cloud-auth-proxy,
                                         root.cloud-token-name
@@ -977,7 +1044,11 @@ export component ServersPage inherits Rectangle {
                                 }
                             }
                             Text {
-                                text: (srv.username != "" ? (srv.username + " · ") : "") + srv.line-count + " 条线路 · " + srv.status-tip;
+                                text: (srv.source-kind == "emby" || srv.source-kind == "uhd" || srv.source-kind == "")
+                                    ? ((srv.username != "" ? (srv.username + " · ") : "") + srv.line-count + " 条线路 · " + srv.status-tip)
+                                    : ((srv.source-kind == "local" ? "本地媒体库" : "网盘媒体库")
+                                        + (srv.username != "" ? (" · " + srv.username) : "")
+                                        + (srv.status-tip != "" ? (" · " + srv.status-tip) : ""));
                                 color: srv.status == "down" ? Theme.danger : Theme.text-muted;
                                 font-size: 11.5px;
                                 overflow: elide;
@@ -1396,101 +1467,6 @@ export component ServersPage inherits Rectangle {
                         btn-height: 34px;
                         clicked => {
                             root.commit-batch(root.batch-text, root.batch-fallback-user, root.batch-fallback-pass);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // ═══════════════════════════════════════════════════════════════
-    // 弹窗 4: 源刮削配置（开启刮削为媒体库 / 默认视图 / 扫描子目录）
-    // ═══════════════════════════════════════════════════════════════
-    if root.scrape-cfg-modal-open: Rectangle {
-        width: 100%;
-        height: 100%;
-        background: #00000088;
-        TouchArea { clicked => { root.scrape-cfg-modal-open = false; } }
-
-        Rectangle {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            width: 480px;
-            height: sc-col.preferred-height + 44px;
-            border-radius: Theme.radius-lg;
-            background: Theme.surface-card;
-            border-width: 1px;
-            border-color: Theme.border-strong;
-            TouchArea { width: 100%; height: 100%; }
-
-            sc-col := VerticalLayout {
-                x: 24px;
-                y: 22px;
-                width: parent.width - 48px;
-                height: parent.height - 44px;
-                spacing: 14px;
-
-                Text {
-                    text: "刮削配置 · " + root.scrape-cfg-server-name;
-                    color: Theme.text;
-                    font-size: 17px;
-                    font-weight: 700;
-                }
-
-                HorizontalLayout {
-                    alignment: space-between;
-                    height: 34px;
-                    Text { text: "开启刮削为媒体库"; color: Theme.text; font-size: 13px; font-weight: 600; vertical-alignment: center; }
-                    VerticalLayout {
-                        alignment: center;
-                        CinemaToggle {
-                            checked: root.scrape-cfg-enabled;
-                            toggled(v) => { root.scrape-cfg-enabled = v; }
-                        }
-                    }
-                }
-
-                HorizontalLayout {
-                    alignment: space-between;
-                    height: 34px;
-                    Text { text: "默认浏览视图"; color: Theme.text-secondary; font-size: 12.5px; vertical-alignment: center; }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        GlassButton {
-                            label: "海报墙视图";
-                            active: root.scrape-cfg-default-view != "folder";
-                            btn-height: 28px;
-                            clicked => { root.scrape-cfg-default-view = "library"; }
-                        }
-                        GlassButton {
-                            label: "文件夹视图";
-                            active: root.scrape-cfg-default-view == "folder";
-                            btn-height: 28px;
-                            clicked => { root.scrape-cfg-default-view = "folder"; }
-                        }
-                    }
-                }
-
-                VerticalLayout {
-                    spacing: 6px;
-                    Text { text: "扫描根目录 / 子目录（逗号分隔，留空扫描全部）"; color: Theme.text-secondary; font-size: 12px; }
-                    CinemaInput { text <=> root.scrape-cfg-roots; placeholder: "例如 Movies, TV"; }
-                }
-
-                HorizontalLayout {
-                    padding-top: 6px;
-                    spacing: 10px;
-                    alignment: end;
-                    GlassButton {
-                        label: "取消";
-                        btn-height: 34px;
-                        clicked => { root.scrape-cfg-modal-open = false; }
-                    }
-                    AccentButton {
-                        label: "保存配置";
-                        btn-height: 34px;
-                        clicked => {
-                            root.save-scrape-config(root.scrape-cfg-server-id, root.scrape-cfg-enabled, root.scrape-cfg-roots, root.scrape-cfg-default-view);
                         }
                     }
                 }

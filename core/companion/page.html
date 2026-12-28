@@ -686,8 +686,7 @@ nav button.on{color:var(--fg)}
           <div class="field">
             <label>AI 服务商</label>
             <select id="s-ai-prov" class="input">
-              <option value="deepseek">DeepSeek</option><option value="openai">OpenAI</option>
-              <option value="siliconflow">硅基流动</option><option value="ollama">Ollama</option><option value="custom">自定义</option>
+              <option value="deepseek">DeepSeek</option><option value="custom">自定义</option>
             </select>
           </div>
           <div class="field">
@@ -1579,7 +1578,7 @@ async function loadSettings() {
   }
   if (mh) renderMihomo(mh);
   if (ai) {
-    if (ai.provider) $("s-ai-prov").value = ai.provider;
+    if (ai.provider) $("s-ai-prov").value = ai.provider === "deepseek" ? "deepseek" : "custom";
     if (ai.model) $("s-ai-model").value = ai.model;
     if (ai.api_key) $("s-ai-key").value = ai.api_key;
   }
@@ -1692,6 +1691,15 @@ $("s-mh-stop").onclick = () => busy($("s-mh-stop"), "停止中…", async () => 
     toast("Mihomo 已停止");
   } catch (e) { fail(e); }
 });
+
+$("s-ai-prov").onchange = () => {
+  if ($("s-ai-prov").value === "deepseek") {
+    $("s-ai-model").value = "deepseek-chat";
+  } else {
+    $("s-ai-model").value = "";
+    $("s-ai-key").value = "";
+  }
+};
 
 $("s-sc-rules").onclick = () => busy($("s-sc-rules"), "更新中…", async () => {
   try {

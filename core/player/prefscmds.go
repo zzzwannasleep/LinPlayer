@@ -475,36 +475,51 @@ func sessionFrom(a map[string]any) (*emby.Session, error) {
 	// server_id 压过 server/token:跨服起播 / 跨服上报时 UI 手上没有那台的 token,
 	// 只报 id;拿着 A 的 token 打 B 的条目是 401 或者另一条片,而两边都不报错。
 	if id := get("server_id"); id != "" {
-		srv, tok, uid, dev, ok := config.Current().SessionOf(id)
-		if !ok {
-			return nil, bus.NewErr(bus.ENotFound, "没有这个服务器:"+id)
+		c := config.Current()
+		if srv, tok, uid, dev, ok := c.SessionOf(id); ok {
+			kind := "emby"
+			if acc := c.Resolve(id); acc != nil {
+				kind = acc.SourceKind()
+			}
+			return &emby.Session{Server: srv, Token: tok, UserID: uid, DeviceID: dev, SourceKind: kind}, nil
 		}
-		kind := "emby"
-		if acc := config.Current().Resolve(id); acc != nil {
-			kind = acc.SourceKind()
+		if acc := c.Resolve(id); acc != nil && emby.BackendOf(acc.SourceKind()) != nil {
+			return &emby.Session{
+				Server:     acc.Server,
+				Token:      acc.Token,
+				UserID:     acc.UserID,
+				DeviceID:   c.DeviceID,
+				SourceKind: acc.SourceKind(),
+			}, nil
 		}
-		return &emby.Session{Server: srv, Token: tok, UserID: uid, DeviceID: dev, SourceKind: kind}, nil
+		return nil, bus.NewErr(bus.ENotFound, "没有这个服务器:"+id)
 	}
-	if get("server") != "" && (get("user_id") != "" || get("source_kind") == "uhd") {
+	if srv := get("server"); srv != "" {
 		kind := get("source_kind")
 		if kind == "" {
-			if acc := config.Current().Resolve(get("server")); acc != nil {
+			if acc := config.Current().Resolve(srv); acc != nil {
 				kind = acc.SourceKind()
 			}
 		}
-		return &emby.Session{
-			Server: get("server"), Token: get("token"),
-			UserID: get("user_id"), DeviceID: get("device_id"),
-			SourceKind: kind,
-		}, nil
+		if get("user_id") != "" || kind == "uhd" || emby.BackendOf(kind) != nil {
+			return &emby.Session{
+				Server: srv, Token: get("token"),
+				UserID: get("user_id"), DeviceID: get("device_id"),
+				SourceKind: kind,
+			}, nil
+		}
 	}
 	c := config.Current()
 	acc := c.ActiveAccount()
-	if acc == nil || acc.IsFileBrowse() {
+	if acc == nil || (acc.IsFileBrowse() && emby.BackendOf(acc.SourceKind()) == nil) {
 		return nil, bus.NewErr(bus.EAuth, "没有活跃的媒体服务器账号")
 	}
+	serverURL := acc.ActiveLineURL()
+	if serverURL == "" {
+		serverURL = acc.Server
+	}
 	return &emby.Session{
-		Server: acc.ActiveLineURL(), Token: acc.Token,
+		Server: serverURL, Token: acc.Token,
 		UserID: acc.UserID, DeviceID: c.DeviceID,
 		SourceKind: acc.SourceKind(),
 	}, nil
