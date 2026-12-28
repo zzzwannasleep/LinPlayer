@@ -331,6 +331,7 @@ pub struct PlayerController {
     clock: Arc<Mutex<PlaybackClock>>,
     active_item: Arc<RwLock<ActivePlayItem>>,
     online: RwLock<Arc<player_online::Library>>,
+    playback_gate: player_online::PlaybackGate,
     last_tracks: Arc<RwLock<Vec<TrackRecord>>>,
     season_tracks: Arc<RwLock<HashMap<String, SeasonTrackPref>>>,
     overlay_drop_installed: Mutex<bool>,
@@ -422,6 +423,7 @@ impl PlayerController {
                 eof_handled: false,
             })),
             online: Default::default(),
+            playback_gate: Default::default(),
             active_item: Arc::new(RwLock::new(ActivePlayItem::default())),
             last_tracks: Arc::new(RwLock::new(Vec::new())),
             season_tracks: Arc::new(RwLock::new(HashMap::new())),
@@ -2236,7 +2238,8 @@ impl PlayerController {
 
         std::thread::spawn(move || {
             {
-                if !Arc::ptr_eq(&ctrl_bg.online.read().unwrap(), &metadata_library) {
+                let current = ctrl_bg.online.read().unwrap();
+                if !Arc::ptr_eq(&current, &metadata_library) {
                     return;
                 }
                 let mut act = ctrl_bg.active_item.write().unwrap();
@@ -2248,6 +2251,7 @@ impl PlayerController {
 
             // 1) 并行拉取元数据（标题/剧集/章节/选集/弹幕），绝不阻塞 player_play 首帧起播！
             {
+                let metadata_library = metadata_library.clone();
                 let ctx_meta = ctx_bg.clone();
                 let ctrl_meta = Arc::clone(&ctrl_bg);
                 let sess_meta = sess.clone();
@@ -2438,7 +2442,12 @@ impl PlayerController {
             if !ms_id.is_empty() {
                 play_args["media_source_id"] = json!(ms_id);
             }
-            let play_res = match ctx_bg.core.player_play(sess.to_args_with(play_args)) {
+            let Some(result) = ctrl_bg.playback_gate.start(&metadata_library, || {
+                ctx_bg.core.player_play(sess.to_args_with(play_args))
+            }) else {
+                return;
+            };
+            let play_res = match result {
                 Ok(v) => v,
                 Err(e) => {
                     ctx_bg.toast(e.advice(), true);
@@ -2508,13 +2517,19 @@ impl PlayerController {
             return;
         };
         let ctx_bg = ctx.clone();
+        let library = self.online.read().unwrap().clone();
         let ctrl_bg = Arc::clone(self);
         self.media_info_reported.store(false, Ordering::Release);
         std::thread::spawn(move || {
-            if let Err(e) = ctx_bg.core.player_play_local(json!({
-                "id": download_id,
-                "resume_secs": 0,
-            })) {
+            let Some(result) = ctrl_bg.playback_gate.start(&library, || {
+                ctx_bg.core.player_play_local(json!({
+                    "id": download_id,
+                    "resume_secs": 0,
+                }))
+            }) else {
+                return;
+            };
+            if let Err(e) = result {
                 ctx_bg.toast(e.advice(), true);
                 let c2 = ctx_bg.clone();
                 let ctrl2 = Arc::clone(&ctrl_bg);
@@ -2638,14 +2653,20 @@ impl PlayerController {
             }
         });
         let ctx_bg = ctx.clone();
+        let library = self.online.read().unwrap().clone();
         let ctrl_bg = Arc::clone(self);
         self.media_info_reported.store(false, Ordering::Release);
         std::thread::spawn(move || {
-            if let Err(e) = ctx_bg.core.player_play_url(json!({
-                "url": path,
-                "title": file_name,
-                "start_secs": saved_resume,
-            })) {
+            let Some(result) = ctrl_bg.playback_gate.start(&library, || {
+                ctx_bg.core.player_play_url(json!({
+                    "url": path,
+                    "title": file_name,
+                    "start_secs": saved_resume,
+                }))
+            }) else {
+                return;
+            };
+            if let Err(e) = result {
                 ctx_bg.toast(e.advice(), true);
                 let c2 = ctx_bg.clone();
                 let ctrl2 = Arc::clone(&ctrl_bg);

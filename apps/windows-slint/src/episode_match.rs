@@ -98,7 +98,11 @@ fn season_episode(name: &str, titles: &str, loose: bool) -> (Option<u32>, Option
         .or_else(|| first(&PAIR, name))
         .or_else(|| first(&ROMAN_SEASON, suffix));
     let episode = first(&EXPLICIT, name).or_else(|| {
-        let bracket = first(&BRACKET, name);
+        // Prefer [02] in "Show [2024] [02]", keeping a lone four-digit episode.
+        let bracket = BRACKET
+            .captures_iter(name)
+            .filter_map(|c| number(&c[1]))
+            .min_by_key(|n| (1900..=2099).contains(n));
         if !loose || matches!(bracket, Some(n) if !(1900..=2099).contains(&n)) {
             return bracket;
         }
@@ -254,18 +258,18 @@ pub fn movie_file_title(file: &str) -> String {
 }
 
 pub fn filter_kind(hits: &mut Vec<Hit>, movie: bool, episode: bool, title: &str, titles: &str) {
-    let preview = PREVIEW.is_match(title);
     let film = FILM.is_match(title);
     hits.retain(|h| {
         if h.web().is_some() {
             return true;
         }
-        if !preview && PREVIEW.is_match(&h.name) {
+        // A localized title can have an alias such as "Trailer Park Boys".
+        let suffix = after_title(&h.name, titles);
+        if PREVIEW.is_match(suffix) {
             return false;
         }
         if movie {
             // "Episode 1" may be part of a movie title. Still reject TV tags after it.
-            let suffix = after_title(&h.name, titles);
             !EXPLICIT.is_match(suffix)
                 && !TV_NUMBER.captures_iter(suffix).any(|c| {
                     // A bracketed release year is common in movie filenames.
@@ -542,6 +546,44 @@ mod tests {
             season_episode("Show II 02.ass", "Show", true),
             (Some(2), Some(2))
         );
+    }
+
+    #[test]
+    fn bracketed_year_does_not_hide_the_episode() {
+        let mut hits = rows(&["Show [2024] [02].ass", "Show [2024] [03].ass"]);
+        filter(&mut hits, 1, 2, "Show", "Show [2024] [02].mkv");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].name, "Show [2024] [02].ass");
+        assert_eq!(hits[0].heading("Show S01E02", "Show"), "第 02 集  Show");
+        assert_eq!(
+            season_episode("Show [2024][1000].srt", "Show", false).1,
+            Some(1000)
+        );
+        assert_eq!(
+            season_episode("Show [2024].srt", "Show", true).1,
+            Some(2024)
+        );
+        assert_eq!(
+            season_episode("Show [2024] [02] S01E03.ass", "Show", true).1,
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn preview_words_in_title_aliases_are_not_trailer_tags() {
+        let title = "示例电影";
+        let aliases = "示例电影|Trailer Park Boys: The Movie";
+        let full = "Trailer.Park.Boys.The.Movie.2006.ass";
+        let mut hits = rows(&[
+            full,
+            "Trailer.Park.Boys.The.Movie.2006.Trailer.ass",
+            "Trailer Park Boys The Movie Teaser 2.srt",
+            "Other.Trailer.ass",
+            "示例电影 预告片.srt",
+        ]);
+        filter_kind(&mut hits, true, false, title, aliases);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].name, full);
     }
 
     #[test]

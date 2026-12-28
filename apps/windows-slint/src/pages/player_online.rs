@@ -10,6 +10,43 @@ pub(super) struct Library {
     results: Mutex<Results>,
 }
 
+// Only background workers take this lock. A new load must wait for any
+// in-flight subtitle command, and stale workers must not change the new file.
+#[derive(Default)]
+pub(super) struct PlaybackGate(Mutex<std::sync::Weak<Library>>);
+
+impl PlaybackGate {
+    pub(super) fn start<T, E>(
+        &self,
+        library: &Arc<Library>,
+        play: impl FnOnce() -> Result<T, E>,
+    ) -> Option<Result<T, E>> {
+        let mut active = self.0.lock().unwrap();
+        if library.expired.load(Ordering::Acquire) {
+            return None;
+        }
+        let result = play();
+        if library.expired.load(Ordering::Acquire) {
+            return None;
+        }
+        if result.is_ok() {
+            *active = Arc::downgrade(library);
+        }
+        Some(result)
+    }
+
+    fn subtitle(
+        &self,
+        library: &Arc<Library>,
+    ) -> Result<std::sync::MutexGuard<'_, std::sync::Weak<Library>>, &'static str> {
+        let active = self.0.lock().unwrap();
+        if library.expired.load(Ordering::Acquire) || !active.ptr_eq(&Arc::downgrade(library)) {
+            return Err("播放项目已切换或尚未就绪");
+        }
+        Ok(active)
+    }
+}
+
 struct Candidate {
     hit: Hit,
     heading: String,
@@ -486,6 +523,7 @@ impl PlayerController {
                     .iter()
                     .position(|t| t.id == id)
                     .ok_or("找不到对应的在线字幕")?;
+                let _guard = self.playback_gate.subtitle(library)?;
                 valid()?;
                 ctx.core
                     .player_mpv_command(json!({"args":["sub-remove",id]}))
@@ -496,6 +534,7 @@ impl PlayerController {
             Action::Load(hit) => hit,
         };
         let select = |id: &str| {
+            let _guard = self.playback_gate.subtitle(library)?;
             valid()?;
             ctx.core
                 .player_set_track(json!({"kind":"sub","id":id}))
@@ -515,6 +554,7 @@ impl PlayerController {
         }
         let file = online_sub::save(&bytes, &hit.ext).map_err(|_| "无法保存临时字幕")?;
         let title = format!("{} · {}", hit.label(), hit.name);
+        let _guard = self.playback_gate.subtitle(library)?;
         valid()?;
         ctx.core
             .player_add_subtitle(json!({"url":file.path(),"title":title,"select":true}))
@@ -588,6 +628,53 @@ impl PlayerController {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn subtitle_command_serializes_with_the_next_playback() {
+        let gate = PlaybackGate::default();
+        let old = Arc::new(Library::default());
+        let next = Arc::new(Library::default());
+        assert!(gate.subtitle(&old).is_err());
+        assert_eq!(gate.start(&old, || Ok::<_, ()>(())), Some(Ok(())));
+
+        let command = gate.subtitle(&old).unwrap();
+        old.expired.store(true, Ordering::Release);
+        let (tx, rx) = std::sync::mpsc::sync_channel(0);
+        std::thread::scope(|scope| {
+            let start = scope.spawn(|| {
+                tx.send(gate.0.try_lock().is_err()).unwrap();
+                gate.start(&next, || Ok::<_, ()>(()))
+            });
+            assert!(rx.recv().unwrap());
+            drop(command);
+            assert_eq!(start.join().unwrap(), Some(Ok(())));
+        });
+        assert!(gate.subtitle(&old).is_err());
+        assert!(gate.subtitle(&next).is_ok());
+        assert_eq!(
+            gate.start(&old, || -> Result<(), ()> { panic!("stale start") }),
+            None
+        );
+    }
+
+    #[test]
+    fn failed_or_superseded_start_cannot_own_subtitles() {
+        let gate = PlaybackGate::default();
+        let library = Arc::new(Library::default());
+        assert_eq!(
+            gate.start(&library, || Err::<(), _>("failed")),
+            Some(Err("failed"))
+        );
+        assert!(gate.subtitle(&library).is_err());
+        assert_eq!(
+            gate.start(&library, || {
+                library.expired.store(true, Ordering::Release);
+                Ok::<_, ()>(())
+            }),
+            None
+        );
+        assert!(gate.subtitle(&library).is_err());
+    }
+
     #[test]
     fn filtered_indices_always_refer_to_the_visible_hit() {
         let mut results = Results::default();
