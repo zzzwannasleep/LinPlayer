@@ -424,6 +424,7 @@ object LinPlayerCommandNames {
         "localmedia.cancelScan",
         "localmedia.scanStatus",
         "localmedia.unmatched",
+        "localmedia.aiRecognizeUnmatched",
         "localmedia.searchMatch",
         "localmedia.applyMatch",
         "localmedia.reportMediaInfo",
@@ -1242,7 +1243,7 @@ suspend fun LinPlayerCommands.mihomoStatus(args: Map<String, Any?>? = null): Jso
 suspend fun LinPlayerCommands.mihomoLogs(args: Map<String, Any?>? = null): JsonElement =
     call("mihomo.logs", args)
 
-// ---- 本地与网盘刮削 · localmedia.* (12 条) ----
+// ---- 本地与网盘刮削 · localmedia.* (13 条) ----
 suspend fun LinPlayerCommands.localmediaGetSettings(args: Map<String, Any?>? = null): JsonElement =
     call("localmedia.getSettings", args)
 suspend fun LinPlayerCommands.localmediaSetSettings(args: Map<String, Any?>? = null): JsonElement =
@@ -1259,6 +1260,8 @@ suspend fun LinPlayerCommands.localmediaScanStatus(args: Map<String, Any?>? = nu
     call("localmedia.scanStatus", args)
 suspend fun LinPlayerCommands.localmediaUnmatched(args: Map<String, Any?>? = null): JsonElement =
     call("localmedia.unmatched", args)
+suspend fun LinPlayerCommands.localmediaAiRecognizeUnmatched(args: Map<String, Any?>? = null): JsonElement =
+    call("localmedia.aiRecognizeUnmatched", args)
 suspend fun LinPlayerCommands.localmediaSearchMatch(args: Map<String, Any?>? = null): JsonElement =
     call("localmedia.searchMatch", args)
 suspend fun LinPlayerCommands.localmediaApplyMatch(args: Map<String, Any?>? = null): JsonElement =

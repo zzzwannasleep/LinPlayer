@@ -404,6 +404,7 @@ pub const ALL_COMMANDS: &[&str] = &[
     "localmedia.cancelScan",
     "localmedia.scanStatus",
     "localmedia.unmatched",
+    "localmedia.aiRecognizeUnmatched",
     "localmedia.searchMatch",
     "localmedia.applyMatch",
     "localmedia.reportMediaInfo",
@@ -1618,7 +1619,7 @@ pub trait LinPlayerCommands {
         self.call("mihomo.logs", args)
     }
 
-    // ---- 本地与网盘刮削 · localmedia.* (12 条) ----
+    // ---- 本地与网盘刮削 · localmedia.* (13 条) ----
     fn localmedia_get_settings(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("localmedia.getSettings", args)
     }
@@ -1642,6 +1643,9 @@ pub trait LinPlayerCommands {
     }
     fn localmedia_unmatched(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("localmedia.unmatched", args)
+    }
+    fn localmedia_ai_recognize_unmatched(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("localmedia.aiRecognizeUnmatched", args)
     }
     fn localmedia_search_match(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("localmedia.searchMatch", args)

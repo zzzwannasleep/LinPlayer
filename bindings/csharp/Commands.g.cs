@@ -434,6 +434,7 @@ public static class LinPlayerCommandNames
         "localmedia.cancelScan",
         "localmedia.scanStatus",
         "localmedia.unmatched",
+        "localmedia.aiRecognizeUnmatched",
         "localmedia.searchMatch",
         "localmedia.applyMatch",
         "localmedia.reportMediaInfo",
@@ -1254,7 +1255,7 @@ public static class LinPlayerCommandsExtensions
     public static Task<JsonElement> MihomoLogs(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("mihomo.logs", args, ct);
 
-    // ---- 本地与网盘刮削 · localmedia.* (12 条) ----
+    // ---- 本地与网盘刮削 · localmedia.* (13 条) ----
     public static Task<JsonElement> LocalmediaGetSettings(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("localmedia.getSettings", args, ct);
     public static Task<JsonElement> LocalmediaSetSettings(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
@@ -1271,6 +1272,8 @@ public static class LinPlayerCommandsExtensions
         => c.CallAsync("localmedia.scanStatus", args, ct);
     public static Task<JsonElement> LocalmediaUnmatched(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("localmedia.unmatched", args, ct);
+    public static Task<JsonElement> LocalmediaAiRecognizeUnmatched(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("localmedia.aiRecognizeUnmatched", args, ct);
     public static Task<JsonElement> LocalmediaSearchMatch(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("localmedia.searchMatch", args, ct);
     public static Task<JsonElement> LocalmediaApplyMatch(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
