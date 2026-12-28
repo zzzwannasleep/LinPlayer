@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"linplayer/core/httpx"
 	"linplayer/core/source"
@@ -23,34 +24,83 @@ func ClientOrDefault(c *http.Client) *http.Client {
 }
 
 // DoJSON sends a JSON HTTP request and returns the raw response bytes and status code.
+// For idempotent GET requests, transient 502/503/504 responses are retried once after a short backoff.
 func DoJSON(ctx context.Context, c *http.Client, method, endpoint string, payload any, headers map[string]string) ([]byte, int, http.Header, error) {
 	c = ClientOrDefault(c)
-	var body io.Reader
+	var payloadBytes []byte
 	if payload != nil {
 		b, err := json.Marshal(payload)
 		if err != nil {
 			return nil, 0, nil, err
 		}
-		body = bytes.NewReader(b)
+		payloadBytes = b
 	}
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
-	if err != nil {
-		return nil, 0, nil, err
+	maxAttempts := 1
+	if method == http.MethodGet {
+		maxAttempts = 2
 	}
-	if payload != nil {
-		req.Header.Set("Content-Type", "application/json")
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		var body io.Reader
+		if payloadBytes != nil {
+			body = bytes.NewReader(payloadBytes)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
+		if err != nil {
+			return nil, 0, nil, err
+		}
+		if payloadBytes != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("Accept", "application/json")
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := c.Do(req)
+		if err != nil {
+			return nil, 0, nil, err
+		}
+		raw, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr != nil {
+			return nil, resp.StatusCode, resp.Header, readErr
+		}
+		if attempt+1 < maxAttempts && (resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout) {
+			t := time.NewTimer(200 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return raw, resp.StatusCode, resp.Header, ctx.Err()
+			case <-t.C:
+				continue
+			}
+		}
+		return raw, resp.StatusCode, resp.Header, nil
 	}
-	req.Header.Set("Accept", "application/json")
-	for k, v := range headers {
-		req.Header.Set(k, v)
+	return nil, 0, nil, ctx.Err()
+}
+
+// UnmarshalJSON parses raw JSON into dst, returning a friendly Chinese error on malformed/empty responses.
+func UnmarshalJSON(raw []byte, dst any, label string) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return source.Msg("%s返回空响应，请检查网络或稍后重试", label)
 	}
-	resp, err := c.Do(req)
-	if err != nil {
-		return nil, 0, nil, err
+	if err := json.Unmarshal(trimmed, dst); err != nil {
+		return source.Msg("%s响应格式异常（非有效 JSON）: %s", label, truncate(string(trimmed), 120))
 	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
-	return raw, resp.StatusCode, resp.Header, err
+	return nil
+}
+
+// SanitizeCookie cleans a user-pasted Cookie header string (stripping optional "Cookie:" prefix and line breaks).
+func SanitizeCookie(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.ReplaceAll(s, "\r\n", "; ")
+	s = strings.ReplaceAll(s, "\n", "; ")
+	s = strings.ReplaceAll(s, "\r", "; ")
+	if len(s) >= 7 && strings.EqualFold(s[:7], "cookie:") {
+		s = strings.TrimSpace(s[7:])
+	}
+	return MergeSetCookies(s, nil)
 }
 
 // DoForm sends an application/x-www-form-urlencoded POST request.
@@ -149,10 +199,10 @@ func CheckStatus(rl *RateLimiter, serverID string, status int, body []byte) erro
 		return fmt.Errorf("%w: HTTP %d", ErrRateLimited, status)
 	}
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		return source.Auth("authentication failed (HTTP %d): %s", status, truncate(string(body), 160))
+		return source.Auth("认证已失效 (HTTP %d): %s", status, truncate(string(body), 160))
 	}
 	if status < 200 || status >= 300 {
-		return source.Msg("upstream error (HTTP %d): %s", status, truncate(string(body), 160))
+		return source.Msg("网盘服务异常 (HTTP %d): %s", status, truncate(string(body), 160))
 	}
 	return nil
 }

@@ -132,7 +132,7 @@ fun OnboardingPage(embedded: Boolean) {
             driver = cloudDriver,
             onDone = {
                 pickingCloud = null
-                nav?.pop()
+                nav?.rail(TvRoute.Home)
             },
             onBack = { pickingCloud = null },
         )

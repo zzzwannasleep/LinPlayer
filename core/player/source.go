@@ -9,6 +9,8 @@ package player
 //	③ 上报走源自己的 ReportProgress(有服务端观看记录的源才有),不是 Emby 三件套
 
 import (
+	"context"
+	"strings"
 	"time"
 
 	"linplayer/core/bus"
@@ -74,7 +76,32 @@ func PlaySourceRecorded(url, title string, resumeSecs float64,
 
 	bus.Logf("info", "SOURCE PLAY %s resume=%.1f headers=%d subs=%d", title, resumeSecs, len(headers), len(subs))
 
-	if err := loadWith(url, resumeSecs, headers, ua); err != nil {
+	playURL := url
+	playHeaders := headers
+	playUA := ua
+	lowURL := strings.ToLower(strings.TrimSpace(url))
+	if (strings.HasPrefix(lowURL, "http://") || strings.HasPrefix(lowURL, "https://")) && (len(headers) > 0 || ua != "") {
+		merged := make(map[string]string, len(headers)+1)
+		for k, v := range headers {
+			merged[k] = v
+		}
+		if ua != "" {
+			merged["User-Agent"] = ua
+		}
+		if h := proxyForWithHeaders(context.Background(), url, prefs, true, merged); h != nil {
+			bus.Logf("info", "SOURCE PLAY 启用低并发分片代理(threads<=2, headers=%d)", len(merged))
+			playURL = h.URL
+			playHeaders = nil
+			playUA = ""
+		} else if h := relayProxyForWithHeaders(context.Background(), url, merged); h != nil {
+			bus.Logf("info", "SOURCE PLAY 回退本机流式透传代理(headers=%d)", len(merged))
+			playURL = h.URL
+			playHeaders = nil
+			playUA = ""
+		}
+	}
+
+	if err := loadWith(playURL, resumeSecs, playHeaders, playUA); err != nil {
 		hwdecGuardDisarm()
 		return nil, bus.NewErr(bus.EInternal, "%v", err)
 	}

@@ -1,0 +1,442 @@
+import { TrackItemData, StreamChoiceData, ServerLineItem } from "../../tokens.slint";
+import { SmoothScroll } from "../../components.slint";
+import { OsdIconBtn, OsdChipBtn, OsdKeyCap, OsdSegBtn, DrawerListRow } from "osd_controls.slint";
+import { OsdSliderRow, OsdStepperRow } from "osd_sliders.slint";
+
+// ── 右上紧凑气泡菜单（版本 / 线路：贴近右上工具栏向下浮出，无框通透列表）──
+export component PlayerTopPopover inherits Rectangle {
+    in property <bool> top-popover-open: false;
+    in property <string> shown-top-tab: "lines";
+    in property <[StreamChoiceData]> version-choices;
+    in property <[ServerLineItem]> drawer-lines;
+
+    callback select-version(string);
+    callback select-line(int);
+    callback probe-lines();
+    callback open-drawer(string);
+    callback pointer-activity();
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    Rectangle {
+        property <length> pop-w: min(308px, parent.width - 28px);
+        property <length> max-h: max(180px, min(340px, parent.height - 150px));
+        property <length> content-h: min(self.max-h, max(116px, top-pop-col.preferred-height + 58px));
+        x: parent.width - self.pop-w - 14px;
+        y: root.top-popover-open ? 52px : 44px;
+        width: self.pop-w;
+        height: self.content-h;
+        border-radius: 12px;
+        background: #0C0E14DC;
+        border-width: 1px;
+        border-color: #FFFFFF18;
+        drop-shadow-blur: 22px;
+        drop-shadow-color: #00000072;
+        opacity: root.top-popover-open ? 1.0 : 0.0;
+        visible: self.opacity > 0.02;
+        animate y { duration: 160ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate opacity { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+        TouchArea {
+            width: 100%;
+            height: 100%;
+            scroll-event(ev) => {
+                root.pointer-activity();
+                accept
+            }
+            pointer-event(ev) => {
+                if ev.kind == PointerEventKind.move { root.pointer-activity(); }
+            }
+        }
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: 42px;
+            background: transparent;
+            HorizontalLayout {
+                padding-left: 13px;
+                padding-right: 8px;
+                alignment: space-between;
+                HorizontalLayout {
+                    spacing: 7px;
+                    alignment: start;
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            source: root.shown-top-tab == "versions"
+                                ? @image-url("../../icons/layers.svg")
+                                : @image-url("../../icons/signal.svg");
+                            width: 14px;
+                            height: 14px;
+                            colorize: #FFFFFF;
+                        }
+                    }
+                    Text {
+                        text: root.shown-top-tab == "versions" ? "片源版本" : "线路切换";
+                        color: #FFFFFF;
+                        font-size: 13px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    if root.shown-top-tab == "lines" && root.drawer-lines.length > 0: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 18px;
+                            width: ln-cnt.preferred-width + 10px;
+                            border-radius: 5px;
+                            background: #FFFFFF12;
+                            ln-cnt := Text {
+                                text: root.drawer-lines.length + "";
+                                color: #A8AEBC;
+                                font-size: 10.5px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 5px;
+                    alignment: end;
+                    if root.shown-top-tab == "lines": VerticalLayout {
+                        alignment: center;
+                        OsdChipBtn {
+                            label: "测速";
+                            icon: @image-url("../../icons/refresh.svg");
+                            has-icon: true;
+                            btn-height: 24px;
+                            pad-x: 8px;
+                            clicked => {
+                                root.pointer-activity();
+                                root.probe-lines();
+                            }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
+                    if root.shown-top-tab == "versions": VerticalLayout {
+                        alignment: center;
+                        OsdKeyCap { text: "V"; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        OsdIconBtn {
+                            icon: @image-url("../../icons/close.svg");
+                            btn-size: 26px;
+                            icon-size: 12px;
+                            clicked => { root.open-drawer(""); }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                y: parent.height - 1px;
+                x: 10px;
+                width: parent.width - 20px;
+                height: 1px;
+                background: #FFFFFF12;
+            }
+        }
+
+        SmoothScroll {
+            x: 8px;
+            y: 46px;
+            width: parent.width - 16px;
+            height: max(60px, parent.height - 54px);
+            consume-scroll: true;
+            content-width: self.width;
+            content-height: top-pop-col.preferred-height + 4px;
+
+            top-pop-col := VerticalLayout {
+                width: parent.width;
+                spacing: 3px;
+
+                if root.shown-top-tab == "versions": VerticalLayout {
+                    spacing: 2px;
+                    if root.version-choices.length == 0: Rectangle {
+                        height: 60px;
+                        Text {
+                            text: "当前仅有一个片源版本";
+                            color: #8E95A5;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                    for mv in root.version-choices: DrawerListRow {
+                        label: mv.label;
+                        sublabel: mv.sublabel;
+                        show-dot: mv.active;
+                        dot-color: #30D158;
+                        icon: @image-url("../../icons/layers.svg");
+                        has-icon: !mv.active;
+                        active: mv.active;
+                        active-accent: #30D158;
+                        clicked => {
+                            root.select-version(mv.id);
+                            root.open-drawer("");
+                        }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                }
+
+                if root.shown-top-tab == "lines": VerticalLayout {
+                    spacing: 2px;
+                    if root.drawer-lines.length == 0: Rectangle {
+                        height: 60px;
+                        Text {
+                            text: "当前服务器暂无备用线路";
+                            color: #8E95A5;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                    for ln in root.drawer-lines: DrawerListRow {
+                        label: ln.name;
+                        badge: ln.latency-text;
+                        badge-pill: ln.latency-text != "";
+                        badge-color: ln.latency-tier == "good" ? #30D158
+                            : (ln.latency-tier == "dead" ? #FF6961
+                            : (ln.latency-tier == "idle" ? #9CA3B2 : #F3CA7A));
+                        show-dot: true;
+                        dot-color: ln.latency-tier == "good" ? #30D158
+                            : (ln.latency-tier == "dead" ? #FF453A
+                            : (ln.latency-tier == "idle" ? #6B7280 : #F3CA7A));
+                        active: ln.active;
+                        clicked => {
+                            root.select-line(ln.index);
+                            root.open-drawer("");
+                        }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── 底部紧凑气泡菜单（倍速 / 音轨：紧贴底栏右下上方浮出，小巧精致不挡画）──
+export component PlayerBottomPopover inherits Rectangle {
+    in property <bool> bottom-popover-open: false;
+    in property <string> shown-bottom-tab: "speed";
+    in property <float> speed: 1.0;
+    in property <[TrackItemData]> audio-tracks;
+    in property <string> audio-delay-text: "+0.0s";
+
+    callback set-speed(float);
+    callback select-track(string, string);
+    callback adjust-audio-delay(float);
+    callback open-drawer(string);
+    callback pointer-activity();
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    Rectangle {
+        property <length> pop-w: root.shown-bottom-tab == "speed" ? 256px : min(304px, parent.width - 28px);
+        property <length> max-h: max(180px, min(340px, parent.height - 150px));
+        property <length> content-h: min(self.max-h, max(124px, bot-pop-col.preferred-height + 58px));
+        x: parent.width - self.pop-w - 14px;
+        y: root.bottom-popover-open ? (parent.height - 74px - self.content-h) : (parent.height - 66px - self.content-h);
+        width: self.pop-w;
+        height: self.content-h;
+        border-radius: 12px;
+        background: #0C0E14DC;
+        border-width: 1px;
+        border-color: #FFFFFF18;
+        drop-shadow-blur: 22px;
+        drop-shadow-color: #00000072;
+        opacity: root.bottom-popover-open ? 1.0 : 0.0;
+        visible: self.opacity > 0.02;
+        animate y { duration: 160ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate opacity { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+        TouchArea {
+            width: 100%;
+            height: 100%;
+            scroll-event(ev) => {
+                root.pointer-activity();
+                accept
+            }
+            pointer-event(ev) => {
+                if ev.kind == PointerEventKind.move { root.pointer-activity(); }
+            }
+        }
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: 42px;
+            background: transparent;
+            HorizontalLayout {
+                padding-left: 13px;
+                padding-right: 8px;
+                alignment: space-between;
+                HorizontalLayout {
+                    spacing: 7px;
+                    alignment: start;
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            source: root.shown-bottom-tab == "speed"
+                                ? @image-url("../../icons/speed.svg")
+                                : @image-url("../../icons/audio-track.svg");
+                            width: 14px;
+                            height: 14px;
+                            colorize: root.shown-bottom-tab == "speed" && abs(root.speed - 1.0) > 0.03 ? #F3CA7A : #FFFFFF;
+                        }
+                    }
+                    Text {
+                        text: root.shown-bottom-tab == "speed" ? "播放倍速" : "音轨与同步";
+                        color: #FFFFFF;
+                        font-size: 13px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 5px;
+                    alignment: end;
+                    VerticalLayout {
+                        alignment: center;
+                        OsdKeyCap { text: root.shown-bottom-tab == "speed" ? "R" : "A"; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        OsdIconBtn {
+                            icon: @image-url("../../icons/close.svg");
+                            btn-size: 26px;
+                            icon-size: 12px;
+                            clicked => { root.open-drawer(""); }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                y: parent.height - 1px;
+                x: 10px;
+                width: parent.width - 20px;
+                height: 1px;
+                background: #FFFFFF12;
+            }
+        }
+
+        SmoothScroll {
+            x: 8px;
+            y: 46px;
+            width: parent.width - 16px;
+            height: max(60px, parent.height - 54px);
+            consume-scroll: true;
+            content-width: self.width;
+            content-height: bot-pop-col.preferred-height + 4px;
+
+            bot-pop-col := VerticalLayout {
+                width: parent.width;
+                spacing: 8px;
+
+                // 倍速：精调滑块（点数值一键归 1.0×）+ 2×4 无重复速选网格
+                if root.shown-bottom-tab == "speed": VerticalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        border-radius: 10px;
+                        background: #FFFFFF09;
+                        border-width: 1px;
+                        border-color: #FFFFFF12;
+                        OsdSliderRow {
+                            label: "精调倍速";
+                            value-text: (Math.round(root.speed * 100) / 100) + "×";
+                            min-val: 0.25;
+                            max-val: 3.0;
+                            val: root.speed;
+                            step: 0.05;
+                            accent: abs(root.speed - 1.0) > 0.03 ? #F3CA7A : #FFFFFF;
+                            resettable: abs(root.speed - 1.0) > 0.03;
+                            value-changed(v) => { root.set-speed(v); }
+                            reset-clicked => { root.set-speed(1.0); }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
+                    Rectangle {
+                        border-radius: 10px;
+                        background: #FFFFFF09;
+                        border-width: 1px;
+                        border-color: #FFFFFF12;
+                        VerticalLayout {
+                            padding: 5px;
+                            spacing: 4px;
+                            HorizontalLayout {
+                                spacing: 4px;
+                                OsdSegBtn { label: "0.5×"; btn-height: 30px; active: abs(root.speed - 0.5) < 0.03; active-accent: #F3CA7A; clicked => { root.set-speed(0.5); root.open-drawer(""); } hovered-move => { root.pointer-activity(); } }
+                                OsdSegBtn { label: "0.75×"; btn-height: 30px; active: abs(root.speed - 0.75) < 0.03; active-accent: #F3CA7A; clicked => { root.set-speed(0.75); root.open-drawer(""); } hovered-move => { root.pointer-activity(); } }
+                                OsdSegBtn { label: "1.0×"; btn-height: 30px; active: abs(root.speed - 1.0) < 0.03; clicked => { root.set-speed(1.0); root.open-drawer(""); } hovered-move => { root.pointer-activity(); } }
+                                OsdSegBtn { label: "1.25×"; btn-height: 30px; active: abs(root.speed - 1.25) < 0.03; active-accent: #F3CA7A; clicked => { root.set-speed(1.25); root.open-drawer(""); } hovered-move => { root.pointer-activity(); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 4px;
+                                OsdSegBtn { label: "1.5×"; btn-height: 30px; active: abs(root.speed - 1.5) < 0.03; active-accent: #F3CA7A; clicked => { root.set-speed(1.5); root.open-drawer(""); } hovered-move => { root.pointer-activity(); } }
+                                OsdSegBtn { label: "1.75×"; btn-height: 30px; active: abs(root.speed - 1.75) < 0.03; active-accent: #F3CA7A; clicked => { root.set-speed(1.75); root.open-drawer(""); } hovered-move => { root.pointer-activity(); } }
+                                OsdSegBtn { label: "2.0×"; btn-height: 30px; active: abs(root.speed - 2.0) < 0.03; active-accent: #F3CA7A; clicked => { root.set-speed(2.0); root.open-drawer(""); } hovered-move => { root.pointer-activity(); } }
+                                OsdSegBtn { label: "3.0×"; btn-height: 30px; active: abs(root.speed - 3.0) < 0.03; active-accent: #F3CA7A; clicked => { root.set-speed(3.0); root.open-drawer(""); } hovered-move => { root.pointer-activity(); } }
+                            }
+                        }
+                    }
+                }
+
+                // 音轨：轨道列表优先置顶 + 底部一体化音频延迟微调条
+                if root.shown-bottom-tab == "audio": VerticalLayout {
+                    spacing: 8px;
+                    if root.audio-tracks.length == 0: Rectangle {
+                        height: 56px;
+                        Text {
+                            text: "暂无可选音轨";
+                            color: #8E95A5;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                    if root.audio-tracks.length > 0: VerticalLayout {
+                        spacing: 2px;
+                        for tr in root.audio-tracks: DrawerListRow {
+                            label: tr.title;
+                            badge: tr.lang;
+                            badge-pill: tr.lang != "";
+                            badge-color: #A8AEBC;
+                            icon: @image-url("../../icons/audio-track.svg");
+                            has-icon: true;
+                            active: tr.selected;
+                            clicked => {
+                                root.select-track("audio", tr.id);
+                                root.open-drawer("");
+                            }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
+                    Rectangle {
+                        border-radius: 10px;
+                        background: #FFFFFF09;
+                        border-width: 1px;
+                        border-color: #FFFFFF12;
+                        OsdStepperRow {
+                            label: "音频延迟";
+                            value-text: root.audio-delay-text;
+                            value-color: root.audio-delay-text == "+0.0s" ? #C7CBD4 : #F3CA7A;
+                            dec => { root.adjust-audio-delay(-0.1); }
+                            inc => { root.adjust-audio-delay(0.1); }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

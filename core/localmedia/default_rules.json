@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "version": "2026.12.25.1",
+  "version": "2026.12.28.1",
   "min_core_version": "1.0.0",
   "ignore": {
     "dir_names": [
@@ -29,24 +29,27 @@
   },
   "noise_tokens": [
     "(?i)\\b(2160p|1080p|1080i|720p|480p|4k|uhd|hdr10\\+?|hdr|dv|dovi|dolby[ ._-]?vision|hlg|sdr)\\b",
-    "(?i)\\b(x264|x265|h\\.?264|h\\.?265|hevc|avc|av1|vp9|10bit|8bit|remux|bluray|blu-ray|bdremux|web-dl|webdl|webrip|bdrip|dvdrip|hdtv|hdrip)\\b",
+    "(?i)\\b(x264|x265|h\\.?264|h\\.?265|hevc|avc|av1|vp9|ma10p|hi10p|10bit|8bit|remux|bluray|blu-ray|bdremux|web-dl|webdl|webrip|bdrip|dvdrip|hdtv|hdrip|chs|cht|jpn|eng|gb|big5|rip)\\b",
     "(?i)\\b(atmos|truehd|dts-hd(?:[ ._-]?ma)?|dts|ddp?5\\.1|ddp?7\\.1|ddp?2\\.0|eac3|ac3|aac|flac|lpcm|opus|2audio|3audio)\\b",
-    "(?i)(中文字幕|中英双字|双语字幕|特效字幕|简繁日双语|简繁|国粤双语|国语中字|无删减|导演剪辑版|加长版|高码版|精校|内封字幕|内嵌字幕|硬字幕)"
+    "(?i)(中文字幕|中英双字|双语字幕|特效字幕|简繁日双语|简繁外挂|简繁内封|简繁|国粤双语|国语中字|无删减|未删减版|导演剪辑版|加长版|高码版|精校|内封字幕|内嵌字幕|硬字幕|川话版|国语版|粤语版|重映版|imax版|4k修复版|修复版|蓝光版|完结|合集|打包)",
+    "(?i)(?:全|共)\\s*\\d{1,4}\\s*[集话話期]"
   ],
   "group_bracket_patterns": [
     "^\\[[^\\]]{1,40}\\]",
     "^【[^】]{1,40}】"
   ],
   "episode_patterns": [
-    "(?i)S(?P<season>\\d{1,2})[ ._-]*E(?P<ep>\\d{1,4})",
-    "(?i)(?P<season>\\d{1,2})x(?P<ep>\\d{1,4})",
-    "(?i)\\bEP?(?P<ep>\\d{1,4})\\b",
+    "(?i)S(?P<season>\\d{1,2})[ ._-]*E(?P<ep>\\d{1,4})(?:v\\d)?",
+    "(?i)(?P<season>\\d{1,2})x(?P<ep>\\d{1,4})(?:v\\d)?",
+    "(?i)\\bEP?(?P<ep>\\d{1,4})(?:v\\d)?\\b",
     "第\\s*(?P<ep>\\d{1,4})\\s*[集话話期]",
-    "\\[(?P<ep>\\d{2,3})(?:v\\d)?\\]"
+    "\\[(?P<ep>\\d{2,3})(?:v\\d)?\\]",
+    "(?i)(?:^|\\s+)-\\s+(?P<ep>\\d{1,4})(?:v\\d)?(?:\\s|\\[|\\(|$)"
   ],
   "season_dir_patterns": [
-    "(?i)^(?:season|s)[ ._-]*(?P<season>\\d{1,2})$",
-    "^第\\s*(?P<season>[0-9一二三四五六七八九十]+)\\s*季$"
+    "(?i)^(?:season|s)[ ._-]*(?P<season>\\d{1,2})(?:\\b|\\s|\\(|\\[|$)",
+    "^第\\s*(?P<season>[0-9一二三四五六七八九十两]+)\\s*季(?:$|\\s|\\(|\\[|（|【)",
+    "(?i)^(?:specials?|sp|sps|ova|oad|特别篇|番外)(?:$|\\s|\\(|\\[)"
   ],
   "explicit_id_patterns": [
     "(?i)[{\\[]tmdb(?:id)?[=:-]?(?P<tmdb>\\d+)[}\\]]",

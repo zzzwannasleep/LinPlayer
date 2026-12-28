@@ -125,7 +125,7 @@ func (d *Driver) StartQR(ctx context.Context, c *http.Client, _ string) (*drv.QR
 			} `json:"members"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := drv.UnmarshalJSON(raw, &resp, d.Cfg.Name+"获取二维码"); err != nil {
 		return nil, err
 	}
 	tok := resp.Data.Members.Token
@@ -168,7 +168,7 @@ func (d *Driver) PollQR(ctx context.Context, c *http.Client, state map[string]st
 			} `json:"members"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := drv.UnmarshalJSON(raw, &resp, d.Cfg.Name+"查询扫码状态"); err != nil {
 		return nil, err
 	}
 	switch resp.Status {
@@ -178,10 +178,12 @@ func (d *Driver) PollQR(ctx context.Context, c *http.Client, state map[string]st
 		return &drv.QRPollResult{Status: drv.QRStatusExpired, Message: "二维码已过期"}, nil
 	case 2000000:
 		cookie := drv.MergeSetCookies("", respHdr.Values("Set-Cookie"))
+		nick := ""
 		if resp.Data.Members.ServiceTicket != "" {
-			// Exchange service_ticket for __puus cookie at pan endpoint.
-			stURL := fmt.Sprintf("%s/account/info?st=%s&lw=scan", d.Cfg.APIBase, url.QueryEscape(resp.Data.Members.ServiceTicket))
-			_, _, stHdr, _ := drv.DoJSON(ctx, c, http.MethodGet, stURL, nil, map[string]string{
+			// Exchange service_ticket at pan.quark.cn / drive.uc.cn to obtain __pus cookie.
+			panBase := strings.TrimRight(d.Cfg.Referer, "/")
+			stURL := fmt.Sprintf("%s/account/info?st=%s&fr=pc&platform=pc", panBase, url.QueryEscape(resp.Data.Members.ServiceTicket))
+			stRaw, _, stHdr, _ := drv.DoJSON(ctx, c, http.MethodGet, stURL, nil, map[string]string{
 				"User-Agent": d.Cfg.UserAgent,
 				"Referer":    d.Cfg.Referer,
 				"Cookie":     cookie,
@@ -189,17 +191,44 @@ func (d *Driver) PollQR(ctx context.Context, c *http.Client, state map[string]st
 			if stHdr != nil {
 				cookie = drv.MergeSetCookies(cookie, stHdr.Values("Set-Cookie"))
 			}
+			var infoResp struct {
+				Data struct {
+					Nickname string `json:"nickname"`
+				} `json:"data"`
+			}
+			if len(stRaw) > 0 && json.Unmarshal(stRaw, &infoResp) == nil {
+				nick = strings.TrimSpace(infoResp.Data.Nickname)
+			}
 		}
 		if cookie == "" {
 			return &drv.QRPollResult{Status: drv.QRStatusError, Message: "未获取到有效 Cookie"}, nil
 		}
+		// Probe root once against APIBase so drive-pc.quark.cn issues/rotates __puus and verifies access.
 		serverID := d.Cfg.Kind + "://default"
+		probeSrv := &source.Server{
+			ID:    serverID,
+			Extra: map[string]string{"cookie": cookie},
+		}
+		if _, err := d.ListDir(ctx, c, probeSrv, "0"); err != nil {
+			return &drv.QRPollResult{Status: drv.QRStatusError, Message: fmt.Sprintf("扫码成功但验证目录失败: %v", err)}, nil
+		}
+		if rotated := d.TakeRotatedCredentials(serverID); rotated != nil {
+			if rc := strings.TrimSpace(rotated["cookie"]); rc != "" {
+				cookie = rc
+			}
+		}
+		display := d.Cfg.Name
+		userName := d.Cfg.Kind
+		if nick != "" {
+			display = fmt.Sprintf("%s (%s)", d.Cfg.Name, nick)
+			userName = nick
+		}
 		return &drv.QRPollResult{
 			Status: drv.QRStatusConfirmed,
 			Login: &drv.LoginResult{
 				ServerID: serverID,
-				Name:     d.Cfg.Name,
-				UserName: d.Cfg.Kind,
+				Name:     display,
+				UserName: userName,
 				Token:    cookie,
 				Extra: map[string]string{
 					"cookie": cookie,
@@ -213,7 +242,7 @@ func (d *Driver) PollQR(ctx context.Context, c *http.Client, state map[string]st
 
 // LoginCookie validates a Quark/UC cookie (__puus or __pus).
 func (d *Driver) LoginCookie(ctx context.Context, c *http.Client, cookie, name string, _ map[string]string) (*drv.LoginResult, error) {
-	cookie = strings.TrimSpace(cookie)
+	cookie = drv.SanitizeCookie(cookie)
 	hasKey := false
 	for _, k := range d.Cfg.CookieKeys {
 		if drv.ExtractCookieKey(cookie, k) != "" {
@@ -232,6 +261,11 @@ func (d *Driver) LoginCookie(ctx context.Context, c *http.Client, cookie, name s
 	if err := d.ProbeRoot(ctx, c, srv, ""); err != nil {
 		return nil, err
 	}
+	if rotated := d.TakeRotatedCredentials(serverID); rotated != nil {
+		if rc := strings.TrimSpace(rotated["cookie"]); rc != "" {
+			cookie = rc
+		}
+	}
 	display := strings.TrimSpace(name)
 	if display == "" {
 		display = d.Cfg.Name
@@ -245,13 +279,40 @@ func (d *Driver) LoginCookie(ctx context.Context, c *http.Client, cookie, name s
 	}, nil
 }
 
-func (d *Driver) headersFor(s *source.Server) map[string]string {
+func (d *Driver) cookieOf(s *source.Server) string {
 	cookie := drv.ExtraGet(s, "cookie")
 	if cookie == "" && s.Token != nil {
 		cookie = *s.Token
 	}
+	return cookie
+}
+
+func (d *Driver) applySetCookies(s *source.Server, respHdr http.Header) string {
+	cur := d.cookieOf(s)
+	if respHdr == nil {
+		return cur
+	}
+	sc := respHdr.Values("Set-Cookie")
+	if len(sc) == 0 {
+		return cur
+	}
+	updated := drv.MergeSetCookies(cur, sc)
+	if updated != "" && updated != cur {
+		if s.Extra == nil {
+			s.Extra = map[string]string{}
+		}
+		s.Extra["cookie"] = updated
+		t := updated
+		s.Token = &t
+		d.rotator.Record(s.ID, map[string]string{"cookie": updated})
+		return updated
+	}
+	return cur
+}
+
+func (d *Driver) headersFor(s *source.Server) map[string]string {
 	return map[string]string{
-		"Cookie":     cookie,
+		"Cookie":     d.cookieOf(s),
 		"User-Agent": d.Cfg.UserAgent,
 		"Referer":    d.Cfg.Referer,
 		"Origin":     strings.TrimRight(d.Cfg.Referer, "/"),
@@ -268,71 +329,82 @@ func (d *Driver) ListDir(ctx context.Context, c *http.Client, s *source.Server, 
 		return nil, err
 	}
 	pdir := strings.TrimSpace(dirID)
-	if pdir == "" || pdir == "/" {
+	if pdir == "" || pdir == "/" || strings.EqualFold(pdir, "root") {
 		pdir = "0"
 	}
-	endpoint := fmt.Sprintf("%s/1/clouddrive/file/sort?pr=%s&fr=pc&pdir_fid=%s&_page=1&_size=200&_fetch_total=1&_fetch_sub_dirs=0&_sort=file_type:asc,file_name:asc",
-		d.Cfg.APIBase, url.QueryEscape(d.Cfg.PRParam), url.QueryEscape(pdir))
-	raw, status, respHdr, err := drv.DoJSON(ctx, c, http.MethodGet, endpoint, nil, d.headersFor(s))
-	if err != nil {
-		return nil, err
-	}
-	if err := drv.CheckStatus(d.rl, s.ID, status, raw); err != nil {
-		return nil, err
-	}
-	// Refresh __puus if server rotated it via Set-Cookie.
-	if respHdr != nil {
-		if sc := respHdr.Values("Set-Cookie"); len(sc) > 0 {
-			updated := drv.MergeSetCookies(drv.ExtraGet(s, "cookie"), sc)
-			if updated != "" && updated != drv.ExtraGet(s, "cookie") {
-				d.rotator.Record(s.ID, map[string]string{"cookie": updated})
+
+	const pageSize = 200
+	const maxPages = 50
+	var out []drv.FileNode
+
+	for page := 1; page <= maxPages; page++ {
+		if page > 1 {
+			if err := d.rl.Wait(ctx, s.ID); err != nil {
+				return nil, err
 			}
 		}
-	}
-
-	var resp struct {
-		Status  int    `json:"status"`
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-		Data    struct {
-			List []struct {
-				FID       string `json:"fid"`
-				FileName  string `json:"file_name"`
-				Size      int64  `json:"size"`
-				Dir       bool   `json:"dir"`
-				UpdatedAt int64  `json:"updated_at"`
-				MD5       string `json:"md5"`
-				BigThumb  string `json:"big_thumbnail"`
-			} `json:"list"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, fmt.Errorf("%s list invalid JSON: %w", d.Cfg.Kind, err)
-	}
-	if resp.Status == 401 || resp.Code == 31001 {
-		return nil, source.Auth("%s登录态已过期，请重新扫码或更新 Cookie", d.Cfg.Name)
-	}
-	if resp.Status != 200 && resp.Code != 0 {
-		return nil, source.Msg("%s列目录失败(%d): %s", d.Cfg.Name, resp.Code, resp.Message)
-	}
-
-	out := make([]drv.FileNode, 0, len(resp.Data.List))
-	for _, item := range resp.Data.List {
-		modSec := item.UpdatedAt
-		if modSec > 1e12 {
-			modSec /= 1000
+		endpoint := fmt.Sprintf("%s/1/clouddrive/file/sort?pr=%s&fr=pc&pdir_fid=%s&_page=%d&_size=%d&_fetch_total=1&_fetch_sub_dirs=0&_sort=file_type:asc,file_name:asc",
+			d.Cfg.APIBase, url.QueryEscape(d.Cfg.PRParam), url.QueryEscape(pdir), page, pageSize)
+		raw, status, respHdr, err := drv.DoJSON(ctx, c, http.MethodGet, endpoint, nil, d.headersFor(s))
+		if err != nil {
+			return nil, err
 		}
-		out = append(out, drv.FileNode{
-			ID:       item.FID,
-			Name:     item.FileName,
-			RelPath:  item.FileName,
-			IsDir:    item.Dir,
-			Size:     item.Size,
-			ModTime:  modSec,
-			ETag:     item.MD5,
-			ParentID: pdir,
-			ThumbURL: item.BigThumb,
-		})
+		if err := drv.CheckStatus(d.rl, s.ID, status, raw); err != nil {
+			return nil, err
+		}
+		// Refresh __puus if server rotated it via Set-Cookie.
+		d.applySetCookies(s, respHdr)
+
+		var resp struct {
+			Status   int    `json:"status"`
+			Code     int    `json:"code"`
+			Message  string `json:"message"`
+			Metadata struct {
+				Total int `json:"_total"`
+			} `json:"metadata"`
+			Data struct {
+				List []struct {
+					FID       string `json:"fid"`
+					FileName  string `json:"file_name"`
+					Size      int64  `json:"size"`
+					Dir       bool   `json:"dir"`
+					UpdatedAt int64  `json:"updated_at"`
+					MD5       string `json:"md5"`
+					BigThumb  string `json:"big_thumbnail"`
+				} `json:"list"`
+			} `json:"data"`
+		}
+		if err := drv.UnmarshalJSON(raw, &resp, d.Cfg.Name+"列目录"); err != nil {
+			return nil, err
+		}
+		if resp.Status == 401 || resp.Code == 31001 {
+			return nil, source.Auth("%s登录态已过期，请重新扫码或更新 Cookie", d.Cfg.Name)
+		}
+		if resp.Status != 200 && resp.Code != 0 {
+			return nil, source.Msg("%s列目录失败(%d): %s", d.Cfg.Name, resp.Code, resp.Message)
+		}
+
+		for _, item := range resp.Data.List {
+			modSec := item.UpdatedAt
+			if modSec > 1e12 {
+				modSec /= 1000
+			}
+			out = append(out, drv.FileNode{
+				ID:       item.FID,
+				Name:     item.FileName,
+				RelPath:  item.FileName,
+				IsDir:    item.Dir,
+				Size:     item.Size,
+				ModTime:  modSec,
+				ETag:     item.MD5,
+				ParentID: pdir,
+				ThumbURL: item.BigThumb,
+			})
+		}
+
+		if len(resp.Data.List) < pageSize || (resp.Metadata.Total > 0 && len(out) >= resp.Metadata.Total) {
+			break
+		}
 	}
 	return out, nil
 }
@@ -343,7 +415,7 @@ func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Serv
 	}
 	hdrs := d.headersFor(s)
 	endpoint := fmt.Sprintf("%s/1/clouddrive/file/download?pr=%s&fr=pc", d.Cfg.APIBase, url.QueryEscape(d.Cfg.PRParam))
-	raw, status, _, err := drv.DoJSON(ctx, c, http.MethodPost, endpoint, map[string]any{
+	raw, status, respHdr, err := drv.DoJSON(ctx, c, http.MethodPost, endpoint, map[string]any{
 		"fids": []string{node.ID},
 	}, hdrs)
 	if err != nil {
@@ -352,6 +424,8 @@ func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Serv
 	if err := drv.CheckStatus(d.rl, s.ID, status, raw); err != nil {
 		return nil, err
 	}
+	// Merge any rotated __puus Set-Cookie returned by /file/download so the CDN accepts the Cookie.
+	latestCookie := d.applySetCookies(s, respHdr)
 
 	var resp struct {
 		Status  int    `json:"status"`
@@ -363,8 +437,8 @@ func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Serv
 			DownloadURL string `json:"download_url"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, fmt.Errorf("%s download invalid JSON: %w", d.Cfg.Kind, err)
+	if err := drv.UnmarshalJSON(raw, &resp, d.Cfg.Name+"获取直链"); err != nil {
+		return nil, err
 	}
 	if resp.Status == 401 || resp.Code == 31001 {
 		return nil, source.Auth("%s登录态已过期", d.Cfg.Name)
@@ -375,7 +449,7 @@ func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Serv
 
 	// Quark/UC direct links strictly require Cookie + User-Agent + Referer.
 	playHeaders := map[string]string{
-		"Cookie":     hdrs["Cookie"],
+		"Cookie":     latestCookie,
 		"User-Agent": d.Cfg.UserAgent,
 		"Referer":    d.Cfg.Referer,
 	}

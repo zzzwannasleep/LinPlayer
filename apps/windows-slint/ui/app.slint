@@ -10,11 +10,11 @@ import {
     PluginSettingField, PluginSurfaceNode, TrackItemData, DanmakuLineData,
     ChapterMarkData, DanmakuSearchHit, DanmakuEpisodeHit, ContextMenuAction,
     UhdLibraryItem, UhdSpeedLineItem, UhdWatchPartyMemberItem,
-    CloudDriverItem, CloudSpaceItem, UnmatchedFileRow, TmdbCandidateRow
+    CloudDriverItem, CloudSpaceItem, UnmatchedFileRow, TmdbCandidateRow, ScrapeRootItem
 } from "tokens.slint";
 import {
     CircleIconButton, ToastBanner, GlobalContextMenu, QuickSearchOverlay,
-    ShortcutsHelpModal, KeyHintsOverlay, CinemaInput, AccentButton, GlassButton
+    ShortcutsHelpModal, KeyHintsOverlay, CinemaInput, AccentButton, GlassButton, CinemaToggle
 } from "components.slint";
 import { HomePage } from "pages/home.slint";
 import { LibraryPage } from "pages/library.slint";
@@ -29,6 +29,8 @@ import { DownloadsPage } from "pages/downloads.slint";
 import { PluginsPage } from "pages/plugins.slint";
 import { SettingsPage, WritebackTaskRow, RestoreCandidateRow } from "pages/settings.slint";
 import { UhdPage } from "pages/uhd.slint";
+import { PosterWallPage } from "pages/poster_wall.slint";
+import { UnmatchedPage } from "pages/unmatched.slint";
 export { PlayerOverlayWindow, PlayerHostWindow } from "pages/player_overlay.slint";
 export {
     Theme, MediaItemData, HeroSlideData, HomeShelfData, LibraryViewData, LocalFileEntry,
@@ -42,7 +44,7 @@ export {
     PluginSettingField, PluginSurfaceNode, TrackItemData, DanmakuLineData,
     ChapterMarkData, DanmakuSearchHit, DanmakuEpisodeHit, ContextMenuAction,
     UhdLibraryItem, UhdSpeedLineItem, UhdWatchPartyMemberItem,
-    CloudDriverItem, CloudSpaceItem, UnmatchedFileRow, TmdbCandidateRow,
+    CloudDriverItem, CloudSpaceItem, UnmatchedFileRow, TmdbCandidateRow, ScrapeRootItem,
     WritebackTaskRow, RestoreCandidateRow
 }
 
@@ -102,7 +104,7 @@ export component MainWindow inherits Window {
     in-out property <bool> playing-active: false;
     in-out property <bool> update-available-badge: false;
     private property <bool> server-menu-open: false;
-    property <bool> over-hero: root.current-route == "home" && root.has-server && root.home-scroll-y > -120px;
+    property <bool> over-hero: root.current-route == "home" && !root.is-scrapable-source && root.has-server && root.home-scroll-y > -120px;
     property <bool> over-dark-hero: root.over-hero && (root.home-hero.has-frosted-bg ? root.home-hero.frosted-is-dark : Theme.dark);
 
     // 全局右键菜单 / Ctrl+K 搜索浮层 / Shift+? 快捷键一览 / ; 按键提示
@@ -114,6 +116,7 @@ export component MainWindow inherits Window {
 
     in-out property <bool> quick-search-open: false;
     in-out property <string> quick-search-query: "";
+    in-out property <[string]> quick-search-suggestions;
     in-out property <[MediaItemData]> quick-search-results;
     in-out property <bool> shortcuts-help-open: false;
     in-out property <bool> key-hints-open: false;
@@ -176,9 +179,22 @@ export component MainWindow inherits Window {
     in-out property <string> scan-phase-text: "";
     in-out property <int> scan-scanned: 0;
     in-out property <int> scan-total: 0;
+    in-out property <int> scan-matched: 0;
     in-out property <string> scan-current-name: "";
     in-out property <float> scan-progress-frac: 0.0;
     in-out property <int> scan-unmatched-count: 0;
+
+    // ── 本地/网盘专属海报墙多维筛选与未识别页状态 ────────────────────
+    in-out property <bool> pw-scrape-configured: true;
+    in-out property <string> pw-filter-type: "all";
+    in-out property <string> pw-filter-year: "all";
+    in-out property <string> pw-filter-genre: "all";
+    in-out property <string> pw-sort-by: "DateCreated";
+    in-out property <bool> pw-loading: false;
+    in-out property <length> pw-scroll-y: 0px;
+    in-out property <[MediaItemData]> pw-items;
+    in-out property <int> pw-total-count: 0;
+    in-out property <bool> unmatched-loading: false;
 
     in-out property <bool> unmatched-modal-open: false;
     in-out property <[UnmatchedFileRow]> unmatched-items;
@@ -263,6 +279,7 @@ export component MainWindow inherits Window {
     in-out property <string> search-scope-id: "";
     in-out property <string> search-scope-name: "";
     in-out property <[string]> search-history;
+    in-out property <[string]> search-suggestions;
     in-out property <[MediaItemData]> search-results;
     in-out property <[AggregateSearchGroup]> search-agg-groups;
     in-out property <string> search-error: "";
@@ -333,14 +350,19 @@ export component MainWindow inherits Window {
     in-out property <bool> batch-modal-open: false;
     in-out property <[BatchPreviewItem]> batch-preview-items;
 
-    // 本地文件夹注册 / 源刮削配置 / 网盘登录 / 多空间切换状态
+    // 本地文件夹注册 / 源刮削配置与目录选择器 / 网盘登录 / 多空间切换状态
     in-out property <string> local-add-folder-path: "";
+    in-out property <[ScrapeRootItem]> local-add-selected-roots;
     in-out property <bool> scrape-cfg-modal-open: false;
     in-out property <string> scrape-cfg-server-id: "";
     in-out property <string> scrape-cfg-server-name: "";
     in-out property <bool> scrape-cfg-enabled: false;
-    in-out property <string> scrape-cfg-roots: "";
     in-out property <string> scrape-cfg-default-view: "library";
+    in-out property <[ScrapeRootItem]> scrape-cfg-selected-roots;
+    in-out property <string> scrape-picker-path: "根目录";
+    in-out property <bool> scrape-picker-loading: false;
+    in-out property <bool> scrape-picker-can-up: false;
+    in-out property <[LocalFileEntry]> scrape-picker-entries;
 
     in-out property <[CloudDriverItem]> cloud-drivers;
     in-out property <int> cloud-driver-idx: 0;
@@ -696,6 +718,7 @@ export component MainWindow inherits Window {
 
     // ── 搜索与探索中心回调 ─────────────────────────────────────────
     callback search(string, string);
+    callback search-query-edited(string);
     callback toggle-search-include-episodes(bool);
     callback toggle-search-aggregate(bool);
     callback clear-search-scope();
@@ -847,9 +870,17 @@ export component MainWindow inherits Window {
 
     // ── 本地刮削、网盘登录、多空间与 TMDB 重识别回调 ───────────────
     callback pick-local-source-folder();
-    callback add-local-source(string, string, bool, string);
+    callback pick-local-add-subroot(string);
+    callback remove-local-add-subroot(string);
+    callback add-local-source(string, string, bool);
     callback open-scrape-config(string, string);
-    callback save-scrape-config(string, bool, string, string);
+    callback open-active-scrape-config();
+    callback save-scrape-config(string, bool, string);
+    callback scrape-picker-enter(string, string);
+    callback scrape-picker-up();
+    callback scrape-picker-select-current();
+    callback scrape-picker-add-root(string, string);
+    callback scrape-picker-remove-root(string);
     callback start-cloud-qr(string, string);
     callback cancel-cloud-qr();
     callback login-cloud-password(string, string, string, string);
@@ -875,6 +906,15 @@ export component MainWindow inherits Window {
     callback apply-tmdb-match(int, string, string, string);
     callback save-scraper-settings(int, string, string, string);
     callback refresh-scraper-rules();
+
+    // ── 本地/网盘海报墙与未识别管理回调 ────────────────────────────
+    callback pw-set-filter-type(string);
+    callback pw-set-filter-year(string);
+    callback pw-set-filter-genre(string);
+    callback pw-set-sort(string);
+    callback pw-reset-filters();
+    callback pw-refresh-source-dir();
+    callback ai-recognize-unmatched();
 
     // ── 设置页全部回调 ─────────────────────────────────────────────
     pure callback settings-tab-matches(int, string) -> bool;
@@ -1007,6 +1047,9 @@ export component MainWindow inherits Window {
                 if root.server-menu-open { root.server-menu-open = false; root-focus.focus(); return accept; }
                 if root.detail-dl-modal-open { root.detail-dl-modal-open = false; root-focus.focus(); return accept; }
                 if root.downloads-modal-open { root.close-download-group(); root-focus.focus(); return accept; }
+                if root.rematch-modal-open { root.rematch-modal-open = false; root-focus.focus(); return accept; }
+                if root.unmatched-modal-open { root.unmatched-modal-open = false; root-focus.focus(); return accept; }
+                if root.scrape-cfg-modal-open { root.scrape-cfg-modal-open = false; root-focus.focus(); return accept; }
                 if root.current-route == "home" && !root.playing-active
                 && !root.ctx-menu-open && !root.quick-search-open
                 && !root.shortcuts-help-open && !root.server-menu-open
@@ -1070,9 +1113,9 @@ export component MainWindow inherits Window {
             opacity: root.page-opacity;
             animate opacity { duration: Theme.dur-med; easing: cubic-bezier(0.22, 0.61, 0.36, 1); }
 
-            // 首页常驻挂载（visible 控制显隐），切去其他页面再回到首页 0ms 秒显，保留 GPU 纹理与滚动位置，绝不重复加载
+            // 首页常驻挂载（仅 Emby/UHD 服务器展示；本地/网盘源走独立专属海报墙，绝不复用 Emby 页面）
             HomePage {
-                visible: root.current-route == "home";
+                visible: root.current-route == "home" && !root.is-scrapable-source;
                 width: 100%;
                 height: 100%;
                 has-server: root.has-server;
@@ -1112,7 +1155,7 @@ export component MainWindow inherits Window {
                 }
             }
 
-            if root.current-route == "library": LibraryPage {
+            if root.current-route == "library" && !root.is-scrapable-source: LibraryPage {
                 width: 100%;
                 height: 100%;
                 views: root.library-views;
@@ -1151,6 +1194,7 @@ export component MainWindow inherits Window {
                 start-scan => { root.start-localmedia-scan(); }
                 cancel-scan => { root.cancel-localmedia-scan(); }
                 open-unmatched => { root.open-unmatched-panel(); }
+                open-scrape-dirs => { root.open-active-scrape-config(); }
                 open-source-dir(id, n) => { root.open-source-dir(id, n); }
                 source-dir-up => { root.source-dir-up(); }
                 play-source-entry(id, n) => { root.play-source-entry(id, n); }
@@ -1175,6 +1219,68 @@ export component MainWindow inherits Window {
                 context-requested(k, id, title, mx, my, blk) => {
                     root.open-context-menu(k, id, title, mx / 1px, my / 1px, blk);
                 }
+            }
+
+            if root.is-scrapable-source && (root.current-route == "poster_wall" || root.current-route == "home" || root.current-route == "library"): PosterWallPage {
+                width: 100%;
+                height: 100%;
+                scrape-configured: root.pw-scrape-configured;
+                view-mode <=> root.library-view-mode;
+                filter-type <=> root.pw-filter-type;
+                filter-year <=> root.pw-filter-year;
+                filter-genre <=> root.pw-filter-genre;
+                sort-by <=> root.pw-sort-by;
+                loading: root.pw-loading || root.library-loading;
+                scroll-y <=> root.pw-scroll-y;
+                scan-active: root.scan-active;
+                scan-phase-text: root.scan-phase-text;
+                scan-scanned: root.scan-scanned;
+                scan-total: root.scan-total;
+                scan-matched: root.scan-matched;
+                scan-current-name: root.scan-current-name;
+                scan-progress-frac: root.scan-progress-frac;
+                items: root.pw-items;
+                total-count: root.pw-total-count;
+                source-dir-path: root.source-dir-path;
+                source-dir-entries: root.source-dir-entries;
+                set-view-mode(m) => { root.set-library-view-mode(m); }
+                set-filter-type(t) => { root.pw-set-filter-type(t); }
+                set-filter-year(y) => { root.pw-set-filter-year(y); }
+                set-filter-genre(g) => { root.pw-set-filter-genre(g); }
+                set-sort(s) => { root.pw-set-sort(s); }
+                reset-filters => { root.pw-reset-filters(); }
+                start-scan => { root.start-localmedia-scan(); }
+                cancel-scan => { root.cancel-localmedia-scan(); }
+                open-scrape-dirs => { root.open-active-scrape-config(); }
+                open-detail(id) => { root.open-item(id); }
+                play-item(id) => { root.play-item(id); }
+                play-source-entry(id, n) => { root.play-source-entry(id, n); }
+                open-source-dir(id, n) => { root.open-source-dir(id, n); }
+                source-dir-up => { root.source-dir-up(); }
+                refresh-source-dir => { root.pw-refresh-source-dir(); }
+                context-requested(k, id, title, mx, my, blk) => {
+                    root.open-context-menu(k, id, title, mx / 1px, my / 1px, blk);
+                }
+            }
+
+            if root.current-route == "unmatched": UnmatchedPage {
+                width: 100%;
+                height: 100%;
+                items: root.unmatched-items;
+                total-count: root.scan-unmatched-count;
+                loading: root.unmatched-loading;
+                scan-active: root.scan-active;
+                scan-phase-text: root.scan-phase-text;
+                scan-scanned: root.scan-scanned;
+                scan-total: root.scan-total;
+                scan-matched: root.scan-matched;
+                scan-current-name: root.scan-current-name;
+                scan-progress-frac: root.scan-progress-frac;
+                ai-recognize-all => { root.ai-recognize-unmatched(); }
+                rescan => { root.start-localmedia-scan(); }
+                cancel-scan => { root.cancel-localmedia-scan(); }
+                play-file(fid, fn) => { root.play-source-entry(fid, fn); }
+                manual-match(fid, fn) => { root.open-rematch-for-unmatched(fid, fn); }
             }
 
             if root.current-route == "detail": DetailPage {
@@ -1292,6 +1398,7 @@ export component MainWindow inherits Window {
                 scope-id: root.search-scope-id;
                 scope-name: root.search-scope-name;
                 history: root.search-history;
+                suggestions: root.search-suggestions;
                 results: root.search-results;
                 agg-groups: root.search-agg-groups;
                 error-text: root.search-error;
@@ -1305,6 +1412,7 @@ export component MainWindow inherits Window {
                 person-has-photo: root.person-has-photo;
                 person-detail-loading: root.person-detail-loading;
                 search(q, t) => { root.search(q, t); }
+                query-edited(q) => { root.search-query-edited(q); }
                 toggle-include-episodes(v) => { root.toggle-search-include-episodes(v); }
                 toggle-aggregate(v) => { root.toggle-search-aggregate(v); }
                 clear-scope => { root.clear-search-scope(); }
@@ -1454,12 +1562,7 @@ export component MainWindow inherits Window {
                 batch-preview-items: root.batch-preview-items;
                 form-path <=> root.servers-form-path;
                 local-add-folder-path <=> root.local-add-folder-path;
-                scrape-cfg-modal-open <=> root.scrape-cfg-modal-open;
-                scrape-cfg-server-id: root.scrape-cfg-server-id;
-                scrape-cfg-server-name: root.scrape-cfg-server-name;
-                scrape-cfg-enabled <=> root.scrape-cfg-enabled;
-                scrape-cfg-roots <=> root.scrape-cfg-roots;
-                scrape-cfg-default-view <=> root.scrape-cfg-default-view;
+                local-add-selected-roots: root.local-add-selected-roots;
                 cloud-drivers: root.cloud-drivers;
                 cloud-driver-idx <=> root.cloud-driver-idx;
                 cloud-login-mode <=> root.cloud-login-mode;
@@ -1474,9 +1577,10 @@ export component MainWindow inherits Window {
                 spaces-modal-server-name: root.spaces-modal-server-name;
                 spaces-modal-items: root.spaces-modal-items;
                 pick-local-source-folder => { root.pick-local-source-folder(); }
-                add-local-source(p, n, sc, r) => { root.add-local-source(p, n, sc, r); }
+                pick-local-add-subroot(p) => { root.pick-local-add-subroot(p); }
+                remove-local-add-subroot(id) => { root.remove-local-add-subroot(id); }
+                add-local-source(p, n, sc) => { root.add-local-source(p, n, sc); }
                 open-scrape-config(sid, sn) => { root.open-scrape-config(sid, sn); }
-                save-scrape-config(sid, en, r, dv) => { root.save-scrape-config(sid, en, r, dv); }
                 start-cloud-qr(k, cli) => { root.start-cloud-qr(k, cli); }
                 cancel-cloud-qr => { root.cancel-cloud-qr(); }
                 login-cloud-password(k, bu, u, p) => { root.login-cloud-password(k, bu, u, p); }
@@ -2080,12 +2184,12 @@ export component MainWindow inherits Window {
                 }
             }
 
-            // 中区: 8 项独立顶级导航坞（首页/媒体库/探索/收藏/日历/聚合/下载/插件）
+            // 中区: 8 项独立顶级导航坞（Emby: 首页/媒体库/...；本地与网盘源: 海报墙/未识别/...）
             // 带显性滑动高光胶囊 + 底部滑动光条，切页数据加载延后 90ms 避免动画卡顿
             nav-dock := Rectangle {
                 property <int> nav-idx:
-                    root.current-route == "home" ? 0 :
-                    root.current-route == "library" ? 1 :
+                    (root.current-route == "home" || root.current-route == "poster_wall") ? 0 :
+                    (root.current-route == "library" || root.current-route == "unmatched") ? 1 :
                     root.current-route == "discover" ? 2 :
                     root.current-route == "favorites" ? 3 :
                     root.current-route == "calendar" ? 4 :
@@ -2094,11 +2198,12 @@ export component MainWindow inherits Window {
                     root.current-route == "plugins" ? 7 :
                     (root.is-uhd-server && root.current-route == "uhd") ? 8 : -1;
                 property <length> tab-w: 58px;
+                property <length> unmatched-extra: (root.is-scrapable-source && root.scan-unmatched-count > 0) ? 28px : 0px;
 
                 x: max(136px, min((parent.width - self.width) / 2, parent.width - 372px - self.width));
                 y: 9px;
                 height: 40px;
-                width: 8px + (root.is-uhd-server ? 9 : 8) * self.tab-w;
+                width: 8px + (root.is-uhd-server ? 9 : 8) * self.tab-w + self.unmatched-extra;
                 border-radius: Theme.radius-pill;
                 background: root.over-dark-hero ? #101012C4 : Theme.surface-glass;
                 border-width: 1px;
@@ -2108,9 +2213,9 @@ export component MainWindow inherits Window {
 
                 // 主滑动高亮胶囊（320ms 明显平滑过渡）
                 Rectangle {
-                    x: 4px + max(0, nav-dock.nav-idx) * nav-dock.tab-w;
+                    x: 4px + max(0, nav-dock.nav-idx) * nav-dock.tab-w + (nav-dock.nav-idx >= 2 ? nav-dock.unmatched-extra : 0px);
                     y: 4px;
-                    width: nav-dock.tab-w;
+                    width: nav-dock.tab-w + (nav-dock.nav-idx == 1 ? nav-dock.unmatched-extra : 0px);
                     height: 32px;
                     border-radius: Theme.radius-pill;
                     background: root.over-dark-hero ? #FFFFFF : Theme.primary-bg;
@@ -2118,19 +2223,21 @@ export component MainWindow inherits Window {
                     drop-shadow-blur: 8px;
                     drop-shadow-color: root.over-dark-hero ? #00000080 : Theme.shadow-card;
                     animate x { duration: 320ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                    animate width { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                     animate opacity { duration: 180ms; }
                 }
 
                 // 底部跟随指示条（辅助视觉轨迹）
                 Rectangle {
-                    x: 4px + max(0, nav-dock.nav-idx) * nav-dock.tab-w + 15px;
+                    x: 4px + max(0, nav-dock.nav-idx) * nav-dock.tab-w + (nav-dock.nav-idx >= 2 ? nav-dock.unmatched-extra : 0px) + 15px;
                     y: parent.height - 2.5px;
-                    width: nav-dock.tab-w - 30px;
+                    width: nav-dock.tab-w + (nav-dock.nav-idx == 1 ? nav-dock.unmatched-extra : 0px) - 30px;
                     height: 2.5px;
                     border-radius: 1.5px;
                     background: root.over-dark-hero ? #FFFFFF : Theme.text;
                     opacity: nav-dock.nav-idx >= 0 ? 0.45 : 0.0;
                     animate x { duration: 360ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+                    animate width { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                     animate opacity { duration: 180ms; }
                 }
 
@@ -2144,9 +2251,9 @@ export component MainWindow inherits Window {
                     { label: "下载", route: "downloads" },
                     { label: "插件", route: "plugins" },
                 ]: Rectangle {
-                    x: 4px + idx * nav-dock.tab-w;
+                    x: 4px + idx * nav-dock.tab-w + (idx >= 2 ? nav-dock.unmatched-extra : 0px);
                     y: 4px;
-                    width: nav-dock.tab-w;
+                    width: nav-dock.tab-w + (idx == 1 ? nav-dock.unmatched-extra : 0px);
                     height: 32px;
                     border-radius: Theme.radius-pill;
                     background: idx != nav-dock.nav-idx && nav-ta.has-hover
@@ -2155,13 +2262,19 @@ export component MainWindow inherits Window {
                     animate background { duration: Theme.dur-fast; }
 
                     Text {
-                        text: item.label;
+                        text: (root.is-scrapable-source && idx == 0)
+                            ? "海报墙"
+                            : ((root.is-scrapable-source && idx == 1)
+                                ? (root.scan-unmatched-count > 0
+                                    ? ("未识别 (" + root.scan-unmatched-count + ")")
+                                    : "未识别")
+                                : item.label);
                         color: idx == nav-dock.nav-idx
                             ? (root.over-dark-hero ? #000000 : Theme.primary-text)
                             : (root.over-dark-hero
                                 ? (nav-ta.has-hover ? #FFFFFF : #D1D1D6)
                                 : (nav-ta.has-hover ? Theme.text : Theme.text-secondary));
-                        font-size: 13px;
+                        font-size: (root.is-scrapable-source && idx == 1 && root.scan-unmatched-count > 0) ? 12px : 13px;
                         font-weight: idx == nav-dock.nav-idx ? 700 : 500;
                         horizontal-alignment: center;
                         vertical-alignment: center;
@@ -2174,13 +2287,13 @@ export component MainWindow inherits Window {
                         mouse-cursor: pointer;
                         clicked => {
                             root.server-menu-open = false;
-                            root.navigate(item.route);
+                            root.navigate((root.is-scrapable-source && idx == 1) ? "unmatched" : item.route);
                         }
                     }
                 }
 
                 if root.is-uhd-server: Rectangle {
-                    x: 4px + 8 * nav-dock.tab-w;
+                    x: 4px + 8 * nav-dock.tab-w + nav-dock.unmatched-extra;
                     y: 4px;
                     width: nav-dock.tab-w;
                     height: 32px;
@@ -2458,6 +2571,7 @@ export component MainWindow inherits Window {
             open: root.quick-search-open;
             query <=> root.quick-search-query;
             history: root.search-history;
+            suggestions: root.quick-search-suggestions;
             quick-results: root.quick-search-results;
             query-edited(q) => { root.quick-search-edited(q); }
             submit-search(q) => {
@@ -2563,6 +2677,259 @@ export component MainWindow inherits Window {
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── 统一源刮削配置 & 可视化目录选择器弹窗（本地与网盘共用） ──
+        if root.scrape-cfg-modal-open: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #00000090;
+            TouchArea { clicked => { root.scrape-cfg-modal-open = false; } }
+
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: min(parent.width - 80px, 640px);
+                height: min(parent.height - 80px, 640px);
+                border-radius: Theme.radius-lg;
+                background: Theme.surface-card;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+                TouchArea { width: 100%; height: 100%; }
+
+                VerticalLayout {
+                    x: 24px;
+                    y: 20px;
+                    width: parent.width - 48px;
+                    height: parent.height - 40px;
+                    spacing: 12px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: "刮削目录配置 · " + root.scrape-cfg-server-name;
+                            color: Theme.text;
+                            font-size: 17px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        GlassButton {
+                            label: "关闭";
+                            btn-height: 28px;
+                            clicked => { root.scrape-cfg-modal-open = false; }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        height: 32px;
+                        Text { text: "开启刮削为媒体库"; color: Theme.text; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                        VerticalLayout {
+                            alignment: center;
+                            CinemaToggle {
+                                checked: root.scrape-cfg-enabled;
+                                toggled(v) => { root.scrape-cfg-enabled = v; }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        height: 32px;
+                        Text { text: "默认浏览视图"; color: Theme.text-secondary; font-size: 12.5px; vertical-alignment: center; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            GlassButton {
+                                label: "海报墙视图";
+                                active: root.scrape-cfg-default-view != "folder";
+                                btn-height: 28px;
+                                clicked => { root.scrape-cfg-default-view = "library"; }
+                            }
+                            GlassButton {
+                                label: "文件夹视图";
+                                active: root.scrape-cfg-default-view == "folder";
+                                btn-height: 28px;
+                                clicked => { root.scrape-cfg-default-view = "folder"; }
+                            }
+                        }
+                    }
+
+                    // 已选刮削目录列表
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: root.scrape-cfg-selected-roots.length == 0
+                                ? "已选刮削目录：全部根目录（未限制）"
+                                : "已选刮削目录（" + root.scrape-cfg-selected-roots.length + " 个）";
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            font-weight: 600;
+                        }
+                        if root.scrape-cfg-selected-roots.length > 0: Flickable {
+                            height: min(104px, sr-list.preferred-height);
+                            content-height: sr-list.preferred-height;
+                            sr-list := VerticalLayout {
+                                width: parent.width;
+                                spacing: 4px;
+                                for sr in root.scrape-cfg-selected-roots: Rectangle {
+                                    height: 30px;
+                                    border-radius: Theme.radius-sm;
+                                    background: Theme.surface;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 6px;
+                                        spacing: 8px;
+                                        Text {
+                                            text: sr.label;
+                                            color: Theme.text;
+                                            font-size: 12px;
+                                            vertical-alignment: center;
+                                            horizontal-stretch: 1;
+                                            overflow: elide;
+                                        }
+                                        GlassButton {
+                                            label: "移除";
+                                            btn-height: 22px;
+                                            clicked => { root.scrape-picker-remove-root(sr.id); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 统一目录浏览器（通过 source.listDir 浏览网盘/本地目录）
+                    Rectangle {
+                        vertical-stretch: 1;
+                        border-radius: Theme.radius-md;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 8px;
+
+                            HorizontalLayout {
+                                height: 30px;
+                                spacing: 8px;
+                                Text {
+                                    text: root.scrape-picker-path;
+                                    color: Theme.text;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+                                if root.scrape-picker-can-up: GlassButton {
+                                    label: "上一级";
+                                    btn-height: 26px;
+                                    clicked => { root.scrape-picker-up(); }
+                                }
+                                if root.scrape-picker-can-up: AccentButton {
+                                    label: "+ 选中当前目录";
+                                    btn-height: 26px;
+                                    clicked => { root.scrape-picker-select-current(); }
+                                }
+                            }
+
+                            if root.scrape-picker-loading: Text {
+                                text: "正在读取目录...";
+                                color: Theme.text-muted;
+                                font-size: 12.5px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                vertical-stretch: 1;
+                            }
+
+                            if !root.scrape-picker-loading && root.scrape-picker-entries.length == 0: Text {
+                                text: "当前目录下没有子文件夹";
+                                color: Theme.text-muted;
+                                font-size: 12.5px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                vertical-stretch: 1;
+                            }
+
+                            if !root.scrape-picker-loading && root.scrape-picker-entries.length > 0: Flickable {
+                                vertical-stretch: 1;
+                                content-height: pk-list.preferred-height;
+                                pk-list := VerticalLayout {
+                                    width: parent.width;
+                                    spacing: 4px;
+                                    for ent in root.scrape-picker-entries: Rectangle {
+                                        height: 36px;
+                                        border-radius: Theme.radius-sm;
+                                        background: pk-ta.has-hover ? Theme.surface-hover : transparent;
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 6px;
+                                            spacing: 8px;
+                                            Rectangle {
+                                                horizontal-stretch: 1;
+                                                background: transparent;
+                                                pk-ta := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => { root.scrape-picker-enter(ent.id, ent.name); }
+                                                }
+                                                HorizontalLayout {
+                                                    spacing: 8px;
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        Image {
+                                                            source: @image-url("icons/folder.svg");
+                                                            width: 15px;
+                                                            height: 15px;
+                                                            colorize: Theme.gold;
+                                                        }
+                                                    }
+                                                    Text {
+                                                        text: ent.name;
+                                                        color: Theme.text;
+                                                        font-size: 12.5px;
+                                                        font-weight: 500;
+                                                        vertical-alignment: center;
+                                                        horizontal-stretch: 1;
+                                                        overflow: elide;
+                                                    }
+                                                }
+                                            }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                GlassButton {
+                                                    label: "+ 选择";
+                                                    btn-height: 24px;
+                                                    clicked => { root.scrape-picker-add-root(ent.id, ent.name); }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: end;
+                        GlassButton {
+                            label: "取消";
+                            btn-height: 34px;
+                            clicked => { root.scrape-cfg-modal-open = false; }
+                        }
+                        AccentButton {
+                            label: "保存配置";
+                            btn-height: 34px;
+                            clicked => {
+                                root.save-scrape-config(root.scrape-cfg-server-id, root.scrape-cfg-enabled, root.scrape-cfg-default-view);
                             }
                         }
                     }

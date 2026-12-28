@@ -89,23 +89,25 @@ pub fn refresh_ai_translate(ctx: &AppCtx) {
 }
 
 pub fn select_ai_provider(ctx: &AppCtx, provider: String) {
-    let (def_url, def_model) = match provider.as_str() {
-        "deepseek" => ("https://api.deepseek.com", "deepseek-chat"),
-        "openai" => ("https://api.openai.com/v1", "gpt-4o-mini"),
-        "siliconflow" => ("https://api.siliconflow.cn/v1", "Qwen/Qwen2.5-7B-Instruct"),
-        "ollama" => ("http://127.0.0.1:11434/v1", "qwen2.5:7b"),
-        _ => ("", ""),
+    let is_deepseek = provider == "deepseek";
+    let (def_url, def_model) = if is_deepseek {
+        ("https://api.deepseek.com", "deepseek-chat")
+    } else {
+        ("", "")
     };
     let ui_weak = ctx.ui.clone();
-    let p_clone = provider.clone();
+    let p_clone = if is_deepseek {
+        "deepseek".to_string()
+    } else {
+        "custom".to_string()
+    };
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = ui_weak.upgrade() {
             ui.set_pref_ai_provider(p_clone.into());
-            if !def_url.is_empty() {
-                ui.set_pref_ai_base_url(def_url.into());
-            }
-            if !def_model.is_empty() {
-                ui.set_pref_ai_model(def_model.into());
+            ui.set_pref_ai_base_url(def_url.into());
+            ui.set_pref_ai_model(def_model.into());
+            if !is_deepseek {
+                ui.set_pref_ai_api_key("".into());
             }
             ui.set_pref_ai_test_status("".into());
         }

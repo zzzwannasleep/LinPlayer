@@ -1,6 +1,18 @@
-use super::*;
-use crate::online_sub::{self, Hit};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use linplayer_core::LinPlayerCommands;
+use serde_json::{Value, json};
+use slint::{Model, ModelRc, SharedString, VecModel};
 use tempfile::NamedTempFile;
+
+use super::events::mpv_get_str;
+use super::{ActivePlayItem, AppCtx, PlayerController};
+use crate::online_sub::{self, Hit};
+use crate::pages::str_field;
+use crate::{PlayerOverlayWindow, TrackItemData, win_chrome};
 
 #[derive(Default)]
 pub(super) struct Library {
@@ -394,7 +406,6 @@ impl PlayerController {
             let Some(ov) = weak.upgrade() else { return };
             ov.set_online_busy(true);
             ov.set_online_message("正在搜索…".into());
-            ov.set_online_index(0);
             ov.set_online_language(0);
             ov.set_online_results(Default::default());
             let source = ov.get_online_source();

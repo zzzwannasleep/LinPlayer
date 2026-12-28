@@ -2,7 +2,6 @@ package overseas
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -148,56 +147,73 @@ func (d *OneDriveDriver) ListDir(ctx context.Context, c *http.Client, s *source.
 func (d *OneDriveDriver) listDirOnce(ctx context.Context, c *http.Client, s *source.Server, dirID string) ([]drv.FileNode, int, error) {
 	id := strings.TrimSpace(dirID)
 	var endpoint string
-	if id == "" || id == "/" || id == "root" {
+	if id == "" || id == "/" || id == "0" || strings.EqualFold(id, "root") {
 		endpoint = d.GraphBase + "/me/drive/root/children?$top=200"
 	} else {
 		endpoint = fmt.Sprintf("%s/me/drive/items/%s/children?$top=200", d.GraphBase, url.PathEscape(id))
 	}
-	raw, status, _, err := drv.DoJSON(ctx, c, http.MethodGet, endpoint, nil, map[string]string{
-		"Authorization": "Bearer " + d.accessTokenOf(s),
-	})
-	if err != nil {
-		return nil, status, err
-	}
-	if err := drv.CheckStatus(d.rl, s.ID, status, raw); err != nil {
-		return nil, status, err
-	}
-	var resp struct {
-		Value []struct {
-			ID                   string `json:"id"`
-			Name                 string `json:"name"`
-			Size                 int64  `json:"size"`
-			LastModifiedDateTime string `json:"lastModifiedDateTime"`
-			ETag                 string `json:"eTag"`
-			Folder               *struct {
-				ChildCount int `json:"childCount"`
-			} `json:"folder"`
-			DownloadURL string `json:"@microsoft.graph.downloadUrl"`
-		} `json:"value"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, status, err
-	}
-	out := make([]drv.FileNode, 0, len(resp.Value))
-	for _, item := range resp.Value {
-		var modUnix int64
-		if item.LastModifiedDateTime != "" {
-			if t, err := time.Parse(time.RFC3339, item.LastModifiedDateTime); err == nil {
-				modUnix = t.Unix()
+
+	const maxPages = 50
+	var out []drv.FileNode
+	seenLinks := map[string]bool{}
+
+	for page := 0; page < maxPages && endpoint != ""; page++ {
+		if page > 0 {
+			if err := d.rl.Wait(ctx, s.ID); err != nil {
+				return nil, 0, err
 			}
 		}
-		out = append(out, drv.FileNode{
-			ID:       item.ID,
-			Name:     item.Name,
-			RelPath:  item.Name,
-			IsDir:    item.Folder != nil,
-			Size:     item.Size,
-			ModTime:  modUnix,
-			ETag:     item.ETag,
-			ParentID: id,
+		raw, status, _, err := drv.DoJSON(ctx, c, http.MethodGet, endpoint, nil, map[string]string{
+			"Authorization": "Bearer " + d.accessTokenOf(s),
 		})
+		if err != nil {
+			return nil, status, err
+		}
+		if err := drv.CheckStatus(d.rl, s.ID, status, raw); err != nil {
+			return nil, status, err
+		}
+		var resp struct {
+			NextLink string `json:"@odata.nextLink"`
+			Value    []struct {
+				ID                   string `json:"id"`
+				Name                 string `json:"name"`
+				Size                 int64  `json:"size"`
+				LastModifiedDateTime string `json:"lastModifiedDateTime"`
+				ETag                 string `json:"eTag"`
+				Folder               *struct {
+					ChildCount int `json:"childCount"`
+				} `json:"folder"`
+				DownloadURL string `json:"@microsoft.graph.downloadUrl"`
+			} `json:"value"`
+		}
+		if err := drv.UnmarshalJSON(raw, &resp, "OneDrive 列目录"); err != nil {
+			return nil, status, err
+		}
+		for _, item := range resp.Value {
+			var modUnix int64
+			if item.LastModifiedDateTime != "" {
+				if t, err := time.Parse(time.RFC3339, item.LastModifiedDateTime); err == nil {
+					modUnix = t.Unix()
+				}
+			}
+			out = append(out, drv.FileNode{
+				ID:       item.ID,
+				Name:     item.Name,
+				RelPath:  item.Name,
+				IsDir:    item.Folder != nil,
+				Size:     item.Size,
+				ModTime:  modUnix,
+				ETag:     item.ETag,
+				ParentID: id,
+			})
+		}
+		if resp.NextLink == "" || seenLinks[resp.NextLink] {
+			break
+		}
+		seenLinks[resp.NextLink] = true
+		endpoint = resp.NextLink
 	}
-	return out, status, nil
+	return out, http.StatusOK, nil
 }
 
 func (d *OneDriveDriver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Server, node drv.FileNode, _ string) (*source.ResolvedPlay, error) {
@@ -229,7 +245,7 @@ func (d *OneDriveDriver) ResolvePlay(ctx context.Context, c *http.Client, s *sou
 		Name        string `json:"name"`
 		DownloadURL string `json:"@microsoft.graph.downloadUrl"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := drv.UnmarshalJSON(raw, &resp, "OneDrive 获取直链"); err != nil {
 		return nil, err
 	}
 	if resp.DownloadURL == "" {
@@ -297,16 +313,21 @@ func (d *GDriveDriver) LoginToken(ctx context.Context, c *http.Client, refreshTo
 	if display == "" {
 		display = "Google Drive"
 	}
+	extra := map[string]string{
+		"access_token":    tok.AccessToken,
+		"refresh_token":   tok.RefreshToken,
+		"auth_proxy_base": proxy.BaseURL,
+	}
+	if tok.ExpiresIn > 0 {
+		exp := time.Now().Unix() + tok.ExpiresIn - 120
+		extra["token_expires_at"] = strconv.FormatInt(exp, 10)
+	}
 	return &drv.LoginResult{
 		ServerID: "gdrive://default",
 		Name:     display,
 		UserName: "gdrive",
 		Token:    tok.AccessToken,
-		Extra: map[string]string{
-			"access_token":    tok.AccessToken,
-			"refresh_token":   tok.RefreshToken,
-			"auth_proxy_base": proxy.BaseURL,
-		},
+		Extra:    extra,
 	}, nil
 }
 
@@ -317,10 +338,15 @@ func (d *GDriveDriver) refreshForServer(ctx context.Context, c *http.Client, s *
 		if err != nil {
 			return nil, err
 		}
-		return map[string]string{
+		upd := map[string]string{
 			"access_token":  tok.AccessToken,
 			"refresh_token": tok.RefreshToken,
-		}, nil
+		}
+		if tok.ExpiresIn > 0 {
+			exp := time.Now().Unix() + tok.ExpiresIn - 120
+			upd["token_expires_at"] = strconv.FormatInt(exp, 10)
+		}
+		return upd, nil
 	})
 	if err != nil {
 		return err
@@ -368,59 +394,92 @@ func (d *GDriveDriver) ListDir(ctx context.Context, c *http.Client, s *source.Se
 
 func (d *GDriveDriver) listDirOnce(ctx context.Context, c *http.Client, s *source.Server, dirID string) ([]drv.FileNode, int, error) {
 	parentID := strings.TrimSpace(dirID)
-	if parentID == "" || parentID == "/" {
+	if parentID == "" || parentID == "/" || parentID == "0" {
 		parentID = "root"
 	}
 	q := fmt.Sprintf("'%s' in parents and trashed = false", strings.ReplaceAll(parentID, "'", `\'`))
-	fields := "files(id,name,mimeType,size,modifiedTime,md5Checksum,thumbnailLink)"
-	endpoint := fmt.Sprintf("%s/drive/v3/files?q=%s&fields=%s&pageSize=200&supportsAllDrives=true&includeItemsFromAllDrives=true",
-		d.GDriveBase, url.QueryEscape(q), url.QueryEscape(fields))
+	fields := "nextPageToken,files(id,name,mimeType,size,modifiedTime,md5Checksum,thumbnailLink)"
 
-	raw, status, _, err := drv.DoJSON(ctx, c, http.MethodGet, endpoint, nil, map[string]string{
-		"Authorization": "Bearer " + d.accessTokenOf(s),
-	})
-	if err != nil {
-		return nil, status, err
-	}
-	if err := drv.CheckStatus(d.rl, s.ID, status, raw); err != nil {
-		return nil, status, err
-	}
-	var resp struct {
-		Files []struct {
-			ID            string `json:"id"`
-			Name          string `json:"name"`
-			MimeType      string `json:"mimeType"`
-			Size          string `json:"size"`
-			ModifiedTime  string `json:"modifiedTime"`
-			MD5Checksum   string `json:"md5Checksum"`
-			ThumbnailLink string `json:"thumbnailLink"`
-		} `json:"files"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, status, err
-	}
-	out := make([]drv.FileNode, 0, len(resp.Files))
-	for _, f := range resp.Files {
-		sz, _ := strconv.ParseInt(f.Size, 10, 64)
-		var modUnix int64
-		if f.ModifiedTime != "" {
-			if t, err := time.Parse(time.RFC3339, f.ModifiedTime); err == nil {
-				modUnix = t.Unix()
+	const maxPages = 50
+	var out []drv.FileNode
+	pageToken := ""
+	seenTokens := map[string]bool{}
+
+	for page := 0; page < maxPages; page++ {
+		if page > 0 {
+			if err := d.rl.Wait(ctx, s.ID); err != nil {
+				return nil, 0, err
 			}
 		}
-		out = append(out, drv.FileNode{
-			ID:       f.ID,
-			Name:     f.Name,
-			RelPath:  f.Name,
-			IsDir:    f.MimeType == "application/vnd.google-apps.folder",
-			Size:     sz,
-			ModTime:  modUnix,
-			ETag:     f.MD5Checksum,
-			ParentID: parentID,
-			ThumbURL: f.ThumbnailLink,
+		endpoint := fmt.Sprintf("%s/drive/v3/files?q=%s&fields=%s&pageSize=200&supportsAllDrives=true&includeItemsFromAllDrives=true",
+			d.GDriveBase, url.QueryEscape(q), url.QueryEscape(fields))
+		if pageToken != "" {
+			endpoint += "&pageToken=" + url.QueryEscape(pageToken)
+		}
+
+		raw, status, _, err := drv.DoJSON(ctx, c, http.MethodGet, endpoint, nil, map[string]string{
+			"Authorization": "Bearer " + d.accessTokenOf(s),
 		})
+		if err != nil {
+			return nil, status, err
+		}
+		if err := drv.CheckStatus(d.rl, s.ID, status, raw); err != nil {
+			return nil, status, err
+		}
+		var resp struct {
+			NextPageToken string `json:"nextPageToken"`
+			Files         []struct {
+				ID            string `json:"id"`
+				Name          string `json:"name"`
+				MimeType      string `json:"mimeType"`
+				Size          string `json:"size"`
+				ModifiedTime  string `json:"modifiedTime"`
+				MD5Checksum   string `json:"md5Checksum"`
+				ThumbnailLink string `json:"thumbnailLink"`
+			} `json:"files"`
+		}
+		if err := drv.UnmarshalJSON(raw, &resp, "Google Drive 列目录"); err != nil {
+			return nil, status, err
+		}
+		for _, f := range resp.Files {
+			sz, _ := strconv.ParseInt(f.Size, 10, 64)
+			var modUnix int64
+			if f.ModifiedTime != "" {
+				if t, err := time.Parse(time.RFC3339, f.ModifiedTime); err == nil {
+					modUnix = t.Unix()
+				}
+			}
+			out = append(out, drv.FileNode{
+				ID:       f.ID,
+				Name:     f.Name,
+				RelPath:  f.Name,
+				IsDir:    f.MimeType == "application/vnd.google-apps.folder",
+				Size:     sz,
+				ModTime:  modUnix,
+				ETag:     f.MD5Checksum,
+				ParentID: parentID,
+				ThumbURL: f.ThumbnailLink,
+			})
+		}
+		if resp.NextPageToken == "" || seenTokens[resp.NextPageToken] {
+			break
+		}
+		seenTokens[resp.NextPageToken] = true
+		pageToken = resp.NextPageToken
 	}
-	return out, status, nil
+	return out, http.StatusOK, nil
+}
+
+func (d *GDriveDriver) tokenExpired(s *source.Server) bool {
+	expStr := drv.ExtraGet(s, "token_expires_at")
+	if expStr == "" {
+		return false
+	}
+	exp, err := strconv.ParseInt(expStr, 10, 64)
+	if err != nil || exp <= 0 {
+		return false
+	}
+	return time.Now().Unix() >= exp
 }
 
 func (d *GDriveDriver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Server, node drv.FileNode, _ string) (*source.ResolvedPlay, error) {
@@ -428,7 +487,7 @@ func (d *GDriveDriver) ResolvePlay(ctx context.Context, c *http.Client, s *sourc
 		return nil, err
 	}
 	at := d.accessTokenOf(s)
-	if at == "" {
+	if at == "" || d.tokenExpired(s) {
 		if err := d.refreshForServer(ctx, c, s); err != nil {
 			return nil, err
 		}

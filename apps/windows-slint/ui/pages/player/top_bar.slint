@@ -1,0 +1,242 @@
+import { OsdIconBtn } from "osd_controls.slint";
+
+// ── 顶部纯无框边缘渐变栏（左：返回与片名；右：低频源/画面工具 + 窗口控制）──
+export component PlayerTopBar inherits Rectangle {
+    in property <bool> top-bar-visible: false;
+    in property <bool> is-fullscreen: false;
+    in property <bool> is-maximized: false;
+    in property <string> media-title: "";
+    in property <string> media-subtitle: "";
+    in property <string> net-speed-text: "";
+    in property <string> drawer-tab: "";
+    in property <string> active-shader: "off";
+
+    callback exit-player();
+    callback open-drawer(string);
+    callback take-screenshot();
+    callback toggle-fullscreen();
+    callback window-drag();
+    callback window-minimize();
+    callback window-toggle-maximize();
+    callback window-close();
+    callback pointer-activity();
+
+    x: 0px;
+    y: root.top-bar-visible ? 0px : -14px;
+    height: 82px;
+    background: @linear-gradient(180deg, #000000B0 0%, #0000004E 56%, transparent 100%);
+    opacity: root.top-bar-visible ? 1.0 : 0.0;
+    visible: self.opacity > 0.02;
+    animate opacity { duration: 170ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    animate y { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+    // 顶栏空白区域拖拽窗口 / 双击最大化
+    TouchArea {
+        width: 100%;
+        height: 54px;
+        double-clicked => {
+            if !root.is-fullscreen {
+                root.window-toggle-maximize();
+            }
+        }
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.move { root.pointer-activity(); }
+            if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down && !root.is-fullscreen {
+                root.window-drag();
+            }
+        }
+    }
+
+    // 顶部主行（无任何硬框与边框，文字图标轻盈贴边）
+    HorizontalLayout {
+        x: 14px;
+        y: 8px;
+        width: parent.width - 28px;
+        height: 38px;
+        alignment: space-between;
+        spacing: 12px;
+
+        // 左：返回按钮 + 片名 / 副标题
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: 8px;
+            alignment: start;
+            VerticalLayout {
+                alignment: center;
+                OsdIconBtn {
+                    icon: @image-url("../../icons/back.svg");
+                    btn-size: 34px;
+                    icon-size: 17px;
+                    tooltip: "返回 (Esc)";
+                    tooltip-below: true;
+                    clicked => { root.exit-player(); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+            }
+            Text {
+                text: root.media-title;
+                color: #FFFFFF;
+                font-size: 14.5px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if root.media-subtitle != "": Text {
+                text: "·  " + root.media-subtitle;
+                color: #FFFFFFAD;
+                font-size: 12.5px;
+                font-weight: 500;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        // 右：实时缓冲网速 + 低频工具（画质 / 版本 / 线路 / 截图 / 更多）+ 窗口控制
+        HorizontalLayout {
+            spacing: 2px;
+            alignment: end;
+            if root.net-speed-text != "": HorizontalLayout {
+                padding-right: 8px;
+                Text {
+                    text: root.net-speed-text;
+                    color: #F3CA7A;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                OsdIconBtn {
+                    icon: @image-url("../../icons/sparkles.svg");
+                    btn-size: 34px;
+                    icon-size: 16px;
+                    active: root.drawer-tab == "quality" || root.active-shader != "off";
+                    active-color: root.active-shader != "off" ? #7CC4FF : #FFFFFF;
+                    tooltip: "画质与比例 (U)";
+                    tooltip-below: true;
+                    clicked => { root.open-drawer(root.drawer-tab == "quality" ? "" : "quality"); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                OsdIconBtn {
+                    icon: @image-url("../../icons/layers.svg");
+                    btn-size: 34px;
+                    icon-size: 16px;
+                    active: root.drawer-tab == "versions";
+                    tooltip: "片源版本 (V)";
+                    tooltip-below: true;
+                    clicked => { root.open-drawer(root.drawer-tab == "versions" ? "" : "versions"); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                OsdIconBtn {
+                    icon: @image-url("../../icons/signal.svg");
+                    btn-size: 34px;
+                    icon-size: 16px;
+                    active: root.drawer-tab == "lines";
+                    tooltip: "线路切换 (L)";
+                    tooltip-below: true;
+                    clicked => { root.open-drawer(root.drawer-tab == "lines" ? "" : "lines"); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                OsdIconBtn {
+                    icon: @image-url("../../icons/camera.svg");
+                    btn-size: 34px;
+                    icon-size: 16px;
+                    tooltip: "画面截图 (S)";
+                    tooltip-below: true;
+                    clicked => { root.take-screenshot(); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                OsdIconBtn {
+                    icon: @image-url("../../icons/more-horiz.svg");
+                    btn-size: 34px;
+                    icon-size: 16px;
+                    active: root.drawer-tab == "more" || root.drawer-tab == "keys";
+                    tooltip: "更多与跳过 (O)";
+                    tooltip-below: true;
+                    tooltip-align-right: root.is-fullscreen;
+                    clicked => { root.open-drawer(root.drawer-tab == "more" ? "" : "more"); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+            }
+            HorizontalLayout {
+                padding-left: 5px;
+                padding-right: 5px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 1px;
+                        height: 14px;
+                        background: #FFFFFF2E;
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                OsdIconBtn {
+                    icon: @image-url("../../icons/fullscreen.svg");
+                    btn-size: 34px;
+                    icon-size: 16px;
+                    active: root.is-fullscreen;
+                    tooltip: root.is-fullscreen ? "退出全屏 (F)" : "全屏 (F)";
+                    tooltip-below: true;
+                    tooltip-align-right: true;
+                    clicked => { root.toggle-fullscreen(); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+            }
+            if !root.is-fullscreen: VerticalLayout {
+                alignment: center;
+                OsdIconBtn {
+                    icon: @image-url("../../icons/win-min.svg");
+                    btn-size: 34px;
+                    icon-size: 13px;
+                    tooltip: "最小化";
+                    tooltip-below: true;
+                    tooltip-align-right: true;
+                    clicked => { root.window-minimize(); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+            }
+            if !root.is-fullscreen: VerticalLayout {
+                alignment: center;
+                OsdIconBtn {
+                    icon: root.is-maximized ? @image-url("../../icons/win-restore.svg") : @image-url("../../icons/win-max.svg");
+                    btn-size: 34px;
+                    icon-size: 13px;
+                    tooltip: root.is-maximized ? "还原" : "最大化";
+                    tooltip-below: true;
+                    tooltip-align-right: true;
+                    clicked => { root.window-toggle-maximize(); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+            }
+            if !root.is-fullscreen: VerticalLayout {
+                alignment: center;
+                OsdIconBtn {
+                    icon: @image-url("../../icons/win-close.svg");
+                    btn-size: 34px;
+                    icon-size: 13px;
+                    danger: true;
+                    tooltip: "关闭";
+                    tooltip-below: true;
+                    tooltip-align-right: true;
+                    clicked => { root.window-close(); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+            }
+        }
+    }
+}

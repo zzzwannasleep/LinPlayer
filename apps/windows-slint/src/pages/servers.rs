@@ -94,19 +94,17 @@ pub fn refresh_accounts_silent(ctx: &AppCtx) {
     });
 }
 
-fn refresh_accounts_sync(ctx: &AppCtx, allow_auto_nav: bool) {
+pub fn refresh_accounts_sync(ctx: &AppCtx, allow_auto_nav: bool) {
     let accounts = ctx
         .core
         .account_list_accounts(json!({}))
         .map(|v| parse_accounts(&v))
         .unwrap_or_default();
 
-    let mut active_name = String::new();
-    let mut active_kind = "emby".to_string();
+    let mut active_acc: Option<AccountMeta> = None;
     for a in &accounts {
         if a.active {
-            active_name = a.name.clone();
-            active_kind = a.source_kind.clone();
+            active_acc = Some(a.clone());
         }
     }
     let accounts_for_ui = accounts.clone();
@@ -116,15 +114,34 @@ fn refresh_accounts_sync(ctx: &AppCtx, allow_auto_nav: bool) {
         .emby_current_session(json!({}))
         .ok()
         .and_then(|cur| Session::from_account_json(&cur));
-    if let Some(ref mut s) = active_session {
-        if !active_name.is_empty() {
-            s.server_name = active_name;
+    if active_session.is_none() {
+        if let Some(ref a) = active_acc {
+            if a.source_kind == "local" || Session::is_cloud_kind(&a.source_kind) {
+                active_session = Some(Session {
+                    server: a.server.clone(),
+                    account_server: a.server.clone(),
+                    token: String::new(),
+                    user_id: String::new(),
+                    device_id: "linplayer-desktop".to_string(),
+                    server_name: a.name.clone(),
+                    source_kind: a.source_kind.clone(),
+                });
+            }
         }
-        if !active_kind.is_empty() {
-            s.source_kind = active_kind;
+    }
+    if let (Some(s), Some(a)) = (active_session.as_mut(), active_acc.as_ref()) {
+        if !a.name.is_empty() {
+            s.server_name = a.name.clone();
+        }
+        if !a.source_kind.is_empty() {
+            s.source_kind = a.source_kind.clone();
         }
     }
 
+    let is_scrapable_active = active_session
+        .as_ref()
+        .map(|s| s.is_scrapable())
+        .unwrap_or(false);
     let has_active = active_session.is_some();
     ctx.set_session(active_session);
 
@@ -179,7 +196,12 @@ fn refresh_accounts_sync(ctx: &AppCtx, allow_auto_nav: bool) {
     });
 
     if has_active && auto_gate {
-        home::load(ctx);
+        if is_scrapable_active {
+            ctx.navigate("poster_wall");
+            super::poster_wall::load(ctx);
+        } else {
+            home::load(ctx);
+        }
     }
 
     // 异步探测各台服务器连通性（仅区分在线绿 up / 离线红 down）
@@ -527,10 +549,19 @@ pub fn select_server(ctx: &AppCtx, server_id: String) {
         .account_set_active_server(json!({ "server_id": server_id }))
     {
         Ok(_) => {
-            // 先同步更新当前 Session 与服务器列表，再切回首页并触发刷新，避免竞态读到旧服
+            // 先同步更新当前 Session 与服务器列表，再根据源类型跳转并刷新，避免竞态读到旧服
             refresh_accounts_sync(&ctx, false);
-            ctx.navigate("home");
-            home::load(&ctx);
+            let is_scrapable = ctx
+                .current_session()
+                .map(|s| s.is_scrapable())
+                .unwrap_or(false);
+            if is_scrapable {
+                ctx.navigate("poster_wall");
+                super::poster_wall::load(&ctx);
+            } else {
+                ctx.navigate("home");
+                home::load(&ctx);
+            }
         }
         Err(e) => ctx.toast(e.advice(), true),
     });

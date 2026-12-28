@@ -40,13 +40,13 @@ func ClampThreads(n int) int {
 //   - 429/403 指数退避（1s -> 2s -> 4s -> 8s）+ 动态降并发至 1
 //   - 连续 5 次触发限流自动熔断暂停并回调通知
 type Scheduler struct {
-	isRemote     bool
-	minDelay     time.Duration
-	maxThreads   int
-	apiMax       int
-	backoffBase  time.Duration // 默认 1s，测试可注入极短时间
-	breakLimit   int           // 默认 5
-	onTrip       func(reason string)
+	isRemote    bool
+	minDelay    time.Duration
+	maxThreads  int
+	apiMax      int
+	backoffBase time.Duration // 默认 1s，测试可注入极短时间
+	breakLimit  int           // 默认 5
+	onTrip      func(reason string)
 
 	mu                sync.Mutex
 	effectiveThreads  int

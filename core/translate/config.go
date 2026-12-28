@@ -35,39 +35,18 @@ type ProviderPreset struct {
 	RequiresAPIKey bool   `json:"requires_api_key"`
 }
 
-// ProviderPresets 内置服务商预设表（OpenAI-Compatible）。
+// ProviderPresets 内置服务商预设表（OpenAI-Compatible，仅保留 DeepSeek 与自定义）。
 var ProviderPresets = []ProviderPreset{
 	{
 		ID:             ProviderDeepSeek,
-		Name:           "DeepSeek 官方",
+		Name:           "DeepSeek",
 		DefaultBaseURL: "https://api.deepseek.com",
 		DefaultModel:   "deepseek-chat",
 		RequiresAPIKey: true,
 	},
 	{
-		ID:             ProviderOpenAI,
-		Name:           "OpenAI",
-		DefaultBaseURL: "https://api.openai.com/v1",
-		DefaultModel:   "gpt-4o-mini",
-		RequiresAPIKey: true,
-	},
-	{
-		ID:             ProviderSiliconFlow,
-		Name:           "硅基流动 (SiliconFlow)",
-		DefaultBaseURL: "https://api.siliconflow.cn/v1",
-		DefaultModel:   "Qwen/Qwen2.5-7B-Instruct",
-		RequiresAPIKey: true,
-	},
-	{
-		ID:             ProviderOllama,
-		Name:           "Ollama（本地免 Key）",
-		DefaultBaseURL: "http://127.0.0.1:11434/v1",
-		DefaultModel:   "qwen2.5:7b",
-		RequiresAPIKey: false,
-	},
-	{
 		ID:             ProviderCustom,
-		Name:           "自定义 OpenAI 兼容",
+		Name:           "自定义",
 		DefaultBaseURL: "",
 		DefaultModel:   "",
 		RequiresAPIKey: true,

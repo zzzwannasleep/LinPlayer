@@ -1,0 +1,155 @@
+import { InterpLevelData, ShaderLevelData } from "../../tokens.slint";
+import { OsdChipBtn, OsdSectionHead, OsdSegBtn, DrawerListRow } from "osd_controls.slint";
+
+// ── 画质与比例面板（分段比例条 + 紧凑双列 Anime4K 矩阵 + GPU 补帧分组）──
+export component PlayerQualityPanel inherits VerticalLayout {
+    in property <string> active-aspect: "auto";
+    in property <string> active-shader: "off";
+    in property <[ShaderLevelData]> drawer-arnet-levels;
+    in property <[InterpLevelData]> drawer-interp-levels;
+
+    callback select-aspect(string);
+    callback select-shader(string);
+    callback select-interp(string);
+    callback pointer-activity();
+
+    spacing: 12px;
+
+    VerticalLayout {
+        spacing: 6px;
+        OsdSectionHead { title: "填充与画面比例"; meta: root.active-aspect == "auto" ? "默认" : root.active-aspect; }
+        Rectangle {
+            border-radius: 10px;
+            background: #FFFFFF09;
+            border-width: 1px;
+            border-color: #FFFFFF12;
+            VerticalLayout {
+                padding: 6px;
+                spacing: 5px;
+                Rectangle {
+                    height: 28px;
+                    border-radius: 7px;
+                    background: #FFFFFF0C;
+                    HorizontalLayout {
+                        padding: 2px;
+                        spacing: 2px;
+                        OsdSegBtn { label: "默认"; btn-height: 24px; active: root.active-aspect == "auto"; clicked => { root.select-aspect("auto"); } hovered-move => { root.pointer-activity(); } }
+                        OsdSegBtn { label: "填充"; btn-height: 24px; active: root.active-aspect == "cover"; clicked => { root.select-aspect("cover"); } hovered-move => { root.pointer-activity(); } }
+                        OsdSegBtn { label: "去黑边"; btn-height: 24px; active: root.active-aspect == "autocrop"; clicked => { root.select-aspect("autocrop"); } hovered-move => { root.pointer-activity(); } }
+                        OsdSegBtn { label: "拉伸"; btn-height: 24px; active: root.active-aspect == "stretch"; clicked => { root.select-aspect("stretch"); } hovered-move => { root.pointer-activity(); } }
+                        OsdSegBtn { label: "镜像"; btn-height: 24px; active: root.active-aspect == "mirror"; clicked => { root.select-aspect("mirror"); } hovered-move => { root.pointer-activity(); } }
+                    }
+                }
+                Rectangle {
+                    height: 28px;
+                    border-radius: 7px;
+                    background: #FFFFFF0C;
+                    HorizontalLayout {
+                        padding: 2px;
+                        spacing: 2px;
+                        for ar in ["4:3", "16:9", "16:10", "2.35:1", "21:9"]: OsdSegBtn {
+                            label: ar;
+                            btn-height: 24px;
+                            active: root.active-aspect == ar;
+                            clicked => { root.select-aspect(ar); }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    VerticalLayout {
+        spacing: 6px;
+        OsdSectionHead {
+            title: "画面增强（内置 Anime4K）";
+            meta: root.active-shader == "off" ? "已关闭" : "已启用";
+            meta-color: root.active-shader == "off" ? #8E95A5 : #7CC4FF;
+        }
+        Rectangle {
+            border-radius: 10px;
+            background: #FFFFFF09;
+            border-width: 1px;
+            border-color: #FFFFFF12;
+            VerticalLayout {
+                padding: 6px;
+                spacing: 5px;
+                OsdChipBtn {
+                    label: "关闭超分（原画渲染）";
+                    btn-height: 30px;
+                    width: parent.width - 12px;
+                    active: root.active-shader == "off";
+                    clicked => { root.select-shader("off"); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+                HorizontalLayout {
+                    spacing: 5px;
+                    OsdChipBtn { label: "A · 清晰"; btn-height: 30px; horizontal-stretch: 1; active: root.active-shader == "ak_a"; active-accent: #7CC4FF; clicked => { root.select-shader("ak_a"); } hovered-move => { root.pointer-activity(); } }
+                    OsdChipBtn { label: "B · 柔化"; btn-height: 30px; horizontal-stretch: 1; active: root.active-shader == "ak_b"; active-accent: #7CC4FF; clicked => { root.select-shader("ak_b"); } hovered-move => { root.pointer-activity(); } }
+                    OsdChipBtn { label: "C · 降噪"; btn-height: 30px; horizontal-stretch: 1; active: root.active-shader == "ak_c"; active-accent: #7CC4FF; clicked => { root.select-shader("ak_c"); } hovered-move => { root.pointer-activity(); } }
+                }
+                HorizontalLayout {
+                    spacing: 5px;
+                    OsdChipBtn { label: "A+A 深度"; btn-height: 30px; horizontal-stretch: 1; active: root.active-shader == "ak_aa"; active-accent: #7CC4FF; clicked => { root.select-shader("ak_aa"); } hovered-move => { root.pointer-activity(); } }
+                    OsdChipBtn { label: "B+B 深度"; btn-height: 30px; horizontal-stretch: 1; active: root.active-shader == "ak_bb"; active-accent: #7CC4FF; clicked => { root.select-shader("ak_bb"); } hovered-move => { root.pointer-activity(); } }
+                    OsdChipBtn { label: "C+A 极致"; btn-height: 30px; horizontal-stretch: 1; active: root.active-shader == "ak_ca"; active-accent: #7CC4FF; clicked => { root.select-shader("ak_ca"); } hovered-move => { root.pointer-activity(); } }
+                }
+            }
+        }
+    }
+
+    if root.drawer-arnet-levels.length > 0: VerticalLayout {
+        spacing: 6px;
+        OsdSectionHead {
+            title: "ARNet 超分";
+            meta: root.drawer-arnet-levels.length + " 档已就绪";
+            meta-color: #7CC4FF;
+        }
+        Rectangle {
+            border-radius: 10px;
+            background: #FFFFFF08;
+            border-width: 1px;
+            border-color: #FFFFFF10;
+            VerticalLayout {
+                padding: 4px;
+                spacing: 2px;
+                for lv in root.drawer-arnet-levels: DrawerListRow {
+                    label: lv.name;
+                    badge: lv.group != "" ? lv.group : "ARNet";
+                    badge-pill: true;
+                    badge-color: #A8AEBC;
+                    active: root.active-shader == lv.id || lv.selected;
+                    active-accent: #7CC4FF;
+                    clicked => { root.select-shader(lv.id); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+            }
+        }
+    }
+
+    if root.drawer-interp-levels.length > 0: VerticalLayout {
+        spacing: 6px;
+        OsdSectionHead { title: "GPU 视频补帧"; }
+        Rectangle {
+            border-radius: 10px;
+            background: #FFFFFF08;
+            border-width: 1px;
+            border-color: #FFFFFF10;
+            VerticalLayout {
+                padding: 4px;
+                spacing: 2px;
+                for lv in root.drawer-interp-levels: DrawerListRow {
+                    label: lv.requires-runtime && lv.group != "" ? (lv.group + " · " + lv.name) : lv.name;
+                    badge: lv.note;
+                    badge-pill: lv.note != "";
+                    badge-color: #A8AEBC;
+                    active: lv.selected;
+                    active-accent: #7CC4FF;
+                    clicked => { root.select-interp(lv.id); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+            }
+        }
+    }
+}

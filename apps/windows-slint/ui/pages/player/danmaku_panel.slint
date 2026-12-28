@@ -1,0 +1,293 @@
+import { DanmakuSearchHit, DanmakuEpisodeHit } from "../../tokens.slint";
+import { OsdChipBtn, OsdSectionHead, OsdSegBtn, DrawerListRow } from "osd_controls.slint";
+import { OsdSliderRow, OsdStepperRow, OsdToggleRow } from "osd_sliders.slint";
+
+// ── 弹幕面板（顶部总开关 + 分段切换：外观排版 / 搜索与源，全交互滑块 + 拨动开关）──
+export component PlayerDanmakuPanel inherits VerticalLayout {
+    in-out property <string> dm-panel-tab: "style";
+    in-out property <string> dm-search-input: "";
+    in property <bool> danmaku-enabled: true;
+    in property <string> danmaku-count-text: "";
+    in property <float> danmaku-opacity: 0.85;
+    in property <float> danmaku-area: 0.5;
+    in property <float> danmaku-scale: 1.0;
+    in property <float> danmaku-speed: 1.0;
+    in property <int> danmaku-top-lines: 4;
+    in property <int> danmaku-bottom-lines: 2;
+    in property <bool> danmaku-merge: true;
+    in property <bool> danmaku-bold: false;
+    in property <bool> danmaku-heatmap: true;
+    in property <[DanmakuSearchHit]> dm-search-hits;
+    in property <[DanmakuEpisodeHit]> dm-episode-hits;
+
+    callback toggle-danmaku();
+    callback set-danmaku-float(string, float);
+    callback set-danmaku-int(string, int);
+    callback set-danmaku-bool(string, bool);
+    callback search-danmaku(string);
+    callback select-danmaku-anime(string, string, string);
+    callback load-danmaku-episode(string, string);
+    callback load-local-danmaku();
+    callback open-drawer(string);
+    callback pointer-activity();
+
+    spacing: 10px;
+
+    // 总开关卡
+    Rectangle {
+        border-radius: 10px;
+        background: #FFFFFF09;
+        border-width: 1px;
+        border-color: #FFFFFF12;
+        OsdToggleRow {
+            label: "开启弹幕";
+            sublabel: root.danmaku-count-text != "" ? root.danmaku-count-text : (root.danmaku-enabled ? "硬件自适应高刷渲染" : "当前已隐藏屏幕弹幕");
+            checked: root.danmaku-enabled;
+            on-color: #30D158;
+            toggled => { root.toggle-danmaku(); }
+            hovered-move => { root.pointer-activity(); }
+        }
+    }
+
+    // 分段导航条
+    Rectangle {
+        height: 32px;
+        border-radius: 8px;
+        background: #FFFFFF0D;
+        HorizontalLayout {
+            padding: 3px;
+            spacing: 3px;
+            OsdSegBtn {
+                label: "外观与排版";
+                active: root.dm-panel-tab == "style";
+                clicked => { root.dm-panel-tab = "style"; }
+                hovered-move => { root.pointer-activity(); }
+            }
+            OsdSegBtn {
+                label: "搜索与弹幕源";
+                active: root.dm-panel-tab == "search";
+                has-dot: root.dm-search-hits.length > 0 || root.dm-episode-hits.length > 0;
+                clicked => { root.dm-panel-tab = "search"; }
+                hovered-move => { root.pointer-activity(); }
+            }
+        }
+    }
+
+    // 子页 A：外观与排版（4 条实时交互滑块 + 行数步进 + 3 个拨动开关）
+    if root.dm-panel-tab == "style": VerticalLayout {
+        spacing: 10px;
+
+        Rectangle {
+            border-radius: 10px;
+            background: #FFFFFF09;
+            border-width: 1px;
+            border-color: #FFFFFF12;
+            VerticalLayout {
+                padding-top: 2px;
+                padding-bottom: 4px;
+                OsdSliderRow {
+                    label: "不透明度";
+                    value-text: Math.round(root.danmaku-opacity * 100) + "%";
+                    min-val: 0.1;
+                    max-val: 1.0;
+                    val: root.danmaku-opacity;
+                    step: 0.05;
+                    resettable: Math.round(root.danmaku-opacity * 100) != 85;
+                    value-changed(v) => { root.set-danmaku-float("opacity", v); }
+                    reset-clicked => { root.set-danmaku-float("opacity", 0.85); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+                Rectangle { x: 12px; width: parent.width - 24px; height: 1px; background: #FFFFFF0E; }
+                OsdSliderRow {
+                    label: "显示区域";
+                    value-text: Math.round(root.danmaku-area * 100) + "%";
+                    min-val: 0.1;
+                    max-val: 1.0;
+                    val: root.danmaku-area;
+                    step: 0.05;
+                    resettable: Math.round(root.danmaku-area * 100) != 50;
+                    value-changed(v) => { root.set-danmaku-float("area", v); }
+                    reset-clicked => { root.set-danmaku-float("area", 0.5); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+                Rectangle { x: 12px; width: parent.width - 24px; height: 1px; background: #FFFFFF0E; }
+                OsdSliderRow {
+                    label: "字号缩放";
+                    value-text: (Math.round(root.danmaku-scale * 10) / 10) + "×";
+                    min-val: 0.4;
+                    max-val: 2.5;
+                    val: root.danmaku-scale;
+                    step: 0.1;
+                    resettable: abs(root.danmaku-scale - 1.0) > 0.05;
+                    value-changed(v) => { root.set-danmaku-float("scale", v); }
+                    reset-clicked => { root.set-danmaku-float("scale", 1.0); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+                Rectangle { x: 12px; width: parent.width - 24px; height: 1px; background: #FFFFFF0E; }
+                OsdSliderRow {
+                    label: "滚动速度";
+                    value-text: (Math.round(root.danmaku-speed * 10) / 10) + "×";
+                    min-val: 0.4;
+                    max-val: 2.5;
+                    val: root.danmaku-speed;
+                    step: 0.1;
+                    resettable: abs(root.danmaku-speed - 1.0) > 0.05;
+                    value-changed(v) => { root.set-danmaku-float("speed", v); }
+                    reset-clicked => { root.set-danmaku-float("speed", 1.0); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+            }
+        }
+
+        Rectangle {
+            border-radius: 10px;
+            background: #FFFFFF09;
+            border-width: 1px;
+            border-color: #FFFFFF12;
+            VerticalLayout {
+                OsdStepperRow {
+                    label: "顶部固定行数";
+                    value-text: root.danmaku-top-lines + " 行";
+                    dec => { root.set-danmaku-int("top_lines", max(0, root.danmaku-top-lines - 1)); }
+                    inc => { root.set-danmaku-int("top_lines", min(99, root.danmaku-top-lines + 1)); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+                Rectangle { x: 12px; width: parent.width - 24px; height: 1px; background: #FFFFFF0E; }
+                OsdStepperRow {
+                    label: "底部固定行数";
+                    value-text: root.danmaku-bottom-lines + " 行";
+                    dec => { root.set-danmaku-int("bottom_lines", max(0, root.danmaku-bottom-lines - 1)); }
+                    inc => { root.set-danmaku-int("bottom_lines", min(99, root.danmaku-bottom-lines + 1)); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+                Rectangle { x: 12px; width: parent.width - 24px; height: 1px; background: #FFFFFF0E; }
+                OsdToggleRow {
+                    label: "合并重复弹幕";
+                    checked: root.danmaku-merge;
+                    toggled => { root.set-danmaku-bool("merge", !root.danmaku-merge); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+                Rectangle { x: 12px; width: parent.width - 24px; height: 1px; background: #FFFFFF0E; }
+                OsdToggleRow {
+                    label: "字体加粗";
+                    checked: root.danmaku-bold;
+                    toggled => { root.set-danmaku-bool("bold", !root.danmaku-bold); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+                Rectangle { x: 12px; width: parent.width - 24px; height: 1px; background: #FFFFFF0E; }
+                OsdToggleRow {
+                    label: "高能热力图";
+                    checked: root.danmaku-heatmap;
+                    toggled => { root.set-danmaku-bool("heatmap", !root.danmaku-heatmap); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+            }
+        }
+    }
+
+    // 子页 B：弹幕搜索与本地导入
+    if root.dm-panel-tab == "search": VerticalLayout {
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 6px;
+            Rectangle {
+                height: 32px;
+                horizontal-stretch: 1;
+                border-radius: 8px;
+                background: #FFFFFF10;
+                border-width: 1px;
+                border-color: dm-in.has-focus ? #FFFFFF52 : #FFFFFF1A;
+                animate border-color { duration: 110ms; }
+                if root.dm-search-input == "": Text {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: 100%;
+                    text: "输入番剧名匹配弹幕库...";
+                    color: #8E95A5;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                dm-in := TextInput {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: 100%;
+                    text <=> root.dm-search-input;
+                    color: #FFFFFF;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    single-line: true;
+                    accepted => { root.search-danmaku(root.dm-search-input); }
+                }
+            }
+            OsdChipBtn {
+                label: "搜索";
+                icon: @image-url("../../icons/search.svg");
+                has-icon: true;
+                primary: true;
+                btn-height: 32px;
+                clicked => { root.search-danmaku(root.dm-search-input); }
+                hovered-move => { root.pointer-activity(); }
+            }
+        }
+
+        OsdChipBtn {
+            label: "导入本地弹幕文件 (.xml)";
+            icon: @image-url("../../icons/folder.svg");
+            has-icon: true;
+            btn-height: 32px;
+            width: parent.width;
+            clicked => { root.load-local-danmaku(); }
+            hovered-move => { root.pointer-activity(); }
+        }
+
+        if root.dm-search-hits.length > 0: VerticalLayout {
+            spacing: 4px;
+            OsdSectionHead { title: "匹配作品"; meta: root.dm-search-hits.length + " 条"; }
+            Rectangle {
+                border-radius: 10px;
+                background: #FFFFFF08;
+                border-width: 1px;
+                border-color: #FFFFFF10;
+                VerticalLayout {
+                    padding: 4px;
+                    spacing: 2px;
+                    for h in root.dm-search-hits: DrawerListRow {
+                        label: h.title;
+                        badge: h.source-name;
+                        badge-pill: true;
+                        show-chevron: true;
+                        clicked => { root.select-danmaku-anime(h.source-id, h.anime-id, h.title); }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                }
+            }
+        }
+
+        if root.dm-episode-hits.length > 0: VerticalLayout {
+            spacing: 4px;
+            OsdSectionHead { title: "选择剧集载入"; meta: root.dm-episode-hits.length + " 集"; }
+            Rectangle {
+                border-radius: 10px;
+                background: #FFFFFF08;
+                border-width: 1px;
+                border-color: #FFFFFF10;
+                VerticalLayout {
+                    padding: 4px;
+                    spacing: 2px;
+                    for ep in root.dm-episode-hits: DrawerListRow {
+                        label: ep.title;
+                        badge: "载入";
+                        badge-pill: true;
+                        badge-color: #F3CA7A;
+                        clicked => {
+                            root.load-danmaku-episode(ep.source-id, ep.episode-id);
+                            root.open-drawer("");
+                        }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                }
+            }
+        }
+    }
+}

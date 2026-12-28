@@ -53,17 +53,19 @@ func (g GlobalSettings) Normalized() GlobalSettings {
 
 // SourceScrapeConfig 单个源的刮削开关与扫描目录配置（SPEC §6.2）。
 type SourceScrapeConfig struct {
-	Enabled     bool     `json:"enabled"`
-	ScanRoots   []string `json:"scan_roots"`
-	DefaultView string   `json:"default_view"` // "library" | "folder"
+	Enabled       bool              `json:"enabled"`
+	ScanRoots     []string          `json:"scan_roots"`
+	ScanRootNames map[string]string `json:"scan_root_names,omitempty"`
+	DefaultView   string            `json:"default_view"` // "library" | "folder"
 }
 
 // DefaultSourceScrapeConfig 返回默认源刮削配置。
 func DefaultSourceScrapeConfig() SourceScrapeConfig {
 	return SourceScrapeConfig{
-		Enabled:     false,
-		ScanRoots:   []string{},
-		DefaultView: "folder",
+		Enabled:       false,
+		ScanRoots:     []string{},
+		ScanRootNames: map[string]string{},
+		DefaultView:   "folder",
 	}
 }
 
@@ -72,6 +74,9 @@ func (c SourceScrapeConfig) Normalized() SourceScrapeConfig {
 	out := c
 	if out.ScanRoots == nil {
 		out.ScanRoots = []string{}
+	}
+	if out.ScanRootNames == nil {
+		out.ScanRootNames = map[string]string{}
 	}
 	switch strings.ToLower(strings.TrimSpace(out.DefaultView)) {
 	case "library":
@@ -211,6 +216,7 @@ type FileBinding struct {
 	ExternalSubs []string         `json:"external_subs,omitempty"`
 	ParsedHeight *int64           `json:"parsed_height,omitempty"`
 	ParsedRange  *string          `json:"parsed_range,omitempty"`
+	ParsedCodec  *string          `json:"parsed_codec,omitempty"`
 	Probed       *ProbedMediaInfo `json:"probed,omitempty"`
 }
 
@@ -240,17 +246,17 @@ type ProbedTrack struct {
 
 // WatchState 观看进度、已看、收藏与隐藏继续观看状态。
 type WatchState struct {
-	ItemID        string  `json:"item_id"`
-	ResumeSecs    float64 `json:"resume_secs"`
-	Played        bool    `json:"played"`
-	IsFavorite    bool    `json:"is_favorite"`
-	HiddenResume  bool    `json:"hidden_resume,omitempty"`
-	LastPlayedAt  int64   `json:"last_played_at,omitempty"`
-	UpdatedAt     int64   `json:"updated_at"`
+	ItemID       string  `json:"item_id"`
+	ResumeSecs   float64 `json:"resume_secs"`
+	Played       bool    `json:"played"`
+	IsFavorite   bool    `json:"is_favorite"`
+	HiddenResume bool    `json:"hidden_resume,omitempty"`
+	LastPlayedAt int64   `json:"last_played_at,omitempty"`
+	UpdatedAt    int64   `json:"updated_at"`
 }
 
 // ID 构造辅助函数。
-func MovieItemID(tmdbID int64) string { return fmt.Sprintf("tmdb:movie:%d", tmdbID) }
+func MovieItemID(tmdbID int64) string  { return fmt.Sprintf("tmdb:movie:%d", tmdbID) }
 func SeriesItemID(tmdbID int64) string { return fmt.Sprintf("tmdb:tv:%d", tmdbID) }
 func SeasonItemID(tmdbID int64, season int) string {
 	return fmt.Sprintf("tmdb:tv:%d:s:%d", tmdbID, season)
@@ -365,6 +371,7 @@ func (inv *invertedSearchIndex) matchIDs(query string) []string {
 
 // Store 纯应用内持久化管理器（userdata/local_media/）。
 type Store struct {
+	writeMu sync.Mutex // 串行化索引磁盘原子写，确保锁序恒为 writeMu -> mu
 	mu      sync.RWMutex
 	baseDir string // 为空时动态取 filepath.Join(paths.Root(), "local_media")
 
@@ -550,33 +557,68 @@ func (s *Store) LoadIndex(sourceID string) *MediaIndex {
 	return idx
 }
 
-// SaveIndex 原子写入指定源的媒体库索引并刷新内存倒排搜索索引。
+// WithReadIndex 在读锁保护下访问指定源的内存索引，防止与实时刮削并发读写 map。
+func (s *Store) WithReadIndex(sourceID string, fn func(idx *MediaIndex)) {
+	_ = s.LoadIndex(sourceID)
+	s.mu.RLock()
+	idx := s.indexes[sourceID]
+	if idx == nil {
+		idx = NewMediaIndex(sourceID)
+	}
+	fn(idx)
+	s.mu.RUnlock()
+}
+
+// MutateIndex 在写锁保护下修改指定源的内存索引（不立即落盘，配合 SaveIndex 批量刷盘）。
+func (s *Store) MutateIndex(sourceID string, fn func(idx *MediaIndex)) {
+	_ = s.LoadIndex(sourceID)
+	s.mu.Lock()
+	idx := s.indexes[sourceID]
+	if idx == nil {
+		idx = NewMediaIndex(sourceID)
+		s.indexes[sourceID] = idx
+	}
+	fn(idx)
+	s.mu.Unlock()
+}
+
+// SaveIndex 原子写入指定源的媒体库索引并刷新内存倒排搜索索引（并发安全、无乱序覆盖）。
 func (s *Store) SaveIndex(sourceID string, idx *MediaIndex) error {
 	if idx == nil {
 		return fmt.Errorf("localmedia: nil index")
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	s.mu.Lock()
 	idx.ensureMaps()
 	idx.SourceID = sourceID
 	idx.UpdatedAt = time.Now().Unix()
-
 	b, err := json.Marshal(idx)
 	if err != nil {
+		s.mu.Unlock()
 		return err
 	}
-	if err := fsx.WriteFileAtomic(s.indexPath(sourceID), b, 0o644); err != nil {
-		return err
-	}
-	s.mu.Lock()
 	s.indexes[sourceID] = idx
 	s.search[sourceID] = buildInvertedIndex(idx)
+	p := s.indexPath(sourceID)
 	s.mu.Unlock()
-	return nil
+
+	return fsx.WriteFileAtomic(p, b, 0o644)
 }
 
 // UpdateIndex 串行化读取-修改-原子落盘指定源的索引。
 func (s *Store) UpdateIndex(sourceID string, fn func(idx *MediaIndex) (changed bool, err error)) error {
-	idx := s.LoadIndex(sourceID)
+	_ = s.LoadIndex(sourceID)
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
 	s.mu.Lock()
+	idx := s.indexes[sourceID]
+	if idx == nil {
+		idx = NewMediaIndex(sourceID)
+		s.indexes[sourceID] = idx
+	}
 	changed, err := fn(idx)
 	if err != nil {
 		s.mu.Unlock()
@@ -593,10 +635,10 @@ func (s *Store) UpdateIndex(sourceID string, fn func(idx *MediaIndex) (changed b
 		return mErr
 	}
 	s.search[sourceID] = buildInvertedIndex(idx)
-	path := s.indexPath(sourceID)
+	p := s.indexPath(sourceID)
 	s.mu.Unlock()
 
-	return fsx.WriteFileAtomic(path, b, 0o644)
+	return fsx.WriteFileAtomic(p, b, 0o644)
 }
 
 // SearchIDs 使用内存倒排索引按关键字检索匹配条目 ID。

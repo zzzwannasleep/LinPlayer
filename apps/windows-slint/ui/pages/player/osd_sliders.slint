@@ -1,0 +1,413 @@
+import { OsdSwitch } from "osd_controls.slint";
+
+/// 精调交互滑块行（平滑拖拽 + 按步长节流触发，数值点击可一键复位）
+export component OsdSliderRow inherits Rectangle {
+    in property <string> label;
+    in property <string> value-text;
+    in property <float> min-val: 0.0;
+    in property <float> max-val: 1.0;
+    in property <float> val: 0.5;
+    in property <float> step: 0.05;
+    in property <color> accent: #FFFFFF;
+    in property <bool> resettable: false;
+    callback value-changed(float);
+    callback reset-clicked();
+    callback hovered-move();
+
+    private property <float> span: max(0.0001, root.max-val - root.min-val);
+    private property <float> frac: clamp((root.val - root.min-val) / root.span, 0.0, 1.0);
+    private property <float> last-emitted: -9999.0;
+    private property <bool> dragging: false;
+
+    height: 44px;
+    background: transparent;
+
+    VerticalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 6px;
+        padding-bottom: 4px;
+        spacing: 2px;
+
+        HorizontalLayout {
+            alignment: space-between;
+            height: 18px;
+            Text {
+                text: root.label;
+                color: #E2E5EC;
+                font-size: 12px;
+                font-weight: 500;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                width: val-lbl.preferred-width + (root.resettable ? 10px : 0px);
+                height: 18px;
+                border-radius: 4px;
+                background: (root.resettable && rst-ta.has-hover) ? #FFFFFF18 : transparent;
+                val-lbl := Text {
+                    text: root.value-text;
+                    color: root.resettable ? #F3CA7A : #C7CBD4;
+                    font-size: 11.5px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                rst-ta := TouchArea {
+                    enabled: root.resettable;
+                    mouse-cursor: root.resettable ? pointer : default;
+                    clicked => { root.reset-clicked(); }
+                    pointer-event(ev) => {
+                        if ev.kind == PointerEventKind.move { root.hovered-move(); }
+                    }
+                }
+            }
+        }
+
+        track-hit := Rectangle {
+            property <bool> hot: sl-ta.has-hover || root.dragging;
+            height: 16px;
+            background: transparent;
+
+            // 底轨
+            Rectangle {
+                x: 6px;
+                y: (parent.height - 4px) / 2;
+                width: max(0px, parent.width - 12px);
+                height: 4px;
+                border-radius: 2px;
+                background: #FFFFFF20;
+
+                // 填充轨
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width * root.frac;
+                    height: 100%;
+                    border-radius: 2px;
+                    background: root.accent;
+                }
+            }
+
+            // 滑块圆点
+            Rectangle {
+                width: track-hit.hot ? 12px : 10px;
+                height: track-hit.hot ? 12px : 10px;
+                x: 6px + max(0px, parent.width - 12px) * root.frac - self.width / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: self.width / 2;
+                background: #FFFFFF;
+                drop-shadow-blur: 4px;
+                drop-shadow-color: #00000066;
+                animate width { duration: 100ms; }
+                animate height { duration: 100ms; }
+            }
+
+            sl-ta := TouchArea {
+                mouse-cursor: pointer;
+                pointer-event(ev) => {
+                    if ev.kind == PointerEventKind.move { root.hovered-move(); }
+                    if self.width <= 12px { return; }
+                    if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
+                        root.dragging = true;
+                        let f = clamp((self.mouse-x - 6px) / (self.width - 12px), 0.0, 1.0);
+                        let raw = root.min-val + f * root.span;
+                        let q = clamp(round(raw / root.step) * root.step, root.min-val, root.max-val);
+                        root.last-emitted = q;
+                        root.value-changed(q);
+                    } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                        root.dragging = false;
+                    }
+                }
+                moved => {
+                    root.hovered-move();
+                    if self.pressed && root.dragging && self.width > 12px {
+                        let f = clamp((self.mouse-x - 6px) / (self.width - 12px), 0.0, 1.0);
+                        let raw = root.min-val + f * root.span;
+                        let q = clamp(round(raw / root.step) * root.step, root.min-val, root.max-val);
+                        if abs(q - root.last-emitted) >= root.step * 0.45 {
+                            root.last-emitted = q;
+                            root.value-changed(q);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 紧凑步进器行（一体化胶囊 - / 数值 / +，无多余碎框）
+export component OsdStepperRow inherits Rectangle {
+    in property <string> label;
+    in property <string> value-text;
+    in property <color> value-color: #F2F2F7;
+    callback dec();
+    callback inc();
+    callback hovered-move();
+
+    height: 38px;
+    background: transparent;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        alignment: space-between;
+        Text {
+            text: root.label;
+            color: #E2E5EC;
+            font-size: 12px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 26px;
+                width: 108px;
+                border-radius: 7px;
+                background: #FFFFFF10;
+                border-width: 1px;
+                border-color: #FFFFFF16;
+                HorizontalLayout {
+                    Rectangle {
+                        width: 28px;
+                        border-radius: 6px;
+                        background: dec-ta.pressed ? #FFFFFF28 : (dec-ta.has-hover ? #FFFFFF18 : transparent);
+                        Text { text: "−"; color: #FFFFFF; font-size: 13px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                        dec-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.dec(); }
+                            pointer-event(ev) => { if ev.kind == PointerEventKind.move { root.hovered-move(); } }
+                        }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.value-text;
+                        color: root.value-color;
+                        font-size: 11.5px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        width: 28px;
+                        border-radius: 6px;
+                        background: inc-ta.pressed ? #FFFFFF28 : (inc-ta.has-hover ? #FFFFFF18 : transparent);
+                        Text { text: "+"; color: #FFFFFF; font-size: 13px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                        inc-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.inc(); }
+                            pointer-event(ev) => { if ev.kind == PointerEventKind.move { root.hovered-move(); } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 精致开关行（放于分组容器内）
+export component OsdToggleRow inherits Rectangle {
+    in property <string> label;
+    in property <string> sublabel: "";
+    in property <bool> checked: false;
+    in property <color> on-color: #30D158;
+    callback toggled();
+    callback hovered-move();
+
+    height: root.sublabel != "" ? 48px : 38px;
+    background: row-ta.has-hover ? #FFFFFF0A : transparent;
+    border-radius: 7px;
+    animate background { duration: 100ms; }
+
+    row-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+        pointer-event(ev) => { if ev.kind == PointerEventKind.move { root.hovered-move(); } }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        alignment: space-between;
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.label;
+                color: #EBEBF0;
+                font-size: 12.5px;
+                font-weight: 500;
+                overflow: elide;
+            }
+            if root.sublabel != "": Text {
+                text: root.sublabel;
+                color: #8E95A5;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            OsdSwitch {
+                checked: root.checked;
+                on-color: root.on-color;
+                toggled => { root.toggled(); }
+                hovered-move => { root.hovered-move(); }
+            }
+        }
+    }
+}
+
+export component DualRangeSlider inherits Rectangle {
+    in property <float> min-val: 0;
+    in property <float> max-val: 600;
+    in-out property <float> start-val: 0;
+    in-out property <float> end-val: 0;
+    in property <float> current-val: -1;
+    in property <color> range-color: #34D399;
+    in property <bool> enabled: true;
+    callback preview(float, float);
+    callback committed(float, float);
+    callback hovered-move();
+
+    height: 30px;
+    background: transparent;
+
+    property <float> span: max(1.0, root.max-val - root.min-val);
+    property <float> start-frac: clamp((root.start-val - root.min-val) / root.span, 0, 1);
+    property <float> end-frac: clamp((root.end-val - root.min-val) / root.span, 0, 1);
+    property <bool> has-range: root.end-val > root.start-val + 0.5;
+    property <bool> show-playhead: root.current-val >= root.min-val && root.current-val <= root.max-val;
+    property <float> cur-frac: clamp((root.current-val - root.min-val) / root.span, 0, 1);
+    private property <int> active-handle: 0; // 0 = 无, 1 = 左滑块(开始), 2 = 右滑块(结束)
+
+    // 轨道主体（左右各留 8px 供双滑块头完整显示不裁边）
+    Rectangle {
+        x: 8px;
+        y: (parent.height - 6px) / 2;
+        width: max(0px, parent.width - 16px);
+        height: 6px;
+        border-radius: 3px;
+        background: #FFFFFF22;
+
+        // 选中的跳过区间高亮条
+        if root.has-range: Rectangle {
+            x: parent.width * root.start-frac;
+            y: 0px;
+            width: max(4px, parent.width * (root.end-frac - root.start-frac));
+            height: parent.height;
+            border-radius: 3px;
+            background: root.range-color;
+        }
+
+        // 当前播放时刻指示竖线（方便直接将滑块头拖到当前画面位置）
+        if root.show-playhead: Rectangle {
+            x: parent.width * root.cur-frac - 1px;
+            y: -4px;
+            width: 2px;
+            height: 14px;
+            border-radius: 1px;
+            background: #FFFFFFD0;
+        }
+    }
+
+    // 左滑块头（固定起点，保留起点之前内容）
+    Rectangle {
+        property <bool> hot: root.active-handle == 1;
+        width: hot ? 15px : 13px;
+        height: hot ? 22px : 19px;
+        x: 8px + max(0px, parent.width - 16px) * root.start-frac - self.width / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 5px;
+        background: #FFFFFF;
+        border-width: 1.5px;
+        border-color: root.range-color;
+        drop-shadow-blur: 6px;
+        drop-shadow-color: #00000088;
+        animate width { duration: 90ms; }
+        animate height { duration: 90ms; }
+
+        Rectangle {
+            width: 2px;
+            height: 9px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 1px;
+            background: root.range-color;
+        }
+    }
+
+    // 右滑块头（固定终点，保留终点之后内容）
+    Rectangle {
+        property <bool> hot: root.active-handle == 2;
+        width: hot ? 15px : 13px;
+        height: hot ? 22px : 19px;
+        x: 8px + max(0px, parent.width - 16px) * root.end-frac - self.width / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 5px;
+        background: #FFFFFF;
+        border-width: 1.5px;
+        border-color: root.range-color;
+        drop-shadow-blur: 6px;
+        drop-shadow-color: #00000088;
+        animate width { duration: 90ms; }
+        animate height { duration: 90ms; }
+
+        Rectangle {
+            width: 2px;
+            height: 9px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 1px;
+            background: root.range-color;
+        }
+    }
+
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.move {
+                root.hovered-move();
+            }
+            if !root.enabled || self.width <= 16px {
+                return;
+            }
+            if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
+                let frac = clamp((self.mouse-x - 8px) / (self.width - 16px), 0, 1);
+                let v = round(root.min-val + frac * root.span);
+                let d1 = abs(v - root.start-val);
+                let d2 = abs(v - root.end-val);
+                // 两个头叠在一起时：往左点优先拖左头（片尾从右端往左拉），往右点优先拖右头（片头从左端往右拉）
+                if d1 < d2 || (d1 == d2 && v < root.start-val) {
+                    root.active-handle = 1;
+                    root.start-val = clamp(min(v, root.end-val), root.min-val, root.max-val);
+                } else {
+                    root.active-handle = 2;
+                    root.end-val = clamp(max(v, root.start-val), root.min-val, root.max-val);
+                }
+                root.preview(root.start-val, root.end-val);
+            } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                if root.active-handle != 0 {
+                    root.active-handle = 0;
+                    root.committed(root.start-val, root.end-val);
+                }
+            }
+        }
+        moved => {
+            root.hovered-move();
+            if self.pressed && root.active-handle != 0 && self.width > 16px {
+                let frac = clamp((self.mouse-x - 8px) / (self.width - 16px), 0, 1);
+                let v = round(root.min-val + frac * root.span);
+                if root.active-handle == 1 {
+                    root.start-val = clamp(min(v, root.end-val), root.min-val, root.max-val);
+                } else if root.active-handle == 2 {
+                    root.end-val = clamp(max(v, root.start-val), root.min-val, root.max-val);
+                }
+                root.preview(root.start-val, root.end-val);
+            }
+        }
+    }
+}

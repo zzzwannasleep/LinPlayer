@@ -99,13 +99,21 @@ jobs:
           echo "version = $V"
           echo "version_code = $VCODE"
 
-  build-windows:
-    name: Build Windows (Rust + Slint)
+  gate-core:
+    name: Core & Bindings Gate
     needs: version
     runs-on: windows-latest
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
+      # 关闭 Windows Defender 对工作区与工具链目录的实时扫描，加速 Go/CGO 单测与构建。
+      - name: Exclude workspace from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.gradle", "$env:LOCALAPPDATA\go-build" -ErrorAction SilentlyContinue
+          } catch {}
 
       # 项目级工具链(Go + zig)及 Go 模块/编译缓存。
       - name: Cache Go/zig toolchain
@@ -117,7 +125,7 @@ jobs:
             toolchain-${{ runner.os }}-${{ hashFiles('scripts/fetch-toolchain.sh') }}
             toolchain-${{ runner.os }}-
 
-      # Gradle 缓存，避免每次 Bindings gate 重复下载 Gradle 8.14 与 Kotlin 依赖。
+      # Gradle 缓存，避免每次 Bindings gate 重复下载 Gradle 与 Kotlin 依赖。
       - name: Cache Gradle (Bindings gate)
         uses: actions/cache@v4
         with:
@@ -132,17 +140,6 @@ jobs:
         shell: bash
         run: bash scripts/fetch-toolchain.sh
 
-      # Rust 工具链 + Cargo 增量编译缓存（大幅缩短 Slint 与依赖重编耗时）。
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            apps/windows-slint -> target
-            bindings/rust -> target
-
       # 门禁依赖：check-core.sh 需要 .NET（C# FFI 契约）与 pnpm/node（SDK 与 UI 产物一致性）。
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
@@ -156,7 +153,7 @@ jobs:
         with:
           node-version: 22
 
-      # 完整版 libmpv（含完整 ffmpeg 与 PGS/SUP 图形字幕解码器），不入库，CI 现拉并校验大小。
+      # core/player cgo 测试与 listcommands 需要 libmpv-2.dll。
       - name: Fetch full libmpv (shinchiro mpv-dev)
         shell: pwsh
         env:
@@ -187,16 +184,99 @@ jobs:
           GRADLE_OPTS: -Dorg.gradle.daemon=false
         run: bash scripts/check-bindings.sh
 
-      # 使用 --release 与下方 pack-win-slint.sh 复用同一套 target/release 依赖编译产物，
-      # 避免 Slint 等 300+ crate 在 debug 和 release 下重复编译两遍（冷构建立省 ~5 分钟）。
-      # ★ 必须与下方 Pack 步传入完全一致的 LP_VERSION / SENTRY_DSN：
-      #   build.rs 声明了 rerun-if-env-changed，环境变量不一致会触发 60MB Slint 代码重编两遍！
-      - name: Windows-Slint unit tests (release profile)
+  test-windows:
+    name: Test Windows (Rust + Slint)
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Exclude workspace from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo" -ErrorAction SilentlyContinue
+          } catch {}
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # 独立 shared-key，避免与 build-windows 的 release 缓存互相覆盖。
+      - name: Cache Cargo dependencies (test)
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: win-test
+          workspaces: |
+            apps/windows-slint -> target
+            bindings/rust -> target
+
+      # 独立并行运行默认 dev/test profile 单测（不做 O2 优化），避免在打包主路径里把 60MB Slint 代码用 Release 编译两遍。
+      # 不传每次递增的 LP_VERSION，避免仅改 Go/Android 时也触发 build.rs 重新展开 Slint。
+      - name: Windows-Slint unit tests
         shell: bash
+        run: cd apps/windows-slint && cargo test
+
+  build-windows:
+    name: Build Windows (Rust + Slint)
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Exclude workspace from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:LOCALAPPDATA\go-build" -ErrorAction SilentlyContinue
+          } catch {}
+
+      # 项目级工具链(Go + zig)及 Go 模块/编译缓存。
+      - name: Cache Go/zig toolchain
+        uses: actions/cache@v4
+        with:
+          path: .toolchain
+          key: toolchain-${{ runner.os }}-${{ hashFiles('scripts/fetch-toolchain.sh', 'core/go.sum') }}
+          restore-keys: |
+            toolchain-${{ runner.os }}-${{ hashFiles('scripts/fetch-toolchain.sh') }}
+            toolchain-${{ runner.os }}-
+
+      - name: Fetch toolchain (Go + zig)
+        shell: bash
+        run: bash scripts/fetch-toolchain.sh
+
+      # Rust 工具链 + Cargo Release 增量编译缓存。
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies (release)
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: win-release
+          workspaces: |
+            apps/windows-slint -> target
+            bindings/rust -> target
+
+      # 完整版 libmpv（含完整 ffmpeg 与 PGS/SUP 图形字幕解码器），不入库，CI 现拉并校验大小。
+      - name: Fetch full libmpv (shinchiro mpv-dev)
+        shell: pwsh
         env:
-          LP_VERSION: ${{ needs.version.outputs.version }}
-          SENTRY_DSN: ${{ secrets.SENTRY_DSN_WIN }}
-        run: cd apps/windows-slint && cargo test --release
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $rel = gh api repos/shinchiro/mpv-winbuild-cmake/releases/latest | ConvertFrom-Json
+          $asset = $rel.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-.*\.7z$' } | Select-Object -First 1
+          if (-not $asset) { throw "shinchiro 最新 release 里没有 mpv-dev-x86_64 资产" }
+          Write-Host "source: $($asset.name)"
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile mpv-dev.7z
+          7z x mpv-dev.7z -ompv-dev | Out-Null
+          $dll = Get-ChildItem mpv-dev -Recurse -Filter libmpv-2.dll | Select-Object -First 1
+          if (-not $dll) { throw "压缩包里没有 libmpv-2.dll" }
+          Copy-Item $dll.FullName third_party/libmpv/libmpv-2.dll -Force
+          $size = (Get-Item third_party/libmpv/libmpv-2.dll).Length
+          Write-Host "libmpv-2.dll size: $size"
+          if ($size -lt 60MB) { throw "libmpv-2.dll 只有 $size 字节,不是完整版" }
 
       # 编译期凭据全表见 docs/go-migration/BUILD-SECRETS.md；由 scripts/check-workflows.sh 守门。
       - name: Pack Windows native portable (Rust + Slint)
@@ -466,7 +546,7 @@ jobs:
 
   create-prerelease:
     name: Create Pre-release
-    needs: [version, build-windows, build-mobile, build-tv]
+    needs: [version, gate-core, test-windows, build-windows, build-mobile, build-tv]
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:

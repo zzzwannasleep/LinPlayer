@@ -3,7 +3,7 @@ param(
     [switch]$DebugBuild,
     [string]$Apk = "",
     [string]$Device = "",
-    [string]$CredFile = (Join-Path $PSScriptRoot "..\mobile-test-account.local"),
+    [string]$CredFile = (Join-Path $PSScriptRoot ".local\mobile-test-account.local"),
     [string]$Server = "",
     [string]$Username = "",
     [string]$Password = "",
@@ -109,8 +109,14 @@ if (-not $NoLogin) {
     if (-not ($Server -and $Username -and $Password)) {
         $cred = Read-CredFile $CredFile
         if (-not $cred) {
-            $fallback = Join-Path $root "dev-test-account.local"
-            $cred = Read-CredFile $fallback
+            foreach ($fallback in @(
+                (Join-Path $PSScriptRoot ".local\dev-test-account.local"),
+                (Join-Path $root "mobile-test-account.local"),
+                (Join-Path $root "dev-test-account.local")
+            )) {
+                $cred = Read-CredFile $fallback
+                if ($cred) { break }
+            }
         }
         if ($cred) {
             if (-not $Server) { $Server = $cred.Server }

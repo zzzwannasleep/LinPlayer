@@ -6,6 +6,7 @@ pub mod library;
 pub mod localmedia;
 pub mod player;
 pub mod plugins;
+pub mod poster_wall;
 pub mod search;
 pub mod servers;
 pub mod settings;

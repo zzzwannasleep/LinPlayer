@@ -14,6 +14,56 @@ use super::{
 };
 
 static QUICK_SEQ: AtomicU64 = AtomicU64::new(0);
+static SUGGEST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn fetch_suggestions(ctx: &AppCtx, q: &str, limit: usize) -> Vec<SharedString> {
+    ctx.core
+        .emby_search_suggest(json!({ "query": q, "limit": limit }))
+        .ok()
+        .and_then(|v| {
+            v.as_array().map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(SharedString::from)
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
+}
+
+/// 搜索页输入防抖 180ms 走爱奇艺首字母/关键词在线联想。
+pub fn suggest(ctx: &AppCtx, query: String) {
+    let q = query.trim().to_string();
+    let ticket = SUGGEST_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    if q.is_empty() {
+        let ui_weak = ctx.ui.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_search_suggestions(ModelRc::from(Rc::new(VecModel::<SharedString>::default())));
+            }
+        });
+        return;
+    }
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(180));
+        if SUGGEST_SEQ.load(Ordering::SeqCst) != ticket {
+            return;
+        }
+        let items = fetch_suggestions(&ctx, &q, 8);
+        if SUGGEST_SEQ.load(Ordering::SeqCst) != ticket {
+            return;
+        }
+        let ui_weak = ctx.ui.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_search_suggestions(ModelRc::from(Rc::new(VecModel::from(items))));
+            }
+        });
+    });
+}
 
 /// 加载搜索历史(最多 8 条, prefs.getPrefs.search_history)。
 pub fn load_history(ctx: &AppCtx) {
@@ -124,10 +174,34 @@ pub fn quick_search(ctx: &AppCtx, query: String) {
         let ui_weak = ctx.ui.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui_weak.upgrade() {
+                ui.set_quick_search_suggestions(ModelRc::from(Rc::new(
+                    VecModel::<SharedString>::default(),
+                )));
                 ui.set_quick_search_results(to_slint_model(Vec::new()));
             }
         });
         return;
+    }
+    // 1) 在线首字母/关键词联想（不依赖 Emby 登录会话，180ms 防抖）
+    {
+        let c_sug = ctx.clone();
+        let q_sug = q.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(180));
+            if QUICK_SEQ.load(Ordering::SeqCst) != ticket {
+                return;
+            }
+            let items = fetch_suggestions(&c_sug, &q_sug, 8);
+            if QUICK_SEQ.load(Ordering::SeqCst) != ticket {
+                return;
+            }
+            let ui_weak = c_sug.ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_quick_search_suggestions(ModelRc::from(Rc::new(VecModel::from(items))));
+                }
+            });
+        });
     }
     let Some(sess) = ctx.current_session() else {
         return;
@@ -200,10 +274,13 @@ pub fn run(ctx: &AppCtx, query: String, filter_type: String) {
     let ctx = ctx.clone();
     let ui_weak = ctx.ui.clone();
     let ft_ui = filter_type.clone();
+    // 正式提交搜索时作废进行中的联想请求并收起联想条
+    SUGGEST_SEQ.fetch_add(1, Ordering::SeqCst);
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = ui_weak.upgrade() {
             ui.set_search_person_mode(false);
             ui.set_search_filter_type(ft_ui.into());
+            ui.set_search_suggestions(ModelRc::from(Rc::new(VecModel::<SharedString>::default())));
             ui.set_search_loading(true);
             ui.set_search_error("".into());
         }

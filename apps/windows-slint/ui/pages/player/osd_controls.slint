@@ -1,0 +1,499 @@
+export component OsdIconBtn inherits Rectangle {
+    in property <image> icon;
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    in property <bool> subtle-fill: false;
+    in property <color> active-color: #FFFFFF;
+    in property <string> tooltip: "";
+    in property <bool> tooltip-below: false;
+    in property <bool> tooltip-align-right: false;
+    in property <length> btn-size: 34px;
+    in property <length> icon-size: 17px;
+    callback clicked();
+    callback hovered-move();
+
+    width: root.btn-size;
+    height: root.btn-size;
+    border-radius: 8px;
+    background: root.active
+        ? #FFFFFF28
+        : (ta.pressed
+            ? (root.danger ? #FF453ACC : #FFFFFF2E)
+            : (ta.has-hover
+                ? (root.danger ? #FF453AA8 : #FFFFFF1F)
+                : (root.subtle-fill ? #FFFFFF18 : transparent)));
+    animate background { duration: 120ms; }
+
+    Image {
+        source: root.icon;
+        width: root.icon-size;
+        height: root.icon-size;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        colorize: root.active ? root.active-color : (ta.has-hover ? #FFFFFF : #FFFFFFDC);
+    }
+
+    // 悬停轻提示（不占空间、不拦事件，靠右图标自动右对齐防裁边）
+    if root.tooltip != "" && ta.has-hover: Rectangle {
+        x: root.tooltip-align-right
+            ? (parent.width - self.width)
+            : ((parent.width - self.width) / 2);
+        y: root.tooltip-below ? (parent.height + 6px) : (-self.height - 8px);
+        width: tip-lbl.preferred-width + 16px;
+        height: 24px;
+        border-radius: 6px;
+        background: #0C0E14D8;
+        border-width: 1px;
+        border-color: #FFFFFF20;
+        tip-lbl := Text {
+            text: root.tooltip;
+            color: #F2F2F7;
+            font-size: 11px;
+            font-weight: 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.move {
+                root.hovered-move();
+            }
+        }
+    }
+}
+
+export component OsdChipBtn inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    in property <bool> active: false;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <color> active-accent: #FFFFFF;
+    in property <length> btn-height: 30px;
+    in property <length> pad-x: 10px;
+    callback clicked();
+    callback hovered-move();
+
+    height: root.btn-height;
+    width: row.preferred-width;
+    border-radius: 7px;
+    background: root.primary
+        ? (ta.pressed ? #FFFFFFCC : (ta.has-hover ? #FFFFFFF2 : #FFFFFFE0))
+        : (root.danger
+            ? (ta.pressed ? #FF453A44 : (ta.has-hover ? #FF453A30 : #FF453A1C))
+            : (root.active
+                ? #FFFFFF26
+                : (ta.pressed ? #FFFFFF22 : (ta.has-hover ? #FFFFFF18 : #FFFFFF0D))));
+    border-width: 1px;
+    border-color: root.primary
+        ? transparent
+        : (root.danger
+            ? #FF453A55
+            : (root.active ? #FFFFFF4A : (ta.has-hover ? #FFFFFF26 : #FFFFFF12)));
+    animate background { duration: 110ms; }
+    animate border-color { duration: 110ms; }
+
+    row := HorizontalLayout {
+        padding-left: root.has-icon ? max(7px, root.pad-x - 2px) : root.pad-x;
+        padding-right: root.pad-x;
+        spacing: 5px;
+        alignment: center;
+        if root.has-icon: VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 13px;
+                height: 13px;
+                colorize: root.primary
+                    ? #0E1016
+                    : (root.danger
+                        ? #FF6961
+                        : (root.active ? root.active-accent : (ta.has-hover ? #FFFFFF : #D1D1D6)));
+            }
+        }
+        Text {
+            text: root.label;
+            color: root.primary
+                ? #0E1016
+                : (root.danger
+                    ? #FF7A72
+                    : (root.active ? root.active-accent : (ta.has-hover ? #FFFFFF : #E5E5EA)));
+            font-size: 12px;
+            font-weight: (root.active || root.primary) ? 600 : 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.move {
+                root.hovered-move();
+            }
+        }
+    }
+}
+
+/// 键盘快捷键精致徽标（用于面板标题栏与快捷键一览）
+export component OsdKeyCap inherits Rectangle {
+    in property <string> text;
+    in property <color> text-color: #C7CBD4;
+    height: 20px;
+    width: lbl.preferred-width + 12px;
+    border-radius: 5px;
+    background: #FFFFFF10;
+    border-width: 1px;
+    border-color: #FFFFFF1E;
+    lbl := Text {
+        text: root.text;
+        color: root.text-color;
+        font-size: 10.5px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+/// 细分组小标题（右侧可放弱状态标签）
+export component OsdSectionHead inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> meta: "";
+    in property <color> meta-color: #8E95A5;
+    alignment: space-between;
+    height: 20px;
+    padding-left: 2px;
+    padding-right: 2px;
+    Text {
+        text: root.title;
+        color: #8E95A5;
+        font-size: 11px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    if root.meta != "": Text {
+        text: root.meta;
+        color: root.meta-color;
+        font-size: 11px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+}
+
+/// 现代影院 HUD 拨动开关（替代呆板开关按钮）
+export component OsdSwitch inherits Rectangle {
+    in property <bool> checked: false;
+    in property <color> on-color: #30D158;
+    callback toggled();
+    callback hovered-move();
+
+    width: 36px;
+    height: 20px;
+    border-radius: 10px;
+    background: root.checked
+        ? root.on-color
+        : (ta.has-hover ? #FFFFFF32 : #FFFFFF20);
+    animate background { duration: 150ms; }
+
+    Rectangle {
+        x: root.checked ? (parent.width - self.width - 2px) : 2px;
+        y: 2px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: #FFFFFF;
+        drop-shadow-blur: 4px;
+        drop-shadow-color: #00000044;
+        animate x { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.move { root.hovered-move(); }
+        }
+    }
+}
+
+/// 分段选择项（配合统一底槽形成无割裂感分段控件）
+export component OsdSegBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> has-dot: false;
+    in property <color> active-accent: #FFFFFF;
+    in property <length> btn-height: 26px;
+    callback clicked();
+    callback hovered-move();
+
+    height: root.btn-height;
+    horizontal-stretch: 1;
+    border-radius: 6px;
+    background: root.active
+        ? #FFFFFF24
+        : (ta.pressed ? #FFFFFF1A : (ta.has-hover ? #FFFFFF10 : transparent));
+    animate background { duration: 110ms; }
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 5px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: root.active ? root.active-accent : (ta.has-hover ? #FFFFFFE0 : #A8AEBC);
+            font-size: 11.5px;
+            font-weight: root.active ? 600 : 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.has-dot: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 5px;
+                height: 5px;
+                border-radius: 2.5px;
+                background: #7CC4FF;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.move { root.hovered-move(); }
+        }
+    }
+}
+
+export component OsdTabBtn inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> has-icon: true;
+    in property <bool> active: false;
+    in property <bool> muted-look: false;
+    in property <color> accent-color: #FFFFFF;
+    callback clicked();
+    callback hovered-move();
+
+    height: 32px;
+    width: row.preferred-width;
+    border-radius: 8px;
+    background: root.active
+        ? #FFFFFF28
+        : (ta.pressed ? #FFFFFF28 : (ta.has-hover ? #FFFFFF1B : transparent));
+    animate background { duration: 120ms; }
+
+    row := HorizontalLayout {
+        padding-left: root.has-icon ? 9px : 10px;
+        padding-right: 10px;
+        spacing: 5px;
+        alignment: center;
+        if root.has-icon: VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 15px;
+                height: 15px;
+                colorize: root.active
+                    ? #FFFFFF
+                    : (root.muted-look
+                        ? (ta.has-hover ? #FFFFFFB0 : #FFFFFF6E)
+                        : (ta.has-hover ? #FFFFFF : root.accent-color));
+            }
+        }
+        Text {
+            text: root.label;
+            color: root.active
+                ? #FFFFFF
+                : (root.muted-look
+                    ? (ta.has-hover ? #FFFFFFB8 : #FFFFFF78)
+                    : (ta.has-hover ? #FFFFFF : root.accent-color));
+            font-size: 12.5px;
+            font-weight: root.active ? 700 : 500;
+            vertical-alignment: center;
+        }
+    }
+
+    // 激活态底部极细亮白指示条（替代刺眼实心白块）
+    if root.active: Rectangle {
+        x: (parent.width - 16px) / 2;
+        y: parent.height - 2.5px;
+        width: 16px;
+        height: 2px;
+        border-radius: 1px;
+        background: #FFFFFF;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.move {
+                root.hovered-move();
+            }
+        }
+    }
+}
+
+/// 统一无框影院列表行（静默无碎边框，悬停轻亮，选中态柔和衬底 + 左侧极细竖条 + 右侧勾选）
+export component DrawerListRow inherits Rectangle {
+    in property <string> label;
+    in property <string> sublabel: "";
+    in property <string> badge: "";
+    in property <color> badge-color: #A1A6B2;
+    in property <bool> badge-pill: false;
+    in property <bool> show-dot: false;
+    in property <color> dot-color: #30D158;
+    in property <string> keycap: "";
+    in property <bool> show-chevron: false;
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    in property <color> active-accent: #FFFFFF;
+    callback clicked();
+    callback hovered-move();
+
+    height: root.sublabel != "" ? 50px : 38px;
+    border-radius: 8px;
+    background: root.active
+        ? #FFFFFF1C
+        : (ta.pressed
+            ? (root.danger ? #FF453A26 : #FFFFFF1C)
+            : (ta.has-hover
+                ? (root.danger ? #FF453A18 : #FFFFFF11)
+                : transparent));
+    animate background { duration: 110ms; }
+
+    // 左侧极细选中强调条
+    if root.active: Rectangle {
+        x: 3px;
+        y: 9px;
+        width: 2.5px;
+        height: parent.height - 18px;
+        border-radius: 1.5px;
+        background: root.active-accent;
+    }
+
+    HorizontalLayout {
+        padding-left: root.active ? 11px : 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        alignment: space-between;
+
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: 8px;
+            if root.show-dot: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 6px;
+                    height: 6px;
+                    border-radius: 3px;
+                    background: root.dot-color;
+                }
+            }
+            if root.has-icon && !root.show-dot: VerticalLayout {
+                alignment: center;
+                Image {
+                    source: root.icon;
+                    width: 14px;
+                    height: 14px;
+                    colorize: root.danger
+                        ? #FF6961
+                        : (root.active ? root.active-accent : (ta.has-hover ? #FFFFFFE0 : #9CA3B2));
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: root.label;
+                    color: root.danger
+                        ? #FF7A72
+                        : (root.active ? #FFFFFF : (ta.has-hover ? #FFFFFF : #E5E7EE));
+                    font-size: 12.5px;
+                    font-weight: root.active ? 600 : 500;
+                    overflow: elide;
+                }
+                if root.sublabel != "": Text {
+                    text: root.sublabel;
+                    color: #8E95A5;
+                    font-size: 11px;
+                    font-weight: 400;
+                    overflow: elide;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: end;
+            if root.badge != "" && !root.badge-pill: Text {
+                text: root.badge;
+                color: root.badge-color;
+                font-size: 11.5px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            if root.badge != "" && root.badge-pill: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 20px;
+                    width: bp-lbl.preferred-width + 12px;
+                    border-radius: 5px;
+                    background: #FFFFFF12;
+                    bp-lbl := Text {
+                        text: root.badge;
+                        color: root.badge-color;
+                        font-size: 10.5px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            if root.keycap != "": VerticalLayout {
+                alignment: center;
+                OsdKeyCap { text: root.keycap; }
+            }
+            if root.active: VerticalLayout {
+                alignment: center;
+                Image {
+                    source: @image-url("../../icons/check.svg");
+                    width: 14px;
+                    height: 14px;
+                    colorize: root.active-accent;
+                }
+            }
+            if root.show-chevron && !root.active: VerticalLayout {
+                alignment: center;
+                Image {
+                    source: @image-url("../../icons/chevron-right.svg");
+                    width: 13px;
+                    height: 13px;
+                    colorize: #8E95A5;
+                }
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.move {
+                root.hovered-move();
+            }
+        }
+    }
+}

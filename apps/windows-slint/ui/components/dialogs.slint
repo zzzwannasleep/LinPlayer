@@ -1,0 +1,652 @@
+import { Theme, MediaItemData, ContextMenuAction, ShortcutRowData } from "../tokens.slint";
+
+// ── 全局统一右键菜单(边界自动向内翻转 + 内部背板防盖顶栏, UI_PC.md §5.3) ──
+export component GlobalContextMenu inherits Rectangle {
+    in property <bool> open: false;
+    in property <string> header-title: "";
+    in property <length> anchor-x: 0px;
+    in property <length> anchor-y: 0px;
+    in property <[ContextMenuAction]> actions;
+    callback triggered(string);
+    callback dismissed();
+
+    width: 100%;
+    height: 100%;
+    visible: root.open;
+    background: transparent;
+
+    // 内部关闭背板
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.dismissed(); }
+        pointer-event(ev) => {
+            if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.down {
+                root.dismissed();
+            }
+        }
+    }
+
+    property <length> menu-w: 212px;
+    property <length> menu-h: max(60px, root.actions.length * 36px + (root.header-title != "" ? 38px : 14px));
+    property <length> clamped-x: min(max(10px, root.anchor-x), max(10px, root.width - root.menu-w - 12px));
+    property <length> clamped-y: min(max(10px, root.anchor-y), max(10px, root.height - root.menu-h - 12px));
+
+    Rectangle {
+        x: root.clamped-x;
+        y: root.clamped-y;
+        width: root.menu-w;
+        height: menu-col.preferred-height + 12px;
+        border-radius: Theme.radius-md;
+        background: Theme.surface-glass;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 28px;
+        drop-shadow-offset-y: 10px;
+        drop-shadow-color: Theme.shadow-card;
+
+        menu-col := VerticalLayout {
+            x: 6px;
+            y: 6px;
+            width: parent.width - 12px;
+            spacing: 2px;
+
+            if root.header-title != "": Rectangle {
+                height: 28px;
+                background: transparent;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    Text {
+                        text: root.header-title;
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            for act in root.actions: VerticalLayout {
+                spacing: 2px;
+                if act.separator-before: Rectangle {
+                    height: 1px;
+                    background: Theme.border;
+                }
+                Rectangle {
+                    height: 32px;
+                    border-radius: Theme.radius-xs;
+                    background: act-ta.pressed
+                        ? (act.danger ? Theme.danger-soft : Theme.surface-hover)
+                        : (act-ta.has-hover ? (act.danger ? Theme.danger-soft : Theme.surface-pill-h) : transparent);
+                    animate background { duration: 110ms; }
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        Text {
+                            text: act.label;
+                            color: act.danger ? Theme.danger : Theme.text;
+                            font-size: 12px;
+                            font-weight: act.danger ? 600 : 500;
+                            vertical-alignment: center;
+                        }
+                    }
+                    act-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.triggered(act.id); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── Ctrl+K 快捷搜索浮层(居中卡片 + 搜索历史 + 即搜即跳, UI_PC.md §4.2) ──────
+export component QuickSearchOverlay inherits Rectangle {
+    in property <bool> open: false;
+    in-out property <string> query: "";
+    in property <[string]> history;
+    in property <[string]> suggestions;
+    in property <[MediaItemData]> quick-results;
+    callback submit-search(string);
+    callback query-edited(string);
+    callback open-item(string);
+    callback dismissed();
+
+    width: 100%;
+    height: 100%;
+    visible: root.open;
+    background: #00000088;
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.dismissed(); }
+    }
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 88px;
+        width: min(620px, parent.width - 48px);
+        height: min(500px, card-col.preferred-height + 24px);
+        border-radius: Theme.radius-lg;
+        background: Theme.surface-card;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 36px;
+        drop-shadow-offset-y: 16px;
+        drop-shadow-color: #00000099;
+
+        TouchArea { width: 100%; height: 100%; }
+
+        card-col := VerticalLayout {
+            x: 16px;
+            y: 12px;
+            width: parent.width - 32px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                height: 44px;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        source: @image-url("../icons/search.svg");
+                        width: 18px;
+                        height: 18px;
+                        colorize: Theme.text-muted;
+                    }
+                }
+                TextInput {
+                    text <=> root.query;
+                    color: Theme.text;
+                    font-size: 15px;
+                    vertical-alignment: center;
+                    single-line: true;
+                    horizontal-stretch: 1;
+                    edited => { root.query-edited(root.query); }
+                    accepted => { root.submit-search(root.query); }
+                }
+                Rectangle {
+                    width: 48px;
+                    height: 24px;
+                    y: 10px;
+                    border-radius: Theme.radius-xs;
+                    background: Theme.surface-pill;
+                    Text {
+                        text: "ESC";
+                        color: Theme.text-muted;
+                        font-size: 10px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.dismissed(); }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.border; }
+
+            if root.query != "" && root.suggestions.length > 0: VerticalLayout {
+                spacing: 6px;
+                Text {
+                    text: "搜索联想";
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    font-weight: 600;
+                }
+                Flickable {
+                    height: 30px;
+                    width: 100%;
+                    interactive: true;
+                    content-height: 30px;
+                    content-width: qs-sug-row.preferred-width;
+                    qs-sug-row := HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        for term in root.suggestions: Rectangle {
+                            height: 28px;
+                            width: self.preferred-width;
+                            border-radius: Theme.radius-pill;
+                            background: qs-sug-ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                Text {
+                                    text: term;
+                                    color: Theme.text;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            qs-sug-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.query = term;
+                                    root.submit-search(term);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.query == "" && root.history.length > 0: VerticalLayout {
+                spacing: 8px;
+                Text {
+                    text: "最近搜索";
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    font-weight: 600;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    for h in root.history: Rectangle {
+                        height: 28px;
+                        width: self.preferred-width;
+                        border-radius: Theme.radius-pill;
+                        background: h-ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            Text {
+                                text: h;
+                                color: Theme.text;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                        }
+                        h-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.query = h;
+                                root.submit-search(h);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.quick-results.length > 0: VerticalLayout {
+                spacing: 4px;
+                for it[idx] in root.quick-results: Rectangle {
+                    visible: idx < 6;
+                    height: idx < 6 ? 48px : 0px;
+                    border-radius: Theme.radius-sm;
+                    background: qr-ta.has-hover ? Theme.surface-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 12px;
+                        spacing: 12px;
+                        Rectangle {
+                            width: 28px;
+                            height: 38px;
+                            y: 5px;
+                            border-radius: 4px;
+                            clip: true;
+                            background: Theme.placeholder-bg;
+                            if it.has-poster: Image {
+                                source: it.poster;
+                                width: 100%;
+                                height: 100%;
+                                image-fit: cover;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            Text {
+                                text: it.title;
+                                color: Theme.text;
+                                font-size: 13px;
+                                font-weight: 600;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: it.subtitle != "" ? it.subtitle : it.year;
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                                overflow: elide;
+                            }
+                        }
+                        if it.rating != "": Text {
+                            text: "★ " + it.rating;
+                            color: Theme.gold;
+                            font-size: 11px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                    qr-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open-item(it.id); }
+                    }
+                }
+            }
+
+            if root.query != "": Rectangle {
+                height: 36px;
+                border-radius: Theme.radius-sm;
+                background: go-ta.has-hover ? Theme.surface-hover : Theme.surface-pill;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    alignment: space-between;
+                    Text {
+                        text: "在完整搜索页中查看 “" + root.query + "” 的全部结果（支持跨服聚合 / 含分集）";
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: "回车 ↵";
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                }
+                go-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.submit-search(root.query); }
+                }
+            }
+        }
+    }
+}
+
+// ── Shift+? 全局快捷键一览弹窗(UI_PC.md §5.1) ────────────────────────────────
+export component ShortcutsHelpModal inherits Rectangle {
+    in property <bool> open: false;
+    in property <[ShortcutRowData]> rows;
+    callback dismissed();
+
+    width: 100%;
+    height: 100%;
+    visible: root.open;
+    background: #00000088;
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.dismissed(); }
+    }
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: min(740px, parent.width - 48px);
+        height: min(560px, parent.height - 80px);
+        border-radius: Theme.radius-lg;
+        background: Theme.surface-card;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 36px;
+        drop-shadow-color: #00000099;
+
+        TouchArea { width: 100%; height: 100%; }
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 14px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                VerticalLayout {
+                    spacing: 2px;
+                    Text {
+                        text: "快捷键与手势一览";
+                        color: Theme.text;
+                        font-size: 18px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: "在「设置 → 快捷键」中可自定义所有键盘快捷键；鼠标手势固定生效";
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                    }
+                }
+                Rectangle {
+                    width: 60px;
+                    height: 30px;
+                    border-radius: Theme.radius-sm;
+                    background: close-ta.has-hover ? Theme.surface-hover : Theme.surface-pill;
+                    Text {
+                        text: "关闭";
+                        color: Theme.text;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    close-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.dismissed(); }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.border; }
+
+            Flickable {
+                vertical-stretch: 1;
+                content-height: sc-grid.preferred-height + 8px;
+                sc-grid := VerticalLayout {
+                    width: parent.width;
+                    spacing: 4px;
+                    for row in root.rows: Rectangle {
+                        height: 34px;
+                        border-radius: Theme.radius-xs;
+                        background: row.conflict ? Theme.danger-soft : transparent;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            Rectangle {
+                                width: 44px;
+                                height: 20px;
+                                y: 7px;
+                                border-radius: 4px;
+                                background: Theme.surface-pill;
+                                Text {
+                                    text: row.scope;
+                                    color: Theme.text-muted;
+                                    font-size: 10px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            Text {
+                                text: row.conflict ? (row.label + " (与 " + row.conflict-with + " 冲突)") : row.label;
+                                color: row.conflict ? Theme.danger : Theme.text;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            Rectangle {
+                                height: 22px;
+                                y: 6px;
+                                width: max(52px, self.preferred-width);
+                                border-radius: 5px;
+                                background: Theme.surface;
+                                border-width: 1px;
+                                border-color: row.conflict ? Theme.danger : Theme.border-strong;
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    alignment: center;
+                                    Text {
+                                        text: row.combo;
+                                        color: row.conflict ? Theme.danger : Theme.text;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── ; 按键提示标签层(UI_PC.md §5.2: 按字母快速点击全局导航与常用入口) ────────
+export component KeyHintsOverlay inherits Rectangle {
+    in property <bool> active: false;
+    callback trigger-hint(string);
+    callback dismissed();
+
+    width: 100%;
+    height: 100%;
+    visible: root.active;
+    background: #00000044;
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.dismissed(); }
+    }
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 72px;
+        width: min(640px, parent.width - 48px);
+        height: hint-col.preferred-height + 24px;
+        border-radius: Theme.radius-md;
+        background: Theme.surface-glass;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: Theme.shadow-card;
+
+        hint-col := VerticalLayout {
+            x: 16px;
+            y: 12px;
+            width: parent.width - 32px;
+            spacing: 10px;
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: "按键提示层 · 直接按对应字母跳转，按 Esc 或 ; 退出";
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                    font-weight: 600;
+                }
+                Text {
+                    text: "ESC 退出";
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                for item in [
+                    { key: "H", label: "首页" },
+                    { key: "L", label: "媒体库" },
+                    { key: "E", label: "探索/榜单/日历" },
+                    { key: "D", label: "下载" },
+                    { key: "P", label: "插件" },
+                    { key: "V", label: "服务器" },
+                ]: Rectangle {
+                    height: 34px;
+                    horizontal-stretch: 1;
+                    border-radius: Theme.radius-sm;
+                    background: ht1.has-hover ? Theme.surface-hover : Theme.surface-pill;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 6px;
+                        alignment: center;
+                        Rectangle {
+                            width: 20px;
+                            height: 20px;
+                            y: 7px;
+                            border-radius: 4px;
+                            background: Theme.primary-bg;
+                            Text {
+                                text: item.key;
+                                color: Theme.primary-text;
+                                font-size: 11px;
+                                font-weight: 800;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Text {
+                            text: item.label;
+                            color: Theme.text;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                    }
+                    ht1 := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.trigger-hint(item.key); }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                for item in [
+                    { key: "S", label: "搜索" },
+                    { key: "G", label: "设置" },
+                    { key: "T", label: "切换主题" },
+                    { key: "R", label: "刷新页面" },
+                    { key: "B", label: "返回上一层" },
+                ]: Rectangle {
+                    height: 34px;
+                    horizontal-stretch: 1;
+                    border-radius: Theme.radius-sm;
+                    background: ht2.has-hover ? Theme.surface-hover : Theme.surface-pill;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 6px;
+                        alignment: center;
+                        Rectangle {
+                            width: 20px;
+                            height: 20px;
+                            y: 7px;
+                            border-radius: 4px;
+                            background: Theme.primary-bg;
+                            Text {
+                                text: item.key;
+                                color: Theme.primary-text;
+                                font-size: 11px;
+                                font-weight: 800;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Text {
+                            text: item.label;
+                            color: Theme.text;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                    }
+                    ht2 := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.trigger-hint(item.key); }
+                    }
+                }
+            }
+        }
+    }
+}

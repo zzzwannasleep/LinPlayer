@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +31,15 @@ const (
 
 	aiBatchSize           = 40
 	aiFallbackConfidence  = 0.60
+	defaultAIBatchTimeout = 45 * time.Second
+)
+
+// ErrAIConfigInvalid 表示 AI 翻译/识别配置未填写完整（如缺少 API Key / BaseURL / Model）。
+var ErrAIConfigInvalid = errors.New("localmedia: AI config invalid")
+
+var (
+	aiCodeFenceRe = regexp.MustCompile("(?s)```(?:json)?\\s*(.*?)\\s*```")
+	aiDigitsRe    = regexp.MustCompile(`-?\d+`)
 )
 
 // AIRecognizeItem AI 批量语义识别返回的单条结构化结果（SPEC §4.4）。
@@ -61,6 +73,7 @@ type AIRecognizer struct {
 	ConfigProvider func() translate.Config
 	ModelOverride  string
 	CachePath      string
+	BatchTimeout   time.Duration // 单批请求超时，默认 45s
 
 	cacheMu   sync.Mutex
 	templates map[string]AITemplateEntry
@@ -163,30 +176,50 @@ func normalizeDirTemplateKey(dirPath string) string {
 	if d == "" || d == "." {
 		return ""
 	}
+	// 禁止把通用容器目录（如 Downloads / Movies / TV）写入目录级模板缓存，防止污染不同影视
+	if isGenericContainerDir(path.Base(d)) {
+		return ""
+	}
 	return strings.ToLower(d)
 }
 
 // RecognizeBatch 将一组相对路径（自动按 40 条分批）提交给 LLM 识别结构化影视信息。
-// 返回下标 -> AIRecognizeItem 映射。
+// 返回下标 -> AIRecognizeItem 映射。单批非限流/非取消失败自动降级继续处理后续批次，不阻塞整次扫描。
 func (r *AIRecognizer) RecognizeBatch(ctx context.Context, relPaths []string) (map[int]AIRecognizeItem, error) {
 	if len(relPaths) == 0 {
 		return map[int]AIRecognizeItem{}, nil
 	}
 	cfg := r.ResolveTranslateConfig()
 	if err := cfg.Validate(); err != nil {
-		return nil, fmt.Errorf("localmedia: AI config invalid: %w", err)
+		return nil, fmt.Errorf("%w: %v", ErrAIConfigInvalid, err)
+	}
+
+	timeout := r.BatchTimeout
+	if timeout <= 0 {
+		timeout = defaultAIBatchTimeout
 	}
 
 	out := make(map[int]AIRecognizeItem, len(relPaths))
+	var lastErr error
 	for start := 0; start < len(relPaths); start += aiBatchSize {
+		if ctx.Err() != nil {
+			return out, ctx.Err()
+		}
 		end := start + aiBatchSize
 		if end > len(relPaths) {
 			end = len(relPaths)
 		}
 		chunk := relPaths[start:end]
-		items, err := r.callBatch(ctx, cfg, chunk)
+		batchCtx, cancel := context.WithTimeout(ctx, timeout)
+		items, err := r.callBatch(batchCtx, cfg, chunk)
+		cancel()
 		if err != nil {
-			return out, err
+			if errors.Is(err, ErrRateLimited) || errors.Is(err, context.Canceled) {
+				return out, err
+			}
+			// 单批超时或返回异常时降级跳过，不中断后续批次与整次扫描
+			lastErr = err
+			continue
 		}
 		for _, it := range items {
 			if it.Idx < 0 || it.Idx >= len(chunk) {
@@ -203,7 +236,7 @@ func (r *AIRecognizer) RecognizeBatch(ctx context.Context, relPaths []string) (m
 			}
 			out[globalIdx] = it
 
-			// 为剧集目录写入路径模板缓存
+			// 为非通用剧集目录写入路径模板缓存
 			if it.MediaType == "tv" && it.Title != "" && it.Confidence >= 0.70 {
 				dir := path.Dir(strings.ReplaceAll(chunk[it.Idx-start], "\\", "/"))
 				if dir != "" && dir != "." {
@@ -219,6 +252,9 @@ func (r *AIRecognizer) RecognizeBatch(ctx context.Context, relPaths []string) (m
 			}
 		}
 	}
+	if len(out) == 0 && lastErr != nil {
+		return out, lastErr
+	}
 	return out, nil
 }
 
@@ -233,20 +269,18 @@ func (r *AIRecognizer) callBatch(ctx context.Context, cfg translate.Config, chun
 	}
 	userPayload, _ := json.Marshal(lines)
 
-	sysPrompt := `You are a media filename parser for a personal video library.
-Given a JSON array of {"idx": number, "path": string} relative video file paths, infer the movie or TV show metadata strictly from the path names.
+	sysPrompt := `You are a precision media filename & folder path parser for a Chinese/international video library (TMDB matching).
+Given a JSON array of {"idx": number, "path": string} relative video paths, infer structured movie/TV metadata strictly from the path text.
 Rules:
-1. ONLY parse title, original_title, year, media_type ("movie" or "tv"), season, episode, tmdb_query, and confidence (0.0-1.0).
-2. NEVER invent plot synopsis, cast, or poster URLs.
-3. Return strictly valid JSON object: {"items":[{"idx":0,"media_type":"tv","title":"...","original_title":"...","year":2023,"season":1,"episode":1,"tmdb_query":"...","confidence":0.9}]}.
-4. If unrecognizable, set media_type="unknown" and confidence=0.1.`
+1. Extract ONLY: idx (int), media_type ("movie" | "tv" | "unknown"), title (clean official title without fansub/resolution/codec/subtitle/edition noise), original_title (optional), year (int, 0 if unknown), season (int, 0 for OVA/SP/Specials, 1+ for regular seasons), episode (int, 0 for movies), tmdb_query (the cleanest title string best for TMDB search), confidence (float 0.0-1.0).
+2. Handle Chinese fansub tags (e.g. [VCB-Studio], [Ma10p_1080p]), Chinese season/episode (第一季, 第01集, 第12话, 全24集), bare numbers (01.mp4, 01v2.mkv using parent folder), OVA/SP/Specials (season=0), and bilingual titles (split cleanly into title + original_title, never concatenate both in tmdb_query).
+3. NEVER invent plot synopsis, cast, or poster URLs.
+4. Output ONLY strictly valid JSON object with no markdown or prose:
+{"items":[{"idx":0,"media_type":"tv","title":"...","original_title":"...","year":2023,"season":1,"episode":1,"tmdb_query":"...","confidence":0.9}]}`
 
 	reqBody := map[string]any{
 		"model":       cfg.Model,
 		"temperature": 0.1,
-		"response_format": map[string]string{
-			"type": "json_object",
-		},
 		"messages": []map[string]string{
 			{"role": "system", "content": sysPrompt},
 			{"role": "user", "content": string(userPayload)},
@@ -277,6 +311,10 @@ Rules:
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if msg := strings.TrimSpace(string(body)); msg != "" {
+			return nil, fmt.Errorf("%w: AI HTTP %d: %s", ErrRateLimited, resp.StatusCode, msg)
+		}
 		return nil, fmt.Errorf("%w: AI HTTP %d", ErrRateLimited, resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
@@ -303,32 +341,240 @@ Rules:
 	return ParseAIRecognizeJSON(chatResp.Choices[0].Message.Content)
 }
 
-// ParseAIRecognizeJSON 从模型文本中严格提取 {"items":[...]} 结构（容忍 markdown 代码块包裹）。
+// ParseAIRecognizeJSON 从模型文本中容错提取识别结果：
+// 兼容 ```json 代码块、前后废话文本、裸数组 [...]、字段类型偏差（如字符串数字/clean_title）及截断修复。
 func ParseAIRecognizeJSON(raw string) ([]AIRecognizeItem, error) {
 	s := strings.TrimSpace(raw)
-	// 去除 ```json ... ``` 包裹
-	if strings.HasPrefix(s, "```") {
-		if nl := strings.IndexByte(s, '\n'); nl >= 0 {
-			s = s[nl+1:]
+	if s == "" {
+		return nil, fmt.Errorf("localmedia: empty AI response")
+	}
+
+	// 1. 优先提取任意位置的 ```json ... ``` 代码块（容忍前后废话文本）
+	if m := aiCodeFenceRe.FindStringSubmatch(s); len(m) == 2 && strings.TrimSpace(m[1]) != "" {
+		s = strings.TrimSpace(m[1])
+	}
+
+	// 2. 尝试标准解析：{"items":[...]} / {"results":[...]} / {"data":[...]} 或裸数组 [...]
+	if items, ok := tryDecodeAIJSONPayload(s); ok {
+		return items, nil
+	}
+
+	// 3. 尝试截取最外层 {...} 或 [...] 后再解析
+	if sub := extractOuterJSON(s); sub != "" && sub != s {
+		if items, ok := tryDecodeAIJSONPayload(sub); ok {
+			return items, nil
 		}
-		if end := strings.LastIndex(s, "```"); end >= 0 {
-			s = s[:end]
+	}
+
+	// 4. 截断/尾逗号容错修复：逐个提取完整的 JSON 对象 {...}
+	if recovered := recoverCompleteAIItems(s); len(recovered) > 0 {
+		return recovered, nil
+	}
+
+	return nil, fmt.Errorf("localmedia: parse AI JSON items failed")
+}
+
+func tryDecodeAIJSONPayload(s string) ([]AIRecognizeItem, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil, false
+	}
+	// 裸数组 [...]
+	if strings.HasPrefix(s, "[") {
+		var rawList []map[string]any
+		if json.Unmarshal([]byte(s), &rawList) == nil {
+			return convertRawAIItems(rawList), true
 		}
-		s = strings.TrimSpace(s)
+		return nil, false
 	}
-	// 截取最外层 JSON 对象
-	if start := strings.IndexByte(s, '{'); start >= 0 {
-		if end := strings.LastIndexByte(s, '}'); end > start {
-			s = s[start : end+1]
+	// 包装对象 {"items": [...]} / {"results": [...]} / {"data": [...]}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal([]byte(s), &obj) != nil {
+		return nil, false
+	}
+	for _, key := range []string{"items", "results", "data"} {
+		rawArr, ok := obj[key]
+		if !ok {
+			continue
+		}
+		var rawList []map[string]any
+		if json.Unmarshal(rawArr, &rawList) == nil {
+			return convertRawAIItems(rawList), true
 		}
 	}
-	var env struct {
-		Items []AIRecognizeItem `json:"items"`
+	return nil, false
+}
+
+func extractOuterJSON(s string) string {
+	objStart := strings.IndexByte(s, '{')
+	arrStart := strings.IndexByte(s, '[')
+	switch {
+	case arrStart >= 0 && (objStart < 0 || arrStart < objStart):
+		if end := strings.LastIndexByte(s, ']'); end > arrStart {
+			return s[arrStart : end+1]
+		}
+	case objStart >= 0:
+		if end := strings.LastIndexByte(s, '}'); end > objStart {
+			return s[objStart : end+1]
+		}
 	}
-	if err := json.Unmarshal([]byte(s), &env); err != nil {
-		return nil, fmt.Errorf("localmedia: parse AI JSON items: %w", err)
+	return ""
+}
+
+// recoverCompleteAIItems 从被截断或含尾逗号的 JSON 数组文本中抢救所有已闭合的条目对象。
+func recoverCompleteAIItems(s string) []AIRecognizeItem {
+	// 定位数组起点 '['（优先在 "items"/"results"/"data" 之后）
+	start := strings.IndexByte(s, '[')
+	if start < 0 {
+		return nil
 	}
-	return env.Items, nil
+	body := s[start+1:]
+	var rawList []map[string]any
+	depth := 0
+	inStr := false
+	escaped := false
+	objStart := -1
+
+	for i := 0; i < len(body); i++ {
+		ch := body[i]
+		if inStr {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				escaped = true
+				continue
+			}
+			if ch == '"' {
+				inStr = false
+			}
+			continue
+		}
+		switch ch {
+		case '"':
+			inStr = true
+		case '{':
+			if depth == 0 {
+				objStart = i
+			}
+			depth++
+		case '}':
+			if depth > 0 {
+				depth--
+				if depth == 0 && objStart >= 0 {
+					chunk := body[objStart : i+1]
+					var m map[string]any
+					if json.Unmarshal([]byte(chunk), &m) == nil {
+						rawList = append(rawList, m)
+					}
+					objStart = -1
+				}
+			}
+		}
+	}
+	if len(rawList) == 0 {
+		return nil
+	}
+	return convertRawAIItems(rawList)
+}
+
+func convertRawAIItems(rawList []map[string]any) []AIRecognizeItem {
+	out := make([]AIRecognizeItem, 0, len(rawList))
+	for _, m := range rawList {
+		if m == nil {
+			continue
+		}
+		it := AIRecognizeItem{
+			Idx:           coerceInt(m["idx"], -1),
+			MediaType:     coerceStr(m["media_type"]),
+			Title:         coerceStr(m["title"]),
+			OriginalTitle: coerceStr(m["original_title"]),
+			Year:          coerceInt(m["year"], 0),
+			Season:        coerceInt(m["season"], 0),
+			Episode:       coerceInt(m["episode"], 0),
+			TMDBQuery:     coerceStr(m["tmdb_query"]),
+			Confidence:    coerceFloat(m["confidence"], 0.8),
+		}
+		if it.Title == "" {
+			it.Title = coerceStr(m["clean_title"])
+		}
+		if it.TMDBQuery == "" {
+			it.TMDBQuery = coerceStr(m["clean_title"])
+		}
+		if it.Confidence > 1.0 && it.Confidence <= 100.0 {
+			it.Confidence = it.Confidence / 100.0
+		}
+		if it.Confidence < 0 {
+			it.Confidence = 0
+		}
+		if it.Confidence > 1 {
+			it.Confidence = 1
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
+func coerceStr(v any) string {
+	switch x := v.(type) {
+	case string:
+		return strings.TrimSpace(x)
+	case float64:
+		if x == float64(int64(x)) {
+			return strconv.FormatInt(int64(x), 10)
+		}
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	default:
+		return ""
+	}
+}
+
+func coerceInt(v any, def int) int {
+	switch x := v.(type) {
+	case float64:
+		return int(x)
+	case int:
+		return x
+	case int64:
+		return int(x)
+	case string:
+		s := strings.TrimSpace(x)
+		if s == "" {
+			return def
+		}
+		if n, err := strconv.Atoi(s); err == nil {
+			return n
+		}
+		if m := aiDigitsRe.FindString(s); m != "" {
+			if n, err := strconv.Atoi(m); err == nil {
+				return n
+			}
+		}
+		return def
+	default:
+		return def
+	}
+}
+
+func coerceFloat(v any, def float64) float64 {
+	switch x := v.(type) {
+	case float64:
+		return x
+	case int:
+		return float64(x)
+	case string:
+		s := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(x), "%"))
+		if s == "" {
+			return def
+		}
+		if f, err := strconv.ParseFloat(s, 64); err == nil {
+			return f
+		}
+		return def
+	default:
+		return def
+	}
 }
 
 func normalizeMediaType(t string) string {

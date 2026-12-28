@@ -9,10 +9,11 @@ import (
 
 // ClusterItem 聚类组中的单个文件条目。
 type ClusterItem struct {
-	Node   FileNode
-	Parsed ParsedFile
-	Season int
-	Ep     int
+	Node      FileNode
+	Parsed    ParsedFile
+	Season    int
+	HasSeason bool
+	Ep        int
 }
 
 // ClusterGroup 目录上下文聚类输出的一组同属一部电影或同一部剧的文件。
@@ -52,10 +53,11 @@ func ClusterFiles(files []FileNode, rules *CompiledRules) []ClusterGroup {
 			dirOrder = append(dirOrder, dir)
 		}
 		byDir[dir] = append(byDir[dir], ClusterItem{
-			Node:   f,
-			Parsed: pf,
-			Season: pf.Season,
-			Ep:     pf.Episode,
+			Node:      f,
+			Parsed:    pf,
+			Season:    pf.Season,
+			HasSeason: pf.HasSeason,
+			Ep:        pf.Episode,
 		})
 	}
 	sort.Strings(dirOrder)
@@ -102,7 +104,9 @@ func clusterSingleDir(dir string, items []ClusterItem, rules *CompiledRules) []C
 					year = dirYear
 				}
 				mediaType := "movie"
-				if it.Parsed.HasEpisode || hasDirSeason || it.Parsed.HasBareNumber {
+				if it.Parsed.ExplicitMediaType == "tv" || it.Parsed.ExplicitMediaType == "movie" {
+					mediaType = it.Parsed.ExplicitMediaType
+				} else if it.Parsed.HasEpisode || hasDirSeason || it.Parsed.HasBareNumber {
 					mediaType = "tv"
 				}
 				g = &ClusterGroup{
@@ -118,7 +122,9 @@ func clusterSingleDir(dir string, items []ClusterItem, rules *CompiledRules) []C
 				explicitOrder = append(explicitOrder, key)
 			}
 			applySeasonFallback(&it, dirSeason, hasDirSeason)
-			if it.Parsed.HasEpisode || it.Parsed.HasBareNumber || hasDirSeason {
+			if it.Parsed.ExplicitMediaType == "tv" {
+				g.MediaType = "tv"
+			} else if it.Parsed.ExplicitMediaType != "movie" && (it.Parsed.HasEpisode || it.Parsed.HasBareNumber || hasDirSeason) {
 				g.MediaType = "tv"
 			}
 			g.Items = append(g.Items, it)
@@ -169,6 +175,9 @@ func clusterSingleDir(dir string, items []ClusterItem, rules *CompiledRules) []C
 	var buckets []*bucket
 	for _, it := range remaining {
 		itemTitle := it.Parsed.CleanTitle
+		if it.Parsed.HasBareNumber && it.Parsed.BareTitle != "" {
+			itemTitle = it.Parsed.BareTitle
+		}
 		itemYear := it.Parsed.Year
 		// 单文件且位于专属子目录（非通用目录名如 Downloads）且文件名为空时，继承目录名
 		if itemTitle == "" && len(remaining) == 1 && !isGenericContainerDir(dirTitle) {
@@ -257,6 +266,13 @@ func inferDirContext(dir string, rules *CompiledRules) (title string, year int, 
 		}
 		return title, year, season, hasSeason
 	}
+	// 处理单层带季目录名（如 "三体 第一季 (2023)" 或 "庆余年.Season.2"）
+	if s, ok, stripped := ExtractInlineSeason(parent); ok {
+		cleaned, y := rules.CleanTitleString(stripped)
+		if cleaned != "" {
+			return cleaned, y, s, true
+		}
+	}
 	title, year = rules.CleanTitleString(parent)
 	return title, year, 0, false
 }
@@ -277,25 +293,35 @@ func isCohesiveEpisodeDir(items []ClusterItem, dirTitle string, hasDirSeason boo
 		if it.Parsed.HasEpisode || it.Parsed.HasBareNumber {
 			seqCount++
 		}
-		if it.Parsed.CleanTitle == "" || it.Parsed.HasBareNumber {
+		if it.Parsed.CleanTitle == "" || (it.Parsed.HasBareNumber && it.Parsed.BareTitle == "") {
 			bareOrEmptyTitle++
 		}
 	}
 	if seqCount < 2 || !hasIncrementingSequence(items) {
 		return false
 	}
-	// 如果绝大多数是裸编号（如 01.mp4 / 02.mp4），直接聚为同目录剧集
-	if bareOrEmptyTitle*2 >= len(items) && dirTitle != "" && !isGenericContainerDir(dirTitle) {
+	// 如果绝大多数（>= 80%）是纯裸编号（如 01.mp4 / 02v2.mkv），直接聚为同目录剧集，避免误吞混放电影
+	if bareOrEmptyTitle*10 >= len(items)*8 && dirTitle != "" && !isGenericContainerDir(dirTitle) {
 		return true
 	}
-	// 或者非空片名彼此高度相似
+	// 或者绝大多数具备集号且非空片名彼此高度相似
+	if seqCount*10 < len(items)*8 {
+		return false
+	}
 	return titlesCohesive(items)
+}
+
+func itemEffectiveTitle(it ClusterItem) string {
+	if it.Parsed.HasBareNumber && it.Parsed.BareTitle != "" {
+		return strings.TrimSpace(it.Parsed.BareTitle)
+	}
+	return strings.TrimSpace(it.Parsed.CleanTitle)
 }
 
 func titlesCohesive(items []ClusterItem) bool {
 	var nonEmpty []string
 	for _, it := range items {
-		t := strings.TrimSpace(it.Parsed.CleanTitle)
+		t := itemEffectiveTitle(it)
 		if t != "" {
 			nonEmpty = append(nonEmpty, t)
 		}
@@ -349,15 +375,16 @@ func assignBareEpisodes(items []ClusterItem, dirSeason int, hasDirSeason bool) {
 		if items[i].Ep == 0 && items[i].Parsed.HasBareNumber {
 			items[i].Ep = items[i].Parsed.BareEpNumber
 		}
-		if items[i].Season == 0 && items[i].Ep > 0 {
+		if !items[i].HasSeason && items[i].Season == 0 && items[i].Ep > 0 {
 			items[i].Season = 1
 		}
 	}
 }
 
 func applySeasonFallback(it *ClusterItem, dirSeason int, hasDirSeason bool) {
-	if !it.Parsed.HasSeason && hasDirSeason {
+	if !it.HasSeason && hasDirSeason {
 		it.Season = dirSeason
+		it.HasSeason = true
 	}
 	if it.Ep == 0 && it.Parsed.HasEpisode {
 		it.Ep = it.Parsed.Episode
@@ -370,7 +397,7 @@ func pickSeriesTitle(items []ClusterItem, dirTitle string) string {
 	bestTitle := ""
 	bestCount := 0
 	for _, it := range items {
-		t := strings.TrimSpace(it.Parsed.CleanTitle)
+		t := itemEffectiveTitle(it)
 		if t == "" || isPureDigits(t) {
 			continue
 		}

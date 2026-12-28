@@ -60,6 +60,7 @@ object LinPlayerCommandNames {
         "emby.reportProgress",
         "emby.scanLibraries",
         "emby.search",
+        "emby.searchSuggest",
         "emby.seasonEpisodes",
         "emby.seriesSeasons",
         "emby.providers",
@@ -423,6 +424,7 @@ object LinPlayerCommandNames {
         "localmedia.cancelScan",
         "localmedia.scanStatus",
         "localmedia.unmatched",
+        "localmedia.aiRecognizeUnmatched",
         "localmedia.searchMatch",
         "localmedia.applyMatch",
         "localmedia.reportMediaInfo",
@@ -441,7 +443,7 @@ object LinPlayerCommandNames {
     )
 }
 
-// ---- Emby 浏览与详情 · emby.* (48 条) ----
+// ---- Emby 浏览与详情 · emby.* (49 条) ----
 suspend fun LinPlayerCommands.embyAggregateOverview(args: Map<String, Any?>? = null): JsonElement =
     call("emby.aggregateOverview", args)
 suspend fun LinPlayerCommands.embyAggregateSearch(args: Map<String, Any?>? = null): JsonElement =
@@ -504,6 +506,8 @@ suspend fun LinPlayerCommands.embyScanLibraries(args: Map<String, Any?>? = null)
     call("emby.scanLibraries", args)
 suspend fun LinPlayerCommands.embySearch(args: Map<String, Any?>? = null): JsonElement =
     call("emby.search", args)
+suspend fun LinPlayerCommands.embySearchSuggest(args: Map<String, Any?>? = null): JsonElement =
+    call("emby.searchSuggest", args)
 suspend fun LinPlayerCommands.embySeasonEpisodes(args: Map<String, Any?>? = null): JsonElement =
     call("emby.seasonEpisodes", args)
 suspend fun LinPlayerCommands.embySeriesSeasons(args: Map<String, Any?>? = null): JsonElement =
@@ -1239,7 +1243,7 @@ suspend fun LinPlayerCommands.mihomoStatus(args: Map<String, Any?>? = null): Jso
 suspend fun LinPlayerCommands.mihomoLogs(args: Map<String, Any?>? = null): JsonElement =
     call("mihomo.logs", args)
 
-// ---- 本地与网盘刮削 · localmedia.* (12 条) ----
+// ---- 本地与网盘刮削 · localmedia.* (13 条) ----
 suspend fun LinPlayerCommands.localmediaGetSettings(args: Map<String, Any?>? = null): JsonElement =
     call("localmedia.getSettings", args)
 suspend fun LinPlayerCommands.localmediaSetSettings(args: Map<String, Any?>? = null): JsonElement =
@@ -1256,6 +1260,8 @@ suspend fun LinPlayerCommands.localmediaScanStatus(args: Map<String, Any?>? = nu
     call("localmedia.scanStatus", args)
 suspend fun LinPlayerCommands.localmediaUnmatched(args: Map<String, Any?>? = null): JsonElement =
     call("localmedia.unmatched", args)
+suspend fun LinPlayerCommands.localmediaAiRecognizeUnmatched(args: Map<String, Any?>? = null): JsonElement =
+    call("localmedia.aiRecognizeUnmatched", args)
 suspend fun LinPlayerCommands.localmediaSearchMatch(args: Map<String, Any?>? = null): JsonElement =
     call("localmedia.searchMatch", args)
 suspend fun LinPlayerCommands.localmediaApplyMatch(args: Map<String, Any?>? = null): JsonElement =

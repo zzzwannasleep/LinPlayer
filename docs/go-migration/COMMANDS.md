@@ -89,6 +89,7 @@
 | [x] | `emby.reportProgress` | `report_progress` | `pos: f64, paused: bool` | `Result<(), String>` | ✅ |
 | [x] | `emby.scanLibraries` | `scan_libraries` | `—` | `Result<(), String>` | ✅ |
 | [x] | `emby.search` | `search` | `query: String, types: Option<Vec<String>>, limit: Option<u32>, parent_id: Option<String>` | `Result<Vec<Item>, String>` | ✅ |
+| [x] | `emby.searchSuggest` | **新增** | `query: String, limit: Option<u32>` | `Vec<String>` | ✅ | <!-- 首字母 / 关键词搜索联想（爱奇艺 Suggest，无需登录会话） -->
 | [x] | `emby.seasonEpisodes` | `season_episodes` | `parent_id: String, start_index: Option<i64>, limit: Option<i64>` | `Page` | ✅ |
 | [x] | `emby.seriesSeasons` | `series_seasons` | `series_id: String` | `Result<Vec<emby::SeasonInfo>, String>` | ✅ |
 | [x] | `emby.providers` | **新增** | `item_id: String, series_id: Option<String>` | `Map<String,String>` | ✅ | <!-- 条目的外部 id 表(tmdb/imdb/…),键小写。同步插件拿它对 Trakt 条目;分集自己没刮到就问它所属的剧 -->
@@ -505,7 +506,7 @@
 | [x] | `mihomo.status` | **新增** | `—` | `{running, version, controller, home_dir}` | ✅ |
 | [x] | `mihomo.logs` | **新增** | `—` | `{lines}` | ✅ |
 
-### 本地与网盘刮削 · `localmedia.*` — 12 条
+### 本地与网盘刮削 · `localmedia.*` — 13 条
 
 | 移植 | 新命令名 | 现有名 | 参数 | 返回 | 安卓已注册 |
 |:--:|---|---|---|---|:--:|
@@ -517,6 +518,7 @@
 | [x] | `localmedia.cancelScan` | **新增** | `server_id` | `{canceled}` | ✅ |
 | [x] | `localmedia.scanStatus` | **新增** | `server_id` | `{state, phase, scanned_files, matched, unmatched, total_discovered, current_name, error?}` | ✅ |
 | [x] | `localmedia.unmatched` | **新增** | `server_id, start?, limit?` | `{items, total}` | ✅ |
+| [x] | `localmedia.aiRecognizeUnmatched` | **新增** | `server_id?` | `{started, total}` | ✅ |
 | [x] | `localmedia.searchMatch` | **新增** | `query, media_type?, year?` | `{candidates}` | ✅ |
 | [x] | `localmedia.applyMatch` | **新增** | `server_id, target_id, file_ids?, media_type, tmdb_id, season?, episode?` | `{ok, new_item_id}` | ✅ |
 | [x] | `localmedia.reportMediaInfo` | **新增** | `server_id, item_id, file_id, duration_secs, video_width?, video_height?, video_codec?, video_range?, bitrate?, container?, audio_tracks?, sub_tracks?` | `{updated}` | ✅ |

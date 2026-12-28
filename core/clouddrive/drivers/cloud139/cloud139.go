@@ -111,7 +111,7 @@ func (d *Driver) StartQR(ctx context.Context, c *http.Client, _ string) (*drv.QR
 			QRCodeURL string `json:"qrCodeUrl"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := drv.UnmarshalJSON(raw, &resp, "移动云盘获取二维码"); err != nil {
 		return nil, err
 	}
 	if resp.Data.QRCodeID == "" {
@@ -147,7 +147,7 @@ func (d *Driver) PollQR(ctx context.Context, c *http.Client, state map[string]st
 			Account       string `json:"account"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := drv.UnmarshalJSON(raw, &resp, "移动云盘查询扫码状态"); err != nil {
 		return nil, err
 	}
 	switch strings.ToUpper(resp.Data.Status) {
@@ -156,6 +156,9 @@ func (d *Driver) PollQR(ctx context.Context, c *http.Client, state map[string]st
 	case "SCANNED":
 		return &drv.QRPollResult{Status: drv.QRStatusScanned, Message: "已扫码，请在移动云盘 App 确认"}, nil
 	case "CONFIRMED":
+		if strings.TrimSpace(resp.Data.Authorization) == "" {
+			return &drv.QRPollResult{Status: drv.QRStatusError, Message: "移动云盘扫码确认成功但未返回凭据"}, nil
+		}
 		acct := resp.Data.Account
 		if acct == "" {
 			acct = "cloud139"
@@ -202,7 +205,7 @@ func (d *Driver) SendSMS(ctx context.Context, c *http.Client, phone string) (*dr
 			Cooldown  int    `json:"cooldown"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := drv.UnmarshalJSON(raw, &resp, "移动云盘发送短信"); err != nil {
 		return nil, err
 	}
 	sid := resp.Data.SessionID
@@ -238,6 +241,9 @@ func (d *Driver) LoginSMS(ctx context.Context, c *http.Client, sessionID, phone,
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		return nil, source.Auth("短信验证码错误或已过期")
 	}
+	if status < 200 || status >= 300 {
+		return nil, source.Msg("移动云盘短信登录服务异常 (HTTP %d)", status)
+	}
 	var resp struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
@@ -246,7 +252,7 @@ func (d *Driver) LoginSMS(ctx context.Context, c *http.Client, sessionID, phone,
 			Account       string `json:"account"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := drv.UnmarshalJSON(raw, &resp, "移动云盘短信登录"); err != nil {
 		return nil, err
 	}
 	if resp.Data.Authorization == "" {
@@ -308,13 +314,16 @@ func (d *Driver) passwordAuth(ctx context.Context, c *http.Client, username, pas
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		return "", source.Auth("移动云盘账号或密码错误")
 	}
+	if status < 200 || status >= 300 {
+		return "", source.Msg("移动云盘账密登录服务异常 (HTTP %d)", status)
+	}
 	var resp struct {
 		Message string `json:"message"`
 		Data    struct {
 			Authorization string `json:"authorization"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := drv.UnmarshalJSON(raw, &resp, "移动云盘账密登录"); err != nil {
 		return "", err
 	}
 	if resp.Data.Authorization == "" {
@@ -333,6 +342,7 @@ func (d *Driver) LoginCookie(ctx context.Context, c *http.Client, cookie, name s
 	if strings.HasPrefix(cookie, "Basic ") || strings.HasPrefix(cookie, "Bearer ") || !strings.Contains(cookie, "=") {
 		extra["authorization"] = cookie
 	} else {
+		cookie = drv.SanitizeCookie(cookie)
 		extra["cookie"] = cookie
 		if auth := drv.ExtractCookieKey(cookie, "authorization"); auth != "" {
 			extra["authorization"] = auth
@@ -404,28 +414,38 @@ func (d *Driver) ProbeRoot(ctx context.Context, c *http.Client, s *source.Server
 	return err
 }
 
+func (d *Driver) refreshForServer(ctx context.Context, c *http.Client, s *source.Server) error {
+	if s.Username == nil || *s.Username == "" || s.Password == nil || *s.Password == "" {
+		return source.Auth("移动云盘鉴权已失效，请重新登录")
+	}
+	updates, err := d.rotator.Refresh(s.ID, func() (map[string]string, error) {
+		auth, aerr := d.passwordAuth(ctx, c, *s.Username, *s.Password)
+		if aerr != nil {
+			return nil, aerr
+		}
+		return map[string]string{"authorization": auth, "access_token": auth}, nil
+	})
+	if err != nil {
+		return err
+	}
+	if auth := updates["authorization"]; auth != "" {
+		if s.Extra == nil {
+			s.Extra = map[string]string{}
+		}
+		s.Extra["authorization"] = auth
+		s.Token = &auth
+	}
+	return nil
+}
+
 func (d *Driver) ListDir(ctx context.Context, c *http.Client, s *source.Server, dirID string) ([]drv.FileNode, error) {
 	if err := d.rl.Wait(ctx, s.ID); err != nil {
 		return nil, err
 	}
 	nodes, needRenew, err := d.listDirOnce(ctx, c, s, dirID)
 	if err != nil && needRenew && s.Username != nil && *s.Username != "" && s.Password != nil && *s.Password != "" {
-		updates, rerr := d.rotator.Refresh(s.ID, func() (map[string]string, error) {
-			auth, aerr := d.passwordAuth(ctx, c, *s.Username, *s.Password)
-			if aerr != nil {
-				return nil, aerr
-			}
-			return map[string]string{"authorization": auth, "access_token": auth}, nil
-		})
-		if rerr != nil {
+		if rerr := d.refreshForServer(ctx, c, s); rerr != nil {
 			return nil, rerr
-		}
-		if auth := updates["authorization"]; auth != "" {
-			if s.Extra == nil {
-				s.Extra = map[string]string{}
-			}
-			s.Extra["authorization"] = auth
-			s.Token = &auth
 		}
 		nodes, _, err = d.listDirOnce(ctx, c, s, dirID)
 	}
@@ -434,20 +454,121 @@ func (d *Driver) ListDir(ctx context.Context, c *http.Client, s *source.Server, 
 
 func (d *Driver) listDirOnce(ctx context.Context, c *http.Client, s *source.Server, dirID string) ([]drv.FileNode, bool, error) {
 	parentID := strings.TrimSpace(dirID)
-	if parentID == "" {
+	if parentID == "" || parentID == "0" || strings.EqualFold(parentID, "root") {
 		parentID = "/"
 	}
 	cloudID := drv.ExtraGet(s, "cloud_id")
-	payload := map[string]any{
-		"parentFileId":   parentID,
-		"pageInfo":       map[string]int{"pageSize": 200},
-		"orderBy":        "name",
-		"orderDirection": "ASC",
-	}
 	endpoint := d.APIBase + "/hcy/file/list"
 	if cloudID != "" {
-		payload["cloudID"] = cloudID
 		endpoint = d.APIBase + "/hcy/family/file/list"
+	}
+
+	const maxPages = 50
+	var out []drv.FileNode
+	cursor := ""
+	seenCursors := map[string]bool{}
+
+	for page := 0; page < maxPages; page++ {
+		if page > 0 {
+			if err := d.rl.Wait(ctx, s.ID); err != nil {
+				return nil, false, err
+			}
+		}
+		pageInfo := map[string]any{"pageSize": 200}
+		if cursor != "" {
+			pageInfo["pageCursor"] = cursor
+		}
+		payload := map[string]any{
+			"parentFileId":   parentID,
+			"pageInfo":       pageInfo,
+			"orderBy":        "name",
+			"orderDirection": "ASC",
+		}
+		if cloudID != "" {
+			payload["cloudID"] = cloudID
+		}
+		bodyBytes, _ := json.Marshal(payload)
+		raw, status, _, err := drv.DoJSON(ctx, c, http.MethodPost, endpoint, payload, d.signedHeaders(s, string(bodyBytes)))
+		if err != nil {
+			return nil, false, err
+		}
+		if err := drv.CheckStatus(d.rl, s.ID, status, raw); err != nil {
+			return nil, status == http.StatusUnauthorized, err
+		}
+
+		var resp struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+			Data    struct {
+				NextPageCursor string `json:"nextPageCursor"`
+				Items          []struct {
+					FileID    string `json:"fileId"`
+					Name      string `json:"name"`
+					Type      string `json:"type"` // folder / file
+					Size      int64  `json:"size"`
+					UpdatedAt string `json:"updatedAt"`
+					MD5       string `json:"contentHash"`
+				} `json:"items"`
+			} `json:"data"`
+		}
+		if err := drv.UnmarshalJSON(raw, &resp, "移动云盘列目录"); err != nil {
+			return nil, false, err
+		}
+		if resp.Code == "401" || resp.Code == "0001" {
+			return nil, true, source.Auth("移动云盘鉴权已失效: %s", resp.Message)
+		}
+		if resp.Code != "" && resp.Code != "0000" {
+			return nil, false, source.Msg("移动云盘列目录失败(%s): %s", resp.Code, resp.Message)
+		}
+
+		for _, item := range resp.Data.Items {
+			var modUnix int64
+			if item.UpdatedAt != "" {
+				if t, err := time.Parse(time.RFC3339, item.UpdatedAt); err == nil {
+					modUnix = t.Unix()
+				}
+			}
+			out = append(out, drv.FileNode{
+				ID:       item.FileID,
+				Name:     item.Name,
+				RelPath:  item.Name,
+				IsDir:    item.Type == "folder",
+				Size:     item.Size,
+				ModTime:  modUnix,
+				ETag:     item.MD5,
+				ParentID: parentID,
+			})
+		}
+		if resp.Data.NextPageCursor == "" || seenCursors[resp.Data.NextPageCursor] {
+			break
+		}
+		seenCursors[resp.Data.NextPageCursor] = true
+		cursor = resp.Data.NextPageCursor
+	}
+	return out, false, nil
+}
+
+func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Server, node drv.FileNode, _ string) (*source.ResolvedPlay, error) {
+	if err := d.rl.Wait(ctx, s.ID); err != nil {
+		return nil, err
+	}
+	rp, needRenew, err := d.resolvePlayOnce(ctx, c, s, node)
+	if err != nil && needRenew && s.Username != nil && *s.Username != "" && s.Password != nil && *s.Password != "" {
+		if rerr := d.refreshForServer(ctx, c, s); rerr != nil {
+			return nil, rerr
+		}
+		rp, _, err = d.resolvePlayOnce(ctx, c, s, node)
+	}
+	return rp, err
+}
+
+func (d *Driver) resolvePlayOnce(ctx context.Context, c *http.Client, s *source.Server, node drv.FileNode) (*source.ResolvedPlay, bool, error) {
+	cloudID := drv.ExtraGet(s, "cloud_id")
+	payload := map[string]any{"fileId": node.ID}
+	endpoint := d.APIBase + "/hcy/file/getDownloadUrl"
+	if cloudID != "" {
+		payload["cloudID"] = cloudID
+		endpoint = d.APIBase + "/hcy/family/file/getDownloadUrl"
 	}
 	bodyBytes, _ := json.Marshal(payload)
 	raw, status, _, err := drv.DoJSON(ctx, c, http.MethodPost, endpoint, payload, d.signedHeaders(s, string(bodyBytes)))
@@ -462,83 +583,20 @@ func (d *Driver) listDirOnce(ctx context.Context, c *http.Client, s *source.Serv
 		Code    string `json:"code"`
 		Message string `json:"message"`
 		Data    struct {
-			Items []struct {
-				FileID    string `json:"fileId"`
-				Name      string `json:"name"`
-				Type      string `json:"type"` // folder / file
-				Size      int64  `json:"size"`
-				UpdatedAt string `json:"updatedAt"`
-				MD5       string `json:"contentHash"`
-			} `json:"items"`
+			URL string `json:"url"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := drv.UnmarshalJSON(raw, &resp, "移动云盘获取直链"); err != nil {
 		return nil, false, err
 	}
 	if resp.Code == "401" || resp.Code == "0001" {
 		return nil, true, source.Auth("移动云盘鉴权已失效: %s", resp.Message)
 	}
-	if resp.Code != "" && resp.Code != "0000" {
-		return nil, false, source.Msg("移动云盘列目录失败(%s): %s", resp.Code, resp.Message)
-	}
-
-	out := make([]drv.FileNode, 0, len(resp.Data.Items))
-	for _, item := range resp.Data.Items {
-		var modUnix int64
-		if item.UpdatedAt != "" {
-			if t, err := time.Parse(time.RFC3339, item.UpdatedAt); err == nil {
-				modUnix = t.Unix()
-			}
-		}
-		out = append(out, drv.FileNode{
-			ID:       item.FileID,
-			Name:     item.Name,
-			RelPath:  item.Name,
-			IsDir:    item.Type == "folder",
-			Size:     item.Size,
-			ModTime:  modUnix,
-			ETag:     item.MD5,
-			ParentID: parentID,
-		})
-	}
-	return out, false, nil
-}
-
-func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Server, node drv.FileNode, _ string) (*source.ResolvedPlay, error) {
-	if err := d.rl.Wait(ctx, s.ID); err != nil {
-		return nil, err
-	}
-	cloudID := drv.ExtraGet(s, "cloud_id")
-	payload := map[string]any{"fileId": node.ID}
-	endpoint := d.APIBase + "/hcy/file/getDownloadUrl"
-	if cloudID != "" {
-		payload["cloudID"] = cloudID
-		endpoint = d.APIBase + "/hcy/family/file/getDownloadUrl"
-	}
-	bodyBytes, _ := json.Marshal(payload)
-	raw, status, _, err := drv.DoJSON(ctx, c, http.MethodPost, endpoint, payload, d.signedHeaders(s, string(bodyBytes)))
-	if err != nil {
-		return nil, err
-	}
-	if err := drv.CheckStatus(d.rl, s.ID, status, raw); err != nil {
-		return nil, err
-	}
-
-	var resp struct {
-		Code    string `json:"code"`
-		Message string `json:"message"`
-		Data    struct {
-			URL string `json:"url"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, err
-	}
 	if resp.Data.URL == "" {
-		return nil, source.Msg("移动云盘获取直链失败(%s): %s", resp.Code, resp.Message)
+		return nil, false, source.Msg("移动云盘获取直链失败(%s): %s", resp.Code, resp.Message)
 	}
 	rp := source.Simple(resp.Data.URL, node.Name, map[string]string{
 		"Referer": "https://yun.139.com/",
 	})
-	return &rp, nil
+	return &rp, false, nil
 }

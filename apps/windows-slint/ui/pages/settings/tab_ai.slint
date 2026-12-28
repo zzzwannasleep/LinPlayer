@@ -82,14 +82,11 @@ export component SettingsTabAi inherits VerticalLayout {
 
         SettingRow {
             title: "服务商预设";
-            subtitle: "切换后自动填入默认 Base URL 与推荐模型";
+            subtitle: "选择 DeepSeek 自动填入官方地址与模型；选择自定义将清空输入框便于填写";
             HorizontalLayout {
                 spacing: 6px;
                 SettingChip { label: "DeepSeek"; active: root.ai-provider == "deepseek"; clicked => { root.select-ai-provider("deepseek"); } }
-                SettingChip { label: "OpenAI"; active: root.ai-provider == "openai"; clicked => { root.select-ai-provider("openai"); } }
-                SettingChip { label: "硅基流动"; active: root.ai-provider == "siliconflow"; clicked => { root.select-ai-provider("siliconflow"); } }
-                SettingChip { label: "Ollama"; active: root.ai-provider == "ollama"; clicked => { root.select-ai-provider("ollama"); } }
-                SettingChip { label: "自定义"; active: root.ai-provider == "custom"; clicked => { root.select-ai-provider("custom"); } }
+                SettingChip { label: "自定义"; active: root.ai-provider != "deepseek"; clicked => { root.select-ai-provider("custom"); } }
             }
         }
 
@@ -114,8 +111,8 @@ export component SettingsTabAi inherits VerticalLayout {
             VerticalLayout {
                 horizontal-stretch: 1;
                 spacing: 5px;
-                Text { text: root.ai-provider == "ollama" ? "API Key（本地 Ollama 可留空）" : "API Key（本地保存，界面掩码）"; color: Theme.text-secondary; font-size: 12.5px; }
-                CinemaInput { text <=> root.ai-api-key; password: true; placeholder: root.ai-provider == "ollama" ? "本地免 Key" : "sk-..."; input-height: 36px; }
+                Text { text: root.ai-provider == "deepseek" ? "API Key（本地保存，界面掩码）" : "API Key（本地保存，界面掩码；本地服务可留空）"; color: Theme.text-secondary; font-size: 12.5px; }
+                CinemaInput { text <=> root.ai-api-key; password: true; placeholder: "sk-..."; input-height: 36px; }
             }
             VerticalLayout {
                 alignment: end;

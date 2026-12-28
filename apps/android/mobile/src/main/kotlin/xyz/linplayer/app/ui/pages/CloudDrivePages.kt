@@ -17,6 +17,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -75,6 +77,8 @@ import xyz.linplayer.app.data.long
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
 import xyz.linplayer.app.data.strList
+import xyz.linplayer.app.ui.Route
+import xyz.linplayer.app.ui.switchTab
 import xyz.linplayer.app.ui.components.Body
 import xyz.linplayer.app.ui.components.BtnKind
 import xyz.linplayer.app.ui.components.Dim2
@@ -206,6 +210,7 @@ private fun decodeBase64Bitmap(raw: String?): ImageBitmap? {
 /**
  * 添加网盘页面（支持全部登录方式：扫码、账密、短信、Cookie + 内置 WebView 自动抓 Cookie、Token/api.oplist.org）。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AddCloudDrivePage(nav: NavController) {
     val app = LocalApp.current
@@ -234,16 +239,23 @@ fun AddCloudDrivePage(nav: NavController) {
         loading = false
     }
 
+    val enterPosterWall: () -> Unit = {
+        nav.switchTab(Route.Home)
+    }
+
     val onLoginSuccess: (CloudDriverMeta, JsonObject?) -> Unit = { driver, accountObj ->
         scope.launch {
-            app.refreshSession()
             val serverId = accountObj.str("server_id")
+            if (!serverId.isNullOrBlank()) {
+                runCatching { app.call("account.setActiveServer", args("server_id" to serverId)) }
+            }
+            app.refreshSession()
             val accName = accountObj.str("name")?.takeIf { it.isNotBlank() } ?: driver.name
-            app.toast("已添加「$accName」", ToastKind.Ok)
+            app.toast("已添加「$accName」，正在进入专属海报墙", ToastKind.Ok)
             if (driver.supportsSpaces && !serverId.isNullOrBlank()) {
                 spacePickerFor = serverId to accName
             } else {
-                nav.popBackStack()
+                enterPosterWall()
             }
         }
     }
@@ -274,20 +286,35 @@ fun AddCloudDrivePage(nav: NavController) {
                 icon = LpIcons.cloud,
             )
 
-            selected == null -> LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    start = Sp.x16,
-                    top = Sp.x10,
-                    end = Sp.x16,
-                    bottom = pad.calculateBottomPadding() + Sp.x20,
-                ),
-                horizontalArrangement = Arrangement.spacedBy(Sp.x10),
-                verticalArrangement = Arrangement.spacedBy(Sp.x10),
+            selected == null -> Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(
+                        start = Sp.x16,
+                        top = Sp.x10,
+                        end = Sp.x16,
+                        bottom = pad.calculateBottomPadding() + Sp.x26,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(Sp.x12),
             ) {
-                items(drivers, key = { it.kind }) { d ->
-                    CloudDriverCard(driver = d, onClick = { selected = d })
+                Dim3("支持 ${drivers.size} 种主流网盘，登录后自动进入专属海报墙")
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+                    verticalArrangement = Arrangement.spacedBy(Sp.x8),
+                    maxItemsInEachRow = 2,
+                ) {
+                    drivers.forEach { d ->
+                        CloudDriverCard(
+                            driver = d,
+                            modifier = Modifier.weight(1f),
+                            onClick = { selected = d },
+                        )
+                    }
+                    if (drivers.size % 2 == 1) {
+                        Spacer(Modifier.weight(1f))
+                    }
                 }
             }
 
@@ -308,11 +335,14 @@ fun AddCloudDrivePage(nav: NavController) {
             serverName = name,
             onDismiss = {
                 spacePickerFor = null
-                nav.popBackStack()
+                enterPosterWall()
             },
             onPicked = {
                 spacePickerFor = null
-                nav.popBackStack()
+                scope.launch {
+                    app.refreshSession()
+                    enterPosterWall()
+                }
             },
         )
     }
@@ -321,12 +351,12 @@ fun AddCloudDrivePage(nav: NavController) {
 @Composable
 private fun CloudDriverCard(
     driver: CloudDriverMeta,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val c = Lp.colors
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = modifier
             .lpGlass(shape = RoundedCornerShape(LpRadius.card), alpha = 0.76f, border = true)
             .pressable(onClick)
             .padding(Sp.x12),
@@ -362,6 +392,7 @@ private fun CloudDriverCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CloudDriveLoginContent(
     driver: CloudDriverMeta,
@@ -527,11 +558,10 @@ private fun CloudDriveLoginContent(
         verticalArrangement = Arrangement.spacedBy(Sp.x12),
     ) {
         if (modes.size > 1) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+                verticalArrangement = Arrangement.spacedBy(Sp.x8),
             ) {
                 modes.forEach { m ->
                     LpPill(
@@ -547,11 +577,10 @@ private fun CloudDriveLoginContent(
             "qr" -> {
                 if (defaultQrClients.isNotEmpty()) {
                     Dim3("登录端型（防互踢）")
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+                        verticalArrangement = Arrangement.spacedBy(Sp.x8),
                     ) {
                         defaultQrClients.forEach { cl ->
                             LpPill(
@@ -892,12 +921,24 @@ private fun CloudDriveLoginContent(
         }
 
         errorMsg?.let { msg ->
-            Text(
-                text = msg,
-                color = c.bad,
-                style = Lp.type.meta,
-                modifier = Modifier.padding(horizontal = Sp.x4),
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(LpRadius.card))
+                    .background(c.badDim)
+                    .border(Dim.hairline, c.bad.copy(alpha = 0.45f), RoundedCornerShape(LpRadius.card))
+                    .padding(horizontal = Sp.x12, vertical = Sp.x10),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+            ) {
+                Icon(LpIcons.info, null, Modifier.size(16.dp), tint = c.bad)
+                Text(
+                    text = msg,
+                    color = c.bad,
+                    style = Lp.type.meta,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
     }
 
@@ -932,6 +973,7 @@ private fun WebViewCookieCaptureDialog(
     val c = Lp.colors
     var progress by remember { mutableIntStateOf(0) }
     var currentUrl by remember { mutableStateOf(target.loginUrl) }
+    var statusTip by remember { mutableStateOf("登录完成后将自动识别关键凭据") }
     var capturedOnce by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
@@ -993,8 +1035,11 @@ private fun WebViewCookieCaptureDialog(
         val ck = collectCookieString(url)
         if (ck.isNotBlank() && (force || hasRequiredAuthKeys(ck))) {
             capturedOnce = true
+            statusTip = "已提取凭据，正在验证…"
             cleanupWebView()
             onCaptured(ck)
+        } else if (force) {
+            statusTip = "暂未检测到登录 Cookie，请先在网页中完成登录"
         }
     }
 
@@ -1045,10 +1090,11 @@ private fun WebViewCookieCaptureDialog(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "登录完成后自动提取凭据",
+                        text = statusTip,
                         color = c.fg3,
                         style = Lp.type.meta,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 LpButton(

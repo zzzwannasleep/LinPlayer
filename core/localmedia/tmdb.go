@@ -5,6 +5,7 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"linplayer/core/fsx"
 	"linplayer/core/httpx"
@@ -27,6 +29,15 @@ import (
 const (
 	tmdbCacheTTL      = 7 * 24 * time.Hour
 	tmdbMinMatchScore = 0.45
+)
+
+var (
+	// ErrTMDBKeyMissing 表示未配置 TMDB API Key。
+	ErrTMDBKeyMissing = errors.New("localmedia: TMDB API key not configured")
+	// ErrTMDBUnauthorized 表示 TMDB API Key 无效或被拒（HTTP 401）。
+	ErrTMDBUnauthorized = errors.New("localmedia: TMDB API key invalid or unauthorized (HTTP 401)")
+	// ErrTMDBNetwork 表示 TMDB 网络不可达或请求超时。
+	ErrTMDBNetwork = errors.New("localmedia: TMDB network unreachable")
 )
 
 // MatchCandidate 手动重新识别与自动匹配共用的 TMDB 候选条目。
@@ -130,7 +141,7 @@ func (c *TMDBClient) getCachedJSON(ctx context.Context, cacheKey, endpoint strin
 	// 3. 网络请求
 	key := c.key()
 	if key == "" {
-		return nil, fmt.Errorf("localmedia: TMDB API key not configured")
+		return nil, ErrTMDBKeyMissing
 	}
 	u := strings.TrimRight(c.BaseURL, "/") + endpoint
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -152,15 +163,21 @@ func (c *TMDBClient) getCachedJSON(ctx context.Context, cacheKey, endpoint strin
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %v", ErrTMDBNetwork, err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return nil, ErrTMDBUnauthorized
+	}
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden {
 		return nil, fmt.Errorf("%w: TMDB HTTP %d", ErrRateLimited, resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", ErrTMDBNetwork, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("localmedia: TMDB HTTP %d", resp.StatusCode)
@@ -212,6 +229,7 @@ func (c *TMDBClient) writeDiskCache(cacheKey string, now int64, body []byte) {
 }
 
 // Search 按 mediaType ("movie" | "tv" | "all") 搜索 TMDB 并按候选打分降序返回。
+// 支持年份放宽重试、中英混排标题拆分重试与 zh-CN -> en-US 语言回退。
 func (c *TMDBClient) Search(ctx context.Context, query, mediaType string, year int) ([]MatchCandidate, error) {
 	q := strings.TrimSpace(query)
 	if q == "" {
@@ -222,23 +240,45 @@ func (c *TMDBClient) Search(ctx context.Context, query, mediaType string, year i
 		mt = "all"
 	}
 
-	var all []MatchCandidate
-	if mt == "movie" || mt == "all" {
-		m, err := c.searchType(ctx, "movie", q, year)
-		if err != nil && mt == "movie" {
-			return nil, err
-		}
-		all = append(all, m...)
+	all, err := c.searchOnce(ctx, q, mt, year, "zh-CN")
+	if err != nil {
+		return nil, err
 	}
-	if mt == "tv" || mt == "all" {
-		t, err := c.searchType(ctx, "tv", q, year)
-		if err != nil && mt == "tv" {
-			return nil, err
+	// 年份严格过滤无结果时，放宽年份再搜（打分阶段仍用原 year 计算偏差）
+	if len(all) == 0 && year > 0 {
+		if relaxed, err2 := c.searchOnce(ctx, q, mt, 0, "zh-CN"); err2 == nil {
+			all = relaxed
 		}
-		all = append(all, t...)
 	}
+	// 中英双语片名（如 "奥本海默 Oppenheimer"）无结果时，拆分中文与英文子查询重试
+	if len(all) == 0 {
+		for _, subQ := range splitBilingualQueries(q) {
+			subCands, err2 := c.searchOnce(ctx, subQ, mt, year, "zh-CN")
+			if err2 == nil && len(subCands) == 0 && year > 0 {
+				subCands, err2 = c.searchOnce(ctx, subQ, mt, 0, "zh-CN")
+			}
+			if err2 == nil && len(subCands) > 0 {
+				all = append(all, subCands...)
+				break
+			}
+		}
+	}
+	// zh-CN 仍无结果时回退 en-US
+	if len(all) == 0 {
+		if enCands, err2 := c.searchOnce(ctx, q, mt, 0, "en-US"); err2 == nil {
+			all = enCands
+		}
+	}
+
+	scoreQueries := append([]string{q}, splitBilingualQueries(q)...)
 	for i := range all {
-		all[i].Score = ScoreCandidate(q, year, all[i])
+		bestScore := 0.0
+		for _, sq := range scoreQueries {
+			if sc := ScoreCandidate(sq, year, all[i]); sc > bestScore {
+				bestScore = sc
+			}
+		}
+		all[i].Score = bestScore
 	}
 	sort.SliceStable(all, func(i, j int) bool {
 		if all[i].Score != all[j].Score {
@@ -249,9 +289,89 @@ func (c *TMDBClient) Search(ctx context.Context, query, mediaType string, year i
 	return all, nil
 }
 
-func (c *TMDBClient) searchType(ctx context.Context, kind, query string, year int) ([]MatchCandidate, error) {
+func (c *TMDBClient) searchOnce(ctx context.Context, q, mt string, year int, lang string) ([]MatchCandidate, error) {
+	var all []MatchCandidate
+	var firstErr error
+	var okCalls int
+
+	if mt == "movie" || mt == "all" {
+		m, err := c.searchType(ctx, "movie", q, year, lang)
+		if err != nil {
+			if mt == "movie" || isFatalTMDBErr(err) {
+				return nil, err
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+		} else {
+			okCalls++
+			all = append(all, m...)
+		}
+	}
+	if mt == "tv" || mt == "all" {
+		t, err := c.searchType(ctx, "tv", q, year, lang)
+		if err != nil {
+			if mt == "tv" || isFatalTMDBErr(err) {
+				return nil, err
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+		} else {
+			okCalls++
+			all = append(all, t...)
+		}
+	}
+	if okCalls == 0 && firstErr != nil {
+		return nil, firstErr
+	}
+	return all, nil
+}
+
+func isFatalTMDBErr(err error) bool {
+	return errors.Is(err, ErrTMDBKeyMissing) ||
+		errors.Is(err, ErrTMDBUnauthorized) ||
+		errors.Is(err, ErrRateLimited) ||
+		errors.Is(err, context.Canceled)
+}
+
+func splitBilingualQueries(q string) []string {
+	var cjkBuf, latinBuf strings.Builder
+	hasCJK, hasLatin := false, false
+	for _, r := range q {
+		switch {
+		case unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r):
+			hasCJK = true
+			cjkBuf.WriteRune(r)
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z'):
+			hasLatin = true
+			latinBuf.WriteRune(r)
+		case unicode.IsDigit(r) || r == ' ':
+			cjkBuf.WriteRune(r)
+			latinBuf.WriteRune(r)
+		}
+	}
+	if !hasCJK || !hasLatin {
+		return nil
+	}
+	var out []string
+	cjk := strings.TrimSpace(multiSpaceRe.ReplaceAllString(cjkBuf.String(), " "))
+	latin := strings.TrimSpace(multiSpaceRe.ReplaceAllString(latinBuf.String(), " "))
+	if len([]rune(cjk)) >= 2 && cjk != q {
+		out = append(out, cjk)
+	}
+	if len([]rune(latin)) >= 2 && latin != q {
+		out = append(out, latin)
+	}
+	return out
+}
+
+func (c *TMDBClient) searchType(ctx context.Context, kind, query string, year int, lang string) ([]MatchCandidate, error) {
+	if lang == "" {
+		lang = "zh-CN"
+	}
 	vals := url.Values{}
-	vals.Set("language", "zh-CN")
+	vals.Set("language", lang)
 	vals.Set("query", query)
 	vals.Set("page", "1")
 	if year > 0 {
@@ -262,7 +382,7 @@ func (c *TMDBClient) searchType(ctx context.Context, kind, query string, year in
 		}
 	}
 	endpoint := "/search/" + kind + "?" + vals.Encode()
-	cacheKey := "search:" + kind + ":" + strings.ToLower(query) + ":" + strconv.Itoa(year)
+	cacheKey := "search:" + lang + ":" + kind + ":" + strings.ToLower(query) + ":" + strconv.Itoa(year)
 	body, err := c.getCachedJSON(ctx, cacheKey, endpoint)
 	if err != nil {
 		return nil, err
@@ -452,9 +572,9 @@ func PickBestCandidate(cands []MatchCandidate) (best *MatchCandidate, ambiguous 
 	return &top, false
 }
 
-// FetchMovieDetail 获取电影完整元数据（含演职员与 external_ids）。
+// FetchMovieDetail 获取电影完整元数据（含演职员、external_ids 与 zh-CN -> en-US 回退）。
 func (c *TMDBClient) FetchMovieDetail(ctx context.Context, tmdbID int64) (*MovieItem, error) {
-	endpoint := fmt.Sprintf("/movie/%d?language=zh-CN&append_to_response=credits,external_ids,images", tmdbID)
+	endpoint := fmt.Sprintf("/movie/%d?language=zh-CN&append_to_response=credits,external_ids,images&include_image_language=zh,en,null", tmdbID)
 	body, err := c.getCachedJSON(ctx, fmt.Sprintf("movie:%d", tmdbID), endpoint)
 	if err != nil {
 		return nil, err
@@ -481,6 +601,14 @@ func (c *TMDBClient) FetchMovieDetail(ctx context.Context, tmdbID int64) (*Movie
 		ExternalIDs struct {
 			IMDBID string `json:"imdb_id"`
 		} `json:"external_ids"`
+		Images struct {
+			Posters []struct {
+				FilePath string `json:"file_path"`
+			} `json:"posters"`
+			Backdrops []struct {
+				FilePath string `json:"file_path"`
+			} `json:"backdrops"`
+		} `json:"images"`
 		Credits tmdbCredits `json:"credits"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
@@ -502,7 +630,16 @@ func (c *TMDBClient) FetchMovieDetail(ctx context.Context, tmdbID int64) (*Movie
 			studios = append(studios, StudioInfo{ID: strconv.FormatInt(s.ID, 10), Name: strings.TrimSpace(s.Name)})
 		}
 	}
-	return &MovieItem{
+	posterPath := strings.TrimSpace(raw.PosterPath)
+	if posterPath == "" && len(raw.Images.Posters) > 0 {
+		posterPath = strings.TrimSpace(raw.Images.Posters[0].FilePath)
+	}
+	backdropPath := strings.TrimSpace(raw.BackdropPath)
+	if backdropPath == "" && len(raw.Images.Backdrops) > 0 {
+		backdropPath = strings.TrimSpace(raw.Images.Backdrops[0].FilePath)
+	}
+
+	item := &MovieItem{
 		ID:            MovieItemID(raw.ID),
 		TMDBID:        raw.ID,
 		IMDBID:        imdb,
@@ -517,14 +654,46 @@ func (c *TMDBClient) FetchMovieDetail(ctx context.Context, tmdbID int64) (*Movie
 		Genres:        genres,
 		Studios:       studios,
 		People:        c.extractPeople(raw.Credits),
-		PosterURL:     c.imgURL(raw.PosterPath, "w500"),
-		BackdropURL:   c.imgURL(raw.BackdropPath, "w1280"),
-	}, nil
+		PosterURL:     c.imgURL(posterPath, "w500"),
+		BackdropURL:   c.imgURL(backdropPath, "w1280"),
+	}
+
+	// zh-CN 标题或简介缺失时自动回退 en-US 补齐（海报/背景图已通过 include_image_language=zh,en,null 覆盖）
+	if item.Title == "" || item.Overview == "" {
+		enEndpoint := fmt.Sprintf("/movie/%d?language=en-US", tmdbID)
+		if enBody, enErr := c.getCachedJSON(ctx, fmt.Sprintf("movie:%d:en", tmdbID), enEndpoint); enErr == nil {
+			var enRaw struct {
+				Title        string `json:"title"`
+				Overview     string `json:"overview"`
+				Tagline      string `json:"tagline"`
+				PosterPath   string `json:"poster_path"`
+				BackdropPath string `json:"backdrop_path"`
+			}
+			if json.Unmarshal(enBody, &enRaw) == nil {
+				if item.Title == "" {
+					item.Title = strings.TrimSpace(enRaw.Title)
+				}
+				if item.Overview == "" {
+					item.Overview = strings.TrimSpace(enRaw.Overview)
+				}
+				if item.Tagline == "" {
+					item.Tagline = strings.TrimSpace(enRaw.Tagline)
+				}
+				if item.PosterURL == "" {
+					item.PosterURL = c.imgURL(enRaw.PosterPath, "w500")
+				}
+				if item.BackdropURL == "" {
+					item.BackdropURL = c.imgURL(enRaw.BackdropPath, "w1280")
+				}
+			}
+		}
+	}
+	return item, nil
 }
 
-// FetchTVDetail 获取剧集主元数据（1 次调用拿到演职员、external_ids 与季摘要）。
+// FetchTVDetail 获取剧集主元数据（1 次调用拿到演职员、external_ids 与 zh-CN -> en-US 回退）。
 func (c *TMDBClient) FetchTVDetail(ctx context.Context, tmdbID int64) (*SeriesItem, error) {
-	endpoint := fmt.Sprintf("/tv/%d?language=zh-CN&append_to_response=credits,external_ids,images", tmdbID)
+	endpoint := fmt.Sprintf("/tv/%d?language=zh-CN&append_to_response=credits,external_ids,images&include_image_language=zh,en,null", tmdbID)
 	body, err := c.getCachedJSON(ctx, fmt.Sprintf("tv:%d", tmdbID), endpoint)
 	if err != nil {
 		return nil, err
@@ -551,6 +720,14 @@ func (c *TMDBClient) FetchTVDetail(ctx context.Context, tmdbID int64) (*SeriesIt
 		ExternalIDs struct {
 			IMDBID string `json:"imdb_id"`
 		} `json:"external_ids"`
+		Images struct {
+			Posters []struct {
+				FilePath string `json:"file_path"`
+			} `json:"posters"`
+			Backdrops []struct {
+				FilePath string `json:"file_path"`
+			} `json:"backdrops"`
+		} `json:"images"`
 		Credits tmdbCredits `json:"credits"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
@@ -572,7 +749,16 @@ func (c *TMDBClient) FetchTVDetail(ctx context.Context, tmdbID int64) (*SeriesIt
 	if len(raw.EpisodeRunTime) > 0 && raw.EpisodeRunTime[0] > 0 {
 		epRuntime = float64(raw.EpisodeRunTime[0] * 60)
 	}
-	return &SeriesItem{
+	posterPath := strings.TrimSpace(raw.PosterPath)
+	if posterPath == "" && len(raw.Images.Posters) > 0 {
+		posterPath = strings.TrimSpace(raw.Images.Posters[0].FilePath)
+	}
+	backdropPath := strings.TrimSpace(raw.BackdropPath)
+	if backdropPath == "" && len(raw.Images.Backdrops) > 0 {
+		backdropPath = strings.TrimSpace(raw.Images.Backdrops[0].FilePath)
+	}
+
+	item := &SeriesItem{
 		ID:            SeriesItemID(raw.ID),
 		TMDBID:        raw.ID,
 		IMDBID:        strings.TrimSpace(raw.ExternalIDs.IMDBID),
@@ -588,10 +774,42 @@ func (c *TMDBClient) FetchTVDetail(ctx context.Context, tmdbID int64) (*SeriesIt
 		Genres:        genres,
 		Studios:       studios,
 		People:        c.extractPeople(raw.Credits),
-		PosterURL:     c.imgURL(raw.PosterPath, "w500"),
-		BackdropURL:   c.imgURL(raw.BackdropPath, "w1280"),
+		PosterURL:     c.imgURL(posterPath, "w500"),
+		BackdropURL:   c.imgURL(backdropPath, "w1280"),
 		Seasons:       map[int]*SeasonItem{},
-	}, nil
+	}
+
+	// zh-CN 标题或简介缺失时自动回退 en-US 补齐（海报/背景图已通过 include_image_language=zh,en,null 覆盖）
+	if item.Title == "" || item.Overview == "" {
+		enEndpoint := fmt.Sprintf("/tv/%d?language=en-US", tmdbID)
+		if enBody, enErr := c.getCachedJSON(ctx, fmt.Sprintf("tv:%d:en", tmdbID), enEndpoint); enErr == nil {
+			var enRaw struct {
+				Name         string `json:"name"`
+				Overview     string `json:"overview"`
+				Tagline      string `json:"tagline"`
+				PosterPath   string `json:"poster_path"`
+				BackdropPath string `json:"backdrop_path"`
+			}
+			if json.Unmarshal(enBody, &enRaw) == nil {
+				if item.Title == "" {
+					item.Title = strings.TrimSpace(enRaw.Name)
+				}
+				if item.Overview == "" {
+					item.Overview = strings.TrimSpace(enRaw.Overview)
+				}
+				if item.Tagline == "" {
+					item.Tagline = strings.TrimSpace(enRaw.Tagline)
+				}
+				if item.PosterURL == "" {
+					item.PosterURL = c.imgURL(enRaw.PosterPath, "w500")
+				}
+				if item.BackdropURL == "" {
+					item.BackdropURL = c.imgURL(enRaw.BackdropPath, "w1280")
+				}
+			}
+		}
+	}
+	return item, nil
 }
 
 // TMDBSeasonMeta 单季元数据（整季 1 次请求拿到所有分集名、简介、播出日与剧照）。
@@ -650,13 +868,89 @@ func (c *TMDBClient) FetchSeasonDetail(ctx context.Context, tmdbID int64, season
 			StillURL:      c.imgURL(ep.StillPath, "w500"),
 		}
 	}
-	return &TMDBSeasonMeta{
+	meta := &TMDBSeasonMeta{
 		SeasonNumber: seasonNum,
 		Name:         strings.TrimSpace(raw.Name),
 		Overview:     strings.TrimSpace(raw.Overview),
 		PosterURL:    c.imgURL(raw.PosterPath, "w500"),
 		Episodes:     eps,
-	}, nil
+	}
+
+	// 若季名称或分集名称在 zh-CN 缺失，回退 en-US 补齐（避免在 zh-CN 完整时产生多余请求）
+	needFallback := meta.Name == ""
+	if !needFallback {
+		for _, ep := range meta.Episodes {
+			if ep.Name == "" {
+				needFallback = true
+				break
+			}
+		}
+	}
+	if needFallback {
+		enEndpoint := fmt.Sprintf("/tv/%d/season/%d?language=en-US", tmdbID, seasonNum)
+		if enBody, enErr := c.getCachedJSON(ctx, fmt.Sprintf("tv:%d:s:%d:en", tmdbID, seasonNum), enEndpoint); enErr == nil {
+			var enRaw struct {
+				Name       string `json:"name"`
+				Overview   string `json:"overview"`
+				PosterPath string `json:"poster_path"`
+				Episodes   []struct {
+					EpisodeNumber int     `json:"episode_number"`
+					Name          string  `json:"name"`
+					Overview      string  `json:"overview"`
+					AirDate       string  `json:"air_date"`
+					Runtime       int64   `json:"runtime"`
+					VoteAverage   float64 `json:"vote_average"`
+					StillPath     string  `json:"still_path"`
+				} `json:"episodes"`
+			}
+			if json.Unmarshal(enBody, &enRaw) == nil {
+				if meta.Name == "" {
+					meta.Name = strings.TrimSpace(enRaw.Name)
+				}
+				if meta.Overview == "" {
+					meta.Overview = strings.TrimSpace(enRaw.Overview)
+				}
+				if meta.PosterURL == "" {
+					meta.PosterURL = c.imgURL(enRaw.PosterPath, "w500")
+				}
+				for _, ep := range enRaw.Episodes {
+					cur, ok := meta.Episodes[ep.EpisodeNumber]
+					if !ok {
+						meta.Episodes[ep.EpisodeNumber] = TMDBEpisodeMeta{
+							EpisodeNumber: ep.EpisodeNumber,
+							Name:          strings.TrimSpace(ep.Name),
+							Overview:      strings.TrimSpace(ep.Overview),
+							AirDate:       strings.TrimSpace(ep.AirDate),
+							RuntimeSecs:   float64(ep.Runtime * 60),
+							Rating:        ep.VoteAverage,
+							StillURL:      c.imgURL(ep.StillPath, "w500"),
+						}
+						continue
+					}
+					if cur.Name == "" {
+						cur.Name = strings.TrimSpace(ep.Name)
+					}
+					if cur.Overview == "" {
+						cur.Overview = strings.TrimSpace(ep.Overview)
+					}
+					if cur.AirDate == "" {
+						cur.AirDate = strings.TrimSpace(ep.AirDate)
+					}
+					if cur.RuntimeSecs == 0 && ep.Runtime > 0 {
+						cur.RuntimeSecs = float64(ep.Runtime * 60)
+					}
+					if cur.Rating == 0 && ep.VoteAverage > 0 {
+						cur.Rating = ep.VoteAverage
+					}
+					if cur.StillURL == "" {
+						cur.StillURL = c.imgURL(ep.StillPath, "w500")
+					}
+					meta.Episodes[ep.EpisodeNumber] = cur
+				}
+			}
+		}
+	}
+	return meta, nil
 }
 
 type tmdbCredits struct {

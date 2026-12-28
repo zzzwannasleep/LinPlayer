@@ -105,12 +105,15 @@ fun cloudDriveDisplayName(kind: String?): String = when (kind?.lowercase()) {
 data class TvSourceScrapeState(
     val serverId: String,
     val sourceKind: String,
+    val sourceName: String = cloudDriveDisplayName(sourceKind),
     val enabled: Boolean,
     val defaultView: String,
     val scanRoots: List<String> = emptyList(),
+    val scanRootNames: Map<String, String> = emptyMap(),
 ) {
     val isLibraryMode: Boolean get() = enabled && defaultView == "library"
     val isCloudDrive: Boolean get() = isCloudDriveKind(sourceKind)
+    val supportsSpaces: Boolean get() = sourceKind.lowercase() in MultiSpaceCloudKinds
 }
 
 val LocalSourceScrapeState = staticCompositionLocalOf<TvSourceScrapeState?> { null }
@@ -197,12 +200,20 @@ fun LocalScraperTopBar(
             status = parseScanStatus(st)
         }
         launch { loadUnmatchedCount() }
+        var lastLiveRefreshMs = 0L
         app.core.events.collect { ev ->
             if (ev.name != "localmedia.scanProgress" && ev.name != "localmedia.scanFinished") return@collect
             val o = ev.data.obj() ?: return@collect
             val sid = o.str("server_id")
             if (!sid.isNullOrBlank() && sid != scrape.serverId) return@collect
             status = parseScanStatus(o)
+            if (ev.name == "localmedia.scanProgress" && o.bool("index_updated")) {
+                val now = System.currentTimeMillis()
+                if (now - lastLiveRefreshMs >= 1500L) {
+                    lastLiveRefreshMs = now
+                    onScanFinished()
+                }
+            }
             if (ev.name == "localmedia.scanFinished") {
                 launch { loadUnmatchedCount() }
                 onScanFinished()

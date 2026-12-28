@@ -1,0 +1,730 @@
+import { Theme, MediaItemData, LibraryViewData, EpisodeItemData, PersonItemData } from "../tokens.slint";
+
+// ── 2:3 影院海报卡(零悬停 FBO + 零淡入 FBO 重绘 + 矩形离屏裁剪，稳跑 180Hz) ─
+export component CinemaPosterCard inherits Rectangle {
+    in property <MediaItemData> item;
+    in property <length> card-width: 168px;
+    in property <string> rank-badge: "";
+    in property <bool> scrolling: false;
+    callback clicked(string);
+    callback play-clicked(string);
+    callback context-requested(string, string, length, length);
+
+    property <length> poster-h: root.card-width * 1.48;
+    width: root.card-width;
+    height: root.poster-h + 56px;
+    background: transparent;
+    // 外层无圆角矩形 clip：在 FemtoVG 中走零 FBO 纯矩形裁剪，滚出视口立即跳过全部 10+ 子节点遍历
+    clip: true;
+
+    // 滚动期间抑制鼠标路过卡片触发的悬停上抬与遮罩闪烁（has-hover 短路在前，未悬停卡不订阅 is-scrolling）
+    property <bool> hovered: (ta.has-hover || play-ta.has-hover) && !root.scrolling;
+    property <length> box-y: ta.pressed ? 4px : (root.hovered ? 0px : 5px);
+    animate box-y { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+    // 零 FBO 单层圆角海报槽（Rust 后台线程已将抗锯齿圆角、底部暗角与 1px 玻璃内描边直接烘焙进像素，有图时仅 1 次 Image 绘制）
+    poster-box := Rectangle {
+        x: 0;
+        y: root.box-y;
+        width: root.card-width;
+        height: root.poster-h;
+        border-radius: Theme.radius-md;
+        background: root.item.has-poster ? transparent : Theme.placeholder-bg;
+        border-width: root.item.has-poster ? 0px : 1px;
+        border-color: Theme.border;
+
+        if !root.item.has-poster: VerticalLayout {
+            alignment: center;
+            padding: 14px;
+            Text {
+                text: root.item.title;
+                color: Theme.text-muted;
+                font-size: 13px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+
+        if root.item.has-poster: Image {
+            source: root.item.poster;
+            width: 100%;
+            height: 100%;
+            image-fit: fill;
+        }
+
+        // 左上角: 榜单名次 或 香槟金评分
+        if root.rank-badge != "": Rectangle {
+            x: 8px;
+            y: 8px;
+            height: 22px;
+            width: max(28px, self.preferred-width);
+            border-radius: Theme.radius-xs;
+            background: Theme.gold;
+            HorizontalLayout {
+                padding-left: 7px;
+                padding-right: 7px;
+                alignment: center;
+                Text {
+                    text: root.rank-badge;
+                    color: #000000;
+                    font-size: 11px;
+                    font-weight: 800;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        if root.rank-badge == "" && root.item.rating != "": Rectangle {
+            x: 8px;
+            y: 8px;
+            height: 21px;
+            width: self.preferred-width;
+            border-radius: Theme.radius-xs;
+            background: #000000B8;
+            border-width: 1px;
+            border-color: #D9AE5F44;
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                alignment: center;
+                Text {
+                    text: "★ " + root.item.rating;
+                    color: #E5BC6E;
+                    font-size: 10px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // 右上角: 未看集数 或 已看勾
+        if root.item.unplayed-count > 0: Rectangle {
+            x: parent.width - self.width - 8px;
+            y: 8px;
+            height: 21px;
+            width: max(24px, self.preferred-width);
+            border-radius: Theme.radius-pill;
+            background: #000000CC;
+            border-width: 1px;
+            border-color: #FFFFFF38;
+            HorizontalLayout {
+                padding-left: 7px;
+                padding-right: 7px;
+                alignment: center;
+                Text {
+                    text: root.item.unplayed-count;
+                    color: #FFFFFF;
+                    font-size: 10px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        if root.item.unplayed-count == 0 && root.item.played: Rectangle {
+            x: parent.width - 28px;
+            y: 8px;
+            width: 20px;
+            height: 20px;
+            border-radius: 10px;
+            background: Theme.success;
+            Image {
+                source: @image-url("../icons/check.svg");
+                width: 11px;
+                height: 11px;
+                x: 4.5px;
+                y: 4.5px;
+                colorize: #FFFFFF;
+            }
+        }
+
+        // 底部纯白内缩圆角进度条（零 clip FBO）
+        if root.item.progress > 0.01: Rectangle {
+            x: 8px;
+            y: parent.height - 8px;
+            width: parent.width - 16px;
+            height: 3.5px;
+            border-radius: 2px;
+            background: #FFFFFF2E;
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width * clamp(root.item.progress, 0, 1);
+                height: 100%;
+                border-radius: 2px;
+                background: #FFFFFF;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(root.item.id); }
+        pointer-event(ev) => {
+            if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.down {
+                root.context-requested(root.item.id, root.item.title, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+
+    // 悬停柔暗遮罩（未悬停卡片 visible: false，零圆角路径绘制开销；悬停单卡才绘制）
+    Rectangle {
+        x: 0;
+        y: root.box-y;
+        width: root.card-width;
+        height: root.poster-h;
+        border-radius: Theme.radius-md;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        background: #00000062;
+        visible: root.hovered;
+    }
+
+    // 居中快捷播放键（无父级 Opacity 图层，仅悬停显示，零 FBO 分配且可直点）
+    Rectangle {
+        width: 46px;
+        height: 46px;
+        border-radius: 23px;
+        x: (root.card-width - self.width) / 2;
+        y: root.box-y + (root.poster-h - self.height) / 2;
+        background: play-ta.has-hover ? #FFFFFF : #FFFFFFEA;
+        visible: root.hovered;
+
+        Image {
+            source: @image-url("../icons/play.svg");
+            width: 17px;
+            height: 17px;
+            x: 15.5px;
+            y: 14.5px;
+            colorize: #000000;
+        }
+
+        play-ta := TouchArea {
+            enabled: root.hovered;
+            mouse-cursor: pointer;
+            clicked => { root.play-clicked(root.item.id); }
+        }
+    }
+
+    VerticalLayout {
+        x: 0;
+        y: root.poster-h + 12px;
+        width: root.card-width;
+        height: 40px;
+        alignment: start;
+        spacing: 2px;
+        Text {
+            text: root.item.title;
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text {
+            text: root.item.subtitle != "" ? root.item.subtitle : root.item.year;
+            color: Theme.text-muted;
+            font-size: 11px;
+            overflow: elide;
+        }
+    }
+}
+
+// ── 16:9 继续观看卡片(零悬停 FBO + 矩形离屏裁剪 + 剩时标签 + 纯白进度条) ───────
+export component CinemaContinueCard inherits Rectangle {
+    in property <MediaItemData> item;
+    in property <length> card-width: 292px;
+    in property <bool> scrolling: false;
+    callback clicked(string);
+    callback play-clicked(string);
+    callback context-requested(string, string, length, length);
+
+    property <length> thumb-h: 164px;
+    width: root.card-width;
+    height: root.thumb-h + 54px;
+    background: transparent;
+    clip: true;
+
+    property <bool> hovered: (ta.has-hover || play-ta.has-hover) && !root.scrolling;
+    property <length> box-y: ta.pressed ? 4px : (root.hovered ? 0px : 5px);
+    animate box-y { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+    Rectangle {
+        x: 0;
+        y: root.box-y;
+        width: root.card-width;
+        height: root.thumb-h;
+        border-radius: Theme.radius-md;
+        background: root.item.has-poster ? transparent : Theme.placeholder-bg;
+        border-width: root.item.has-poster ? 0px : 1px;
+        border-color: Theme.border;
+
+        if root.item.has-poster: Image {
+            source: root.item.poster;
+            width: 100%;
+            height: 100%;
+            image-fit: fill;
+        }
+
+        if root.item.progress > 0.01: Rectangle {
+            x: 10px;
+            y: parent.height - 8px;
+            width: parent.width - 20px;
+            height: 3.5px;
+            border-radius: 2px;
+            background: #FFFFFF2E;
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width * clamp(root.item.progress, 0.02, 1);
+                height: 100%;
+                border-radius: 2px;
+                background: #FFFFFF;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(root.item.id); }
+        pointer-event(ev) => {
+            if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.down {
+                root.context-requested(root.item.id, root.item.title, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+
+    // 悬停柔暗遮罩（未悬停卡片 visible: false，零圆角路径开销）
+    Rectangle {
+        x: 0;
+        y: root.box-y;
+        width: root.card-width;
+        height: root.thumb-h;
+        border-radius: Theme.radius-md;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        background: #00000055;
+        visible: root.hovered;
+    }
+
+    Rectangle {
+        width: 46px;
+        height: 46px;
+        border-radius: 23px;
+        x: (root.card-width - self.width) / 2;
+        y: root.box-y + (root.thumb-h - self.height) / 2;
+        background: #FFFFFFF2;
+        visible: root.hovered;
+
+        Image {
+            source: @image-url("../icons/play.svg");
+            width: 17px;
+            height: 17px;
+            x: 15.5px;
+            y: 14.5px;
+            colorize: #000000;
+        }
+        play-ta := TouchArea {
+            enabled: root.hovered;
+            mouse-cursor: pointer;
+            clicked => { root.play-clicked(root.item.id); }
+        }
+    }
+
+    VerticalLayout {
+        x: 0;
+        y: root.thumb-h + 13px;
+        width: root.card-width;
+        spacing: 2px;
+        Text {
+            text: root.item.title;
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: space-between;
+            Text {
+                horizontal-stretch: 1;
+                text: root.item.subtitle;
+                color: Theme.text-muted;
+                font-size: 11px;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            if root.item.remaining != "": Text {
+                text: root.item.remaining;
+                color: Theme.text-muted;
+                font-size: 11px;
+                font-weight: 500;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+// ── 16:9 媒体库横幅卡片(零悬停 FBO + 矩形离屏裁剪 + 已屏蔽标识 + 右键菜单) ─────────
+export component CinemaLibraryBanner inherits Rectangle {
+    in property <LibraryViewData> view;
+    in property <length> card-width: 260px;
+    in property <length> card-height: 144px;
+    in property <bool> scrolling: false;
+    callback clicked(string);
+    callback context-requested(string, string, length, length);
+
+    width: root.card-width;
+    height: root.card-height + 6px;
+    background: transparent;
+    clip: true;
+
+    property <bool> hovered: ta.has-hover && !root.scrolling;
+    property <length> box-y: ta.pressed ? 4px : (root.hovered ? 0px : 5px);
+    animate box-y { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+    Rectangle {
+        x: 0;
+        y: root.box-y;
+        width: root.card-width;
+        height: root.card-height;
+        border-radius: Theme.radius-md;
+        background: Theme.placeholder-bg;
+
+        if root.view.has-cover: Image {
+            source: root.view.cover;
+            width: 100%;
+            height: 100%;
+            image-fit: fill;
+        }
+
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            border-radius: Theme.radius-md;
+            background: root.view.blocked
+                ? #00000099
+                : @linear-gradient(180deg, #00000010 0%, #00000048 52%, #000000DD 100%);
+            border-width: 1px;
+            border-color: Theme.border;
+        }
+
+        if root.view.blocked: Rectangle {
+            x: 10px;
+            y: 10px;
+            height: 22px;
+            width: self.preferred-width;
+            border-radius: Theme.radius-xs;
+            background: #FF453AD8;
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                alignment: center;
+                Text {
+                    text: "已屏蔽";
+                    color: #FFFFFF;
+                    font-size: 10px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            x: 14px;
+            y: parent.height - 40px;
+            width: parent.width - 28px;
+            height: 28px;
+            alignment: space-between;
+
+            Text {
+                text: root.view.name;
+                color: #FFFFFF;
+                font-size: 15px;
+                font-weight: 700;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            VerticalLayout {
+                alignment: center;
+                Image {
+                    source: @image-url("../icons/chevron-right.svg");
+                    width: 15px;
+                    height: 15px;
+                    colorize: #FFFFFFAA;
+                }
+            }
+        }
+    }
+
+    // 轻量悬停描边高亮（未悬停卡片 visible: false，零圆角路径开销）
+    Rectangle {
+        x: 0;
+        y: root.box-y;
+        width: root.card-width;
+        height: root.card-height;
+        border-radius: Theme.radius-md;
+        border-width: 1.5px;
+        border-color: Theme.border-strong;
+        background: #FFFFFF0C;
+        visible: root.hovered;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(root.view.id); }
+        pointer-event(ev) => {
+            if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.down {
+                root.context-requested(root.view.id, root.view.name, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+}
+
+// ── 16:9 剧集卡片(单击进集详情 · 悬停 ▶ 立即播放,严格对齐 UI_PC.md §7.3) ───
+export component CinemaEpisodeCard inherits Rectangle {
+    in property <EpisodeItemData> ep;
+    in property <length> card-width: 286px;
+    in property <bool> scrolling: false;
+    callback open-detail(string);
+    callback play-clicked(string);
+
+    property <length> thumb-h: 160px;
+    width: root.card-width;
+    height: root.thumb-h + 80px;
+    background: transparent;
+    clip: true;
+
+    property <bool> hovered: (ta.has-hover || play-ta.has-hover) && !root.scrolling;
+    property <length> box-y: ta.pressed ? 4px : (root.hovered ? 0px : 5px);
+    animate box-y { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+    Rectangle {
+        x: 0;
+        y: root.box-y;
+        width: root.card-width;
+        height: root.thumb-h;
+        border-radius: Theme.radius-md;
+        background: Theme.placeholder-bg;
+
+        if root.ep.has-thumb: Image {
+            source: root.ep.thumb;
+            width: 100%;
+            height: 100%;
+            image-fit: fill;
+        }
+
+        Rectangle {
+            y: parent.height - 48px;
+            width: parent.width;
+            height: 48px;
+            border-bottom-left-radius: Theme.radius-md;
+            border-bottom-right-radius: Theme.radius-md;
+            background: @linear-gradient(180deg, #00000000 0%, #000000AA 100%);
+        }
+
+        if root.ep.index-label != "": Rectangle {
+            x: 10px;
+            y: 10px;
+            height: 22px;
+            width: self.preferred-width;
+            border-radius: Theme.radius-xs;
+            background: root.ep.current ? #FFFFFF : #000000CC;
+            HorizontalLayout {
+                padding-left: 7px;
+                padding-right: 7px;
+                alignment: center;
+                Text {
+                    text: root.ep.current ? (root.ep.index-label + " · 当前") : root.ep.index-label;
+                    color: root.ep.current ? #000000 : #FFFFFF;
+                    font-size: 11px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        if root.ep.duration != "": Rectangle {
+            x: parent.width - self.width - 10px;
+            y: parent.height - 30px;
+            height: 20px;
+            width: self.preferred-width;
+            border-radius: Theme.radius-xs;
+            background: #000000CC;
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                alignment: center;
+                Text {
+                    text: root.ep.duration;
+                    color: #FFFFFF;
+                    font-size: 10px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        if root.ep.progress > 0.01: Rectangle {
+            x: 10px;
+            y: parent.height - 8px;
+            width: parent.width - 20px;
+            height: 3.5px;
+            border-radius: 2px;
+            background: #FFFFFF2E;
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width * clamp(root.ep.progress, 0, 1);
+                height: 100%;
+                border-radius: 2px;
+                background: #FFFFFF;
+            }
+        }
+
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            border-radius: Theme.radius-md;
+            background: transparent;
+            border-width: root.ep.current ? 2px : 1px;
+            border-color: root.ep.current ? Theme.primary-bg : Theme.border;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open-detail(root.ep.id); }
+    }
+
+    // 悬停柔暗遮罩 + ▶ 快捷播放按钮（拆分叶子色值过渡 + 独立可见按钮，零悬停 FBO）
+    Rectangle {
+        x: 0;
+        y: root.box-y;
+        width: root.card-width;
+        height: root.thumb-h;
+        border-radius: Theme.radius-md;
+        border-width: 1px;
+        border-color: root.hovered ? Theme.border-strong : transparent;
+        background: root.hovered ? #00000055 : #00000000;
+        animate background { duration: 130ms; }
+    }
+
+    Rectangle {
+        width: 44px;
+        height: 44px;
+        border-radius: 22px;
+        x: (root.card-width - self.width) / 2;
+        y: root.box-y + (root.thumb-h - self.height) / 2;
+        background: play-ta.has-hover ? #FFFFFF : #FFFFFFEC;
+        visible: root.hovered;
+
+        Image {
+            source: @image-url("../icons/play.svg");
+            width: 16px;
+            height: 16px;
+            x: 15px;
+            y: 14px;
+            colorize: #000000;
+        }
+        play-ta := TouchArea {
+            enabled: root.hovered;
+            mouse-cursor: pointer;
+            clicked => { root.play-clicked(root.ep.id); }
+        }
+    }
+
+    VerticalLayout {
+        x: 0;
+        y: root.thumb-h + 13px;
+        width: root.card-width;
+        spacing: 3px;
+        Text {
+            text: root.ep.name;
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text {
+            text: root.ep.overview != "" ? root.ep.overview : (root.ep.played ? "已看完" : root.ep.duration);
+            color: Theme.text-muted;
+            font-size: 11px;
+            wrap: word-wrap;
+            height: 32px;
+            overflow: elide;
+        }
+    }
+}
+
+// ── 圆形演职员卡片(悬停轻抬 + 头像淡入) ───────────────────────────────────
+export component CinemaCastCard inherits Rectangle {
+    in property <PersonItemData> person;
+    callback clicked(string, string);
+
+    width: 104px;
+    height: 140px;
+    background: transparent;
+    clip: true;
+
+    Rectangle {
+        x: 11px;
+        y: ta.has-hover ? 0px : 4px;
+        width: 82px;
+        height: 82px;
+        border-radius: 41px;
+        clip: true;
+        background: Theme.placeholder-bg;
+        border-width: ta.has-hover ? 2px : 1px;
+        border-color: ta.has-hover ? Theme.primary-bg : Theme.border-strong;
+        animate y { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate border-color { duration: Theme.dur-fast; }
+
+        if !root.person.has-photo: Text {
+            text: root.person.initial;
+            color: Theme.text-secondary;
+            font-size: 26px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        if root.person.has-photo: Image {
+            source: root.person.photo;
+            width: 100%;
+            height: 100%;
+            image-fit: cover;
+        }
+    }
+
+    VerticalLayout {
+        x: 0;
+        y: 94px;
+        width: parent.width;
+        spacing: 2px;
+        Text {
+            text: root.person.name;
+            color: Theme.text;
+            font-size: 12px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: root.person.role;
+            color: Theme.text-muted;
+            font-size: 10px;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(root.person.id, root.person.name); }
+    }
+}

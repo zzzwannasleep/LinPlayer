@@ -244,32 +244,52 @@ fun TvShell(nav: TvNav, booting: Boolean = false) {
     var scrapeTick by remember { mutableIntStateOf(0) }
     LaunchedEffect(session, scrapeTick) {
         val cur = runCatching { app.call("source.currentSource") }.getOrNull().obj()
-        val kind = cur.str("source_kind") ?: ""
+        val kind = cur.str("source_kind") ?: session?.sourceKind ?: ""
         val sid = cur.str("server_id") ?: session?.server ?: ""
+        val sname = cur.str("server_name")?.takeIf { it.isNotBlank() } ?: cloudDriveDisplayName(kind)
         if (isScrapableSourceKind(kind) && sid.isNotBlank()) {
             val cfg = runCatching {
                 app.call("localmedia.getSourceConfig", args("server_id" to sid))
             }.getOrNull().obj()
             val enabled = cfg?.bool("enabled") ?: false
             val defaultView = cfg.str("default_view")?.takeIf { it == "library" || it == "folder" }
-                ?: if (enabled) "library" else "folder"
+                ?: "library"
             val roots = cfg?.get("scan_roots")?.let { el ->
                 (el as? kotlinx.serialization.json.JsonArray)?.mapNotNull {
                     (it as? kotlinx.serialization.json.JsonPrimitive)?.content
                 }
             } ?: emptyList()
+            val rootNames = cfg?.get("scan_root_names")?.let { el ->
+                (el as? kotlinx.serialization.json.JsonObject)?.mapNotNull { (k, v) ->
+                    val name = (v as? kotlinx.serialization.json.JsonPrimitive)?.content
+                    if (name.isNullOrBlank()) null else k to name
+                }?.toMap()
+            } ?: emptyMap()
             scrapeState = TvSourceScrapeState(
                 serverId = sid,
                 sourceKind = kind,
+                sourceName = sname,
                 enabled = enabled,
                 defaultView = defaultView,
                 scanRoots = roots,
+                scanRootNames = rootNames,
             )
         } else {
             scrapeState = null
         }
     }
-    val isLocal = scrapeState != null && !scrapeState!!.isLibraryMode
+    val effectiveScrape = scrapeState?.takeIf { it.serverId == session?.server || session == null } ?: session?.let { s ->
+        if (isScrapableSourceKind(s.sourceKind) && s.server.isNotBlank()) {
+            TvSourceScrapeState(
+                serverId = s.server,
+                sourceKind = s.sourceKind,
+                sourceName = cloudDriveDisplayName(s.sourceKind),
+                enabled = true,
+                defaultView = "library",
+            )
+        } else null
+    }
+    val isLocal = effectiveScrape != null && !effectiveScrape.isLibraryMode
     // 切换服务器或插件数据源后清空首页焦点记忆，避免旧 key 失效导致首页失焦
     LaunchedEffect(session?.server, isLocal, activeSource?.id) {
         nav.stack.firstOrNull()?.memory?.let {
@@ -301,7 +321,7 @@ fun TvShell(nav: TvNav, booting: Boolean = false) {
                     LocalFocusMemory provides top.memory,
                     LocalNav provides nav,
                     LocalIsLocalSource provides isLocal,
-                    LocalSourceScrapeState provides scrapeState,
+                    LocalSourceScrapeState provides effectiveScrape,
                     LocalRefreshSourceScrape provides { scrapeTick++ },
                     LocalRailFocus provides navReq.takeIf { rail >= 0 },
                     LocalSetTopBarElevated provides { topBarElevated = it },
@@ -353,13 +373,24 @@ private fun TvPage(r: TvRoute) {
     xyz.linplayer.app.ui.plugin.Takeover(officialName(r)) {
     when (r) {
         TvRoute.Home -> {
-            // 当前是插件数据源:首页换成数据源首页(D167)
+            // 当前是插件数据源:首页换成数据源首页(D167);本地/网盘源走独立影院海报墙（不复用 Emby 主页）
             val src by LocalApp.current.activeSource.collectAsStateWithLifecycle()
-            src?.let { SourceHomeTv(it.id, it.name) } ?: HomePage()
+            val scrape = LocalSourceScrapeState.current
+            when {
+                src != null -> SourceHomeTv(src!!.id, src!!.name)
+                scrape != null -> LocalPosterWallTv(scrape)
+                else -> HomePage()
+            }
         }
         TvRoute.Search -> SearchPage()
-        is TvRoute.Library -> if (r.viewId == null && LocalIsLocalSource.current) LocalBrowsePage(null)
-            else if (r.viewId == null) LibraryPickerPage() else LibraryGridPage(r)
+        is TvRoute.Library -> {
+            val scrape = LocalSourceScrapeState.current
+            when {
+                r.viewId == null && scrape != null -> LocalPosterWallTv(scrape)
+                r.viewId == null -> LibraryPickerPage()
+                else -> LibraryGridPage(r)
+            }
+        }
         TvRoute.Favorites -> FavoritesPage()
         TvRoute.Discover -> DiscoverPage()
         TvRoute.Downloads -> DownloadsPage()
@@ -370,6 +401,7 @@ private fun TvPage(r: TvRoute) {
         TvRoute.LocalPicker -> LocalPickerPage()
         is TvRoute.LocalDir -> LocalBrowsePage(r)
         is TvRoute.Unmatched -> UnmatchedFilesPage(r)
+        is TvRoute.LocalPosterDetail -> LocalPosterDetailTv(r)
         is TvRoute.Detail -> DetailPage(r)
         is TvRoute.Person -> PersonPage(r)
         is TvRoute.Episode -> EpisodePage(r)
@@ -460,8 +492,14 @@ private fun CompanionBridge(nav: TvNav) {
                         activity?.dispatchKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_UP, code, 0))
                     }
                 }
-                // ☠ 手机上加 / 删 / 切服务器:电视要立刻换屏。旧版漏发这个广播,电视停在「添加服务器」那一屏
-                "account.status" -> app.refreshSession()
+                // ☠ 手机上加 / 删 / 切服务器:电视要立刻换屏。若在添加服务器页通过伴侣页推入了网盘，直接进海报墙
+                "account.status" -> {
+                    val wasAddServer = nav.top.route == TvRoute.AddServer
+                    app.refreshSession()
+                    if (wasAddServer && isScrapableSourceKind(app.session.value?.sourceKind)) {
+                        nav.rail(TvRoute.Home)
+                    }
+                }
                 "companion.open" -> openFromPhone(app, nav, d)
                 "companion.text" -> TvCompanionTextBus.emit(
                     text = d.str("text") ?: "",

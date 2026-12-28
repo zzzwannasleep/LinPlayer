@@ -90,7 +90,7 @@ func (d *Driver) StartQR(ctx context.Context, c *http.Client, _ string) (*drv.QR
 		QRToken string `json:"qr_token"`
 		QRURL   string `json:"qr_url"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := drv.UnmarshalJSON(raw, &resp, "迅雷云盘获取二维码"); err != nil {
 		return nil, err
 	}
 	if resp.QRToken == "" {
@@ -127,7 +127,7 @@ func (d *Driver) PollQR(ctx context.Context, c *http.Client, state map[string]st
 		RefreshToken string `json:"refresh_token"`
 		Sub          string `json:"sub"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := drv.UnmarshalJSON(raw, &resp, "迅雷云盘查询扫码状态"); err != nil {
 		return nil, err
 	}
 	switch strings.ToLower(resp.Status) {
@@ -136,6 +136,9 @@ func (d *Driver) PollQR(ctx context.Context, c *http.Client, state map[string]st
 	case "scanned":
 		return &drv.QRPollResult{Status: drv.QRStatusScanned, Message: "已扫码，请在迅雷 App 确认"}, nil
 	case "confirmed":
+		if strings.TrimSpace(resp.AccessToken) == "" {
+			return &drv.QRPollResult{Status: drv.QRStatusError, Message: "迅雷云盘扫码确认成功但未返回 Token"}, nil
+		}
 		uid := resp.Sub
 		if uid == "" {
 			uid = "default"
@@ -179,13 +182,16 @@ func (d *Driver) LoginPassword(ctx context.Context, c *http.Client, _, username,
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		return nil, source.Auth("迅雷云盘账号或密码错误")
 	}
+	if status < 200 || status >= 300 {
+		return nil, source.Msg("迅雷云盘登录服务异常 (HTTP %d)", status)
+	}
 	var resp struct {
 		AccessToken  string `json:"access_token"`
 		RefreshToken string `json:"refresh_token"`
 		Sub          string `json:"sub"`
 		ErrorDesc    string `json:"error_description"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := drv.UnmarshalJSON(raw, &resp, "迅雷云盘登录"); err != nil {
 		return nil, err
 	}
 	if resp.AccessToken == "" {
@@ -251,11 +257,14 @@ func (d *Driver) refreshToken(ctx context.Context, c *http.Client, rt, devID str
 	if status == http.StatusUnauthorized || status == http.StatusBadRequest {
 		return "", "", source.Auth("迅雷云盘 refresh_token 已失效")
 	}
+	if status < 200 || status >= 300 {
+		return "", "", source.Msg("迅雷云盘刷新令牌服务异常 (HTTP %d)", status)
+	}
 	var resp struct {
 		AccessToken  string `json:"access_token"`
 		RefreshToken string `json:"refresh_token"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := drv.UnmarshalJSON(raw, &resp, "迅雷云盘刷新令牌"); err != nil {
 		return "", "", err
 	}
 	if resp.AccessToken == "" {
@@ -285,6 +294,10 @@ func (d *Driver) refreshCaptcha(ctx context.Context, c *http.Client, s *source.S
 		CaptchaToken string `json:"captcha_token"`
 	}
 	if json.Unmarshal(raw, &resp) == nil && resp.CaptchaToken != "" {
+		if s.Extra == nil {
+			s.Extra = map[string]string{}
+		}
+		s.Extra["captcha_token"] = resp.CaptchaToken
 		d.rotator.Record(s.ID, map[string]string{"captcha_token": resp.CaptchaToken})
 		return resp.CaptchaToken
 	}
@@ -367,56 +380,76 @@ func (d *Driver) ListDir(ctx context.Context, c *http.Client, s *source.Server, 
 
 func (d *Driver) listDirOnce(ctx context.Context, c *http.Client, s *source.Server, dirID string) ([]drv.FileNode, int, error) {
 	parentID := strings.TrimSpace(dirID)
-	if parentID == "/" {
+	if parentID == "/" || parentID == "0" || strings.EqualFold(parentID, "root") {
 		parentID = ""
 	}
-	endpoint := fmt.Sprintf("%s/drive/v1/files?parent_id=%s&limit=200&filters=%s",
-		d.APIBase, url.QueryEscape(parentID), url.QueryEscape(`{"trashed":{"eq":false}}`))
-	raw, status, _, err := drv.DoJSON(ctx, c, http.MethodGet, endpoint, nil, d.headersFor(s))
-	if err != nil {
-		return nil, status, err
-	}
-	if err := drv.CheckStatus(d.rl, s.ID, status, raw); err != nil {
-		return nil, status, err
-	}
+	const maxPages = 50
+	var out []drv.FileNode
+	pageToken := ""
+	seenTokens := map[string]bool{}
 
-	var resp struct {
-		Files []struct {
-			ID            string `json:"id"`
-			Kind          string `json:"kind"` // drive#folder / drive#file
-			Name          string `json:"name"`
-			Size          string `json:"size"`
-			ModifiedTime  string `json:"modified_time"`
-			Hash          string `json:"hash"`
-			ThumbnailLink string `json:"thumbnail_link"`
-		} `json:"files"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, status, err
-	}
-
-	out := make([]drv.FileNode, 0, len(resp.Files))
-	for _, f := range resp.Files {
-		sz, _ := strconv.ParseInt(f.Size, 10, 64)
-		var modUnix int64
-		if f.ModifiedTime != "" {
-			if t, err := time.Parse(time.RFC3339, f.ModifiedTime); err == nil {
-				modUnix = t.Unix()
+	for page := 0; page < maxPages; page++ {
+		if page > 0 {
+			if err := d.rl.Wait(ctx, s.ID); err != nil {
+				return nil, 0, err
 			}
 		}
-		out = append(out, drv.FileNode{
-			ID:       f.ID,
-			Name:     f.Name,
-			RelPath:  f.Name,
-			IsDir:    f.Kind == "drive#folder",
-			Size:     sz,
-			ModTime:  modUnix,
-			ETag:     f.Hash,
-			ParentID: parentID,
-			ThumbURL: f.ThumbnailLink,
-		})
+		endpoint := fmt.Sprintf("%s/drive/v1/files?parent_id=%s&limit=200&filters=%s",
+			d.APIBase, url.QueryEscape(parentID), url.QueryEscape(`{"trashed":{"eq":false}}`))
+		if pageToken != "" {
+			endpoint += "&page_token=" + url.QueryEscape(pageToken)
+		}
+		raw, status, _, err := drv.DoJSON(ctx, c, http.MethodGet, endpoint, nil, d.headersFor(s))
+		if err != nil {
+			return nil, status, err
+		}
+		if err := drv.CheckStatus(d.rl, s.ID, status, raw); err != nil {
+			return nil, status, err
+		}
+
+		var resp struct {
+			NextPageToken string `json:"next_page_token"`
+			Files         []struct {
+				ID            string `json:"id"`
+				Kind          string `json:"kind"` // drive#folder / drive#file
+				Name          string `json:"name"`
+				Size          string `json:"size"`
+				ModifiedTime  string `json:"modified_time"`
+				Hash          string `json:"hash"`
+				ThumbnailLink string `json:"thumbnail_link"`
+			} `json:"files"`
+		}
+		if err := drv.UnmarshalJSON(raw, &resp, "迅雷云盘列目录"); err != nil {
+			return nil, status, err
+		}
+
+		for _, f := range resp.Files {
+			sz, _ := strconv.ParseInt(f.Size, 10, 64)
+			var modUnix int64
+			if f.ModifiedTime != "" {
+				if t, err := time.Parse(time.RFC3339, f.ModifiedTime); err == nil {
+					modUnix = t.Unix()
+				}
+			}
+			out = append(out, drv.FileNode{
+				ID:       f.ID,
+				Name:     f.Name,
+				RelPath:  f.Name,
+				IsDir:    f.Kind == "drive#folder",
+				Size:     sz,
+				ModTime:  modUnix,
+				ETag:     f.Hash,
+				ParentID: parentID,
+				ThumbURL: f.ThumbnailLink,
+			})
+		}
+		if resp.NextPageToken == "" || seenTokens[resp.NextPageToken] {
+			break
+		}
+		seenTokens[resp.NextPageToken] = true
+		pageToken = resp.NextPageToken
 	}
-	return out, status, nil
+	return out, http.StatusOK, nil
 }
 
 func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Server, node drv.FileNode, _ string) (*source.ResolvedPlay, error) {
@@ -432,6 +465,7 @@ func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Serv
 		if rerr := d.refreshForServer(ctx, c, s); rerr != nil {
 			return nil, rerr
 		}
+		_ = d.refreshCaptcha(ctx, c, s)
 		raw, status, _, err = drv.DoJSON(ctx, c, http.MethodGet, endpoint, nil, d.headersFor(s))
 		if err != nil {
 			return nil, err
@@ -443,18 +477,27 @@ func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Serv
 	var resp struct {
 		Name           string `json:"name"`
 		WebContentLink string `json:"web_content_link"`
+		Medias         []struct {
+			Link struct {
+				URL string `json:"url"`
+			} `json:"link"`
+		} `json:"medias"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := drv.UnmarshalJSON(raw, &resp, "迅雷云盘获取直链"); err != nil {
 		return nil, err
 	}
-	if resp.WebContentLink == "" {
+	playURL := resp.WebContentLink
+	if playURL == "" && len(resp.Medias) > 0 {
+		playURL = resp.Medias[0].Link.URL
+	}
+	if playURL == "" {
 		return nil, source.Msg("迅雷云盘获取直链失败: 空 web_content_link")
 	}
 	title := node.Name
 	if title == "" {
 		title = resp.Name
 	}
-	rp := source.Simple(resp.WebContentLink, title, map[string]string{
+	rp := source.Simple(playURL, title, map[string]string{
 		"Referer": "https://pan.xunlei.com/",
 	})
 	return &rp, nil

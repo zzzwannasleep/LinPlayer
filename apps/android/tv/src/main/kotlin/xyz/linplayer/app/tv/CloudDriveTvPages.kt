@@ -3,9 +3,12 @@ package xyz.linplayer.app.tv
 import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -13,15 +16,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed as lazyRowItemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -39,9 +42,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Border
+import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Icon
+import androidx.tv.material3.Surface
+import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
@@ -140,7 +149,9 @@ fun CloudQrImage(qrPngBase64: String?, qrUrl: String?, size: Dp, modifier: Modif
 }
 
 /**
- * 在「添加服务器」页面中嵌入的 D-Pad 可导航网盘选择器。
+ * 在「添加服务器」页面中嵌入的 2 列 D-Pad 可导航网盘网格选择器：
+ * - 紧凑 2 列等宽卡片，方向键上下左右连贯无死角、不溢出；
+ * - 支持扫码的网盘带「扫码」徽章，选定后直接进入大尺寸扫码/伴侣推送登录页。
  */
 @Composable
 fun CloudDrivePickerSection(
@@ -157,9 +168,9 @@ fun CloudDrivePickerSection(
             .onFailure { err = it.message ?: "无法读取网盘列表" }
     }
 
-    Column {
+    Column(Modifier.fillMaxWidth()) {
         TvText(
-            "选择要接入的网盘（支持扫码的网盘将自动弹出大尺寸二维码；也可直接用手机扫右侧伴侣二维码粘贴 Cookie / 密码 / Token 一键登录）",
+            "选择要接入的网盘（支持扫码的网盘将自动弹出大尺寸二维码；也可扫右侧伴侣码在手机上推送 Cookie / 密码 / Token）",
             t.meta,
             TvC.fg2,
             maxLines = 3,
@@ -167,32 +178,116 @@ fun CloudDrivePickerSection(
         Spacer(Modifier.height(TvSp.x12))
         when {
             err != null -> TvText("读取网盘列表失败：$err", t.body, TvC.bad, maxLines = 2)
-            drivers == null -> Column(verticalArrangement = Arrangement.spacedBy(TvSp.x6)) {
-                repeat(4) { Skel(Modifier.fillMaxWidth().height(54.dp)) }
+            drivers == null -> Column(verticalArrangement = Arrangement.spacedBy(TvSp.x8)) {
+                repeat(3) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(TvSp.x8)) {
+                        Skel(Modifier.weight(1f).height(62.dp), TvR.md)
+                        Skel(Modifier.weight(1f).height(62.dp), TvR.md)
+                    }
+                }
             }
             drivers!!.isEmpty() -> TvText("暂无可用的网盘驱动", t.body, TvC.fg3)
-            else -> Column(verticalArrangement = Arrangement.spacedBy(TvSp.x6)) {
-                drivers!!.forEachIndexed { idx, d ->
-                    val modes = d.loginModes.joinToString(" / ") { modeLabel(it) }
-                    TvListRow(
-                        Modifier.memo("gate.cd.${d.kind}", initial = idx == 0),
-                        height = 56.dp,
-                        onClick = { onPick(d) },
+            else -> Column(verticalArrangement = Arrangement.spacedBy(TvSp.x8)) {
+                drivers!!.chunked(2).forEachIndexed { rowIdx, pair ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(TvSp.x8),
                     ) {
-                        Icon(LpIcons.cloud, null, Modifier.size(22.dp))
-                        Spacer(Modifier.width(TvSp.x12))
-                        Column(Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                RowText(d.name, t.body)
-                                if ("qr" in d.loginModes) {
-                                    Spacer(Modifier.width(TvSp.x6))
-                                    Badge("扫码优先", TvC.accDim, TvC.acc)
-                                }
-                            }
-                            if (modes.isNotBlank()) RowText(modes, t.meta, .68f)
+                        pair.forEachIndexed { colIdx, d ->
+                            val isFirst = rowIdx == 0 && colIdx == 0
+                            CloudDriveGridTile(
+                                driver = d,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .memo("gate.cd.${d.kind}", initial = isFirst),
+                                onClick = { onPick(d) },
+                            )
                         }
-                        Icon(LpIcons.chevR, null, Modifier.size(t.iconS))
+                        if (pair.size == 1) {
+                            Spacer(Modifier.weight(1f))
+                        }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloudDriveGridTile(
+    driver: CloudDriverInfo,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val t = tvType
+    val src = remember { MutableInteractionSource() }
+    val focused by src.collectIsFocusedAsState()
+    val hasQr = "qr" in driver.loginModes
+    val modes = driver.loginModes.take(3).joinToString(" / ") { modeLabel(it) }
+
+    Surface(
+        onClick = onClick,
+        interactionSource = src,
+        modifier = modifier.height(64.dp),
+        shape = ClickableSurfaceDefaults.shape(TvR.md),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f, pressedScale = 0.98f),
+        border = ClickableSurfaceDefaults.border(
+            border = Border(BorderStroke(1.dp, TvC.line), shape = TvR.md),
+            focusedBorder = Border(BorderStroke(2.dp, TvC.focus), inset = 2.dp, shape = TvR.md),
+        ),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = TvC.surface1,
+            contentColor = TvC.fg,
+            focusedContainerColor = TvC.focus,
+            focusedContentColor = TvC.onFocus,
+        ),
+    ) {
+        Row(
+            Modifier.fillMaxSize().padding(horizontal = TvSp.x12, vertical = TvSp.x8),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .size(34.dp)
+                    .clip(TvR.sm)
+                    .background(if (focused) Color(0x1A000000) else TvC.accDim),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    LpIcons.cloud,
+                    null,
+                    Modifier.size(18.dp),
+                    tint = if (focused) TvC.onFocus else TvC.acc,
+                )
+            }
+            Spacer(Modifier.width(TvSp.x8))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = driver.name,
+                        fontSize = 13.5.sp,
+                        fontWeight = TvW.semi,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (hasQr) {
+                        Spacer(Modifier.width(TvSp.x4))
+                        Badge(
+                            "扫码",
+                            if (focused) Color(0x22000000) else TvC.accDim,
+                            if (focused) TvC.onFocus else TvC.acc,
+                        )
+                    }
+                }
+                if (modes.isNotBlank()) {
+                    Text(
+                        text = modes,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = if (focused) TvC.onFocus.copy(alpha = 0.72f) else TvC.fg3,
+                    )
                 }
             }
         }
@@ -348,12 +443,20 @@ fun CloudDriveLoginPage(
             Spacer(Modifier.height(TvSp.x12))
 
             if (orderedModes.size > 1) {
-                ScopeChips(
-                    orderedModes.map { modeLabel(it) },
-                    modeIdx,
-                    itemModifier = { i -> Modifier.memo("cd.mode.$i") },
-                    onSelect = { i -> modeIdx = i; formErr = null },
-                )
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(TvSp.x8),
+                    contentPadding = PaddingValues(vertical = 2.dp),
+                ) {
+                    lazyRowItemsIndexed(orderedModes) { i, mode ->
+                        val active = i == modeIdx
+                        TvButton(
+                            label = modeLabel(mode),
+                            primary = active,
+                            modifier = Modifier.memo("cd.mode.$i"),
+                            onClick = { modeIdx = i; formErr = null },
+                        )
+                    }
+                }
                 Spacer(Modifier.height(TvSp.x12))
             }
 
@@ -362,12 +465,20 @@ fun CloudDriveLoginPage(
                     if (qrClients.isNotEmpty()) {
                         TvText("扫码端型（防互踢）", t.meta, TvC.fg3)
                         Spacer(Modifier.height(TvSp.x4))
-                        ScopeChips(
-                            qrClients.map { qrClientLabel(it) },
-                            qrClientIdx,
-                            itemModifier = { i -> Modifier.memo("cd.qrc.$i") },
-                            onSelect = { i -> qrClientIdx = i },
-                        )
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(TvSp.x8),
+                            contentPadding = PaddingValues(vertical = 2.dp),
+                        ) {
+                            lazyRowItemsIndexed(qrClients) { i, client ->
+                                val active = i == qrClientIdx
+                                TvButton(
+                                    label = qrClientLabel(client),
+                                    primary = active,
+                                    modifier = Modifier.memo("cd.qrc.$i"),
+                                    onClick = { qrClientIdx = i },
+                                )
+                            }
+                        }
                         Spacer(Modifier.height(TvSp.x12))
                     }
                     Row(
@@ -423,7 +534,7 @@ fun CloudDriveLoginPage(
                         if (busy) "登录中…" else "登录",
                         LpIcons.check,
                         primary = true,
-                        modifier = Modifier.memo("cd.submit"),
+                        modifier = Modifier.memo("cd.submit", initial = curMode == "anonymous" && driver.kind != "openlist"),
                         onClick = {
                             if (busy) return@TvButton
                             busy = true; formErr = null
@@ -591,9 +702,28 @@ fun CloudDriveLoginPage(
                 TvText(it, t.meta, TvC.bad, maxLines = 3)
             }
         }
-        Spacer(Modifier.width(TvSp.x32))
-        Column(Modifier.padding(top = TvSp.x24)) {
-            CompanionBlock(180.dp)
+        Spacer(Modifier.width(TvSp.x24))
+        Column(
+            Modifier
+                .weight(1f)
+                .clip(TvR.lg)
+                .background(TvC.surface1)
+                .border(1.dp, TvC.line, TvR.lg)
+                .padding(TvSp.x16),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvSp.x6)) {
+                Icon(LpIcons.qr, null, Modifier.size(16.dp), tint = TvC.acc)
+                TvText("手机伴侣快捷推送", t.body, TvC.fg, weight = TvW.semi)
+            }
+            Spacer(Modifier.height(TvSp.x4))
+            TvText(
+                "扫码在手机浏览器粘贴 Cookie / Token / 密码，自动同步到当前输入框或直接完成登录。",
+                t.meta,
+                TvC.fg2,
+                maxLines = 3,
+            )
+            Spacer(Modifier.height(TvSp.x12))
+            CompanionBlock(168.dp)
         }
     }
 }

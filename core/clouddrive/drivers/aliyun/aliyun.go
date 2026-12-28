@@ -2,10 +2,12 @@ package aliyun
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -87,7 +89,7 @@ func (d *Driver) StartQR(ctx context.Context, c *http.Client, _ string) (*drv.QR
 			} `json:"data"`
 		} `json:"content"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := drv.UnmarshalJSON(raw, &resp, "阿里云盘获取二维码"); err != nil {
 		return nil, err
 	}
 	if resp.Content.Data.CodeContent == "" || resp.Content.Data.CK == "" {
@@ -129,7 +131,7 @@ func (d *Driver) PollQR(ctx context.Context, c *http.Client, state map[string]st
 			} `json:"data"`
 		} `json:"content"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := drv.UnmarshalJSON(raw, &resp, "阿里云盘查询扫码状态"); err != nil {
 		return nil, err
 	}
 	switch resp.Content.Data.QRCodeStatus {
@@ -142,6 +144,9 @@ func (d *Driver) PollQR(ctx context.Context, c *http.Client, state map[string]st
 	case "CONFIRMED":
 		rt := resp.Content.Data.RefreshToken
 		at := resp.Content.Data.AccessToken
+		if rt == "" && at == "" && strings.TrimSpace(resp.Content.Data.BizExt) != "" {
+			rt, at = extractTokensFromBizExt(resp.Content.Data.BizExt)
+		}
 		if rt == "" && at == "" {
 			return &drv.QRPollResult{Status: drv.QRStatusError, Message: "确认成功但未返回 token"}, nil
 		}
@@ -153,6 +158,54 @@ func (d *Driver) PollQR(ctx context.Context, c *http.Client, state map[string]st
 	default:
 		return &drv.QRPollResult{Status: drv.QRStatusWaiting}, nil
 	}
+}
+
+var (
+	reBizRefreshToken = regexp.MustCompile(`"refreshToken"\s*:\s*"([^"]+)"`)
+	reBizAccessToken  = regexp.MustCompile(`"accessToken"\s*:\s*"([^"]+)"`)
+)
+
+// extractTokensFromBizExt decodes Aliyun passport's base64-encoded (or raw JSON) bizExt payload
+// and extracts pds_login_result.refreshToken / accessToken. Falls back to regex extraction in case
+// the decoded payload contains non-UTF-8 (GBK) Chinese nickname bytes.
+func extractTokensFromBizExt(bizExt string) (refreshToken, accessToken string) {
+	raw := strings.TrimSpace(bizExt)
+	if raw == "" {
+		return "", ""
+	}
+	var decoded []byte
+	if strings.HasPrefix(raw, "{") {
+		decoded = []byte(raw)
+	} else {
+		if b, err := base64.StdEncoding.DecodeString(raw); err == nil {
+			decoded = b
+		} else if b, err := base64.RawStdEncoding.DecodeString(raw); err == nil {
+			decoded = b
+		} else {
+			decoded = []byte(raw)
+		}
+	}
+	var payload struct {
+		PDSLoginResult struct {
+			RefreshToken string `json:"refreshToken"`
+			AccessToken  string `json:"accessToken"`
+		} `json:"pds_login_result"`
+	}
+	if json.Unmarshal(decoded, &payload) == nil {
+		refreshToken = strings.TrimSpace(payload.PDSLoginResult.RefreshToken)
+		accessToken = strings.TrimSpace(payload.PDSLoginResult.AccessToken)
+		if refreshToken != "" || accessToken != "" {
+			return refreshToken, accessToken
+		}
+	}
+	text := string(decoded)
+	if m := reBizRefreshToken.FindStringSubmatch(text); len(m) > 1 {
+		refreshToken = strings.TrimSpace(m[1])
+	}
+	if m := reBizAccessToken.FindStringSubmatch(text); len(m) > 1 {
+		accessToken = strings.TrimSpace(m[1])
+	}
+	return refreshToken, accessToken
 }
 
 // LoginToken authenticates using a refresh_token (via api.oplist.org or direct Aliyun token endpoint).
@@ -262,7 +315,7 @@ func (d *Driver) fetchDriveInfo(ctx context.Context, c *http.Client, accessToken
 		return nil, source.Msg("阿里云盘获取用户信息失败 (HTTP %d)", status)
 	}
 	var info driveInfoResp
-	if err := json.Unmarshal(raw, &info); err != nil {
+	if err := drv.UnmarshalJSON(raw, &info, "阿里云盘用户信息"); err != nil {
 		return nil, err
 	}
 	return &info, nil
@@ -280,8 +333,11 @@ func (d *Driver) refreshDirect(ctx context.Context, c *http.Client, refreshToken
 	if status == http.StatusUnauthorized || status == http.StatusBadRequest {
 		return nil, source.Auth("阿里云盘 refresh_token 已失效，请重新登录")
 	}
+	if status < 200 || status >= 300 {
+		return nil, source.Msg("阿里云盘刷新令牌服务异常 (HTTP %d)", status)
+	}
 	var tok drv.AuthProxyToken
-	if err := json.Unmarshal(raw, &tok); err != nil {
+	if err := drv.UnmarshalJSON(raw, &tok, "阿里云盘刷新令牌"); err != nil {
 		return nil, err
 	}
 	if tok.AccessToken == "" {
@@ -404,63 +460,85 @@ func (d *Driver) ListDir(ctx context.Context, c *http.Client, s *source.Server, 
 
 func (d *Driver) listDirOnce(ctx context.Context, c *http.Client, s *source.Server, dirID string) ([]drv.FileNode, int, error) {
 	parentID := strings.TrimSpace(dirID)
-	if parentID == "" || parentID == "/" {
+	if parentID == "" || parentID == "/" || parentID == "0" {
 		parentID = "root"
 	}
 	endpoint := d.APIBase + "/adrive/v3/file/list"
 	if drv.ExtraGet(s, "auth_mode") == "oplist" {
 		endpoint = d.OpenAPIBase + "/adrive/v1.0/openFile/list"
 	}
-	raw, status, _, err := drv.DoJSON(ctx, c, http.MethodPost, endpoint, map[string]any{
-		"drive_id":        d.driveIDOf(s),
-		"parent_file_id":  parentID,
-		"limit":           200,
-		"order_by":        "name",
-		"order_direction": "ASC",
-	}, map[string]string{
-		"Authorization": "Bearer " + d.accessTokenOf(s),
-	})
-	if err != nil {
-		return nil, status, err
-	}
-	if err := drv.CheckStatus(d.rl, s.ID, status, raw); err != nil {
-		return nil, status, err
-	}
-	var resp struct {
-		Items []struct {
-			FileID      string `json:"file_id"`
-			Name        string `json:"name"`
-			Type        string `json:"type"`
-			Size        int64  `json:"size"`
-			UpdatedAt   string `json:"updated_at"`
-			ContentHash string `json:"content_hash"`
-			Thumbnail   string `json:"thumbnail"`
-		} `json:"items"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, status, fmt.Errorf("aliyun list invalid JSON: %w", err)
-	}
-	out := make([]drv.FileNode, 0, len(resp.Items))
-	for _, item := range resp.Items {
-		var modUnix int64
-		if item.UpdatedAt != "" {
-			if t, err := time.Parse(time.RFC3339, item.UpdatedAt); err == nil {
-				modUnix = t.Unix()
+
+	const maxPages = 100
+	var out []drv.FileNode
+	marker := ""
+	seenMarkers := map[string]bool{}
+
+	for page := 0; page < maxPages; page++ {
+		if page > 0 {
+			if err := d.rl.Wait(ctx, s.ID); err != nil {
+				return nil, 0, err
 			}
 		}
-		out = append(out, drv.FileNode{
-			ID:       item.FileID,
-			Name:     item.Name,
-			RelPath:  item.Name,
-			IsDir:    item.Type == "folder",
-			Size:     item.Size,
-			ModTime:  modUnix,
-			ETag:     item.ContentHash,
-			ParentID: parentID,
-			ThumbURL: item.Thumbnail,
+		payload := map[string]any{
+			"drive_id":        d.driveIDOf(s),
+			"parent_file_id":  parentID,
+			"limit":           200,
+			"order_by":        "name",
+			"order_direction": "ASC",
+		}
+		if marker != "" {
+			payload["marker"] = marker
+		}
+		raw, status, _, err := drv.DoJSON(ctx, c, http.MethodPost, endpoint, payload, map[string]string{
+			"Authorization": "Bearer " + d.accessTokenOf(s),
 		})
+		if err != nil {
+			return nil, status, err
+		}
+		if err := drv.CheckStatus(d.rl, s.ID, status, raw); err != nil {
+			return nil, status, err
+		}
+		var resp struct {
+			NextMarker string `json:"next_marker"`
+			Items      []struct {
+				FileID      string `json:"file_id"`
+				Name        string `json:"name"`
+				Type        string `json:"type"`
+				Size        int64  `json:"size"`
+				UpdatedAt   string `json:"updated_at"`
+				ContentHash string `json:"content_hash"`
+				Thumbnail   string `json:"thumbnail"`
+			} `json:"items"`
+		}
+		if err := drv.UnmarshalJSON(raw, &resp, "阿里云盘列目录"); err != nil {
+			return nil, status, err
+		}
+		for _, item := range resp.Items {
+			var modUnix int64
+			if item.UpdatedAt != "" {
+				if t, err := time.Parse(time.RFC3339, item.UpdatedAt); err == nil {
+					modUnix = t.Unix()
+				}
+			}
+			out = append(out, drv.FileNode{
+				ID:       item.FileID,
+				Name:     item.Name,
+				RelPath:  item.Name,
+				IsDir:    item.Type == "folder",
+				Size:     item.Size,
+				ModTime:  modUnix,
+				ETag:     item.ContentHash,
+				ParentID: parentID,
+				ThumbURL: item.Thumbnail,
+			})
+		}
+		if resp.NextMarker == "" || seenMarkers[resp.NextMarker] {
+			break
+		}
+		seenMarkers[resp.NextMarker] = true
+		marker = resp.NextMarker
 	}
-	return out, status, nil
+	return out, http.StatusOK, nil
 }
 
 func (d *Driver) ResolvePlay(ctx context.Context, c *http.Client, s *source.Server, node drv.FileNode, _ string) (*source.ResolvedPlay, error) {
@@ -496,15 +574,20 @@ func (d *Driver) resolvePlayOnce(ctx context.Context, c *http.Client, s *source.
 		return nil, status, err
 	}
 	var resp struct {
-		URL string `json:"url"`
+		URL         string `json:"url"`
+		InternalURL string `json:"internal_url"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := drv.UnmarshalJSON(raw, &resp, "阿里云盘获取直链"); err != nil {
 		return nil, status, err
 	}
-	if resp.URL == "" {
+	playURL := resp.URL
+	if playURL == "" {
+		playURL = resp.InternalURL
+	}
+	if playURL == "" {
 		return nil, status, source.Msg("阿里云盘获取直链失败: 空 URL")
 	}
-	rp := source.Simple(resp.URL, node.Name, map[string]string{
+	rp := source.Simple(playURL, node.Name, map[string]string{
 		"Referer": "https://www.alipan.com/",
 	})
 	return &rp, status, nil

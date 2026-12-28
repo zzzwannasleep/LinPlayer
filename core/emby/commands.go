@@ -201,6 +201,10 @@ func RegisterCommands(version string) {
 		return defaultClient.Search(ctx, s, str(a, "query"), strList(a, "types"),
 			intArg(a, "limit", 50), str(a, "parent_id"))
 	})
+	// 首字母 / 关键词在线联想（爱奇艺 Suggest），不依赖 Emby 登录会话，未登录或插件数据源也可用。
+	bus.Register("emby.searchSuggest", func(ctx context.Context, _ int64, a map[string]any) (any, error) {
+		return defaultClient.SearchSuggest(ctx, str(a, "query"), intArg(a, "limit", defaultSuggestLimit)), nil
+	})
 	list("emby.similarItems", func(ctx context.Context, s *Session, a map[string]any) (any, error) {
 		return defaultClient.Similar(ctx, s, str(a, "item_id"), intArg(a, "limit", 12))
 	})
@@ -386,7 +390,10 @@ func RegisterCommands(version string) {
 	//   一起看。这条已经害过一次,见 docs/lessons。
 	bus.Register("emby.currentSession", func(ctx context.Context, seq int64, args map[string]any) (any, error) {
 		a := config.Current().ActiveAccount()
-		if a == nil || a.IsFileBrowse() {
+		if a == nil {
+			return nil, nil
+		}
+		if a.IsFileBrowse() && BackendOf(a.SourceKind()) == nil {
 			return nil, nil
 		}
 		return map[string]any{
@@ -595,6 +602,15 @@ func sessionFrom(args map[string]any) (*Session, error) {
 	if id := get("server_id"); id != "" {
 		srv, tok, uid, dev, ok := config.Current().SessionOf(id)
 		if !ok {
+			if acc := config.Current().Resolve(id); acc != nil && BackendOf(acc.SourceKind()) != nil {
+				return &Session{
+					Server:     acc.ActiveLineURL(),
+					Token:      acc.Token,
+					UserID:     acc.UserID,
+					DeviceID:   config.Current().DeviceID,
+					SourceKind: acc.SourceKind(),
+				}, nil
+			}
 			return nil, bus.NewErr(bus.ENotFound, "没有这个服务器:"+id)
 		}
 		kind := "emby"
@@ -615,7 +631,7 @@ func sessionFrom(args map[string]any) (*Session, error) {
 			s.SourceKind = acc.SourceKind()
 		}
 	}
-	if s.Server == "" || (s.UserID == "" && s.SourceKind != "uhd") {
+	if s.Server == "" || (s.UserID == "" && s.SourceKind != "uhd" && BackendOf(s.SourceKind) == nil) {
 		return nil, bus.NewErr(bus.EInvalid, "缺少 server 或 user_id")
 	}
 	return s, nil

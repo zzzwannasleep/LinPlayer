@@ -1,0 +1,488 @@
+import { ChapterMarkData, EpisodeItemData } from "../../tokens.slint";
+import { OsdIconBtn, OsdTabBtn } from "osd_controls.slint";
+
+// ── 底部纯无框边缘渐变栏（贴底仅占 66px 控件高度，避开字幕区）──
+export component PlayerBottomBar inherits Rectangle {
+    in property <bool> bottom-bar-visible: false;
+    in property <bool> drawer-open: false;
+    in property <string> drawer-tab: "";
+    in property <float> position-secs: 0;
+    in property <float> buffered-secs: 0;
+    in property <bool> buffer-complete: false;
+    in property <bool> buffering: false;
+    in property <float> duration-secs: 0;
+    in property <float> intro-start-secs: 0;
+    in property <float> intro-end-secs: 0;
+    in property <float> outro-start-secs: 0;
+    in property <float> outro-end-secs: 0;
+    in property <[ChapterMarkData]> chapters;
+    in property <bool> paused: false;
+    in property <bool> muted: false;
+    in property <float> volume: 100;
+    in property <string> time-text: "00:00 / 00:00";
+    in property <float> speed: 1.0;
+    in property <[EpisodeItemData]> drawer-episodes;
+    in property <bool> danmaku-enabled: true;
+
+    callback seek(float);
+    callback set-seek-dragging(bool);
+    callback step-episode(int);
+    callback toggle-pause();
+    callback toggle-mute();
+    callback set-volume(float);
+    callback open-drawer(string);
+    callback pointer-activity();
+    pure callback format-seek-preview(float) -> string;
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    Rectangle {
+        x: 0px;
+        y: root.bottom-bar-visible ? (parent.height - 112px) : (parent.height - 96px);
+        width: parent.width;
+        height: 112px;
+        background: @linear-gradient(0deg, #000000C8 0%, #00000066 52%, transparent 100%);
+        opacity: root.bottom-bar-visible ? 1.0 : 0.0;
+        visible: self.opacity > 0.02;
+        animate opacity { duration: 170ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate y { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+        TouchArea {
+            width: 100%;
+            height: 100%;
+            scroll-event(ev) => {
+                root.pointer-activity();
+                if root.drawer-open {
+                    return accept;
+                }
+                if ev.delta-y != 0px {
+                    let step = ev.delta-y > 0px ? 5.0 : -5.0;
+                    root.set-volume(clamp(root.volume + step, 0.0, 130.0));
+                }
+                accept
+            }
+            pointer-event(ev) => {
+                if ev.kind == PointerEventKind.move { root.pointer-activity(); }
+            }
+        }
+
+        // 宽大进度条热区（22px 高，轨道 3.5px -> 悬停 6px + 缓冲层/缓冲完毕满轨 + 悬停时间/章节预览气泡）
+        seek-bar-area := Rectangle {
+            property <float> hover-frac: clamp(seek-ta.mouse-x / max(1px, self.width), 0, 1);
+            property <bool> hot: seek-ta.has-hover || seek-ta.pressed;
+            x: 20px;
+            y: 42px;
+            width: parent.width - 40px;
+            height: 22px;
+            background: transparent;
+
+            // 悬停/拖动实时时间与章节预览气泡（自动防左右裁边）
+            if seek-bar-area.hot && root.duration-secs > 0: Rectangle {
+                y: -30px;
+                width: seek-tip-lbl.preferred-width + 18px;
+                height: 25px;
+                x: clamp(
+                    seek-bar-area.width * seek-bar-area.hover-frac - self.width / 2,
+                    0px,
+                    max(0px, seek-bar-area.width - self.width)
+                );
+                border-radius: 6px;
+                background: #0B0D13D8;
+                border-width: 1px;
+                border-color: #FFFFFF22;
+                seek-tip-lbl := Text {
+                    text: root.format-seek-preview(seek-bar-area.hover-frac * root.duration-secs);
+                    color: #FFFFFF;
+                    font-size: 11.5px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            Rectangle {
+                x: 0;
+                y: seek-bar-area.hot ? 8px : 9.25px;
+                width: parent.width;
+                height: seek-bar-area.hot ? 6px : 3.5px;
+                border-radius: 3px;
+                background: #FFFFFF26;
+                animate height { duration: 120ms; }
+                animate y { duration: 120ms; }
+
+                // 第 2 层：实时缓冲进度（缓冲完毕时淡冰蓝柔和满轨，一眼可见）
+                Rectangle {
+                    x: 0;
+                    y: 0;
+                    width: root.duration-secs > 0 ? parent.width * clamp(root.buffered-secs / root.duration-secs, 0, 1) : 0px;
+                    height: 100%;
+                    border-radius: 3px;
+                    background: root.buffer-complete ? #B8DCFF64 : #FFFFFF68;
+                    animate background { duration: 220ms; }
+                }
+
+                // 第 3 层：片头（青绿）/ 片尾（琥珀）跳过区间
+                if root.duration-secs > 0 && root.intro-end-secs > root.intro-start-secs + 0.5: Rectangle {
+                    x: parent.width * clamp(root.intro-start-secs / root.duration-secs, 0, 1);
+                    y: 0px;
+                    width: max(3px, parent.width * clamp((root.intro-end-secs - root.intro-start-secs) / root.duration-secs, 0, 1));
+                    height: 100%;
+                    border-radius: 3px;
+                    background: #34D399CC;
+                }
+                if root.duration-secs > 0 && root.outro-end-secs > root.outro-start-secs + 0.5: Rectangle {
+                    x: parent.width * clamp(root.outro-start-secs / root.duration-secs, 0, 1);
+                    y: 0px;
+                    width: max(3px, parent.width * clamp((root.outro-end-secs - root.outro-start-secs) / root.duration-secs, 0, 1));
+                    height: 100%;
+                    border-radius: 3px;
+                    background: #F59E0BCC;
+                }
+
+                // 第 4 层：已播放进度（纯净亮白）
+                Rectangle {
+                    x: 0;
+                    y: 0;
+                    width: root.duration-secs > 0 ? parent.width * clamp(root.position-secs / root.duration-secs, 0, 1) : 0px;
+                    height: 100%;
+                    border-radius: 3px;
+                    background: #FFFFFF;
+                }
+
+                // 章节微刻度
+                for ch in root.chapters: Rectangle {
+                    x: ch.start-frac * parent.width - 1px;
+                    y: 0px;
+                    width: 2px;
+                    height: parent.height;
+                    background: #000000AA;
+                }
+            }
+
+            // 悬停/拖动时渐显的精致进度滑块
+            Rectangle {
+                property <float> prog: root.duration-secs > 0 ? clamp(root.position-secs / root.duration-secs, 0, 1) : 0;
+                width: seek-bar-area.hot ? 12px : 0px;
+                height: seek-bar-area.hot ? 12px : 0px;
+                border-radius: 6px;
+                background: #FFFFFF;
+                x: clamp(parent.width * prog - self.width / 2, 0px, max(0px, parent.width - self.width));
+                y: (parent.height - self.height) / 2;
+                animate width { duration: 120ms; }
+                animate height { duration: 120ms; }
+            }
+
+            seek-ta := TouchArea {
+                enabled: root.duration-secs > 0;
+                mouse-cursor: root.duration-secs > 0 ? pointer : default;
+                clicked => {
+                    root.pointer-activity();
+                    if root.duration-secs > 0 {
+                        root.seek(clamp(self.mouse-x / self.width, 0, 1) * root.duration-secs);
+                    }
+                }
+                moved => {
+                    root.pointer-activity();
+                    if self.pressed && root.duration-secs > 0 {
+                        root.seek(clamp(self.mouse-x / self.width, 0, 1) * root.duration-secs);
+                    }
+                }
+                pointer-event(ev) => {
+                    if ev.kind == PointerEventKind.move {
+                        root.pointer-activity();
+                    } else if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
+                        root.set-seek-dragging(true);
+                    } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                        root.set-seek-dragging(false);
+                    }
+                }
+            }
+        }
+
+        // 贴底主控行（左：播控键 + 悬停音量 + 时间与缓冲状态；右：仅 5 个高频观影入口）
+        HorizontalLayout {
+            x: 16px;
+            y: 66px;
+            width: parent.width - 32px;
+            height: 38px;
+            alignment: space-between;
+
+            HorizontalLayout {
+                spacing: 3px;
+                alignment: start;
+                VerticalLayout {
+                    alignment: center;
+                    OsdIconBtn {
+                        icon: @image-url("../../icons/skip-prev.svg");
+                        btn-size: 34px;
+                        icon-size: 16px;
+                        tooltip: "上一集 (P)";
+                        clicked => { root.step-episode(-1); }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    OsdIconBtn {
+                        icon: root.paused ? @image-url("../../icons/play.svg") : @image-url("../../icons/pause.svg");
+                        subtle-fill: true;
+                        btn-size: 36px;
+                        icon-size: 18px;
+                        tooltip: root.paused ? "播放 (Space)" : "暂停 (Space)";
+                        clicked => { root.toggle-pause(); }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    OsdIconBtn {
+                        icon: @image-url("../../icons/skip-next.svg");
+                        btn-size: 34px;
+                        icon-size: 16px;
+                        tooltip: "下一集 (N)";
+                        clicked => { root.step-episode(1); }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                }
+                // 悬停展开音量控制组（统一 8px 圆角，无 clip FBO 开销）
+                VerticalLayout {
+                    alignment: center;
+                    vol-group := Rectangle {
+                        property <bool> dragging: false;
+                        property <bool> expanded: vol-icon-ta.has-hover || vol-slider-ta.has-hover || self.dragging;
+                        width: self.expanded ? 166px : 34px;
+                        height: 34px;
+                        border-radius: 8px;
+                        background: self.expanded ? #FFFFFF18 : transparent;
+                        animate width { duration: 170ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                        animate background { duration: 130ms; }
+
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            width: 34px;
+                            height: 34px;
+                            border-radius: 8px;
+                            background: vol-icon-ta.has-hover ? #FFFFFF1C : transparent;
+                            Image {
+                                source: (root.muted || root.volume <= 0.1)
+                                    ? @image-url("../../icons/volume-mute.svg")
+                                    : @image-url("../../icons/volume.svg");
+                                width: 16px;
+                                height: 16px;
+                                x: 9px;
+                                y: 9px;
+                                colorize: root.muted ? #FF6961 : #FFFFFF;
+                            }
+                            vol-icon-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.pointer-activity();
+                                    root.toggle-mute();
+                                }
+                                scroll-event(ev) => {
+                                    root.pointer-activity();
+                                    if ev.delta-y != 0px {
+                                        let step = ev.delta-y > 0px ? 5.0 : -5.0;
+                                        root.set-volume(clamp(root.volume + step, 0.0, 130.0));
+                                    }
+                                    accept
+                                }
+                                pointer-event(ev) => {
+                                    if ev.kind == PointerEventKind.move { root.pointer-activity(); }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            x: 36px;
+                            y: 0px;
+                            width: 126px;
+                            height: 34px;
+                            background: transparent;
+                            visible: vol-group.expanded;
+
+                            Rectangle {
+                                x: 2px;
+                                y: 15px;
+                                width: 82px;
+                                height: 4px;
+                                border-radius: 2px;
+                                background: #FFFFFF2E;
+
+                                Rectangle {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: parent.width * clamp((root.muted ? 0.0 : root.volume) / 130.0, 0.0, 1.0);
+                                    height: 4px;
+                                    border-radius: 2px;
+                                    background: root.volume > 100.5 ? #F3CA7A : #FFFFFF;
+                                }
+
+                                Rectangle {
+                                    x: parent.width * clamp((root.muted ? 0.0 : root.volume) / 130.0, 0.0, 1.0) - 4.5px;
+                                    y: -2.5px;
+                                    width: 9px;
+                                    height: 9px;
+                                    border-radius: 4.5px;
+                                    background: root.volume > 100.5 ? #F3CA7A : #FFFFFF;
+                                }
+                            }
+
+                            Text {
+                                x: 86px;
+                                y: 0px;
+                                width: 36px;
+                                height: 34px;
+                                text: (root.muted ? 0 : round(root.volume)) + "%";
+                                color: root.volume > 100.5 ? #F3CA7A : #F2F2F7;
+                                font-size: 11px;
+                                font-weight: 600;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+
+                            vol-slider-ta := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                pointer-event(ev) => {
+                                    root.pointer-activity();
+                                    if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
+                                        vol-group.dragging = true;
+                                        let ratio = clamp((self.mouse-x - 2px) / 82px, 0.0, 1.0);
+                                        root.set-volume(round(ratio * 130.0));
+                                    } else if ev.kind == PointerEventKind.move && vol-group.dragging {
+                                        let ratio = clamp((self.mouse-x - 2px) / 82px, 0.0, 1.0);
+                                        root.set-volume(round(ratio * 130.0));
+                                    } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                                        vol-group.dragging = false;
+                                    }
+                                }
+                                scroll-event(ev) => {
+                                    root.pointer-activity();
+                                    if ev.delta-y != 0px {
+                                        let step = ev.delta-y > 0px ? 5.0 : -5.0;
+                                        root.set-volume(clamp(root.volume + step, 0.0, 130.0));
+                                    }
+                                    accept
+                                }
+                            }
+                        }
+                    }
+                }
+                Rectangle { width: 6px; }
+                Text {
+                    text: root.time-text;
+                    color: #FFFFFFEB;
+                    font-size: 12.5px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                // 克制的缓冲状态微徽章（缓冲中 / 已全部缓冲完毕）
+                if root.buffering: HorizontalLayout {
+                    padding-left: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 19px;
+                            width: buf-ing-lbl.preferred-width + 12px;
+                            border-radius: 5px;
+                            background: #F3CA7A24;
+                            buf-ing-lbl := Text {
+                                text: "缓冲中";
+                                color: #F3CA7A;
+                                font-size: 10.5px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+                if !root.buffering && root.buffer-complete && root.duration-secs > 0: HorizontalLayout {
+                    padding-left: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 19px;
+                            width: buf-ok-lbl.preferred-width + 12px;
+                            border-radius: 5px;
+                            background: #B8DCFF1A;
+                            buf-ok-lbl := Text {
+                                text: "已缓冲";
+                                color: #B8DCFFCC;
+                                font-size: 10.5px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 右侧：仅保留高频 5 项（倍速 / 选集 / 音轨 / 字幕 / 弹幕），轻盈不拥挤
+            HorizontalLayout {
+                spacing: 2px;
+                alignment: end;
+                VerticalLayout {
+                    alignment: center;
+                    OsdTabBtn {
+                        icon: @image-url("../../icons/speed.svg");
+                        has-icon: false;
+                        label: root.speed + "x";
+                        accent-color: abs(root.speed - 1.0) > 0.03 ? #F3CA7A : #FFFFFFDC;
+                        active: root.drawer-tab == "speed";
+                        clicked => { root.open-drawer(root.drawer-tab == "speed" ? "" : "speed"); }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                }
+                if root.drawer-episodes.length > 0: VerticalLayout {
+                    alignment: center;
+                    OsdTabBtn {
+                        icon: @image-url("../../icons/list.svg");
+                        label: "选集";
+                        active: root.drawer-tab == "episodes";
+                        clicked => { root.open-drawer(root.drawer-tab == "episodes" ? "" : "episodes"); }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    OsdTabBtn {
+                        icon: @image-url("../../icons/audio-track.svg");
+                        label: "音轨";
+                        active: root.drawer-tab == "audio";
+                        clicked => { root.open-drawer(root.drawer-tab == "audio" ? "" : "audio"); }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    OsdTabBtn {
+                        icon: @image-url("../../icons/subtitles.svg");
+                        label: "字幕";
+                        active: root.drawer-tab == "subtitle";
+                        clicked => { root.open-drawer(root.drawer-tab == "subtitle" ? "" : "subtitle"); }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    OsdTabBtn {
+                        icon: @image-url("../../icons/danmaku.svg");
+                        label: "弹幕";
+                        muted-look: !root.danmaku-enabled;
+                        accent-color: #FFFFFFE8;
+                        active: root.drawer-tab == "danmaku";
+                        clicked => { root.open-drawer(root.drawer-tab == "danmaku" ? "" : "danmaku"); }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                }
+            }
+        }
+    }
+}

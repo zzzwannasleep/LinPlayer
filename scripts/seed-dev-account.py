@@ -119,7 +119,12 @@ def main() -> int:
 
     root = Path(__file__).resolve().parent.parent
     stage_dir = Path(sys.argv[1]).resolve()
-    cred_file = Path(sys.argv[2]).resolve() if len(sys.argv) >= 3 else (root / "dev-test-account.local")
+    if len(sys.argv) >= 3:
+        cred_file = Path(sys.argv[2]).resolve()
+    else:
+        cred_file = root / "scripts" / ".local" / "dev-test-account.local"
+        if not cred_file.is_file():
+            cred_file = root / "dev-test-account.local"
 
     if not cred_file.is_file():
         return 0

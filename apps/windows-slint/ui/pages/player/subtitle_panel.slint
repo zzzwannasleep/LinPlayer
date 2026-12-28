@@ -1,0 +1,596 @@
+import { ListView } from "std-widgets.slint";
+import { TrackItemData } from "../../tokens.slint";
+import { OsdChipBtn, OsdSectionHead, OsdSwitch, OsdSegBtn, DrawerListRow } from "osd_controls.slint";
+import { OsdSliderRow } from "osd_sliders.slint";
+
+// ── 字幕面板（三段清晰分页：轨道 | 外观微调 | AI 翻译，打开即见主字幕列表）──
+export component PlayerSubtitlePanel inherits VerticalLayout {
+    in-out property <string> sub-panel-tab: "tracks";
+    in property <bool> ai-job-active: false;
+    in property <[TrackItemData]> subtitle-tracks;
+    in property <string> active-secondary-sub: "no";
+    in property <string> sub-delay-text: "+0.0s";
+    in property <float> sub-scale: 1.0;
+    in property <int> sub-position: 100;
+
+    in property <string> ai-sub-state: "idle";
+    in property <float> ai-sub-percent: 0;
+    in property <string> ai-sub-message: "";
+    in property <int> ai-sub-style: 1;
+    in property <string> ai-sub-layout: "trans_top";
+    in property <bool> ai-sub-force-style: false;
+    in property <bool> ai-sub-can-export: false;
+
+    in property <string> asr-state: "idle";
+    in property <string> asr-message: "";
+    in-out property <string> asr-model: "whisper-turbo";
+    in-out property <string> asr-language: "auto";
+    in-out property <string> asr-backend: "auto";
+    in property <bool> asr-has-text-subs: true;
+
+    in-out property <string> online-query;
+    in property <int> online-source;
+    in property <int> online-language;
+    in property <bool> online-busy;
+    in property <string> online-message;
+    in property <[string]> online-results;
+    in property <[string]> online-actions;
+    in property <[string]> online-titles;
+    in property <[string]> online-details;
+    callback pick-source(int);
+    callback search-now();
+    callback filter-online(int);
+    callback online-load(int);
+    callback remove-online(string);
+
+    callback add-external-sub();
+    callback select-track(string, string);
+    callback select-secondary-sub(string);
+    callback adjust-sub-delay(float);
+    callback adjust-sub-scale(float);
+    callback adjust-sub-pos(int);
+    callback start-ai-translate();
+    callback cancel-ai-translate();
+    callback restyle-ai-sub(int, string, bool);
+    callback export-ai-sub(string);
+    callback open-ai-sub-folder();
+    callback start-asr-translate(string, string, string);
+    callback cancel-asr-translate();
+    callback pointer-activity();
+
+    spacing: 10px;
+
+    // 分段导航条
+    Rectangle {
+        height: 32px;
+        border-radius: 8px;
+        background: #FFFFFF0D;
+        HorizontalLayout {
+            padding: 3px;
+            spacing: 3px;
+            OsdSegBtn {
+                label: "轨道";
+                active: root.sub-panel-tab == "tracks";
+                clicked => { root.sub-panel-tab = "tracks"; }
+                hovered-move => { root.pointer-activity(); }
+            }
+            OsdSegBtn {
+                label: "外观与同步";
+                active: root.sub-panel-tab == "style";
+                clicked => { root.sub-panel-tab = "style"; }
+                hovered-move => { root.pointer-activity(); }
+            }
+            OsdSegBtn {
+                label: "AI 翻译";
+                active: root.sub-panel-tab == "ai";
+                has-dot: root.ai-job-active;
+                clicked => { root.sub-panel-tab = "ai"; }
+                hovered-move => { root.pointer-activity(); }
+            }
+        }
+    }
+
+    // 子页 A：轨道选择（外挂 + 关闭 + 主字幕 + 双语副字幕）
+    if root.sub-panel-tab == "tracks": VerticalLayout {
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 6px;
+            OsdChipBtn {
+                label: "加载本地字幕";
+                icon: @image-url("../../icons/folder.svg");
+                has-icon: true;
+                primary: true;
+                btn-height: 30px;
+                horizontal-stretch: 1;
+                clicked => { root.add-external-sub(); }
+                hovered-move => { root.pointer-activity(); }
+            }
+            OsdChipBtn {
+                label: "关闭字幕";
+                icon: @image-url("../../icons/close.svg");
+                has-icon: true;
+                btn-height: 30px;
+                clicked => { root.select-track("sub", "no"); }
+                hovered-move => { root.pointer-activity(); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            Rectangle {
+                height: 32px;
+                background: #ffffff12;
+                border-radius: 6px;
+                horizontal-stretch: 1;
+                if root.online-query == "": Text {
+                    x: 9px; text: "输入片名或集数"; color: #a0a0aa; font-size: 12px;
+                }
+                TextInput {
+                    x: 9px; width: parent.width - 18px; height: 100%;
+                    text <=> root.online-query;
+                    color: white; font-size: 12px;
+                    vertical-alignment: center; single-line: true;
+                    accepted => { root.search-now(); }
+                }
+            }
+            OsdChipBtn {
+                label: "搜索"; icon: @image-url("../../icons/search.svg"); has-icon: true;
+                btn-height: 32px; clicked => { root.search-now(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 3px;
+            Rectangle {
+                height: 27px; horizontal-stretch: 1; border-radius: 5px;
+                background: root.online-source == 0 ? #d92d28 : src0.has-hover ? #ffffff20 : #ffffff08;
+                Text { text: "迅雷字幕库"; color: root.online-source == 0 ? white : #bfc0c6;
+                    font-size: 11.5px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                src0 := TouchArea { mouse-cursor: pointer; clicked => { root.pick-source(0); } }
+            }
+            Rectangle {
+                height: 27px; horizontal-stretch: 1; border-radius: 5px;
+                background: root.online-source == 2 ? #d92d28 : src2.has-hover ? #ffffff20 : #ffffff08;
+                Text { text: "Subtitle Cat"; color: root.online-source == 2 ? white : #bfc0c6;
+                    font-size: 11.5px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                src2 := TouchArea { mouse-cursor: pointer; clicked => { root.pick-source(2); } }
+            }
+        }
+        HorizontalLayout {
+            spacing: 3px;
+            Rectangle {
+                height: 27px; horizontal-stretch: 1; border-radius: 5px;
+                background: root.online-source == 3 ? #d92d28 : src3.has-hover ? #ffffff20 : #ffffff08;
+                Text { text: "Subvault"; color: root.online-source == 3 ? white : #bfc0c6;
+                    font-size: 11.5px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                src3 := TouchArea { mouse-cursor: pointer; clicked => { root.pick-source(3); } }
+            }
+            Rectangle {
+                height: 27px; horizontal-stretch: 1; border-radius: 5px;
+                background: root.online-source == 4 ? #d92d28 : src4.has-hover ? #ffffff20 : #ffffff08;
+                Text { text: "AJATT"; color: root.online-source == 4 ? white : #bfc0c6;
+                    font-size: 11.5px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                src4 := TouchArea { mouse-cursor: pointer; clicked => { root.pick-source(4); } }
+            }
+        }
+        if root.online-results.length > 0 || root.online-language != 0: HorizontalLayout {
+            height: 26px; spacing: 2px;
+            for lang[j] in ["全部","简中","繁中","双语","日语","英语","韩语","其他"]: Rectangle {
+                horizontal-stretch: 1; border-radius: 4px;
+                background: root.online-language == j ? #d92d28 : #ffffff12;
+                Text { text: lang; font-size: 11px; color: white;
+                    horizontal-alignment: center; vertical-alignment: center; }
+                TouchArea { mouse-cursor: pointer;
+                    clicked => { if !root.online-busy { root.filter-online(j); } }
+                }
+            }
+        }
+        if root.online-message != "": Text {
+            text: root.online-message; color: #bec3ce; font-size: 12px; overflow: elide;
+        }
+        if root.online-results.length > 0: ListView {
+            height: min(216px, root.online-results.length * 61px);
+            for row[i] in root.online-results: Rectangle {
+                height: 61px;
+                background: item-hit.has-hover ? #ffffff12 : transparent;
+                border-radius: 5px;
+                Text { x: 6px; y: 2px; width: parent.width - 64px; height: 20px;
+                    text: root.online-titles[i]; overflow: elide; color: #f5f5f7; font-size: 13px; font-weight: 600; }
+                Text { x: parent.width - 55px; y: 2px; height: 20px; width: 49px;
+                    text: root.online-actions[i] + "  ›";
+                    color: root.online-actions[i] == "主字幕" || root.online-actions[i] == "副字幕"
+                        ? #80e5ae : root.online-actions[i] == "已加载" ? #9ac8ff : #ff8888; font-size: 11px; horizontal-alignment: right; }
+                Text { x: 6px; y: 22px; width: parent.width - 12px; height: 17px;
+                    text: root.online-details[i]; overflow: elide; color: #d0d4df; font-size: 11.5px; }
+                Text { x: 6px; y: 39px; width: parent.width - 12px; height: 17px;
+                    text: row; overflow: elide; color: #a4a7b0; font-size: 11px; }
+                item-hit := TouchArea { mouse-cursor: pointer;
+                    clicked => { if !root.online-busy { root.online-load(i); } }
+                    moved => { root.pointer-activity(); }
+                }
+            }
+        }
+
+        OsdSectionHead {
+            title: "主字幕";
+            meta: root.subtitle-tracks.length > 0 ? (root.subtitle-tracks.length + " 轨") : "无内封";
+        }
+        if root.subtitle-tracks.length == 0: Rectangle {
+            height: 64px;
+            border-radius: 9px;
+            background: #FFFFFF08;
+            Text {
+                text: "暂无可用字幕，可加载本地文件或使用 AI 听译";
+                color: #8E95A5;
+                font-size: 11.5px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        if root.subtitle-tracks.length > 0: Rectangle {
+            border-radius: 10px;
+            background: #FFFFFF08;
+            border-width: 1px;
+            border-color: #FFFFFF10;
+            VerticalLayout {
+                padding: 4px;
+                spacing: 2px;
+                for tr in root.subtitle-tracks: HorizontalLayout {
+                    spacing: 3px;
+                    DrawerListRow {
+                        horizontal-stretch: 1;
+                        label: tr.title;
+                        badge: tr.lang;
+                        badge-pill: tr.lang != "";
+                        badge-color: #A8AEBC;
+                        icon: @image-url("../../icons/subtitles.svg");
+                        has-icon: true;
+                        active: tr.selected;
+                        clicked => { root.select-track("sub", tr.id); }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                    if tr.online-owned: Rectangle {
+                        width: 44px; border-radius: 5px;
+                        background: remove-hit.has-hover ? #ff555522 : transparent;
+                        Text { text: "移除"; color: #ff9999; font-size: 12px;
+                            horizontal-alignment: center; vertical-alignment: center; }
+                        remove-hit := TouchArea { mouse-cursor: pointer;
+                            clicked => { if !root.online-busy { root.remove-online(tr.id); } }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.subtitle-tracks.length > 1: VerticalLayout {
+            spacing: 6px;
+            OsdSectionHead { title: "副字幕 · 双语叠加"; }
+            Rectangle {
+                border-radius: 10px;
+                background: #FFFFFF08;
+                border-width: 1px;
+                border-color: #FFFFFF10;
+                VerticalLayout {
+                    padding: 4px;
+                    spacing: 2px;
+                    DrawerListRow {
+                        label: "关闭副字幕";
+                        icon: @image-url("../../icons/close.svg");
+                        has-icon: true;
+                        active: root.active-secondary-sub == "no";
+                        clicked => { root.select-secondary-sub("no"); }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                    for tr in root.subtitle-tracks: DrawerListRow {
+                        label: tr.title;
+                        badge: tr.lang;
+                        badge-pill: tr.lang != "";
+                        badge-color: #A8AEBC;
+                        icon: @image-url("../../icons/subtitles.svg");
+                        has-icon: true;
+                        active: root.active-secondary-sub == tr.id;
+                        clicked => { root.select-secondary-sub(tr.id); }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // 子页 B：外观与同步（统一分组卡 + 实时滑块 + 紧凑延迟步进）
+    if root.sub-panel-tab == "style": VerticalLayout {
+        spacing: 10px;
+
+        OsdSectionHead { title: "时间轴同步"; meta: root.sub-delay-text; meta-color: root.sub-delay-text == "+0.0s" ? #8E95A5 : #F3CA7A; }
+        Rectangle {
+            border-radius: 10px;
+            background: #FFFFFF09;
+            border-width: 1px;
+            border-color: #FFFFFF12;
+            VerticalLayout {
+                padding: 8px;
+                spacing: 6px;
+                Rectangle {
+                    height: 30px;
+                    border-radius: 7px;
+                    background: #FFFFFF0D;
+                    HorizontalLayout {
+                        padding: 2px;
+                        spacing: 2px;
+                        OsdSegBtn { label: "-0.5s"; btn-height: 26px; clicked => { root.adjust-sub-delay(-0.5); } hovered-move => { root.pointer-activity(); } }
+                        OsdSegBtn { label: "-0.1s"; btn-height: 26px; clicked => { root.adjust-sub-delay(-0.1); } hovered-move => { root.pointer-activity(); } }
+                        OsdSegBtn { label: "+0.1s"; btn-height: 26px; clicked => { root.adjust-sub-delay(0.1); } hovered-move => { root.pointer-activity(); } }
+                        OsdSegBtn { label: "+0.5s"; btn-height: 26px; clicked => { root.adjust-sub-delay(0.5); } hovered-move => { root.pointer-activity(); } }
+                    }
+                }
+            }
+        }
+
+        OsdSectionHead { title: "字号与位置"; meta: "点数值复位"; }
+        Rectangle {
+            border-radius: 10px;
+            background: #FFFFFF09;
+            border-width: 1px;
+            border-color: #FFFFFF12;
+            VerticalLayout {
+                padding-top: 2px;
+                padding-bottom: 4px;
+                OsdSliderRow {
+                    label: "字幕字号";
+                    value-text: round(root.sub-scale * 100) + "%";
+                    min-val: 0.5;
+                    max-val: 2.0;
+                    val: root.sub-scale;
+                    step: 0.05;
+                    resettable: round(root.sub-scale * 100) != 100;
+                    value-changed(v) => { root.adjust-sub-scale(v); }
+                    reset-clicked => { root.adjust-sub-scale(1.0); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+                Rectangle { x: 12px; width: parent.width - 24px; height: 1px; background: #FFFFFF0E; }
+                OsdSliderRow {
+                    label: "垂直位置";
+                    value-text: root.sub-position + "";
+                    min-val: 0;
+                    max-val: 150;
+                    val: root.sub-position;
+                    step: 5;
+                    resettable: root.sub-position != 100;
+                    value-changed(v) => { root.adjust-sub-pos(round(v)); }
+                    reset-clicked => { root.adjust-sub-pos(100); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+            }
+        }
+    }
+
+    // 子页 C：AI 翻译与本地听译（干净分组卡 + 统一分段器 + 拨动开关）
+    if root.sub-panel-tab == "ai": VerticalLayout {
+        spacing: 10px;
+
+        // AI 字幕翻译卡
+        Rectangle {
+            border-radius: 10px;
+            background: #FFFFFF09;
+            border-width: 1px;
+            border-color: #FFFFFF14;
+            VerticalLayout {
+                padding: 10px;
+                spacing: 9px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 1px;
+                        Text { text: "AI 字幕翻译"; color: #FFFFFF; font-size: 12.5px; font-weight: 600; }
+                        Text { text: "实时双语译制与样式热切"; color: #8E95A5; font-size: 10.5px; }
+                    }
+                    if root.ai-sub-state != "extracting" && root.ai-sub-state != "translating": OsdChipBtn {
+                        label: "开始翻译";
+                        btn-height: 28px;
+                        primary: true;
+                        clicked => { root.start-ai-translate(); }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                    if root.ai-sub-state == "extracting" || root.ai-sub-state == "translating": OsdChipBtn {
+                        label: "取消";
+                        btn-height: 28px;
+                        danger: true;
+                        clicked => { root.cancel-ai-translate(); }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                }
+
+                if root.ai-sub-state == "extracting" || root.ai-sub-state == "translating": Rectangle {
+                    height: 4px;
+                    border-radius: 2px;
+                    background: #FFFFFF1A;
+                    Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        height: parent.height;
+                        width: parent.width * clamp(root.ai-sub-percent / 100.0, 0.04, 1.0);
+                        border-radius: 2px;
+                        background: #7CC4FF;
+                    }
+                }
+
+                if root.ai-sub-message != "": Text {
+                    text: root.ai-sub-message;
+                    color: root.ai-sub-state == "error" ? #FF7A72 : #B8BECB;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+
+                VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "双语样式预设"; color: #8E95A5; font-size: 11px; font-weight: 600; }
+                    Rectangle {
+                        height: 28px;
+                        border-radius: 7px;
+                        background: #FFFFFF0D;
+                        HorizontalLayout {
+                            padding: 2px;
+                            spacing: 2px;
+                            OsdSegBtn { label: "欧美"; btn-height: 24px; active: root.ai-sub-style == 1; clicked => { root.restyle-ai-sub(1, root.ai-sub-layout, root.ai-sub-force-style); } hovered-move => { root.pointer-activity(); } }
+                            OsdSegBtn { label: "日韩"; btn-height: 24px; active: root.ai-sub-style == 2; clicked => { root.restyle-ai-sub(2, root.ai-sub-layout, root.ai-sub-force-style); } hovered-move => { root.pointer-activity(); } }
+                            OsdSegBtn { label: "粉边"; btn-height: 24px; active: root.ai-sub-style == 3; clicked => { root.restyle-ai-sub(3, root.ai-sub-layout, root.ai-sub-force-style); } hovered-move => { root.pointer-activity(); } }
+                            OsdSegBtn { label: "自定义"; btn-height: 24px; active: root.ai-sub-style == 4; clicked => { root.restyle-ai-sub(4, root.ai-sub-layout, root.ai-sub-force-style); } hovered-move => { root.pointer-activity(); } }
+                        }
+                    }
+                    Rectangle {
+                        height: 28px;
+                        border-radius: 7px;
+                        background: #FFFFFF0D;
+                        HorizontalLayout {
+                            padding: 2px;
+                            spacing: 2px;
+                            OsdSegBtn { label: "译文在上"; btn-height: 24px; active: root.ai-sub-layout != "trans_bottom"; clicked => { root.restyle-ai-sub(root.ai-sub-style, "trans_top", root.ai-sub-force-style); } hovered-move => { root.pointer-activity(); } }
+                            OsdSegBtn { label: "译文在下"; btn-height: 24px; active: root.ai-sub-layout == "trans_bottom"; clicked => { root.restyle-ai-sub(root.ai-sub-style, "trans_bottom", root.ai-sub-force-style); } hovered-move => { root.pointer-activity(); } }
+                        }
+                    }
+                }
+
+                Rectangle { height: 1px; background: #FFFFFF0E; }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    height: 24px;
+                    Text { text: "强制覆盖原有样式"; color: #D8DCE6; font-size: 11.5px; vertical-alignment: center; }
+                    VerticalLayout {
+                        alignment: center;
+                        OsdSwitch {
+                            checked: root.ai-sub-force-style;
+                            on-color: #7CC4FF;
+                            toggled => { root.restyle-ai-sub(root.ai-sub-style, root.ai-sub-layout, !root.ai-sub-force-style); }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
+                }
+
+                if root.ai-sub-can-export: HorizontalLayout {
+                    spacing: 5px;
+                    OsdChipBtn {
+                        label: "导出 ASS";
+                        btn-height: 27px;
+                        horizontal-stretch: 1;
+                        active: true;
+                        clicked => { root.export-ai-sub("ass"); }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                    OsdChipBtn {
+                        label: "导出 SRT";
+                        btn-height: 27px;
+                        horizontal-stretch: 1;
+                        clicked => { root.export-ai-sub("srt"); }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                    OsdChipBtn {
+                        label: "目录";
+                        btn-height: 27px;
+                        clicked => { root.open-ai-sub-folder(); }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                }
+            }
+        }
+
+        // 本地开源 AI 听译卡
+        Rectangle {
+            border-radius: 10px;
+            background: #FFFFFF09;
+            border-width: 1px;
+            border-color: !root.asr-has-text-subs ? #F3CA7A44 : #FFFFFF14;
+            VerticalLayout {
+                padding: 10px;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 1px;
+                        Text {
+                            text: root.asr-has-text-subs ? "本地 AI 听译" : "无文本字幕 · AI 听译";
+                            color: root.asr-has-text-subs ? #FFFFFF : #F3CA7A;
+                            font-size: 12.5px;
+                            font-weight: 600;
+                        }
+                        Text { text: "边播边识别语音生成字幕"; color: #8E95A5; font-size: 10.5px; }
+                    }
+                    if root.asr-state != "listening" && root.asr-state != "waiting_cache": OsdChipBtn {
+                        label: "开始听译";
+                        btn-height: 28px;
+                        primary: !root.asr-has-text-subs;
+                        active: root.asr-has-text-subs;
+                        clicked => { root.start-asr-translate(root.asr-model, root.asr-backend, root.asr-language); }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                    if root.asr-state == "listening" || root.asr-state == "waiting_cache": OsdChipBtn {
+                        label: "停止";
+                        btn-height: 28px;
+                        danger: true;
+                        clicked => { root.cancel-asr-translate(); }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 5px;
+                    Text { text: "识别模型"; color: #8E95A5; font-size: 11px; font-weight: 600; }
+                    Rectangle {
+                        height: 28px;
+                        border-radius: 7px;
+                        background: #FFFFFF0D;
+                        HorizontalLayout {
+                            padding: 2px;
+                            spacing: 2px;
+                            OsdSegBtn { label: "SenseVoice"; btn-height: 24px; active: root.asr-model == "sensevoice-small"; clicked => { root.asr-model = "sensevoice-small"; } hovered-move => { root.pointer-activity(); } }
+                            OsdSegBtn { label: "Kotoba 日"; btn-height: 24px; active: root.asr-model == "kotoba-whisper"; clicked => { root.asr-model = "kotoba-whisper"; } hovered-move => { root.pointer-activity(); } }
+                            OsdSegBtn { label: "Turbo 通用"; btn-height: 24px; active: root.asr-model == "whisper-turbo"; clicked => { root.asr-model = "whisper-turbo"; } hovered-move => { root.pointer-activity(); } }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 5px;
+                    Text { text: "语种与后端"; color: #8E95A5; font-size: 11px; font-weight: 600; }
+                    Rectangle {
+                        height: 28px;
+                        border-radius: 7px;
+                        background: #FFFFFF0D;
+                        HorizontalLayout {
+                            padding: 2px;
+                            spacing: 2px;
+                            OsdSegBtn { label: "自动"; btn-height: 24px; active: root.asr-language == "auto"; clicked => { root.asr-language = "auto"; } hovered-move => { root.pointer-activity(); } }
+                            OsdSegBtn { label: "日语"; btn-height: 24px; active: root.asr-language == "ja"; clicked => { root.asr-language = "ja"; } hovered-move => { root.pointer-activity(); } }
+                            OsdSegBtn { label: "韩语"; btn-height: 24px; active: root.asr-language == "ko"; clicked => { root.asr-language = "ko"; } hovered-move => { root.pointer-activity(); } }
+                            OsdSegBtn { label: "英语"; btn-height: 24px; active: root.asr-language == "en"; clicked => { root.asr-language = "en"; } hovered-move => { root.pointer-activity(); } }
+                        }
+                    }
+                    Rectangle {
+                        height: 28px;
+                        border-radius: 7px;
+                        background: #FFFFFF0D;
+                        HorizontalLayout {
+                            padding: 2px;
+                            spacing: 2px;
+                            OsdSegBtn { label: "自动后端"; btn-height: 24px; active: root.asr-backend == "auto"; clicked => { root.asr-backend = "auto"; } hovered-move => { root.pointer-activity(); } }
+                            OsdSegBtn { label: "CPU 推理"; btn-height: 24px; active: root.asr-backend == "cpu"; clicked => { root.asr-backend = "cpu"; } hovered-move => { root.pointer-activity(); } }
+                            OsdSegBtn { label: "GPU 加速"; btn-height: 24px; active: root.asr-backend == "gpu"; clicked => { root.asr-backend = "gpu"; } hovered-move => { root.pointer-activity(); } }
+                        }
+                    }
+                }
+
+                if root.asr-message != "": Text {
+                    text: root.asr-message;
+                    color: root.asr-state == "error" ? #FF7A72 : #B8BECB;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

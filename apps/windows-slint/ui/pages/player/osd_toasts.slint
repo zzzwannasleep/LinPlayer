@@ -1,0 +1,242 @@
+// ── 播放器悬浮提示层（长按倍速 / 断点续播 / 音量 OSD / 跳过片头片尾）──
+export component PlayerOsdToasts inherits Rectangle {
+    in property <bool> boost-active: false;
+    in property <string> boost-speed-text: "2.0x";
+    in property <bool> top-bar-visible: false;
+    in property <bool> bottom-bar-visible: false;
+    in property <string> resume-prompt-text: "";
+    in property <bool> volume-osd-visible: false;
+    in property <bool> muted: false;
+    in property <float> volume: 100;
+    in property <string> skip-prompt-text: "";
+    in property <string> skip-prompt-key: "Enter";
+    in property <bool> side-drawer-open: false;
+    in property <bool> bottom-popover-open: false;
+    in property <string> shown-bottom-tab: "speed";
+
+    callback restart-from-beginning();
+    callback trigger-skip-prompt();
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    // ── 右键长按倍速快进顶部提示（克制极简胶囊，不挡画面中心）────
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: root.boost-active ? (root.top-bar-visible ? 56px : 16px) : 6px;
+        height: 32px;
+        width: bst-r.preferred-width;
+        border-radius: 8px;
+        background: #0B0D13C4;
+        border-width: 1px;
+        border-color: #FFFFFF20;
+        opacity: root.boost-active ? 1.0 : 0.0;
+        visible: self.opacity > 0.02;
+        animate opacity { duration: 140ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate y { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        bst-r := HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 7px;
+            alignment: center;
+            VerticalLayout {
+                alignment: center;
+                Image {
+                    source: @image-url("../../icons/speed.svg");
+                    width: 14px;
+                    height: 14px;
+                    colorize: #F3CA7A;
+                }
+            }
+            Text {
+                text: root.boost-speed-text + " 倍速快进中";
+                color: #FFFFFF;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // ── 断点续播提示条（左下角极薄滑入，贴近底角绝不挡字幕）───
+    Rectangle {
+        property <bool> shown: root.resume-prompt-text != "";
+        property <length> rest-y: root.bottom-bar-visible ? (parent.height - 108px) : (parent.height - 52px);
+        x: 20px;
+        y: shown ? rest-y : (rest-y + 10px);
+        height: 36px;
+        width: res-r.preferred-width;
+        border-radius: 8px;
+        background: #0B0D13C8;
+        border-width: 1px;
+        border-color: #FFFFFF20;
+        opacity: shown ? 1.0 : 0.0;
+        visible: self.opacity > 0.02;
+        animate opacity { duration: 170ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate y { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        res-r := HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 6px;
+            spacing: 10px;
+            alignment: center;
+            Text {
+                text: root.resume-prompt-text;
+                color: #EBEBF0;
+                font-size: 12px;
+                font-weight: 500;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                height: 24px;
+                width: rs-btn.preferred-width;
+                border-radius: 6px;
+                background: rs-ta.has-hover ? #FFFFFF : #FFFFFFDF;
+                animate background { duration: 120ms; }
+                rs-btn := HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    Text {
+                        text: "从头播放";
+                        color: #0E1016;
+                        font-size: 11.5px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+                rs-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.restart-from-beginning(); }
+                }
+            }
+        }
+    }
+
+    // ── 音量调节 OSD 指示条（退居顶部边缘紧凑细胶囊，绝不遮挡画面人物）──
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: root.top-bar-visible ? 56px : 16px;
+        height: 32px;
+        width: vol-osd-row.preferred-width;
+        border-radius: 8px;
+        background: #0B0D13C4;
+        border-width: 1px;
+        border-color: #FFFFFF20;
+        opacity: root.volume-osd-visible ? 1.0 : 0.0;
+        visible: self.opacity > 0.02;
+        animate opacity { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate y { duration: 160ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        vol-osd-row := HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 9px;
+            alignment: center;
+            VerticalLayout {
+                alignment: center;
+                Image {
+                    source: (root.muted || root.volume <= 0)
+                        ? @image-url("../../icons/volume-mute.svg")
+                        : @image-url("../../icons/volume.svg");
+                    width: 15px;
+                    height: 15px;
+                    colorize: root.muted ? #FF453A : #FFFFFF;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 108px;
+                    height: 4px;
+                    border-radius: 2px;
+                    background: #FFFFFF26;
+                    Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        height: 100%;
+                        width: root.muted ? 0px : parent.width * min(1.0, max(0.0, root.volume / 100.0));
+                        border-radius: 2px;
+                        background: root.volume > 100 ? #F3CA7A : #FFFFFF;
+                        animate width { duration: 80ms; }
+                    }
+                }
+            }
+            Text {
+                width: 36px;
+                text: root.muted ? "静音" : (Math.round(root.volume) + "%");
+                color: root.muted ? #FF453A : #FFFFFF;
+                font-size: 12px;
+                font-weight: 600;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // ── 实时跳过片头 / 片尾提示条（右下角极薄滑入，避让底栏与右侧浮层）──
+    Rectangle {
+        property <bool> shown: root.skip-prompt-text != "";
+        property <length> rest-y: root.bottom-bar-visible ? (parent.height - 108px) : (parent.height - 52px);
+        property <length> right-avoid: root.side-drawer-open
+            ? 364px
+            : (root.bottom-popover-open ? (root.shown-bottom-tab == "speed" ? 276px : 326px) : 20px);
+        x: parent.width - self.width - self.right-avoid;
+        y: shown ? rest-y : (rest-y + 10px);
+        height: 36px;
+        width: sk-r.preferred-width;
+        border-radius: 8px;
+        background: sk-ta.has-hover ? #1B1E28D8 : #0B0D13C8;
+        border-width: 1px;
+        border-color: #FFFFFF2A;
+        opacity: shown ? 1.0 : 0.0;
+        visible: self.opacity > 0.02;
+        animate opacity { duration: 170ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate y { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate x { duration: 210ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate background { duration: 120ms; }
+        sk-r := HorizontalLayout {
+            padding-left: 13px;
+            padding-right: 12px;
+            spacing: 7px;
+            alignment: center;
+            VerticalLayout {
+                alignment: center;
+                Image {
+                    source: @image-url("../../icons/skip-next.svg");
+                    width: 14px;
+                    height: 14px;
+                    colorize: #FFFFFF;
+                }
+            }
+            Text {
+                text: root.skip-prompt-text;
+                color: #FFFFFF;
+                font-size: 12.5px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            if root.skip-prompt-key != "": VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 20px;
+                    width: sk-key-t.preferred-width + 10px;
+                    border-radius: 5px;
+                    background: #FFFFFF20;
+                    border-width: 1px;
+                    border-color: #FFFFFF2E;
+                    sk-key-t := Text {
+                        text: root.skip-prompt-key;
+                        color: #F3CA7A;
+                        font-size: 10.5px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+        sk-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.trigger-skip-prompt(); }
+        }
+    }
+}

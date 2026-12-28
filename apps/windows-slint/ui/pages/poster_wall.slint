@@ -1,0 +1,1026 @@
+import { Theme, MediaItemData, LocalFileEntry } from "../tokens.slint";
+import {
+    AccentButton, GlassButton, CircleIconButton, SegmentedControl, SmoothScroll
+} from "../components.slint";
+
+// ── 极简横向筛选标签（B站/番剧索引风：默认纯文字，悬停轻底，选中高亮主题强调色）──
+component FacetTag inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 26px;
+    width: txt.preferred-width + 20px;
+    border-radius: 6px;
+    background: root.active
+        ? Theme.accent-soft
+        : (ta.has-hover ? Theme.surface-pill : transparent);
+    border-width: root.active ? 1px : 0px;
+    border-color: Theme.accent-border;
+    animate background { duration: Theme.dur-fast; }
+
+    txt := Text {
+        text: root.label;
+        color: root.active
+            ? Theme.accent
+            : (ta.has-hover ? Theme.text : Theme.text-secondary);
+        font-size: 12.5px;
+        font-weight: root.active ? 700 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: 100%;
+        height: 100%;
+        animate color { duration: Theme.dur-fast; }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── 高颜值纯竖版 2:3 海报卡片（1px 微光边框 + 悬浮微抬 + 居中播钮 + 右上评分 + 左下年份/未看）──
+component PwPosterCard inherits Rectangle {
+    in property <MediaItemData> item;
+    in property <length> card-width: 168px;
+    callback clicked();
+    callback play-clicked();
+    callback right-clicked(length, length);
+
+    property <length> poster-h: Math.round(root.card-width / 1px * 1.5) * 1px;
+    property <bool> hovered: card-ta.has-hover || play-ta.has-hover;
+
+    width: root.card-width;
+    height: root.poster-h + 48px;
+    background: transparent;
+
+    // 竖版 2:3 封面容器（悬浮微抬 4px + 柔和阴影）
+    Rectangle {
+        x: 0;
+        y: root.hovered ? 0px : 4px;
+        width: parent.width;
+        height: root.poster-h;
+        border-radius: Theme.radius-sm;
+        background: Theme.placeholder-bg;
+        border-width: 1px;
+        border-color: root.hovered ? Theme.border-strong : (Theme.dark ? #FFFFFF18 : Theme.border);
+        clip: true;
+        drop-shadow-blur: root.hovered ? 20px : 8px;
+        drop-shadow-offset-y: root.hovered ? 8px : 3px;
+        drop-shadow-color: root.hovered ? #00000090 : #00000038;
+        animate y { duration: 170ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate border-color { duration: Theme.dur-fast; }
+        animate drop-shadow-blur { duration: 170ms; }
+
+        if root.item.has-poster: Image {
+            source: root.item.poster;
+            width: 100%;
+            height: 100%;
+            image-fit: cover;
+        }
+
+        if !root.item.has-poster: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: @linear-gradient(155deg, Theme.surface 0%, Theme.placeholder-bg 100%);
+            VerticalLayout {
+                alignment: center;
+                padding: 12px;
+                spacing: 8px;
+                HorizontalLayout {
+                    alignment: center;
+                    Image {
+                        source: @image-url("../icons/library.svg");
+                        width: 24px;
+                        height: 24px;
+                        colorize: Theme.text-muted;
+                    }
+                }
+                Text {
+                    text: root.item.title;
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    overflow: elide;
+                }
+            }
+        }
+
+        // 底部柔和暗角遮罩，保证左下角徽章与进度条清晰可读
+        Rectangle {
+            x: 0;
+            y: parent.height - 58px;
+            width: parent.width;
+            height: 58px;
+            background: @linear-gradient(180deg, transparent 0%, #000000B0 100%);
+        }
+
+        // 悬浮微暗遮罩
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #0000004A;
+            opacity: root.hovered ? 1.0 : 0.0;
+            animate opacity { duration: 150ms; }
+        }
+
+        // 右上角半透明评分角标（★ 8.6）
+        if root.item.rating != "": Rectangle {
+            x: parent.width - self.width - 7px;
+            y: 7px;
+            height: 21px;
+            width: rate-row.preferred-width;
+            border-radius: 5px;
+            background: #000000B0;
+            border-width: 1px;
+            border-color: #FFFFFF20;
+
+            rate-row := HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                spacing: 3px;
+                alignment: center;
+                Text {
+                    text: "★";
+                    color: Theme.gold;
+                    font-size: 10px;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.item.rating;
+                    color: #FFFFFF;
+                    font-size: 10.5px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // 左上角已看勾标（仅全部看完时轻点提示）
+        if root.item.played && root.item.unplayed-count <= 0: Rectangle {
+            x: 7px;
+            y: 7px;
+            width: 20px;
+            height: 20px;
+            border-radius: 10px;
+            background: Theme.success;
+            Image {
+                source: @image-url("../icons/check.svg");
+                width: 11px;
+                height: 11px;
+                x: 4.5px;
+                y: 4.5px;
+                colorize: #FFFFFF;
+            }
+        }
+
+        // 左下角年份或未看集数徽章
+        if root.item.unplayed-count > 0 || root.item.year != "": Rectangle {
+            x: 7px;
+            y: parent.height - self.height - (root.item.progress > 0.01 ? 11px : 7px);
+            height: 20px;
+            width: bl-txt.preferred-width + 12px;
+            max-width: parent.width - 14px;
+            border-radius: 5px;
+            background: root.item.unplayed-count > 0 ? #000000C4 : #000000A8;
+            border-width: 1px;
+            border-color: root.item.unplayed-count > 0 ? Theme.gold-border : #FFFFFF1C;
+
+            bl-txt := Text {
+                x: 6px;
+                width: parent.width - 12px;
+                height: parent.height;
+                text: root.item.unplayed-count > 0
+                    ? ("未看 " + root.item.unplayed-count + " 集")
+                    : root.item.year;
+                color: root.item.unplayed-count > 0 ? Theme.gold : #F2F2F7;
+                font-size: 10.5px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        // 底部播放进度条
+        if root.item.progress > 0.01: Rectangle {
+            x: 7px;
+            y: parent.height - 5px;
+            width: parent.width - 14px;
+            height: 3px;
+            border-radius: 1.5px;
+            background: #FFFFFF38;
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width * clamp(root.item.progress, 0.0, 1.0);
+                height: parent.height;
+                border-radius: 1.5px;
+                background: Theme.gold;
+            }
+        }
+
+        card-ta := TouchArea {
+            width: 100%;
+            height: 100%;
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+            pointer-event(ev) => {
+                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right {
+                    root.right-clicked(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
+
+        // 悬浮居中快捷播放圆形按钮
+        Rectangle {
+            x: (parent.width - 44px) / 2;
+            y: (parent.height - 44px) / 2;
+            width: 44px;
+            height: 44px;
+            border-radius: 22px;
+            opacity: root.hovered ? 1.0 : 0.0;
+            visible: self.opacity > 0.01;
+            background: play-ta.pressed ? #FFFFFFCC : (play-ta.has-hover ? #FFFFFF : #000000A8);
+            border-width: 1.5px;
+            border-color: #FFFFFFAA;
+            animate opacity { duration: 140ms; }
+            animate background { duration: 110ms; }
+
+            Image {
+                source: @image-url("../icons/play.svg");
+                width: 17px;
+                height: 17px;
+                x: 14.5px;
+                y: 13.5px;
+                colorize: play-ta.has-hover ? #000000 : #FFFFFF;
+            }
+
+            play-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.play-clicked(); }
+            }
+        }
+    }
+
+    // 底部清晰标题（单/双行克制排版）
+    Text {
+        x: 2px;
+        y: root.poster-h + 9px;
+        width: parent.width - 4px;
+        height: 36px;
+        text: root.item.title;
+        color: Theme.text;
+        font-size: 13px;
+        font-weight: 600;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+}
+
+// ── 本地 / 网盘海报墙首页（极简多维索引筛选 + 纯净 2:3 竖版海报网格）──────────
+export component PosterWallPage inherits Rectangle {
+    in property <bool> scrape-configured: true;
+
+    // 视图模式与横向多维筛选状态
+    in-out property <string> view-mode: "library"; // "library" | "folder"
+    in-out property <string> filter-type: "all";   // "all" | "movie" | "series" | "anime"
+    in-out property <string> filter-year: "all";   // "all" | "2026"..="2020" | "2019-2015" | "earlier"
+    in-out property <string> filter-genre: "all";  // "all" | 剧情/科幻/...
+    in-out property <string> sort-by: "DateCreated"; // "DateCreated" | "CommunityRating" | "ProductionYear" | "SortName"
+    in property <bool> loading: false;
+    in-out property <length> scroll-y: 0px;
+
+    // 实时刮削进度
+    in property <bool> scan-active: false;
+    in property <string> scan-phase-text: "";
+    in property <int> scan-scanned: 0;
+    in property <int> scan-total: 0;
+    in property <int> scan-matched: 0;
+    in property <string> scan-current-name: "";
+    in property <float> scan-progress-frac: 0.0;
+
+    // 海报墙数据
+    in property <[MediaItemData]> items;
+    in property <int> total-count: 0;
+
+    // 文件夹浏览器数据
+    in property <string> source-dir-path: "根目录";
+    in property <[LocalFileEntry]> source-dir-entries;
+
+    // 回调
+    callback set-view-mode(string);
+    callback set-filter-type(string);
+    callback set-filter-year(string);
+    callback set-filter-genre(string);
+    callback set-sort(string);
+    callback reset-filters();
+    callback start-scan();
+    callback cancel-scan();
+    callback open-scrape-dirs();
+
+    callback open-detail(string);
+    callback play-item(string);
+    callback play-source-entry(string, string);
+    callback open-source-dir(string, string);
+    callback source-dir-up();
+    callback refresh-source-dir();
+    callback context-requested(string, string, string, length, length, bool);
+
+    property <bool> has-active-filter:
+        root.filter-type != "all" || root.filter-year != "all" || root.filter-genre != "all";
+
+    background: Theme.bg;
+
+    SmoothScroll {
+        width: 100%;
+        height: 100%;
+        content-y <=> root.scroll-y;
+        content-width: root.width;
+        content-height: main-col.preferred-height + 64px;
+
+        main-col := VerticalLayout {
+            x: 32px;
+            width: root.width - 64px;
+            height: self.preferred-height;
+            alignment: start;
+            padding-top: Theme.topbar-h + 16px;
+            padding-bottom: 52px;
+            spacing: 16px;
+
+            // ── 实时刮削纤细进度条（扫描进行中时展示，边扫边刷海报）──────────
+            if root.scan-active: Rectangle {
+                height: scan-col.preferred-height;
+                border-radius: Theme.radius-sm;
+                background: Theme.surface-card;
+                border-width: 1px;
+                border-color: Theme.gold-border;
+
+                scan-col := VerticalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    spacing: 6px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        spacing: 12px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+
+                            Rectangle {
+                                height: 19px;
+                                width: ph-txt.preferred-width + 12px;
+                                border-radius: Theme.radius-pill;
+                                background: Theme.gold-soft;
+                                ph-txt := Text {
+                                    text: root.scan-phase-text != "" ? root.scan-phase-text : "扫描中";
+                                    color: Theme.gold;
+                                    font-size: 10.5px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    width: 100%;
+                                    height: 100%;
+                                }
+                            }
+
+                            Text {
+                                text: "已扫 " + root.scan-scanned
+                                    + (root.scan-total > 0 ? (" / " + root.scan-total) : "")
+                                    + " · 已匹配 " + root.scan-matched;
+                                color: Theme.text;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        if root.scan-current-name != "": Text {
+                            text: root.scan-current-name;
+                            color: Theme.text-muted;
+                            font-size: 11.5px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            horizontal-alignment: right;
+                            overflow: elide;
+                        }
+                    }
+
+                    Rectangle {
+                        height: 3px;
+                        border-radius: 1.5px;
+                        background: Theme.progress-track;
+                        clip: true;
+
+                        Rectangle {
+                            x: 0;
+                            y: 0;
+                            width: parent.width * clamp(root.scan-progress-frac > 0.01 ? root.scan-progress-frac : 0.05, 0.0, 1.0);
+                            height: parent.height;
+                            border-radius: 1.5px;
+                            background: @linear-gradient(90deg, Theme.gold 0%, Theme.accent 100%);
+                            animate width { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                        }
+                    }
+                }
+            }
+
+            // ══════════════════════════════════════════════════════════════════
+            // 模式 A: 纯净海报墙模式（B站/番剧索引风横向多维筛选栏 + 2:3 竖版网格）
+            // ══════════════════════════════════════════════════════════════════
+            if root.view-mode != "folder": VerticalLayout {
+                spacing: 18px;
+
+                // ── 横向多维筛选区（类型 / 年份 / 风格 / 排序）+ 首行右侧 3 个克制小按钮 ──
+                Rectangle {
+                    height: facet-col.preferred-height;
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface-card;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    facet-col := VerticalLayout {
+                        padding-left: 16px;
+                        padding-right: 14px;
+                        padding-top: 10px;
+                        padding-bottom: 10px;
+                        spacing: 7px;
+
+                        // 行 1：类型 + 右侧 3 个克制小按钮（海报墙|文件夹 · 扫描/停止 · 刮削目录）
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 12px;
+
+                            HorizontalLayout {
+                                spacing: 4px;
+                                alignment: start;
+
+                                Text {
+                                    width: 38px;
+                                    text: "类型";
+                                    color: Theme.text-muted;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    vertical-alignment: center;
+                                }
+
+                                for opt in [
+                                    { id: "all", label: "全部" },
+                                    { id: "movie", label: "电影" },
+                                    { id: "series", label: "剧集" },
+                                    { id: "anime", label: "动漫" },
+                                ]: VerticalLayout {
+                                    alignment: center;
+                                    FacetTag {
+                                        label: opt.label;
+                                        active: root.filter-type == opt.id;
+                                        clicked => { root.set-filter-type(opt.id); }
+                                    }
+                                }
+                            }
+
+                            // 极简收口 3 个小按钮
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: end;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    SegmentedControl {
+                                        width: 132px;
+                                        seg-height: 28px;
+                                        pill: true;
+                                        options: ["海报墙", "文件夹"];
+                                        active-index: root.view-mode == "folder" ? 1 : 0;
+                                        selected(i) => {
+                                            root.set-view-mode(i == 1 ? "folder" : "library");
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    if !root.scan-active: AccentButton {
+                                        label: "扫描";
+                                        icon: @image-url("../icons/refresh.svg");
+                                        has-icon: true;
+                                        btn-height: 28px;
+                                        clicked => { root.start-scan(); }
+                                    }
+                                    if root.scan-active: GlassButton {
+                                        label: "停止";
+                                        icon: @image-url("../icons/close.svg");
+                                        has-icon: true;
+                                        danger: true;
+                                        btn-height: 28px;
+                                        clicked => { root.cancel-scan(); }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    GlassButton {
+                                        label: "刮削目录";
+                                        icon: @image-url("../icons/folder.svg");
+                                        has-icon: true;
+                                        btn-height: 28px;
+                                        clicked => { root.open-scrape-dirs(); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 行 2：年份
+                        HorizontalLayout {
+                            spacing: 4px;
+                            alignment: start;
+
+                            Text {
+                                width: 38px;
+                                text: "年份";
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                font-weight: 500;
+                                vertical-alignment: center;
+                            }
+
+                            Flickable {
+                                horizontal-stretch: 1;
+                                height: 26px;
+                                interactive: true;
+                                content-height: 26px;
+                                content-width: year-row.preferred-width;
+
+                                year-row := HorizontalLayout {
+                                    spacing: 4px;
+                                    alignment: start;
+                                    for opt in [
+                                        { id: "all", label: "全部" },
+                                        { id: "2026", label: "2026" },
+                                        { id: "2025", label: "2025" },
+                                        { id: "2024", label: "2024" },
+                                        { id: "2023", label: "2023" },
+                                        { id: "2022", label: "2022" },
+                                        { id: "2021", label: "2021" },
+                                        { id: "2020", label: "2020" },
+                                        { id: "2019-2015", label: "2019-2015" },
+                                        { id: "earlier", label: "更早" },
+                                    ]: FacetTag {
+                                        label: opt.label;
+                                        active: root.filter-year == opt.id;
+                                        clicked => { root.set-filter-year(opt.id); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 行 3：风格
+                        HorizontalLayout {
+                            spacing: 4px;
+                            alignment: start;
+
+                            Text {
+                                width: 38px;
+                                text: "风格";
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                font-weight: 500;
+                                vertical-alignment: center;
+                            }
+
+                            Flickable {
+                                horizontal-stretch: 1;
+                                height: 26px;
+                                interactive: true;
+                                content-height: 26px;
+                                content-width: genre-row.preferred-width;
+
+                                genre-row := HorizontalLayout {
+                                    spacing: 4px;
+                                    alignment: start;
+                                    for opt in [
+                                        { id: "all", label: "全部" },
+                                        { id: "剧情", label: "剧情" },
+                                        { id: "科幻", label: "科幻" },
+                                        { id: "动作", label: "动作" },
+                                        { id: "喜剧", label: "喜剧" },
+                                        { id: "悬疑", label: "悬疑" },
+                                        { id: "动画", label: "动画" },
+                                        { id: "奇幻", label: "奇幻" },
+                                        { id: "冒险", label: "冒险" },
+                                        { id: "犯罪", label: "犯罪" },
+                                        { id: "爱情", label: "爱情" },
+                                        { id: "惊悚", label: "惊悚" },
+                                    ]: FacetTag {
+                                        label: opt.label;
+                                        active: root.filter-genre == opt.id;
+                                        clicked => { root.set-filter-genre(opt.id); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 行 4：排序 + 右侧轻量化计数
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 12px;
+
+                            HorizontalLayout {
+                                spacing: 4px;
+                                alignment: start;
+
+                                Text {
+                                    width: 38px;
+                                    text: "排序";
+                                    color: Theme.text-muted;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    vertical-alignment: center;
+                                }
+
+                                for opt in [
+                                    { id: "DateCreated", label: "最近入库" },
+                                    { id: "CommunityRating", label: "评分最高" },
+                                    { id: "ProductionYear", label: "最新上映" },
+                                    { id: "SortName", label: "名称" },
+                                ]: FacetTag {
+                                    label: opt.label;
+                                    active: root.sort-by == opt.id;
+                                    clicked => { root.set-sort(opt.id); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                alignment: end;
+
+                                if root.has-active-filter: Rectangle {
+                                    height: 24px;
+                                    y: 1px;
+                                    width: rst-lbl.preferred-width + 14px;
+                                    border-radius: 5px;
+                                    background: rst-ta.has-hover ? Theme.surface-pill : transparent;
+                                    rst-lbl := Text {
+                                        text: "重置筛选";
+                                        color: Theme.text-muted;
+                                        font-size: 11.5px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        width: 100%;
+                                        height: 100%;
+                                    }
+                                    rst-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.reset-filters(); }
+                                    }
+                                }
+
+                                Text {
+                                    text: root.loading
+                                        ? "加载中..."
+                                        : ("共 " + root.items.length + " 部");
+                                    color: Theme.text-muted;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ── 响应式 2:3 纯竖版海报墙网格 ───────────────────────────────
+                if root.items.length > 0: Rectangle {
+                    private property <length> gap: 16px;
+                    private property <int> cols: max(4, Math.floor((self.width + self.gap) / (168px + self.gap)));
+                    private property <length> card-w: Math.floor(((self.width - (self.cols - 1) * self.gap) / self.cols) / 1px) * 1px;
+                    private property <length> cell-h: Math.round(self.card-w / 1px * 1.5) * 1px + 52px;
+                    private property <int> rows: Math.ceil(root.items.length / self.cols);
+                    height: self.rows * self.cell-h + max(0, self.rows - 1) * 14px;
+                    background: transparent;
+
+                    for it[idx] in root.items: PwPosterCard {
+                        x: Math.mod(idx, parent.cols) * (parent.card-w + parent.gap);
+                        y: Math.floor(idx / parent.cols) * (parent.cell-h + 14px);
+                        card-width: parent.card-w;
+                        item: it;
+                        clicked => { root.open-detail(it.id); }
+                        play-clicked => { root.play-item(it.id); }
+                        right-clicked(mx, my) => {
+                            root.context-requested("media", it.id, it.title, mx, my, false);
+                        }
+                    }
+                }
+
+                // ── 空状态引导卡片 ────────────────────────────────────────────
+                if root.items.length == 0 && !root.loading: Rectangle {
+                    height: 280px;
+                    border-radius: Theme.radius-lg;
+                    background: Theme.surface-card;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 14px;
+                        padding: 32px;
+
+                        HorizontalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 54px;
+                                height: 54px;
+                                border-radius: 27px;
+                                background: Theme.gold-soft;
+                                border-width: 1px;
+                                border-color: Theme.gold-border;
+                                Image {
+                                    source: root.has-active-filter
+                                        ? @image-url("../icons/search.svg")
+                                        : (!root.scrape-configured ? @image-url("../icons/folder.svg") : @image-url("../icons/sparkles.svg"));
+                                    width: 24px;
+                                    height: 24px;
+                                    x: 15px;
+                                    y: 15px;
+                                    colorize: Theme.gold;
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: root.has-active-filter
+                                ? "当前筛选条件下暂无匹配影视"
+                                : (root.scan-active
+                                    ? "正在后台刮削，海报将实时呈现..."
+                                    : (!root.scrape-configured
+                                        ? "尚未配置刮削目录"
+                                        : "海报墙暂无已刮削影视"));
+                            color: Theme.text;
+                            font-size: 17px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                        }
+
+                        Text {
+                            text: root.has-active-filter
+                                ? "试试切换其他类型、年份或风格，或重置全部筛选条件"
+                                : (root.scan-active
+                                    ? "已匹配到的电影和剧集会自动实时刷新到海报墙，无需等待扫描结束"
+                                    : (!root.scrape-configured
+                                        ? "先为当前源选择要刮削的影视目录并开启刮削，系统将自动匹配 TMDB 海报与剧集信息（严格只读，不改动原文件）"
+                                        : "点击「立即开始扫描」生成海报墙，或切换到文件夹模式直接播放"));
+                            color: Theme.text-muted;
+                            font-size: 12.5px;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+
+                        HorizontalLayout {
+                            alignment: center;
+                            padding-top: 4px;
+                            spacing: 12px;
+
+                            if root.has-active-filter: AccentButton {
+                                label: "重置筛选";
+                                btn-height: 36px;
+                                clicked => { root.reset-filters(); }
+                            }
+
+                            if !root.has-active-filter && !root.scrape-configured: AccentButton {
+                                label: "选择刮削目录";
+                                icon: @image-url("../icons/folder.svg");
+                                has-icon: true;
+                                btn-height: 36px;
+                                clicked => { root.open-scrape-dirs(); }
+                            }
+
+                            if !root.has-active-filter && root.scrape-configured && !root.scan-active: AccentButton {
+                                label: "立即开始扫描";
+                                icon: @image-url("../icons/sparkles.svg");
+                                has-icon: true;
+                                btn-height: 36px;
+                                clicked => { root.start-scan(); }
+                            }
+
+                            if !root.has-active-filter: GlassButton {
+                                label: "切换到文件夹浏览";
+                                icon: @image-url("../icons/list.svg");
+                                has-icon: true;
+                                btn-height: 36px;
+                                clicked => { root.set-view-mode("folder"); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ══════════════════════════════════════════════════════════════════
+            // 模式 B: 清爽文件夹直连浏览器
+            // ══════════════════════════════════════════════════════════════════
+            if root.view-mode == "folder": VerticalLayout {
+                spacing: 12px;
+
+                // 面包屑导航栏 + 同款右侧 3 个克制小按钮
+                Rectangle {
+                    height: 46px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface-card;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 10px;
+                        spacing: 10px;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                source: @image-url("../icons/folder.svg");
+                                width: 16px;
+                                height: 16px;
+                                colorize: Theme.gold;
+                            }
+                        }
+
+                        Text {
+                            text: root.source-dir-path;
+                            color: Theme.text;
+                            font-size: 13px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: end;
+
+                            if root.source-dir-path != "根目录": VerticalLayout {
+                                alignment: center;
+                                GlassButton {
+                                    label: "上一级";
+                                    icon: @image-url("../icons/back.svg");
+                                    has-icon: true;
+                                    btn-height: 28px;
+                                    clicked => { root.source-dir-up(); }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                CircleIconButton {
+                                    icon: @image-url("../icons/refresh.svg");
+                                    size: 28px;
+                                    icon-size: 13px;
+                                    clicked => { root.refresh-source-dir(); }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                SegmentedControl {
+                                    width: 132px;
+                                    seg-height: 28px;
+                                    pill: true;
+                                    options: ["海报墙", "文件夹"];
+                                    active-index: 1;
+                                    selected(i) => {
+                                        root.set-view-mode(i == 1 ? "folder" : "library");
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                if !root.scan-active: AccentButton {
+                                    label: "扫描";
+                                    icon: @image-url("../icons/refresh.svg");
+                                    has-icon: true;
+                                    btn-height: 28px;
+                                    clicked => { root.start-scan(); }
+                                }
+                                if root.scan-active: GlassButton {
+                                    label: "停止";
+                                    icon: @image-url("../icons/close.svg");
+                                    has-icon: true;
+                                    danger: true;
+                                    btn-height: 28px;
+                                    clicked => { root.cancel-scan(); }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                GlassButton {
+                                    label: "刮削目录";
+                                    icon: @image-url("../icons/folder.svg");
+                                    has-icon: true;
+                                    btn-height: 28px;
+                                    clicked => { root.open-scrape-dirs(); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if root.loading: Rectangle {
+                    height: 180px;
+                    Text {
+                        text: "正在读取目录内容...";
+                        color: Theme.text-muted;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if !root.loading && root.source-dir-entries.length == 0: Rectangle {
+                    height: 220px;
+                    border-radius: Theme.radius-lg;
+                    background: Theme.surface-card;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    Text {
+                        text: "当前目录为空";
+                        color: Theme.text-muted;
+                        font-size: 14px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if !root.loading && root.source-dir-entries.length > 0: VerticalLayout {
+                    spacing: 6px;
+                    for ent in root.source-dir-entries: Rectangle {
+                        height: 48px;
+                        border-radius: Theme.radius-sm;
+                        background: dir-ta.has-hover ? Theme.surface-hover : Theme.surface-card;
+                        border-width: 1px;
+                        border-color: dir-ta.has-hover ? Theme.border-strong : Theme.border;
+                        animate background { duration: Theme.dur-fast; }
+
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            spacing: 12px;
+
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    source: ent.is-dir ? @image-url("../icons/folder.svg") : @image-url("../icons/play.svg");
+                                    width: 16px;
+                                    height: 16px;
+                                    colorize: ent.is-dir ? Theme.gold : Theme.text-secondary;
+                                }
+                            }
+
+                            Text {
+                                text: ent.name;
+                                color: Theme.text;
+                                font-size: 13.5px;
+                                font-weight: ent.is-dir ? 600 : 500;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+
+                            Text {
+                                text: ent.size-text;
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+
+                            if ent.is-dir: VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    source: @image-url("../icons/chevron-right.svg");
+                                    width: 14px;
+                                    height: 14px;
+                                    colorize: Theme.text-muted;
+                                }
+                            }
+                        }
+
+                        dir-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if ent.is-dir {
+                                    root.open-source-dir(ent.id, ent.name);
+                                } else {
+                                    root.play-source-entry(ent.id, ent.name);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
