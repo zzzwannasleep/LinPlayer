@@ -101,17 +101,58 @@ struct Search {
     extra: String,
     file: String,
     default: String,
-    heading: String,
+    local: bool,
     runtime: f32,
     movie: bool,
 }
 
 impl Search {
+    // Local names have no metadata. local_query normalizes recognized episodes
+    // to SxxExx; a bare number left in the original stem belongs to the title.
+    fn literal_default(&self) -> bool {
+        let tail = self.default.split_whitespace().next_back().unwrap_or("");
+        self.movie || (self.local && !tail.is_empty() && tail.bytes().all(|c| c.is_ascii_digit()))
+    }
+
+    fn literal_query(&self) -> bool {
+        self.movie
+            || (self.literal_default()
+                && self.query.split('|').next().unwrap_or("").trim() == self.default)
+    }
+
+    // Apply the same episode to provider requests, headings and result filtering.
+    fn resolve_episode(&mut self) {
+        use online_sub::providers::parse_query;
+        let (title, season, ep) = parse_query(&self.default, self.literal_default());
+        if title == self.default {
+            return;
+        }
+        let (first, rest) = self.query.split_once('|').unwrap_or((&self.query, ""));
+        let first = first.trim();
+        if first.is_empty() || first == self.default {
+            return;
+        }
+        if parse_query(first, false).0 != first
+            && !title.eq_ignore_ascii_case(first)
+            && !online_sub::providers::aliases("", &self.file)
+                .split('|')
+                .any(|alias| alias.trim().eq_ignore_ascii_case(first))
+        {
+            return;
+        }
+        let mut query = format!("{first} S{season:02}E{ep:02}");
+        if !rest.is_empty() {
+            query.push('|');
+            query.push_str(rest);
+        }
+        self.query = query;
+    }
+
     fn titles(&self) -> String {
         use online_sub::{episode_match, providers};
         let (first, manual) = self.query.split_once('|').unwrap_or((&self.query, ""));
-        let title = providers::parse_query(first.trim(), self.movie).0;
-        let default_title = providers::parse_query(&self.default, self.movie).0;
+        let title = providers::parse_query(first.trim(), self.literal_query()).0;
+        let default_title = providers::parse_query(&self.default, self.literal_default()).0;
         let mut titles = format!("{title}|{manual}|{}|{default_title}|", self.extra);
         if self.movie {
             titles.push_str(&episode_match::movie_file_title(&self.file));
@@ -127,15 +168,27 @@ impl Search {
         titles
     }
 
-    fn run(&self, parent: Option<&Hit>, is_episode: bool) -> anyhow::Result<Vec<Candidate>> {
+    fn run(mut self, parent: Option<&Hit>) -> anyhow::Result<Vec<Candidate>> {
         use online_sub::{episode_match, providers};
+        self.resolve_episode();
+        let literal = self.literal_query();
+        let first = self.query.split('|').next().unwrap_or("").trim();
+        let (title, season, ep) = providers::parse_query(first, literal);
+        let heading = if title == first {
+            title.to_owned()
+        } else {
+            format!("{title} S{season:02}E{ep:02}")
+        };
         let titles = self.titles();
         let hits = if let Some(hit) = parent {
             let mut hits = providers::expand(hit)?;
-            episode_match::filter_kind(&mut hits, self.movie, is_episode, &self.heading, &titles);
+            episode_match::filter_kind(&mut hits, self.movie, title != first, title, &titles);
             hits
         } else {
-            let mut hits = providers::multi(self.source, &self.query, &self.extra, self.movie)?;
+            if self.source == 3 && literal && !self.movie {
+                anyhow::bail!("请指定季集");
+            }
+            let mut hits = providers::multi(self.source, &self.query, &self.extra, literal)?;
             self.filter(&mut hits, &titles);
             hits
         };
@@ -152,10 +205,10 @@ impl Search {
                 }
                 let (details, languages) = hit.summary(&self.file, self.movie);
                 Candidate {
-                    heading: if self.movie {
-                        self.heading.clone()
+                    heading: if literal {
+                        heading.clone()
                     } else {
-                        hit.heading(&self.heading, &titles)
+                        hit.heading(&heading, &titles)
                     },
                     details,
                     languages,
@@ -168,21 +221,16 @@ impl Search {
     fn filter(&self, hits: &mut Vec<Hit>, titles: &str) {
         use online_sub::{episode_match, providers::parse_query};
         let first = self.query.split('|').next().unwrap_or("").trim();
-        let (title, season, ep) = parse_query(first, self.movie);
-        let (default_title, default_season, default_ep) = parse_query(&self.default, self.movie);
-        let episode = first != title || default_title != self.default;
+        let (title, season, ep) = parse_query(first, self.literal_query());
+        let episode = first != title;
         episode_match::filter_kind(hits, self.movie, episode, title, titles);
-        if self.source != 0 {
-            return;
-        }
-        episode_match::prefer_complete(hits, self.runtime);
-        if !self.movie && episode {
-            let (season, ep) = if first == title {
-                (default_season, default_ep)
-            } else {
-                (season, ep)
-            };
-            episode_match::filter(hits, season, ep, titles, &self.file);
+        if self.source == 0 {
+            episode_match::prefer_complete(hits, self.runtime);
+            if episode {
+                episode_match::filter(hits, season, ep, titles, &self.file);
+            }
+        } else if self.source == 2 && episode {
+            episode_match::filter_cat(hits, season, ep, titles);
         }
     }
 }
@@ -409,14 +457,7 @@ impl PlayerController {
             ov.set_online_language(0);
             ov.set_online_results(Default::default());
             let source = ov.get_online_source();
-            let auto = ov.get_online_query() == ov.get_media_title()
-                || ov.get_online_query() == ov.get_online_default();
             let movie = ov.get_online_movie();
-            let extra = if auto {
-                ov.get_online_aliases().to_string()
-            } else {
-                String::new()
-            };
             let parent = {
                 let mut results = library.results.lock().unwrap();
                 let parent = results.hit(index).cloned();
@@ -427,24 +468,25 @@ impl PlayerController {
             let handle = weak.clone();
             let title = ov.get_media_title().to_string();
             let episode = ov.get_media_subtitle().to_string();
-            let query = if auto && !ov.get_online_default().is_empty() {
-                ov.get_online_default().to_string()
-            } else {
-                query.to_string()
-            };
-            if parent.is_none() {
-                let first = query.split('|').next().unwrap_or("").trim();
-                let (name, season, ep) = online_sub::providers::parse_query(first, movie);
-                let heading = if name != first {
-                    format!("{name} S{season:02}E{ep:02}")
-                } else {
-                    name.to_owned()
-                };
-                ov.set_online_heading(heading.into());
-            }
-            let heading = ov.get_online_heading().to_string();
-            let file = ov.get_online_file().to_string();
             let default = ov.get_online_default().to_string();
+            let query = if parent.is_some() {
+                ov.get_online_search_query().to_string()
+            } else {
+                let input = if query == ov.get_media_title() && !default.is_empty() {
+                    default.clone()
+                } else {
+                    query.to_string()
+                };
+                ov.set_online_search_query(input.clone().into());
+                input
+            };
+            let auto = query == default;
+            let extra = if auto {
+                ov.get_online_aliases().to_string()
+            } else {
+                String::new()
+            };
+            let file = ov.get_online_file().to_string();
             std::thread::spawn(move || {
                 let extra = if auto && parent.is_none() && !movie {
                     let original = library.original(&search_ctx, &before);
@@ -461,11 +503,11 @@ impl PlayerController {
                     extra,
                     file,
                     default,
-                    heading,
+                    local: !before.local_path.is_empty(),
                     runtime,
                     movie,
                 };
-                let found = request.run(parent.as_ref(), !episode.is_empty());
+                let found = request.run(parent.as_ref());
                 let _ = slint::invoke_from_event_loop(move || {
                     if !owner.online_current(&library, &before) {
                         return;
@@ -687,288 +729,4 @@ impl PlayerController {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn subtitle_command_serializes_with_the_next_playback() {
-        let gate = PlaybackGate::default();
-        let old = Arc::new(Library::default());
-        let next = Arc::new(Library::default());
-        assert!(gate.subtitle(&old).is_err());
-        assert_eq!(gate.start(&old, || Ok::<_, ()>(())), Some(Ok(())));
-
-        let command = gate.subtitle(&old).unwrap();
-        old.expired.store(true, Ordering::Release);
-        let (tx, rx) = std::sync::mpsc::sync_channel(0);
-        std::thread::scope(|scope| {
-            let start = scope.spawn(|| {
-                tx.send(gate.0.try_lock().is_err()).unwrap();
-                gate.start(&next, || Ok::<_, ()>(()))
-            });
-            assert!(rx.recv().unwrap());
-            drop(command);
-            assert_eq!(start.join().unwrap(), Some(Ok(())));
-        });
-        assert!(gate.subtitle(&old).is_err());
-        assert!(gate.subtitle(&next).is_ok());
-        assert_eq!(
-            gate.start(&old, || -> Result<(), ()> { panic!("stale start") }),
-            None
-        );
-    }
-
-    #[test]
-    fn failed_or_superseded_start_cannot_own_subtitles() {
-        let gate = PlaybackGate::default();
-        let library = Arc::new(Library::default());
-        assert_eq!(
-            gate.start(&library, || Err::<(), _>("failed")),
-            Some(Err("failed"))
-        );
-        assert!(gate.subtitle(&library).is_err());
-        assert_eq!(
-            gate.start(&library, || {
-                library.expired.store(true, Ordering::Release);
-                Ok::<_, ()>(())
-            }),
-            None
-        );
-        assert!(gate.subtitle(&library).is_err());
-    }
-
-    #[test]
-    fn filtered_indices_always_refer_to_the_visible_hit() {
-        let mut results = Results::default();
-        for lang in ["en", "ja", "en"] {
-            let hit = Hit {
-                lang: lang.into(),
-                url: results.all.len().to_string(),
-                ..Default::default()
-            };
-            let (details, languages) = hit.summary("", false);
-            results.all.push(Candidate {
-                hit,
-                details,
-                languages,
-                heading: String::new(),
-            });
-        }
-        results.filter(5);
-        assert_eq!(results.hit(1).unwrap().url, "2");
-        results.filter(4);
-        assert_eq!(results.hit(0).unwrap().url, "1");
-        assert!(results.hit(1).is_none() && results.hit(-1).is_none());
-        results.filter(6);
-        assert!(results.hit(0).is_none());
-        results.filter(0);
-        assert_eq!(results.rows().count(), 3);
-    }
-
-    #[test]
-    fn movie_episode_in_release_or_alias_is_not_a_tv_tag() {
-        let title = "Star Wars: Episode I - The Phantom Menace";
-        let release = "Star.Wars.Episode.1.The.Phantom.Menace";
-        let dated = "Star.Wars.1977.Episode.1.The.Phantom.Menace";
-        for (stem, file, alias) in [
-            (release, format!("{release}.mkv"), ""),
-            (dated, format!("{dated}.mkv"), ""),
-            (
-                release,
-                String::new(),
-                "Star Wars Episode 1 The Phantom Menace",
-            ),
-        ] {
-            let search = Search {
-                source: 0,
-                query: title.into(),
-                default: title.into(),
-                heading: title.into(),
-                file,
-                extra: alias.into(),
-                runtime: 0.,
-                movie: true,
-            };
-            let matching = format!("{stem}.ass");
-            let mut hits: Vec<_> = [
-                matching.as_str(),
-                &format!("{stem}.S01E02.ass"),
-                &format!("{stem}.Trailer.srt"),
-                "Other.Episode.1.ass",
-                "Other [1000].ass",
-                "Movie [2024].ass",
-            ]
-            .into_iter()
-            .map(|name| Hit {
-                name: name.into(),
-                ..Default::default()
-            })
-            .collect();
-            search.filter(&mut hits, &search.titles());
-            assert_eq!(
-                hits.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(),
-                [matching.as_str(), "Movie [2024].ass"]
-            );
-        }
-    }
-
-    #[test]
-    fn local_release_filters_wrong_seasons_and_episodes() {
-        use online_sub::episode_match::local_query;
-        let query = local_query("Show.S01E02.1080p");
-        assert_eq!(query, "Show S01E02");
-        assert_eq!(
-            local_query("[Group] Station.19.S02E03.1080p"),
-            "Station 19 S02E03"
-        );
-        assert_eq!(local_query("Show_2x1000_WEB"), "Show S02E1000");
-        assert_eq!(local_query("Film.2024.1080p"), "Film.2024.1080p");
-        assert_eq!(local_query("Show 1920x1080"), "Show 1920x1080");
-        let mut search = Search {
-            source: 0,
-            query: query.clone(),
-            default: query,
-            heading: String::new(),
-            file: "Show.S01E02.1080p.mkv".into(),
-            extra: String::new(),
-            runtime: 0.,
-            movie: false,
-        };
-        for (q, wanted) in [
-            ("Show S01E02", "Show.S01E02.ass"),
-            ("Show", "Show.S01E02.ass"),
-            ("Show S02E02", "Show.S02E02.ass"),
-        ] {
-            search.query = q.into();
-            let mut hits: Vec<_> = ["Show.S01E02.ass", "Show.S01E03.ass", "Show.S02E02.ass"]
-                .into_iter()
-                .map(|name| Hit {
-                    name: name.into(),
-                    ..Default::default()
-                })
-                .collect();
-            search.filter(&mut hits, &search.titles());
-            assert_eq!(hits.len(), 1);
-            assert_eq!(hits[0].name, wanted);
-        }
-    }
-
-    #[test]
-    fn explicit_episode_overrides_the_playing_episode() {
-        let mut search = Search {
-            source: 0,
-            query: "Example".into(),
-            extra: String::new(),
-            file: String::new(),
-            default: "Example S02E03".into(),
-            heading: String::new(),
-            runtime: 1400.,
-            movie: false,
-        };
-        let rows = ["Example S02E03", "Example S02E04"].map(|name| Hit {
-            name: name.into(),
-            ..Default::default()
-        });
-        let mut hits = rows.to_vec();
-        search.filter(&mut hits, "Example");
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].name, rows[0].name);
-        search.query = "Example S02E04".into();
-        let mut hits = rows.to_vec();
-        search.filter(&mut hits, "Example");
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].name, rows[1].name);
-    }
-
-    #[test]
-    fn only_primary_is_highlighted_and_stale_secondary_is_cleared() {
-        let mut tracks = ["1", "2"].map(|id| TrackItemData {
-            id: id.into(),
-            selected: true,
-            ..Default::default()
-        });
-        assert_eq!(sync_subtitle_selection(&mut tracks, "2", "1"), "1");
-        assert!(!tracks[0].selected && tracks[1].selected);
-        assert_eq!(sync_subtitle_selection(&mut tracks, "1", "no"), "no");
-        assert!(tracks[0].selected && !tracks[1].selected);
-        assert_eq!(sync_subtitle_selection(&mut tracks, "no", "3"), "no");
-        assert!(tracks.iter().all(|t| !t.selected));
-    }
-
-    #[test]
-    fn actions_follow_track_selection_aliases_and_removal() {
-        let library = Library::default();
-        let hits = ["first", "alias", "new"].map(|url| Hit {
-            url: url.into(),
-            ext: "srt".into(),
-            ..Default::default()
-        });
-        library.tracks.lock().unwrap().push(Entry {
-            id: "3".into(),
-            title: "sample".into(),
-            urls: vec!["first".into(), "alias".into()],
-            file: online_sub::save(b"test", "srt").unwrap(),
-        });
-        let labels = |selected: bool, secondary: &str, owned: bool| {
-            let tracks = ModelRc::from(Rc::new(VecModel::from(vec![TrackItemData {
-                id: "3".into(),
-                title: "sample".into(),
-                selected,
-                online_owned: owned,
-                ..Default::default()
-            }])));
-            library
-                .actions(hits.iter(), &tracks, secondary)
-                .into_iter()
-                .map(|v| v.to_string())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(labels(true, "no", true), ["主字幕", "主字幕", "加载"]);
-        assert_eq!(labels(true, "3", true), ["副字幕", "副字幕", "加载"]);
-        assert_eq!(labels(false, "no", true), ["已加载", "已加载", "加载"]);
-        assert_eq!(labels(true, "no", false), ["加载"; 3]);
-        library.tracks.lock().unwrap().clear();
-        assert_eq!(labels(true, "no", true), ["加载"; 3]);
-    }
-    #[test]
-    fn attached_track_is_identified_by_file_even_after_switching() {
-        let path = std::path::Path::new("online.srt");
-        let list = [
-            json!({"type":"sub","id":1,"external":true,"external-filename":"old.srt","selected":true}),
-            json!({"type":"audio","id":3,"external":true,"external-filename":path}),
-            json!({"type":"sub","id":4,"external":false,"external-filename":path}),
-            json!({"type":"sub","id":0,"external":true,"external-filename":path}),
-            json!({"type":"sub","id":2,"external":true,"external-filename":path,"selected":false}),
-        ];
-        assert_eq!(list.iter().find_map(|t| external_sub_id(t, path)), Some(2));
-        assert!(list[..4].iter().all(|t| external_sub_id(t, path).is_none()));
-    }
-
-    #[test]
-    fn online_only_and_cleanup() {
-        let file = online_sub::save(b"test", "srt").unwrap();
-        let path = file.path().to_owned();
-        let entry = Entry {
-            id: "2".into(),
-            title: "example".into(),
-            urls: vec![],
-            file,
-        };
-        let mut row = json!({"type":"sub","id":2,"external":true,"external-filename":path});
-        assert!(entry.matches(&row));
-        row["id"] = json!(3);
-        assert!(!entry.matches(&row));
-        row["id"] = json!(2);
-        row["external"] = json!(false);
-        assert!(!entry.matches(&row));
-        row["external"] = json!(true);
-        row["external-filename"] = json!("local.srt");
-        assert!(!entry.matches(&row));
-        assert!(entry.same_bytes(b"test"));
-        assert!(!entry.same_bytes(b"text"));
-        let library = Library::default();
-        library.tracks.lock().unwrap().push(entry);
-        assert!(library.owns("2", "example"));
-        drop(library);
-        assert!(!path.exists());
-    }
-}
+mod tests;

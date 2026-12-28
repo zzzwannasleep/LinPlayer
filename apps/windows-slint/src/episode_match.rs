@@ -98,11 +98,13 @@ fn season_episode(name: &str, titles: &str, loose: bool) -> (Option<u32>, Option
         .or_else(|| first(&PAIR, name))
         .or_else(|| first(&ROMAN_SEASON, suffix));
     let episode = first(&EXPLICIT, name).or_else(|| {
-        // Prefer [02] in "Show [2024] [02]", keeping a lone four-digit episode.
+        // Prefer [02] over years or common resolutions, keeping a lone four-digit episode.
         let bracket = BRACKET
             .captures_iter(name)
             .filter_map(|c| number(&c[1]))
-            .min_by_key(|n| (1900..=2099).contains(n));
+            .min_by_key(|n| {
+                (1900..=2099).contains(n) || matches!(n, 480 | 720 | 1080 | 1440 | 2160)
+            });
         if !loose || matches!(bracket, Some(n) if !(1900..=2099).contains(&n)) {
             return bracket;
         }
@@ -126,14 +128,33 @@ fn key(s: &str) -> String {
         .filter(|c| c.is_alphanumeric())
         .collect()
 }
-// Local playback has no episode metadata. Only promote explicit filenames
-// to series queries; bare numbers can be movie titles, years or resolutions.
+// A single trailing number can be part of the title. Accept an explicit
+// marker or a separate two-digit episode after a numeric title.
 pub fn local_query(stem: &str) -> String {
     static MARKER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)[ ._\-\[]+(?:s(\d{1,2})[ ._-]*e|(\d{1,2})x|ep?[ ._-]*|第)(\d{1,4})(?:v\d+)?(?:$|[ ._\-\]()集话話])").unwrap()
     });
+    static NUMBERED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)^((?:.+[ ._])?[0-9]{1,3})[ ._-]+([0-9]{2})(?:v[0-9]+)?",
+            r"(?:$|[ ._-]+(?:720p|1080p|2160p|web|bluray|bdrip)(?:$|[ ._-]))"
+        ))
+        .unwrap()
+    });
     let clean = GROUP.replace(stem, "");
     let Some(c) = MARKER.captures(&clean) else {
+        if let Some(c) = NUMBERED.captures(&clean) {
+            let title = c[1].replace(['.', '_'], " ");
+            return format!("{} S01E{}", title.trim(), &c[2]);
+        }
+        if let Some((title, ep)) = clean.rsplit_once(' ')
+            && ep.len() == 2
+            && ep.starts_with('0')
+            && ep.as_bytes()[1].is_ascii_digit()
+            && !title.trim_end_matches([' ', '-']).is_empty()
+        {
+            return format!("{} S01E{ep}", title.trim_end_matches([' ', '-']));
+        }
         return stem.to_owned();
     };
     let title = clean[..c.get(0).unwrap().start()].replace(['.', '_'], " ");
@@ -183,11 +204,12 @@ impl Hit {
         if TRAD.is_match(&a) {
             parts.push("繁中")
         }
-        if parts.is_empty()
-            && raw
+        let chinese = a.contains("中英")
+            || a.contains("中日")
+            || raw
                 .split('&')
-                .any(|code| matches!(code.trim(), "zh" | "中文" | "chinese"))
-        {
+                .any(|code| matches!(code.trim(), "zh" | "中文" | "chinese"));
+        if parts.is_empty() && chinese {
             parts.push("中文")
         }
         if JA.is_match(&a) {
@@ -337,6 +359,22 @@ pub fn same(name: &str, file: &str) -> bool {
             .to_lowercase()
             .starts_with(&format!("{}.", stem.to_lowercase()))
 }
+
+// Subtitle Cat rows are release pages, not individual subtitle files. Keep
+// unnumbered pages and the web fallback; do not merge language downloads.
+pub fn filter_cat(hits: &mut Vec<Hit>, season: u32, ep: u32, titles: &str) {
+    hits.retain(|hit| {
+        if hit.web().is_some() {
+            return true;
+        }
+        let (s, e) = season_episode(&hit.name, titles, true);
+        !s.is_some_and(|s| s != season)
+            && !e.is_some_and(|e| {
+                e != ep && (!(1900..=2099).contains(&e) || EXPLICIT.is_match(&hit.name))
+            })
+    });
+}
+
 pub fn filter(hits: &mut Vec<Hit>, season: u32, ep: u32, titles: &str, file: &str) {
     let mut keys = Vec::new();
     for t in titles.split('|') {
@@ -429,6 +467,9 @@ mod tests {
     #[test]
     fn bilingual_language_codes_keep_chinese() {
         for (lang, expected) in [
+            ("中英双语", "中文+英语"),
+            ("中日双语", "中文+日语"),
+            ("简中英双语", "简中+英语"),
             ("zh&en", "中文+英语"),
             ("en&zh", "中文+英语"),
             ("en&zh-CN", "简中+英语"),
@@ -443,6 +484,13 @@ mod tests {
             };
             assert_eq!(hit.label(), expected);
             assert!(hit.summary("", false).1[3]);
+        }
+        for name in ["Show.中英双语.srt", "Show.中日双语.ass"] {
+            let hit = Hit {
+                name: name.into(),
+                ..Default::default()
+            };
+            assert!(hit.summary("", false).1[3], "{name}");
         }
     }
 
@@ -597,6 +645,14 @@ mod tests {
 
     #[test]
     fn bracketed_year_does_not_hide_the_episode() {
+        assert_eq!(
+            season_episode("Show [1080][02].ass", "Show", true).1,
+            Some(2)
+        );
+        assert_eq!(
+            season_episode("Show [1080].ass", "Show", true).1,
+            Some(1080)
+        );
         let mut hits = rows(&["Show [2024] [02].ass", "Show [2024] [03].ass"]);
         filter(&mut hits, 1, 2, "Show", "Show [2024] [02].mkv");
         assert_eq!(hits.len(), 1);

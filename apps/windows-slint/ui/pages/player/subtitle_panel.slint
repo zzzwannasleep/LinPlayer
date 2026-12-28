@@ -261,7 +261,8 @@ export component PlayerSubtitlePanel inherits VerticalLayout {
             }
         }
 
-        if root.subtitle-tracks.length > 1: VerticalLayout {
+        // 移除主字幕后 mpv 可能只剩一条仍在播放的副字幕，保留关闭入口。
+        if root.subtitle-tracks.length > 1 || root.active-secondary-sub != "no": VerticalLayout {
             spacing: 6px;
             OsdSectionHead { title: "副字幕 · 双语叠加"; }
             Rectangle {
