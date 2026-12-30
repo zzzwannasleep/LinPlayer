@@ -1,0 +1,127 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/tv_bg_canvas"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingLeft="@dimen/tv_safe_margin_h"
+    android:paddingTop="@dimen/tv_safe_margin_v"
+    android:paddingRight="@dimen/tv_safe_margin_h"
+    android:paddingBottom="@dimen/tv_safe_margin_v">
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:orientation="vertical"
+        android:paddingRight="32dp">
+
+        <TextView
+            android:id="@+id/tvTitle"
+            style="@style/TvTextDisplay"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="欢迎使用 LinPlayer" />
+
+        <TextView
+            android:id="@+id/tvSub"
+            style="@style/TvTextBody"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="推荐用手机扫描右侧二维码添加服务器，免去电视打字；也可直接选择下方方式"
+            android:textColor="@color/tv_text_secondary" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:orientation="vertical">
+
+            <Button
+                android:id="@+id/btnManualEmby"
+                style="@style/TvButton"
+                android:layout_width="280dp"
+                android:layout_height="@dimen/tv_row_height"
+                android:text="手动添加 Emby / Jellyfin" />
+
+            <Button
+                android:id="@+id/btnMountLocal"
+                style="@style/TvButton"
+                android:layout_width="280dp"
+                android:layout_height="@dimen/tv_row_height"
+                android:layout_marginTop="12dp"
+                android:text="挂载本机 / U 盘文件夹" />
+
+            <Button
+                android:id="@+id/btnMountCloud"
+                style="@style/TvButton"
+                android:layout_width="280dp"
+                android:layout_height="@dimen/tv_row_height"
+                android:layout_marginTop="12dp"
+                android:text="挂载网盘（扫码授权）" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvStatus"
+            style="@style/TvTextMeta"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:textColor="@color/tv_status_warn"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="288dp"
+        android:layout_height="wrap_content"
+        android:background="@drawable/bg_panel"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:padding="20dp">
+
+        <FrameLayout
+            android:layout_width="196dp"
+            android:layout_height="196dp"
+            android:background="#FFFFFF"
+            android:padding="8dp">
+
+            <ImageView
+                android:id="@+id/ivQr"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="手机扫码伴侣二维码"
+                android:scaleType="fitCenter" />
+        </FrameLayout>
+
+        <TextView
+            android:id="@+id/tvQrTitle"
+            style="@style/TvTextTitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="手机扫码添加" />
+
+        <TextView
+            android:id="@+id/tvQrUrl"
+            style="@style/TvTextMeta"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="center"
+            android:maxLines="2"
+            android:typeface="monospace" />
+
+        <TextView
+            android:id="@+id/tvQrStatus"
+            style="@style/TvTextMeta"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="center"
+            android:maxLines="3"
+            android:text="正在获取伴侣地址…"
+            android:textColor="@color/tv_accent" />
+    </LinearLayout>
+</LinearLayout>

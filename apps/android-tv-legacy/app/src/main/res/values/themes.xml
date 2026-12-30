@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.LinPlayerTvLegacy" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@color/tv_bg_canvas</item>
+        <item name="android:colorBackground">@color/tv_bg_canvas</item>
+        <item name="colorPrimary">@color/tv_accent</item>
+        <item name="colorPrimaryDark">@color/tv_bg_canvas</item>
+        <item name="colorAccent">@color/tv_accent</item>
+        <item name="android:textColorPrimary">@color/tv_text_primary</item>
+        <item name="android:textColorSecondary">@color/tv_text_secondary</item>
+        <item name="android:windowOverscan">true</item>
+        <item name="android:windowIsTranslucent">false</item>
+        <item name="android:windowContentOverlay">@null</item>
+    </style>
+</resources>

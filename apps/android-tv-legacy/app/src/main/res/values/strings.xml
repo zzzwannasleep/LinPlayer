@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LinPlayer TV Legacy</string>
+
+    <!-- Navigation rail -->
+    <string name="nav_search">搜索</string>
+    <string name="nav_home">首页</string>
+    <string name="nav_library">媒体库</string>
+    <string name="nav_favorites">收藏</string>
+    <string name="nav_discover">发现</string>
+    <string name="nav_uhd">UHD</string>
+    <string name="nav_downloads">下载</string>
+    <string name="nav_servers">服务器</string>
+    <string name="nav_settings">设置</string>
+    <string name="nav_local">本机媒体</string>
+    <string name="nav_sources">网盘与数据源</string>
+
+    <!-- Common actions -->
+    <string name="action_play">播放</string>
+    <string name="action_resume">继续播放</string>
+    <string name="action_favorite">收藏</string>
+    <string name="action_unfavorite">取消收藏</string>
+    <string name="action_refresh">刷新</string>
+    <string name="action_retry">重试</string>
+    <string name="action_confirm">确定</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_back">返回</string>
+    <string name="action_close">关闭</string>
+    <string name="action_delete">删除</string>
+    <string name="action_save">保存</string>
+    <string name="action_add">添加</string>
+
+    <!-- Common states -->
+    <string name="state_loading">加载中…</string>
+    <string name="state_empty">暂无内容</string>
+    <string name="state_error">加载失败</string>
+    <string name="exit_confirm_toast">再按一次返回键退出 LinPlayer</string>
+    <string name="tv_no_server">未连接服务器</string>
+</resources>

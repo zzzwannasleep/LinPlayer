@@ -33,6 +33,14 @@ apps/android/app/build/
 apps/android/.gradle/
 apps/android/local.properties
 apps/android/keystore.properties
+# 低版本 TV 端 (apps/android-tv-legacy) 的 native 与构建产物
+apps/android-tv-legacy/app/src/main/jniLibs/
+apps/android-tv-legacy/build/
+apps/android-tv-legacy/app/build/
+apps/android-tv-legacy/.gradle/
+apps/android-tv-legacy/.kotlin/
+apps/android-tv-legacy/local.properties
+apps/android-tv-legacy/keystore.properties
 
 # 绿色包运行时数据(exe 同级 userdata/);跑 dev 构建时会出现在 target/ 下,别入库
 userdata/

@@ -25,6 +25,7 @@ source "$ROOT/scripts/env.sh"
 source "$ROOT/scripts/toolchain.env"
 
 MIN_API="${LP_ANDROID_MIN_API:-24}"
+JNILIBS_ROOT="${LP_ANDROID_JNILIBS_ROOT:-$ROOT/apps/android/shared/src/main/jniLibs}"
 ABIS=("$@")
 # ★ 默认只编 arm64-v8a【用户定 2026-09-06】。x86_64 只有模拟器用得上,
 #   32 位留给 TV。要别的 ABI 就当参数传进来,映射表都还在。
@@ -118,7 +119,7 @@ for abi in "${ABIS[@]}"; do
   [ -f "$MPVDIR/libmpv.so" ] || {
     echo "!! 缺 $MPVDIR/libmpv.so —— 先跑 bash scripts/fetch-libmpv-android.sh $abi"; exit 1; }
 
-  OUT="$ROOT/apps/android/shared/src/main/jniLibs/$abi"
+  OUT="$JNILIBS_ROOT/$abi"
   mkdir -p "$OUT"
 
   echo "== 编 $abi($GOARCH)=="

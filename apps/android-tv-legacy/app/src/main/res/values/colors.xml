@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Core surfaces (zero-blur high-contrast dark palette) -->
+    <color name="tv_bg_canvas">#0E1116</color>
+    <color name="tv_bg_nav">#141820</color>
+    <color name="tv_bg_surface">#1B212C</color>
+    <color name="tv_bg_surface_elevated">#222A38</color>
+    <color name="tv_bg_dialog">#161B24</color>
+    <color name="tv_bg_placeholder">#1E2530</color>
+    <color name="tv_bg_overlay">#CC0E1116</color>
+    <color name="tv_bg_scrim">#99000000</color>
+
+    <!-- Dividers & strokes -->
+    <color name="tv_divider">#232A36</color>
+    <color name="tv_stroke_subtle">#2D3646</color>
+
+    <!-- Accent & focus -->
+    <color name="tv_accent">#4DA3FF</color>
+    <color name="tv_accent_dim">#334DA3FF</color>
+    <color name="tv_accent_pressed">#2E7FD6</color>
+
+    <!-- Text hierarchy -->
+    <color name="tv_text_primary">#F2F5F8</color>
+    <color name="tv_text_secondary">#9AA6B8</color>
+    <color name="tv_text_muted">#6E7B8F</color>
+    <color name="tv_text_on_accent">#0E1116</color>
+
+    <!-- Status colors -->
+    <color name="tv_status_ok">#3DD68C</color>
+    <color name="tv_status_warn">#F5B942</color>
+    <color name="tv_status_error">#F26464</color>
+    <color name="tv_rating_gold">#F5C451</color>
+</resources>

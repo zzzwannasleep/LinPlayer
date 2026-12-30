@@ -75,7 +75,8 @@ for abi in "${ABIS[@]}"; do
       ;;
   esac
 
-  OUT="$ROOT/apps/android/tv/src/main/jniLibs/$abi"
+  MIHOMO_JNILIBS_ROOT="${LP_ANDROID_MIHOMO_JNILIBS_ROOT:-$ROOT/apps/android/tv/src/main/jniLibs}"
+  OUT="$MIHOMO_JNILIBS_ROOT/$abi"
   mkdir -p "$OUT"
   TARGET="$OUT/libmihomo.so"
 

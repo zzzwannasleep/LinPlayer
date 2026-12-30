@@ -41,6 +41,7 @@
 | 路径 | 说明 |
 |---|---|
 | [UI_PC.md](UI_PC.md) / [UI_MOBILE_V2.md](UI_MOBILE_V2.md) / [UI_TV.md](UI_TV.md) | PC / Android Mobile / Android TV 界面设计规范 |
+| [tv-legacy/README.md](tv-legacy/README.md) | Android 5.0–7.x 低版本原生 View TV 端 (`apps/android-tv-legacy/`) 全套架构、构建、UI、页面与播放器规格 |
 | [MOBILE-UHD-UI-SPEC.md](MOBILE-UHD-UI-SPEC.md) / [MOBILE-UI-REDESIGN-SPEC.md](MOBILE-UI-REDESIGN-SPEC.md) / [MOBILE-UI-POLISH-SPEC.md](MOBILE-UI-POLISH-SPEC.md) | Mobile 端改版与打磨记录 |
 | [plugin-system/](plugin-system/) / [plugin-ui/](plugin-ui/) / [api/](api/) | 插件系统架构、UI 组件契约与 SDK 类型定义 |
 | [DECISIONS.md](DECISIONS.md) / [COVERAGE.md](COVERAGE.md) | 架构决策记录（受 `coverage.py` 门禁校验，勿随意删改路径） |

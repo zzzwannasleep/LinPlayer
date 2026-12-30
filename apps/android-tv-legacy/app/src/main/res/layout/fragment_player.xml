@@ -1,0 +1,325 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/playerRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#000000"
+    android:focusable="true"
+    android:focusableInTouchMode="true">
+
+    <!-- 1. 视频渲染画布容器（ExoPlayer / libmpv 均严格使用 SurfaceView） -->
+    <FrameLayout
+        android:id="@+id/videoContainer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <SurfaceView
+            android:id="@+id/playerSurface"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_gravity="center" />
+
+        <xyz.linplayer.tvlegacy.player.LibassOverlayView
+            android:id="@+id/libassOverlay"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_gravity="center" />
+
+        <androidx.media3.ui.SubtitleView
+            android:id="@+id/exoSubtitleView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+    </FrameLayout>
+
+    <!-- 2. 弹幕叠加层 -->
+    <xyz.linplayer.tvlegacy.player.DanmakuOverlayView
+        android:id="@+id/danmakuOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- 3. 中央状态提示（暂停图标 / 快进快退时间预览 / 缓冲指示） -->
+    <LinearLayout
+        android:id="@+id/centerIndicator"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:background="@drawable/bg_panel"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:paddingLeft="24dp"
+        android:paddingTop="14dp"
+        android:paddingRight="24dp"
+        android:paddingBottom="14dp"
+        android:visibility="gone">
+
+        <ProgressBar
+            android:id="@+id/pbBuffering"
+            style="?android:attr/progressBarStyle"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/tvCenterStatus"
+            style="@style/TvTextTitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:textColor="@color/tv_text_primary" />
+    </LinearLayout>
+
+    <!-- 4. 播放失败兜底面板 -->
+    <LinearLayout
+        android:id="@+id/errorOverlay"
+        android:layout_width="460dp"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:background="@drawable/bg_panel"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:padding="24dp"
+        android:visibility="gone">
+
+        <TextView
+            style="@style/TvTextHeadline"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="播放失败" />
+
+        <TextView
+            android:id="@+id/tvErrorDetail"
+            style="@style/TvTextBody"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:gravity="center"
+            android:maxLines="4"
+            android:textColor="@color/tv_text_secondary" />
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="18dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnErrorRetry"
+                style="@style/TvButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="重试" />
+
+            <Button
+                android:id="@+id/btnErrorSwitchEngine"
+                style="@style/TvButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:text="切换内核" />
+
+            <Button
+                android:id="@+id/btnErrorExternal"
+                style="@style/TvButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:text="外部播放" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- 5. 片头 / 片尾跳过悬浮按钮（固定右下角，按 OK 立即跳过） -->
+    <Button
+        android:id="@+id/btnSkipSegment"
+        style="@style/TvButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="@dimen/tv_safe_margin_h"
+        android:layout_marginBottom="112dp"
+        android:text="按 OK 跳过片头"
+        android:visibility="gone" />
+
+    <!-- 6. 顶部信息栏（跟随 OSD 显示） -->
+    <LinearLayout
+        android:id="@+id/osdTopBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:background="@color/tv_bg_overlay"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingLeft="@dimen/tv_safe_margin_h"
+        android:paddingTop="18dp"
+        android:paddingRight="@dimen/tv_safe_margin_h"
+        android:paddingBottom="14dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/tvPlayerTitle"
+                style="@style/TvTextHeadline"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1" />
+
+            <TextView
+                android:id="@+id/tvPlayerSubtitle"
+                style="@style/TvTextMeta"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:ellipsize="end"
+                android:maxLines="1" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvEngineBadge"
+            style="@style/TvTextMeta"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_panel"
+            android:paddingLeft="10dp"
+            android:paddingTop="4dp"
+            android:paddingRight="10dp"
+            android:paddingBottom="4dp"
+            android:textColor="@color/tv_accent" />
+    </LinearLayout>
+
+    <!-- 7. 底部播控 OSD 栏（进度条 + 常用动作按钮） -->
+    <LinearLayout
+        android:id="@+id/osdBottomBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:background="@color/tv_bg_overlay"
+        android:orientation="vertical"
+        android:paddingLeft="@dimen/tv_safe_margin_h"
+        android:paddingTop="14dp"
+        android:paddingRight="@dimen/tv_safe_margin_h"
+        android:paddingBottom="22dp"
+        android:visibility="gone">
+
+        <!-- 选集快捷条（UP 键呼出） -->
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/rvQuickEpisodes"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:layout_marginBottom="10dp"
+            android:visibility="gone" />
+
+        <!-- 进度条行 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/tvPosTime"
+                style="@style/TvTextMeta"
+                android:layout_width="70dp"
+                android:layout_height="wrap_content"
+                android:text="00:00"
+                android:textColor="@color/tv_text_primary" />
+
+            <SeekBar
+                android:id="@+id/seekBar"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:focusable="true"
+                android:max="1000" />
+
+            <TextView
+                android:id="@+id/tvDurTime"
+                style="@style/TvTextMeta"
+                android:layout_width="70dp"
+                android:layout_height="wrap_content"
+                android:gravity="end"
+                android:text="00:00" />
+        </LinearLayout>
+
+        <!-- 播控按钮行 -->
+        <LinearLayout
+            android:id="@+id/osdActionRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnPlayPause"
+                style="@style/TvButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="暂停" />
+
+            <Button
+                android:id="@+id/btnPrevEp"
+                style="@style/TvButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:text="上一集"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/btnNextEp"
+                style="@style/TvButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:text="下一集"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/btnEpisodes"
+                style="@style/TvButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:text="选集"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/btnSpeed"
+                style="@style/TvButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:text="1.0x" />
+
+            <Button
+                android:id="@+id/btnDanmaku"
+                style="@style/TvButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:text="弹幕" />
+
+            <Button
+                android:id="@+id/btnMenu"
+                style="@style/TvButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:text="设置 / 轨道" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- 8. 右侧设置抽屉 -->
+    <include
+        android:id="@+id/playerPanel"
+        layout="@layout/view_player_panel"
+        android:layout_width="380dp"
+        android:layout_height="match_parent"
+        android:layout_gravity="end"
+        android:visibility="gone" />
+</FrameLayout>

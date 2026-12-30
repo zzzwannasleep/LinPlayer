@@ -77,6 +77,7 @@ jobs:
             "LinPlayer-Windows-Native-v$VER.zip"
             "LinPlayer-Mobile-arm64-v8a-v$VER.apk"
             "LinPlayer-TV-armeabi-v7a-v$VER.apk"
+            "LinPlayer-TV-Legacy-armeabi-v7a-v$VER.apk"
             "SHA256SUMS.txt"
           )
           MISSING=0
@@ -198,7 +199,8 @@ jobs:
             for f in \
               "LinPlayer-Windows-Native-v$VER.zip" \
               "LinPlayer-Mobile-arm64-v8a-v$VER.apk" \
-              "LinPlayer-TV-armeabi-v7a-v$VER.apk"; do
+              "LinPlayer-TV-armeabi-v7a-v$VER.apk" \
+              "LinPlayer-TV-Legacy-armeabi-v7a-v$VER.apk"; do
               if ! grep -qF "$f" SHA256SUMS.txt; then
                 echo "::error::SHA256SUMS.txt 缺少 $f，阻断发布"
                 exit 1

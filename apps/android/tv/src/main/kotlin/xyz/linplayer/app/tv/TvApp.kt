@@ -901,7 +901,7 @@ fun UpdateDialog(u: JsonObject, onClose: () -> Unit, onIgnored: (String) -> Unit
                     "verifying" -> "正在校验安装包完整性…"
                     "staging", "restarting" -> "正在准备安装…"
                     "downloading" -> when {
-                        pct != null && total > 0 -> "正在下载 $pct%（%.1f MB / %.1f MB）".format(got / 1048576.0, total / 1048576.0)
+                        pct != null && total > 0 -> "正在下载 %d%%（%.1f MB / %.1f MB）".format(pct, got / 1048576.0, total / 1048576.0)
                         got > 0 -> "正在下载 %.1f MB…".format(got / 1048576.0)
                         else -> "正在连接下载…"
                     }

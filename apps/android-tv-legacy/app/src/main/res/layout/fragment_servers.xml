@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/tv_bg_canvas"
+    android:orientation="vertical"
+    android:paddingLeft="@dimen/tv_content_padding_h"
+    android:paddingTop="@dimen/tv_content_padding_v"
+    android:paddingRight="@dimen/tv_content_padding_h"
+    android:paddingBottom="@dimen/tv_content_padding_v">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/tvTitle"
+            style="@style/TvTextHeadline"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="服务器" />
+
+        <TextView
+            android:id="@+id/tvCount"
+            style="@style/TvTextMeta"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="12dp"
+            android:layout_weight="1"
+            android:text="按确认键切换或管理" />
+
+        <Button
+            android:id="@+id/btnAddEmby"
+            style="@style/TvButton"
+            android:layout_width="wrap_content"
+            android:layout_height="@dimen/tv_control_height"
+            android:text="+ Emby" />
+
+        <Button
+            android:id="@+id/btnMountLocal"
+            style="@style/TvButton"
+            android:layout_width="wrap_content"
+            android:layout_height="@dimen/tv_control_height"
+            android:layout_marginLeft="10dp"
+            android:text="+ 本机目录" />
+
+        <Button
+            android:id="@+id/btnMountCloud"
+            style="@style/TvButton"
+            android:layout_width="wrap_content"
+            android:layout_height="@dimen/tv_control_height"
+            android:layout_marginLeft="10dp"
+            android:text="+ 网盘" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/tvStatus"
+        style="@style/TvTextBody"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:textColor="@color/tv_text_secondary"
+        android:visibility="gone" />
+
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/rvServers"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="14dp"
+        android:layout_weight="1"
+        android:clipToPadding="false"
+        android:padding="4dp" />
+</LinearLayout>

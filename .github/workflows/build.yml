@@ -8,6 +8,7 @@ on:
       - 'core/**'
       - 'apps/windows-slint/**'
       - 'apps/android/**'
+      - 'apps/android-tv-legacy/**'
       - 'bindings/**'
       - 'scripts/**'
       - 'third_party/**'
@@ -17,6 +18,7 @@ on:
       - 'core/**'
       - 'apps/windows-slint/**'
       - 'apps/android/**'
+      - 'apps/android-tv-legacy/**'
       - 'bindings/**'
       - 'scripts/**'
       - 'third_party/**'
@@ -544,9 +546,119 @@ jobs:
           path: build/android/LinPlayer-TV-*.apk
           if-no-files-found: error
 
+  build-tv-legacy:
+    name: Build Android TV Legacy (API 21 armeabi-v7a)
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.0'
+          cache: true
+          cache-dependency-path: core/go.sum
+
+      - name: Cache Gradle (Android TV Legacy)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-tv-legacy-${{ runner.os }}-${{ hashFiles('apps/android-tv-legacy/**/*.gradle*', 'apps/android-tv-legacy/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-tv-legacy-${{ runner.os }}-
+
+      - name: Require Android keystore
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && env.HAS_KEYSTORE != 'true'
+        shell: bash
+        run: |
+          echo "::error::缺少 ANDROID_KEYSTORE_BASE64 Secret！正式构建与预发布严禁回退 debug 签名。"
+          exit 1
+
+      - name: Write Android keystore
+        if: env.HAS_KEYSTORE == 'true'
+        shell: bash
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KS_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "$KS" | base64 -d > "$GITHUB_WORKSPACE/apps/android-tv-legacy/lp.jks"
+          {
+            echo "storeFile=lp.jks"
+            echo "storePassword=$KS_PASS"
+            echo "keyAlias=$KS_ALIAS"
+            echo "keyPassword=$KS_KEY_PASS"
+          } > "$GITHUB_WORKSPACE/apps/android-tv-legacy/keystore.properties"
+
+      - name: TV Legacy unit tests (JVM)
+        shell: bash
+        env:
+          LP_VERSION: ${{ needs.version.outputs.version }}
+          LP_VERSION_CODE: ${{ needs.version.outputs.version_code }}
+        run: |
+          cd apps/android-tv-legacy
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:testDebugUnitTest
+
+      # 编译期凭据全表见 docs/go-migration/BUILD-SECRETS.md；由 scripts/check-workflows.sh 守门。
+      - name: Pack Android TV Legacy
+        if: env.HAS_KEYSTORE == 'true' || github.event_name != 'pull_request'
+        shell: bash
+        env:
+          LP_VERSION: ${{ needs.version.outputs.version }}
+          LP_VERSION_CODE: ${{ needs.version.outputs.version_code }}
+          ANDROID_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 || secrets.ANDROID_CERT_SHA256 }}
+          DANDANPLAY_APP_ID: ${{ secrets.DANDANPLAY_APP_ID }}
+          DANDANPLAY_APP_SECRET: ${{ secrets.DANDANPLAY_APP_SECRET }}
+          LP_SYNC_PROXY_BASE: ${{ secrets.LP_SYNC_PROXY_BASE }}
+          LP_SYNC_PROXY_KEY: ${{ secrets.LP_SYNC_PROXY_KEY }}
+          LP_ICON_LIBRARY_SOURCES: ${{ secrets.LP_ICON_LIBRARY_SOURCES }}
+          LP_CF_TEST_URL: ${{ secrets.LP_CF_TEST_URL }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          LP_BANGUMI_REDIRECT_URI: ${{ secrets.LP_BANGUMI_REDIRECT_URI }}
+          LP_AFDIAN_SPONSOR_URL: ${{ secrets.LP_AFDIAN_SPONSOR_URL }}
+          LP_PLUGIN_MARKET_URL: ${{ secrets.LP_PLUGIN_MARKET_URL }}
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+        run: bash scripts/pack-android-tv-legacy.sh armeabi-v7a
+
+      - name: Rename and verify TV Legacy APK
+        if: env.HAS_KEYSTORE == 'true' || github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          SRC="build/android-tv-legacy/app-tv-legacy-armeabi-v7a-release.apk"
+          DST="build/android-tv-legacy/LinPlayer-TV-Legacy-armeabi-v7a-v${{ needs.version.outputs.version }}.apk"
+          if [ ! -f "$SRC" ]; then
+            echo "缺少 TV Legacy 安装包: $SRC"
+            ls -la build/android-tv-legacy/ || true
+            exit 1
+          fi
+          mv -f "$SRC" "$DST"
+          ls -lh "$DST"
+
+      - name: Upload artifact
+        if: env.HAS_KEYSTORE == 'true' || github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: LinPlayer-android-tv-legacy
+          path: build/android-tv-legacy/LinPlayer-TV-Legacy-*.apk
+          if-no-files-found: error
+
   create-prerelease:
     name: Create Pre-release
-    needs: [version, gate-core, test-windows, build-windows, build-mobile, build-tv]
+    needs: [version, gate-core, test-windows, build-windows, build-mobile, build-tv, build-tv-legacy]
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:

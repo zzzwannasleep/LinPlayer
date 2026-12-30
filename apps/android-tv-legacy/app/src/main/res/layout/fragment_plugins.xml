@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/tv_bg_canvas"
+    android:orientation="vertical"
+    android:paddingLeft="@dimen/tv_content_padding_h"
+    android:paddingTop="@dimen/tv_content_padding_v"
+    android:paddingRight="@dimen/tv_content_padding_h"
+    android:paddingBottom="@dimen/tv_content_padding_v">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingBottom="14dp">
+
+        <TextView
+            android:id="@+id/tvPluginsTitle"
+            style="@style/TvTextHeadline"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="插件与扩展" />
+
+        <Button
+            android:id="@+id/btnTabInstalled"
+            style="@style/TvButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginRight="8dp"
+            android:text="已安装" />
+
+        <Button
+            android:id="@+id/btnTabMarket"
+            style="@style/TvButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginRight="8dp"
+            android:text="插件市场" />
+
+        <Button
+            android:id="@+id/btnAddRepo"
+            style="@style/TvButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginRight="8dp"
+            android:text="添加仓库" />
+
+        <Button
+            android:id="@+id/btnRefreshPlugins"
+            style="@style/TvButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="刷新" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/tvPluginsStatus"
+        style="@style/TvTextMeta"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingBottom="10dp"
+        android:visibility="gone" />
+
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/rvPlugins"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:clipToPadding="false"
+        android:descendantFocusability="afterDescendants"
+        android:paddingBottom="20dp" />
+
+    <TextView
+        android:id="@+id/tvPluginsEmpty"
+        style="@style/TvTextBody"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="center"
+        android:text="暂无插件"
+        android:textColor="@color/tv_text_secondary"
+        android:visibility="gone" />
+</LinearLayout>

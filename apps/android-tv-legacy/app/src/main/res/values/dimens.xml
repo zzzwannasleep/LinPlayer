@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 960x540dp B-tier TV safe area & layout geometry -->
+    <dimen name="tv_safe_margin_h">48dp</dimen>
+    <dimen name="tv_safe_margin_v">27dp</dimen>
+    <dimen name="tv_nav_rail_width">168dp</dimen>
+    <dimen name="tv_content_padding_h">28dp</dimen>
+    <dimen name="tv_content_padding_v">24dp</dimen>
+
+    <!-- Typography scale (B-tier, readable at 3m) -->
+    <dimen name="tv_text_display">26sp</dimen>
+    <dimen name="tv_text_headline">22sp</dimen>
+    <dimen name="tv_text_title">16sp</dimen>
+    <dimen name="tv_text_body">14sp</dimen>
+    <dimen name="tv_text_meta">12sp</dimen>
+    <dimen name="tv_text_numeral">20sp</dimen>
+
+    <!-- Standard control heights & icons -->
+    <dimen name="tv_control_height">40dp</dimen>
+    <dimen name="tv_row_height">48dp</dimen>
+    <dimen name="tv_button_icon_size">20dp</dimen>
+
+    <!-- Radii & focus border -->
+    <dimen name="tv_radius_sm">6dp</dimen>
+    <dimen name="tv_radius_md">8dp</dimen>
+    <dimen name="tv_radius_lg">12dp</dimen>
+    <dimen name="tv_focus_stroke_width">2dp</dimen>
+    <dimen name="tv_divider_width">1dp</dimen>
+
+    <!-- Poster & landscape card sizes -->
+    <dimen name="tv_poster_width">120dp</dimen>
+    <dimen name="tv_poster_height">180dp</dimen>
+    <dimen name="tv_landscape_card_width">216dp</dimen>
+    <dimen name="tv_landscape_card_height">122dp</dimen>
+    <dimen name="tv_card_gap">14dp</dimen>
+    <dimen name="tv_row_gap">20dp</dimen>
+</resources>

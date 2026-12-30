@@ -1,0 +1,263 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/tv_bg_canvas"
+    android:orientation="horizontal"
+    android:paddingLeft="@dimen/tv_content_padding_h"
+    android:paddingTop="@dimen/tv_content_padding_v"
+    android:paddingRight="@dimen/tv_content_padding_h"
+    android:paddingBottom="@dimen/tv_content_padding_v">
+
+    <ScrollView
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="1"
+        android:fillViewport="true"
+        android:paddingRight="20dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/tvTitle"
+                style="@style/TvTextHeadline"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="添加服务器" />
+
+            <TextView
+                android:id="@+id/tvSub"
+                style="@style/TvTextMeta"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="聚焦输入框后可用手机扫描右侧二维码直接推送文字" />
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnKindEmby"
+                    style="@style/TvButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="@dimen/tv_control_height"
+                    android:text="Emby / Jellyfin" />
+
+                <Button
+                    android:id="@+id/btnKindUhd"
+                    style="@style/TvButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="@dimen/tv_control_height"
+                    android:layout_marginLeft="10dp"
+                    android:text="UHD" />
+            </LinearLayout>
+
+            <TextView
+                style="@style/TvTextMeta"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="名称（可选）" />
+
+            <EditText
+                android:id="@+id/etName"
+                android:layout_width="match_parent"
+                android:layout_height="@dimen/tv_control_height"
+                android:layout_marginTop="4dp"
+                android:background="@drawable/bg_button_focus"
+                android:hint="留空则使用服务器默认名称"
+                android:imeOptions="actionNext"
+                android:inputType="text"
+                android:paddingLeft="12dp"
+                android:paddingRight="12dp"
+                android:singleLine="true"
+                android:textColor="@color/tv_text_primary"
+                android:textColorHint="@color/tv_text_muted"
+                android:textSize="@dimen/tv_text_body" />
+
+            <TextView
+                style="@style/TvTextMeta"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="服务器地址" />
+
+            <EditText
+                android:id="@+id/etServer"
+                android:layout_width="match_parent"
+                android:layout_height="@dimen/tv_control_height"
+                android:layout_marginTop="4dp"
+                android:background="@drawable/bg_button_focus"
+                android:hint="https://example.com:8096"
+                android:imeOptions="actionNext"
+                android:inputType="textUri"
+                android:paddingLeft="12dp"
+                android:paddingRight="12dp"
+                android:singleLine="true"
+                android:textColor="@color/tv_text_primary"
+                android:textColorHint="@color/tv_text_muted"
+                android:textSize="@dimen/tv_text_body" />
+
+            <TextView
+                android:id="@+id/tvPathLabel"
+                style="@style/TvTextMeta"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="路径（可选，反代子路径如 /emby）" />
+
+            <EditText
+                android:id="@+id/etPath"
+                android:layout_width="match_parent"
+                android:layout_height="@dimen/tv_control_height"
+                android:layout_marginTop="4dp"
+                android:background="@drawable/bg_button_focus"
+                android:hint="/emby（可留空）"
+                android:imeOptions="actionNext"
+                android:inputType="textUri"
+                android:paddingLeft="12dp"
+                android:paddingRight="12dp"
+                android:singleLine="true"
+                android:textColor="@color/tv_text_primary"
+                android:textColorHint="@color/tv_text_muted"
+                android:textSize="@dimen/tv_text_body" />
+
+            <TextView
+                style="@style/TvTextMeta"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="用户名" />
+
+            <EditText
+                android:id="@+id/etUser"
+                android:layout_width="match_parent"
+                android:layout_height="@dimen/tv_control_height"
+                android:layout_marginTop="4dp"
+                android:background="@drawable/bg_button_focus"
+                android:hint="输入用户名"
+                android:imeOptions="actionNext"
+                android:inputType="text"
+                android:paddingLeft="12dp"
+                android:paddingRight="12dp"
+                android:singleLine="true"
+                android:textColor="@color/tv_text_primary"
+                android:textColorHint="@color/tv_text_muted"
+                android:textSize="@dimen/tv_text_body" />
+
+            <TextView
+                style="@style/TvTextMeta"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="密码" />
+
+            <EditText
+                android:id="@+id/etPass"
+                android:layout_width="match_parent"
+                android:layout_height="@dimen/tv_control_height"
+                android:layout_marginTop="4dp"
+                android:background="@drawable/bg_button_focus"
+                android:hint="输入密码（可留空）"
+                android:imeOptions="actionDone"
+                android:inputType="textPassword"
+                android:paddingLeft="12dp"
+                android:paddingRight="12dp"
+                android:singleLine="true"
+                android:textColor="@color/tv_text_primary"
+                android:textColorHint="@color/tv_text_muted"
+                android:textSize="@dimen/tv_text_body" />
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnConnect"
+                    style="@style/TvButton"
+                    android:layout_width="120dp"
+                    android:layout_height="@dimen/tv_control_height"
+                    android:text="连接" />
+
+                <Button
+                    android:id="@+id/btnTest"
+                    style="@style/TvButton"
+                    android:layout_width="120dp"
+                    android:layout_height="@dimen/tv_control_height"
+                    android:layout_marginLeft="12dp"
+                    android:text="测试连接" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvHint"
+                style="@style/TvTextMeta"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:maxLines="3"
+                android:textColor="@color/tv_status_error"
+                android:visibility="gone" />
+        </LinearLayout>
+    </ScrollView>
+
+    <LinearLayout
+        android:layout_width="256dp"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_vertical"
+        android:background="@drawable/bg_panel"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:padding="18dp">
+
+        <FrameLayout
+            android:layout_width="172dp"
+            android:layout_height="172dp"
+            android:background="#FFFFFF"
+            android:padding="6dp">
+
+            <ImageView
+                android:id="@+id/ivQr"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="手机扫码输字二维码"
+                android:scaleType="fitCenter" />
+        </FrameLayout>
+
+        <TextView
+            android:id="@+id/tvQrTitle"
+            style="@style/TvTextTitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="手机扫码输字" />
+
+        <TextView
+            android:id="@+id/tvQrUrl"
+            style="@style/TvTextMeta"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center"
+            android:maxLines="2"
+            android:typeface="monospace" />
+
+        <TextView
+            android:id="@+id/tvQrStatus"
+            style="@style/TvTextMeta"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="center"
+            android:maxLines="3"
+            android:text="等待手机连接…"
+            android:textColor="@color/tv_accent" />
+    </LinearLayout>
+</LinearLayout>
