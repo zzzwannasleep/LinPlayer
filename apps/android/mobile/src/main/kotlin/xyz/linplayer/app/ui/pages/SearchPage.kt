@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -32,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -54,6 +56,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavBackStackEntry
@@ -280,7 +283,13 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
                     }
                     BasicTextField(
                         value = q,
-                        onValueChange = { q = it },
+                        onValueChange = { next ->
+                            q = next
+                            if (next.isBlank()) {
+                                suggestions = emptyList()
+                                suppressSuggestFor = null
+                            }
+                        },
                         singleLine = true,
                         textStyle = Lp.type.body.copy(color = c.fg),
                         cursorBrush = SolidColor(c.fg),
@@ -299,7 +308,13 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
                             .clickable(
                                 interactionSource = clearSrc,
                                 indication = null,
-                                onClick = { q = ""; result = null; suggestions = emptyList(); suppressSuggestFor = null },
+                                onClick = {
+                                    q = ""
+                                    result = null
+                                    suggestions = emptyList()
+                                    suppressSuggestFor = null
+                                    focus.requestFocus()
+                                },
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -385,22 +400,40 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
             }
         }
 
-        // 3.5 首字母 / 关键词在线联想词条（点击即填入并搜索）
-        if (q.isNotBlank() && suggestions.isNotEmpty()) {
-            LazyRow(
+        // 3.5 首字母 / 关键词在线联想面板（统一纵向圆角列表，避免横向胶囊拥挤与截断）
+        val visibleSuggestions = remember(suggestions) { suggestions.take(6) }
+        if (q.isNotBlank() && visibleSuggestions.isNotEmpty()) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = Sp.x8),
-                contentPadding = PaddingValues(horizontal = Sp.x16),
-                horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+                    .padding(start = Sp.x16, end = Sp.x16, bottom = Sp.x8)
+                    .heightIn(max = 264.dp)
+                    .lpGlass(shape = RoundedCornerShape(LpRadius.card), alpha = 0.86f, border = true)
+                    .verticalScroll(rememberScrollState()),
             ) {
-                items(suggestions, key = { it }) { term ->
-                    LpPill(
-                        text = term,
-                        selected = false,
-                        icon = LpIcons.search,
-                        onClick = { pickSuggestion(term) },
-                    )
+                visibleSuggestions.forEachIndexed { idx, term ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .clickable { pickSuggestion(term) }
+                            .padding(horizontal = Sp.x12),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(LpIcons.search, null, Modifier.size(16.dp), tint = c.fg3)
+                        Spacer(Modifier.width(Sp.x10))
+                        Text(
+                            text = term,
+                            color = c.fg,
+                            style = Lp.type.body,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (idx < visibleSuggestions.lastIndex) {
+                        Hairline(Modifier.padding(horizontal = Sp.x12))
+                    }
                 }
             }
         }
@@ -414,11 +447,7 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
                         item("agg-history") {
                             HistoryPills(
                                 history = history,
-                                onPick = { picked ->
-                                    q = picked
-                                    recordHistory(picked)
-                                    aggRun++
-                                },
+                                onPick = { picked -> pickSuggestion(picked) },
                                 onClear = { history = emptyList() },
                             )
                         }
@@ -492,7 +521,7 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
                     item("history") {
                         HistoryPills(
                             history = history,
-                            onPick = { q = it },
+                            onPick = { picked -> pickSuggestion(picked) },
                             onClear = { history = emptyList() },
                         )
                     }

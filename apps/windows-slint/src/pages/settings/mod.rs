@@ -3,6 +3,7 @@ mod arnet;
 mod danmaku;
 mod interp;
 mod network;
+mod online_sub;
 mod playback;
 mod shortcuts;
 mod storage;
@@ -31,6 +32,7 @@ pub(crate) use arnet::shader_subtitle_for;
 pub use danmaku::*;
 pub use interp::*;
 pub use network::*;
+pub use online_sub::*;
 pub use playback::*;
 pub use shortcuts::*;
 pub use storage::*;
@@ -46,7 +48,7 @@ pub fn tab_matches(tab_id: i32, query: &str) -> bool {
     }
     let hay = match tab_id {
         0 => "外观 首页 主题 深色 浅色 纯黑 纯白 详情页 背景 模糊 合集 日历 提醒 通知 theme dark light blur calendar",
-        1 => "播放 解码 硬解 软解 d3d11va 倍速 速度 跳过 片头 片尾 在线 杜比 缩略图 阈值 已看 字幕 音轨 语言 正则 缩放 位置 黑边 描边 粗体 窗口 截图 外部 mpv.conf hwdec speed skip dolby subtitle audio regex screenshot",
+        1 => "播放 解码 硬解 软解 d3d11va 倍速 速度 跳过 片头 片尾 在线 杜比 缩略图 阈值 已看 字幕 音轨 语言 正则 缩放 位置 黑边 描边 粗体 窗口 截图 外部 mpv.conf hwdec speed skip dolby subtitle audio regex screenshot 在线字幕 迅雷 伪射手 assrt opensubtitles subhd zimuku 字幕库 射手 验证码 扫码",
         8 => "ai 字幕 翻译 听译 语音 识别 asr whisper sensevoice kotoba cpu gpu vulkan cuda deepseek openai ollama 硅基流动 样式 排布 术语 导出 模型 引擎 translate",
         9 => "刮削 媒体库 本地 网盘 线程 并发 ai 规则包 tmdb scraper localmedia clouddrive rules",
         2 => "画质 增强 超分 着色器 anime4k arnet 神经网络 老番 线条 修复 清晰 补帧 帧率 显卡 gpu 插帧 shader upscale interp",
@@ -69,6 +71,7 @@ pub fn load(ctx: &AppCtx, app_version: &str) {
     refresh_interp(&ctx);
     refresh_ai_translate(&ctx);
     refresh_asr(&ctx);
+    refresh_online_sub_config(&ctx);
     localmedia::load_scraper_settings(&ctx);
     refresh_network_settings(&ctx);
     refresh_sync_and_history(&ctx);

@@ -539,4 +539,18 @@
 | [x] | `clouddrive.loginToken` | **新增** | `kind, refresh_token, auth_proxy_base?, name?` | `{account}` | ✅ |
 | [x] | `clouddrive.listSpaces` | **新增** | `server_id` | `{spaces}` | ✅ |
 | [x] | `clouddrive.setSpace` | **新增** | `server_id, space_id` | `{ok}` | ✅ |
+
+### 在线字幕 · `subtitles.*` — 9 条
+
+| 移植 | 新命令名 | 现有名 | 参数 | 返回 | 安卓已注册 |
+|:--:|---|---|---|---|:--:|
+| [x] | `subtitles.search` | **新增** | `source, query, aliases?, file_name?, local_path?, tmdb_id?, imdb_id?, is_movie, season?, episode?, duration_ms?, session_id?` | `{hits, challenge?, message?}` | ✅ |
+| [x] | `subtitles.expand` | **新增** | `source, hit_id, session_id?` | `{hits, challenge?, message?}` | ✅ |
+| [x] | `subtitles.download` | **新增** | `source, hit_id, session_id?` | `{status, local_path?, ext?, title?, lang?, sha256?, challenge?, archive_files?, message?}` | ✅ |
+| [x] | `subtitles.beginVerify` | **新增** | `source, refresh?` | `{verified, challenge?, status, message?}` | ✅ |
+| [x] | `subtitles.verifyChallenge` | **新增** | `challenge_id, code` | `{ok, retry_ready, local_path?, ext?, title?, lang?, sha256?, challenge?, message?}` | ✅ |
+| [x] | `subtitles.getConfig` | **新增** | `—` | `ConfigResponse` | ✅ |
+| [x] | `subtitles.setConfig` | **新增** | `enabled_sources?, assrt_token?, opensubtitles_api_key?, opensubtitles_user?, opensubtitles_pass?, zimuku_mirror?, subhd_mirror?, auto_suggest_zh?` | `ConfigResponse` | ✅ |
+| [x] | `subtitles.cleanup` | **新增** | `session_id?` | `{removed_files}` | ✅ |
+| [x] | `subtitles.suggestZh` | **新增** | `query, aliases?, file_name?, local_path?, tmdb_id?, imdb_id?, is_movie, season?, episode?, duration_ms?, session_id?` | `{found, hit?}` | ✅ |
 <!-- END GENERATED -->

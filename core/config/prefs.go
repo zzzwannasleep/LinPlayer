@@ -405,6 +405,9 @@ type Prefs struct {
 	// ASR 本地开源 AI 听译设置（模型、CPU/GPU 后端策略、语种、听后自动翻译、镜像基址）。
 	ASR *ASRPrefs `json:"asr,omitempty"`
 
+	// OnlineSub 在线字幕搜索与各字幕源凭据/镜像设置。
+	OnlineSub *OnlineSubPrefs `json:"online_sub,omitempty"`
+
 	// rest 这份偏好里我们还没接的键,原样透传。
 	rest map[string]json.RawMessage
 }
@@ -618,6 +621,76 @@ func (a ASRPrefs) Clamped() ASRPrefs {
 		out.Language = "auto"
 	}
 	out.MirrorBase = strings.TrimRight(strings.TrimSpace(out.MirrorBase), "/")
+	return out
+}
+
+// OnlineSubPrefs 在线字幕搜索与各字幕源持久化偏好。
+type OnlineSubPrefs struct {
+	EnabledSources      []string `json:"enabled_sources"`
+	AssrtToken          string   `json:"assrt_token,omitempty"`
+	OpenSubtitlesAPIKey string   `json:"opensubtitles_api_key,omitempty"`
+	OpenSubtitlesUser   string   `json:"opensubtitles_user,omitempty"`
+	OpenSubtitlesPass   string   `json:"opensubtitles_pass,omitempty"`
+	ZimukuMirror        string   `json:"zimuku_mirror,omitempty"`
+	SubHDMirror         string   `json:"subhd_mirror,omitempty"`
+	AutoSuggestZh       bool     `json:"auto_suggest_zh"`
+}
+
+// KnownOnlineSubSources 所有受支持的在线字幕源 ID（按默认优先级排序）。
+var KnownOnlineSubSources = []string{
+	"xunlei",
+	"assrt",
+	"opensubtitles",
+	"shooter",
+	"subhd",
+	"zimuku",
+}
+
+// DefaultOnlineSubPrefs 返回在线字幕默认配置。
+func DefaultOnlineSubPrefs() OnlineSubPrefs {
+	src := make([]string, len(KnownOnlineSubSources))
+	copy(src, KnownOnlineSubSources)
+	return OnlineSubPrefs{
+		EnabledSources: src,
+		AutoSuggestZh:  false,
+	}
+}
+
+// OnlineSubOf 读取规范化后的在线字幕配置。
+func (p Prefs) OnlineSubOf() OnlineSubPrefs {
+	if p.OnlineSub == nil {
+		return DefaultOnlineSubPrefs()
+	}
+	return p.OnlineSub.Clamped()
+}
+
+// Clamped 将在线字幕配置规范化（去重、过滤未知源、清理空白）。
+func (o OnlineSubPrefs) Clamped() OnlineSubPrefs {
+	out := o
+	if out.EnabledSources == nil {
+		out.EnabledSources = append([]string(nil), KnownOnlineSubSources...)
+	} else {
+		known := make(map[string]bool, len(KnownOnlineSubSources))
+		for _, k := range KnownOnlineSubSources {
+			known[k] = true
+		}
+		seen := make(map[string]bool, len(out.EnabledSources))
+		cleaned := make([]string, 0, len(out.EnabledSources))
+		for _, s := range out.EnabledSources {
+			id := strings.ToLower(strings.TrimSpace(s))
+			if known[id] && !seen[id] {
+				seen[id] = true
+				cleaned = append(cleaned, id)
+			}
+		}
+		out.EnabledSources = cleaned
+	}
+	out.AssrtToken = strings.TrimSpace(out.AssrtToken)
+	out.OpenSubtitlesAPIKey = strings.TrimSpace(out.OpenSubtitlesAPIKey)
+	out.OpenSubtitlesUser = strings.TrimSpace(out.OpenSubtitlesUser)
+	out.OpenSubtitlesPass = strings.TrimSpace(out.OpenSubtitlesPass)
+	out.ZimukuMirror = strings.TrimRight(strings.TrimSpace(out.ZimukuMirror), "/")
+	out.SubHDMirror = strings.TrimRight(strings.TrimSpace(out.SubHDMirror), "/")
 	return out
 }
 
@@ -862,6 +935,10 @@ func (p Prefs) Clamped() Prefs {
 	if p.AITranslate != nil {
 		clamped := p.AITranslate.Clamped()
 		p.AITranslate = &clamped
+	}
+	if p.OnlineSub != nil {
+		clamped := p.OnlineSub.Clamped()
+		p.OnlineSub = &clamped
 	}
 	return p
 }

@@ -37,8 +37,19 @@ impl PlayerController {
                     ui.set_pref_danmaku_enabled(next);
                 }
                 let c = ctx.clone();
+                let ctrl_bg = Arc::clone(&ctrl_c);
                 std::thread::spawn(move || {
                     let _ = c.core.player_set_danmaku_enabled(json!({ "enabled": next }));
+                    if next {
+                        let empty = ctrl_bg
+                            .danmaku
+                            .read()
+                            .map(|l| l.items.is_empty())
+                            .unwrap_or(true);
+                        if empty {
+                            ctrl_bg.auto_load_danmaku_from_active(&c, true);
+                        }
+                    }
                 });
             });
         }
@@ -164,10 +175,19 @@ impl PlayerController {
                 std::thread::spawn(move || match c.core.danmaku_search(json!({ "keyword": q })) {
                     Ok(v) => {
                         let mut hits = Vec::new();
+                        let mut errs = Vec::new();
                         if let Some(groups) = v.as_array() {
                             for grp in groups {
                                 let sid = str_field(grp, "source_id");
                                 let sname = str_field(grp, "source_name");
+                                if let Some(err) = grp
+                                    .get("error")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    errs.push(format!("{sname}: {err}"));
+                                }
                                 if let Some(animes) = grp.get("animes").and_then(Value::as_array) {
                                     for a in animes.iter().take(8) {
                                         hits.push(DanmakuSearchHit {
@@ -178,6 +198,13 @@ impl PlayerController {
                                         });
                                     }
                                 }
+                            }
+                        }
+                        if hits.is_empty() {
+                            if !errs.is_empty() {
+                                c.toast(errs.join("；"), true);
+                            } else {
+                                c.toast("未找到匹配作品，可尝试简化关键词", false);
                             }
                         }
                         let _ = slint::invoke_from_event_loop(move || {
@@ -284,6 +311,62 @@ impl PlayerController {
                         ov.set_danmaku_opacity(opacity);
                     }
                 });
+            }
+        }
+    }
+
+    pub(super) fn auto_load_danmaku_from_active(&self, ctx: &AppCtx, loud: bool) {
+        let act = self
+            .active_item
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let title = if !act.title.trim().is_empty() {
+            act.title.trim().to_string()
+        } else {
+            act.file_name.trim().to_string()
+        };
+        if title.is_empty() {
+            if loud {
+                ctx.toast("缺少片名，请在弹幕面板手动搜索", false);
+            }
+            return;
+        }
+        let mut input = json!({ "title": title });
+        if !act.aliases.is_empty() {
+            input["alt_titles"] = json!(act.aliases);
+        }
+        if !act.file_name.is_empty() {
+            input["file_name"] = json!(act.file_name);
+        }
+        if act.season > 0 {
+            input["season_no"] = json!(act.season);
+        }
+        if act.episode > 0 {
+            input["episode_no"] = json!(act.episode);
+        }
+        if !act.genres.is_empty() {
+            input["genres"] = json!(act.genres);
+        }
+        if let Some(bgm) = act.bgm_id.filter(|n| *n > 0) {
+            input["bgm_id"] = json!(bgm);
+        }
+        match ctx.core.danmaku_auto_load(json!({ "input": input })) {
+            Ok(items) => {
+                let count = items.as_array().map(|a| a.len()).unwrap_or(0);
+                self.apply_danmaku_items(ctx, items);
+                if loud {
+                    if count > 0 {
+                        ctx.toast(format!("已自动载入 {count} 条弹幕"), false);
+                    } else {
+                        ctx.toast("未自动匹配到弹幕，可在右侧面板手动搜索", false);
+                    }
+                }
+            }
+            Err(e) => {
+                if loud {
+                    ctx.toast(e.advice(), true);
+                }
             }
         }
     }

@@ -420,6 +420,15 @@ pub const ALL_COMMANDS: &[&str] = &[
     "clouddrive.loginToken",
     "clouddrive.listSpaces",
     "clouddrive.setSpace",
+    "subtitles.search",
+    "subtitles.expand",
+    "subtitles.download",
+    "subtitles.beginVerify",
+    "subtitles.verifyChallenge",
+    "subtitles.getConfig",
+    "subtitles.setConfig",
+    "subtitles.cleanup",
+    "subtitles.suggestZh",
 ];
 
 /// 核心层命令的类型化包装。**生成的,不要手写。**
@@ -1693,5 +1702,34 @@ pub trait LinPlayerCommands {
     }
     fn clouddrive_set_space(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("clouddrive.setSpace", args)
+    }
+
+    // ---- 在线字幕 · subtitles.* (9 条) ----
+    fn subtitles_search(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("subtitles.search", args)
+    }
+    fn subtitles_expand(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("subtitles.expand", args)
+    }
+    fn subtitles_download(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("subtitles.download", args)
+    }
+    fn subtitles_begin_verify(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("subtitles.beginVerify", args)
+    }
+    fn subtitles_verify_challenge(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("subtitles.verifyChallenge", args)
+    }
+    fn subtitles_get_config(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("subtitles.getConfig", args)
+    }
+    fn subtitles_set_config(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("subtitles.setConfig", args)
+    }
+    fn subtitles_cleanup(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("subtitles.cleanup", args)
+    }
+    fn subtitles_suggest_zh(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("subtitles.suggestZh", args)
     }
 }

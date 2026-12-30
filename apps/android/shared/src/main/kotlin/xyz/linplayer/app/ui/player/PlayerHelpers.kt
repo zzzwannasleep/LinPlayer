@@ -104,37 +104,100 @@ suspend fun loadEmbeddedFonts(url: String) = withContext(Dispatchers.IO) {
     if (fonts.isNotEmpty()) Libass.addFonts(fonts)
 }
 
-suspend fun toggleDanmaku(app: AppState, itemId: String, on: Boolean) {
+suspend fun toggleDanmaku(
+    app: AppState,
+    itemId: String,
+    on: Boolean,
+    fallbackTitle: String = "",
+    danmakuInputOverride: JsonObject? = null,
+) {
     DanmakuStyle.enabled.value = on
     runCatching { app.call("player.setDanmakuEnabled", args("enabled" to on)) }
         .onFailure { app.report(it); return }
-    if (on) loadDanmakuFor(app, itemId, loud = true)
-    else {
+    if (on) {
+        loadDanmakuFor(
+            app,
+            itemId,
+            loud = true,
+            fallbackTitle = fallbackTitle,
+            danmakuInputOverride = danmakuInputOverride,
+        )
+    } else {
         runCatching { app.call("player.danmakuSet", argsEmptyItems()) }
         DanmakuStyle.layout.value = null
     }
 }
 
-suspend fun startDanmakuFor(app: AppState, itemId: String) {
+suspend fun startDanmakuFor(
+    app: AppState,
+    itemId: String,
+    fallbackTitle: String = "",
+    danmakuInputOverride: JsonObject? = null,
+) {
     DanmakuStyle.layout.value = null
     runCatching { app.call("player.danmakuSet", argsEmptyItems()) }
     DanmakuStyle.load(app)
-    if (DanmakuStyle.enabled.value) loadDanmakuFor(app, itemId, loud = false)
+    if (DanmakuStyle.enabled.value) {
+        loadDanmakuFor(
+            app,
+            itemId,
+            loud = false,
+            fallbackTitle = fallbackTitle,
+            danmakuInputOverride = danmakuInputOverride,
+        )
+    }
 }
 
-suspend fun loadDanmakuFor(app: AppState, itemId: String, loud: Boolean = false) {
-    val d = runCatching { app.call("emby.itemDetail", args("item_id" to itemId)) }
-        .getOrNull().obj() ?: return
-    val title = d.str("series_name") ?: d.str("name") ?: return
-    val input = buildMap<String, JsonElement> {
-        put("title", JsonPrimitive(title))
-        d.long("episode_no")?.let { put("episode_no", JsonPrimitive(it)) }
-        d.long("season_no")?.let { put("season_no", JsonPrimitive(it)) }
-        put("genres", JsonArray(d.strList("genres").map { JsonPrimitive(it) }))
-        d.long("bgm_id")?.let { put("bgm_id", JsonPrimitive(it)) }
+suspend fun loadDanmakuFor(
+    app: AppState,
+    itemId: String,
+    loud: Boolean = false,
+    fallbackTitle: String = "",
+    danmakuInputOverride: JsonObject? = null,
+) {
+    val inputObj: JsonObject = when {
+        danmakuInputOverride != null && !danmakuInputOverride.str("title").isNullOrBlank() -> danmakuInputOverride
+        else -> {
+            val d = runCatching { app.call("emby.itemDetail", args("item_id" to itemId)) }
+                .getOrNull().obj()
+            if (d != null) {
+                val title = d.str("series_name")?.takeIf { it.isNotBlank() }
+                    ?: d.str("name")?.takeIf { it.isNotBlank() }
+                    ?: fallbackTitle.trim()
+                if (title.isBlank()) return
+                val alts = buildList {
+                    d.str("original_title")?.takeIf { it.isNotBlank() && it != title }?.let { add(it) }
+                    val name = d.str("name")
+                    if (!name.isNullOrBlank() && name != title) add(name)
+                }.distinct()
+                JsonObject(
+                    buildMap<String, JsonElement> {
+                        put("title", JsonPrimitive(title))
+                        if (alts.isNotEmpty()) put("alt_titles", JsonArray(alts.map { JsonPrimitive(it) }))
+                        d.str("file_name")?.takeIf { it.isNotBlank() }?.let { put("file_name", JsonPrimitive(it)) }
+                        d.long("episode_no")?.let { put("episode_no", JsonPrimitive(it)) }
+                        d.long("season_no")?.let { put("season_no", JsonPrimitive(it)) }
+                        put("genres", JsonArray(d.strList("genres").map { JsonPrimitive(it) }))
+                        d.long("bgm_id")?.let { put("bgm_id", JsonPrimitive(it)) }
+                    },
+                )
+            } else {
+                val fb = fallbackTitle.trim()
+                if (fb.isBlank()) {
+                    if (loud) app.toast("缺少片名，请手动搜索弹幕")
+                    return
+                }
+                JsonObject(
+                    mapOf(
+                        "title" to JsonPrimitive(fb),
+                        "file_name" to JsonPrimitive(fb),
+                    ),
+                )
+            }
+        }
     }
     val res = runCatching {
-        app.call("danmaku.autoLoad", JsonObject(mapOf("input" to JsonObject(input))))
+        app.call("danmaku.autoLoad", JsonObject(mapOf("input" to inputObj)))
     }
     res.onFailure { e ->
         if (loud) {

@@ -5,10 +5,16 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -22,11 +28,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
@@ -51,6 +59,9 @@ import xyz.linplayer.app.player.ExoMediaMeta
 import xyz.linplayer.app.plugin.PluginPlayer
 import xyz.linplayer.app.ui.Route
 import xyz.linplayer.app.ui.pages.args
+import xyz.linplayer.app.ui.theme.LpDuration
+import xyz.linplayer.app.ui.theme.Sp
+import xyz.linplayer.app.ui.theme.lpTween
 import kotlin.math.roundToLong
 
 /**
@@ -79,6 +90,21 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     // 支持在播放页内无缝切集 / 跨服换源时更新当前条目标识与标题
     var activeItemId by remember(route.itemId) { mutableStateOf(route.itemId) }
     var activeTitle by remember(route.itemId) { mutableStateOf(route.title) }
+
+    // 在线字幕会话与自动匹配提示状态（换集/退播自动取消并调用 subtitles.cleanup）
+    val subtitleSessionId = remember(activeItemId) { "mob_${activeItemId}_${System.currentTimeMillis()}" }
+    var loadedOnlineSubs by remember(activeItemId) { mutableStateOf<List<LoadedOnlineSubtitle>>(emptyList()) }
+    var suggestedSubHit by remember(activeItemId) { mutableStateOf<OnlineSubtitleHit?>(null) }
+    var suggestLoading by remember(activeItemId) { mutableStateOf(false) }
+    var suggestChallenge by remember(activeItemId) { mutableStateOf<OnlineSubtitleChallenge?>(null) }
+
+    DisposableEffect(subtitleSessionId) {
+        onDispose {
+            app.bg.launch {
+                runCatching { app.call("subtitles.cleanup", args("session_id" to subtitleSessionId)) }
+            }
+        }
+    }
 
     var position by remember { mutableDoubleStateOf(0.0) }
     var bufferedPosition by remember { mutableDoubleStateOf(0.0) }
@@ -121,7 +147,9 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toFloatOrNull()
         }
     }
-    LaunchedEffect(activeItemId) { startDanmakuFor(app, activeItemId) }
+    LaunchedEffect(activeItemId, activeTitle) {
+        startDanmakuFor(app, activeItemId, fallbackTitle = activeTitle)
+    }
 
     // 章节与片头/片尾跳过区间
     var introRange by remember(activeItemId) { mutableStateOf<SkipRange?>(null) }
@@ -354,6 +382,41 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         everMoved = everMoved,
         duration = duration,
     )
+
+    // 无中文字幕自动提示浮条（开启 auto_suggest_zh 且起播后检测到无中文字幕轨时异步匹配，换集自动取消）
+    LaunchedEffect(activeItemId, everMoved, engine) {
+        if (!everMoved) return@LaunchedEffect
+        suggestedSubHit = null
+        delay(1200)
+        val cfg = parseSubtitleConfig(runCatching { app.call("subtitles.getConfig") }.getOrNull().obj())
+        if (cfg?.autoSuggestZh != true) return@LaunchedEffect
+        val subTracks: List<Pair<String?, String?>> = if (exo != null) {
+            exoTracks(exo, "subtitle")
+                .filter { it.first != "lp:off" }
+                .map { it.second to it.third }
+        } else {
+            runCatching { app.call("player.tracks") }.getOrNull().arr()
+                .mapNotNull { it.obj() }
+                .filter { it.str("kind") == "sub" }
+                .map { it.str("lang") to it.str("title") }
+        }
+        if (hasChineseSubtitleTrack(subTracks)) return@LaunchedEffect
+
+        val detail = runCatching { app.call("emby.itemDetail", args("item_id" to activeItemId)) }
+            .getOrNull().obj()
+        val subCtx = buildOnlineSubtitleContext(detail, activeTitle, duration)
+        val req = buildSubtitlesSearchArgs(
+            source = "all",
+            query = subCtx.query,
+            aliases = subCtx.aliases,
+            ctx = subCtx,
+            sessionId = subtitleSessionId,
+        )
+        val res = runCatching { app.call("subtitles.suggestZh", req).obj() }.getOrNull() ?: return@LaunchedEffect
+        if (res.bool("found")) {
+            suggestedSubHit = parseSubtitleHit(res["hit"].obj())
+        }
+    }
 
     // OSD 自动收起 5000ms（面板开着 / 暂停 / 倍速菜单展开时不收）
     LaunchedEffect(osd, panel, paused, speedMenuOpen) {
@@ -753,6 +816,14 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             wpConnected = wpConnected,
             wpMemberCount = wpMemberCount,
             wpBusy = wpIsBusyPhase(wpPhase),
+            subtitleSessionId = subtitleSessionId,
+            loadedOnlineSubs = loadedOnlineSubs,
+            onOnlineSubAttached = { loaded ->
+                loadedOnlineSubs = loadedOnlineSubs.filterNot { it.key == loaded.key } + loaded
+            },
+            onOnlineSubRemoved = { removed ->
+                loadedOnlineSubs = loadedOnlineSubs.filterNot { it.key == removed.key }
+            },
             onBack = leave,
             onTogglePause = { doPause(!paused) },
             onPrevEpisode = {
@@ -804,6 +875,100 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                 scope.launch { startPlayback(targetId, mediaSourceId, serverId, resumeSecs) }
             },
         )
+
+        // 无中文字幕自动提示浮条（非阻塞轻量提示，点击加载或关闭）
+        AnimatedVisibility(
+            visible = suggestedSubHit != null && everMoved && !locked && panel == null,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .safeDrawingPadding()
+                .padding(horizontal = Sp.x16, vertical = if (osd) 84.dp else Sp.x20)
+                .widthIn(max = 420.dp),
+            enter = fadeIn(lpTween(LpDuration.fast)),
+            exit = fadeOut(lpTween(LpDuration.fast)),
+        ) {
+            suggestedSubHit?.let { hit ->
+                OnlineSubSuggestBanner(
+                    hit = hit,
+                    loading = suggestLoading,
+                    onLoad = {
+                        if (suggestLoading) return@OnlineSubSuggestBanner
+                        suggestLoading = true
+                        scope.launch {
+                            val res = runCatching {
+                                app.call(
+                                    "subtitles.download",
+                                    args(
+                                        "source" to hit.source,
+                                        "hit_id" to hit.id,
+                                        "session_id" to subtitleSessionId,
+                                    ),
+                                ).obj()
+                            }
+                            suggestLoading = false
+                            res.onFailure { err ->
+                                app.toast(err.message ?: "加载推荐字幕失败", ToastKind.Error)
+                            }.onSuccess { obj ->
+                                val dl = parseDownloadResult(obj)
+                                if (dl.status == "challenge" && dl.challenge != null) {
+                                    suggestChallenge = dl.challenge
+                                } else if (dl.localPath.isNotBlank()) {
+                                    attachSubtitleToPlayer(
+                                        app = app,
+                                        exo = exo,
+                                        localPath = dl.localPath,
+                                        title = dl.title.ifBlank { hit.displayHeading },
+                                        lang = dl.lang.ifBlank { hit.langLabel.ifBlank { hit.lang } },
+                                        source = hit.source,
+                                        asSecondary = false,
+                                    ).onSuccess { loaded ->
+                                        loadedOnlineSubs = loadedOnlineSubs.filterNot { it.key == loaded.key } + loaded
+                                        suggestedSubHit = null
+                                        app.toast("已加载推荐字幕：${loaded.title}", ToastKind.Ok)
+                                    }.onFailure { err ->
+                                        app.toast(err.message ?: "挂载字幕失败", ToastKind.Error)
+                                    }
+                                } else {
+                                    app.toast(dl.message.ifBlank { "未能获取字幕文件" }, ToastKind.Error)
+                                }
+                            }
+                        }
+                    },
+                    onDismiss = { suggestedSubHit = null },
+                )
+            }
+        }
+
+        // 自动提示字幕触发人机验证时弹出统一验证弹窗
+        suggestChallenge?.let { ch ->
+            OnlineSubChallengeDialog(
+                initialChallenge = ch,
+                onDismiss = { suggestChallenge = null },
+                onVerified = { vr ->
+                    val hit = suggestedSubHit
+                    suggestChallenge = null
+                    if (vr.localPath.isNotBlank()) {
+                        scope.launch {
+                            attachSubtitleToPlayer(
+                                app = app,
+                                exo = exo,
+                                localPath = vr.localPath,
+                                title = vr.title.ifBlank { hit?.displayHeading.orEmpty() },
+                                lang = vr.lang.ifBlank { hit?.langLabel.orEmpty() },
+                                source = hit?.source.orEmpty(),
+                                asSecondary = false,
+                            ).onSuccess { loaded ->
+                                loadedOnlineSubs = loadedOnlineSubs.filterNot { it.key == loaded.key } + loaded
+                                suggestedSubHit = null
+                                app.toast("已加载推荐字幕：${loaded.title}", ToastKind.Ok)
+                            }.onFailure { err ->
+                                app.toast(err.message ?: "挂载字幕失败", ToastKind.Error)
+                            }
+                        }
+                    }
+                },
+            )
+        }
 
         // 弹幕搜索居中模态弹窗
         if (dmSearch) DanmakuSearchDialog(activeItemId, activeTitle) { dmSearch = false }

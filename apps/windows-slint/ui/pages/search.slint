@@ -326,49 +326,76 @@ export component SearchPage inherits Rectangle {
                     }
                 }
 
-                // 搜索输入框 + 立即搜索按钮
-                HorizontalLayout {
-                    spacing: 10px;
-                    CinemaInput {
-                        text <=> root.query;
-                        placeholder: "输入片名、剧名、首字母或关键词后按回车搜索...";
-                        horizontal-stretch: 1;
-                        edited(t) => { root.query-edited(t); }
-                        accepted => { root.search(root.query, root.filter-type); }
-                    }
-                    AccentButton {
-                        label: root.loading ? "搜索中..." : "搜索";
-                        btn-height: 40px;
-                        clicked => { root.search(root.query, root.filter-type); }
-                    }
-                }
+                // 搜索输入框 + 立即搜索按钮 + 紧贴其下的圆角矩形联想列表面板
+                VerticalLayout {
+                    spacing: 6px;
 
-                // 首字母 / 关键词在线联想胶囊条
-                if root.query != "" && root.suggestions.length > 0: HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    height: 32px;
-                    Text {
-                        text: "联想";
-                        color: Theme.text-muted;
-                        font-size: 12px;
-                        font-weight: 600;
-                        vertical-alignment: center;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        CinemaInput {
+                            text <=> root.query;
+                            placeholder: "输入片名、剧名、首字母或关键词后按回车搜索...";
+                            horizontal-stretch: 1;
+                            edited(t) => { root.query-edited(t); }
+                            accepted => { root.search(root.query, root.filter-type); }
+                        }
+                        AccentButton {
+                            label: root.loading ? "搜索中..." : "搜索";
+                            btn-height: 40px;
+                            clicked => { root.search(root.query, root.filter-type); }
+                        }
                     }
-                    Flickable {
-                        horizontal-stretch: 1;
-                        height: 32px;
-                        interactive: true;
-                        content-height: 32px;
-                        content-width: sug-row.preferred-width;
-                        sug-row := HorizontalLayout {
-                            spacing: 8px;
+
+                    // 首字母 / 关键词在线联想列表面板（纵向圆角列表行，零胶囊）
+                    if root.query != "" && root.suggestions.length > 0: Rectangle {
+                        border-radius: Theme.radius-md;
+                        background: Theme.surface-card;
+                        border-width: 1px;
+                        border-color: Theme.border-strong;
+                        clip: true;
+
+                        VerticalLayout {
+                            padding: 6px;
+                            spacing: 2px;
                             alignment: start;
-                            for term in root.suggestions: PillChip {
-                                label: term;
-                                clicked => {
-                                    root.query = term;
-                                    root.search(term, root.filter-type);
+
+                            for term in root.suggestions: Rectangle {
+                                height: 36px;
+                                border-radius: Theme.radius-sm;
+                                background: sug-ta.has-hover ? Theme.surface-hover : transparent;
+                                animate background { duration: 100ms; }
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 12px;
+                                    spacing: 10px;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Image {
+                                            source: @image-url("../icons/search.svg");
+                                            width: 14px;
+                                            height: 14px;
+                                            colorize: Theme.text-muted;
+                                        }
+                                    }
+
+                                    Text {
+                                        text: term;
+                                        color: Theme.text;
+                                        font-size: 13px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+
+                                sug-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.query = term;
+                                        root.search(term, root.filter-type);
+                                    }
                                 }
                             }
                         }

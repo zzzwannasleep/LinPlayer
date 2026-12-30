@@ -1,10 +1,13 @@
-// ── 播放器悬浮提示层（长按倍速 / 断点续播 / 音量 OSD / 跳过片头片尾）──
+import { Theme } from "../../tokens.slint";
+
+// ── 播放器悬浮提示层（长按倍速 / 断点续播 / 音量 OSD / 跳过片头片尾 / 自动字幕提示）──
 export component PlayerOsdToasts inherits Rectangle {
     in property <bool> boost-active: false;
     in property <string> boost-speed-text: "2.0x";
     in property <bool> top-bar-visible: false;
     in property <bool> bottom-bar-visible: false;
     in property <string> resume-prompt-text: "";
+    in property <string> sub-suggest-text: "";
     in property <bool> volume-osd-visible: false;
     in property <bool> muted: false;
     in property <float> volume: 100;
@@ -16,6 +19,8 @@ export component PlayerOsdToasts inherits Rectangle {
 
     callback restart-from-beginning();
     callback trigger-skip-prompt();
+    callback accept-sub-suggest();
+    callback dismiss-sub-suggest();
 
     width: 100%;
     height: 100%;
@@ -237,6 +242,86 @@ export component PlayerOsdToasts inherits Rectangle {
         sk-ta := TouchArea {
             mouse-cursor: pointer;
             clicked => { root.trigger-skip-prompt(); }
+        }
+    }
+
+    // ── 无中文字幕自动匹配提示浮条（左下角，避让断点续播胶囊与底栏）──
+    Rectangle {
+        property <bool> shown: root.sub-suggest-text != "";
+        property <length> base-y: root.bottom-bar-visible ? (parent.height - 108px) : (parent.height - 52px);
+        property <length> rest-y: root.resume-prompt-text != "" ? (base-y - 44px) : base-y;
+        x: 20px;
+        y: shown ? rest-y : (rest-y + 10px);
+        height: 36px;
+        width: min(parent.width - 40px, sub-sug-row.preferred-width);
+        border-radius: 8px;
+        background: #0B0D13D4;
+        border-width: 1px;
+        border-color: Theme.gold-border;
+        opacity: shown ? 1.0 : 0.0;
+        visible: self.opacity > 0.02;
+        animate opacity { duration: 170ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate y { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+        sub-sug-row := HorizontalLayout {
+            padding-left: 11px;
+            padding-right: 6px;
+            spacing: 8px;
+            alignment: center;
+            VerticalLayout {
+                alignment: center;
+                Image {
+                    source: @image-url("../../icons/subtitles.svg");
+                    width: 14px;
+                    height: 14px;
+                    colorize: Theme.gold;
+                }
+            }
+            Text {
+                text: root.sub-suggest-text;
+                color: #F5F5F7;
+                font-size: 12px;
+                font-weight: 500;
+                vertical-alignment: center;
+                overflow: elide;
+                max-width: 360px;
+            }
+            Rectangle {
+                height: 24px;
+                width: sug-load-lbl.preferred-width + 16px;
+                border-radius: 6px;
+                background: sug-load-ta.has-hover ? #FFFFFF : #FFFFFFDF;
+                sug-load-lbl := Text {
+                    text: "加载";
+                    color: #0E1016;
+                    font-size: 11.5px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                sug-load-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.accept-sub-suggest(); }
+                }
+            }
+            Rectangle {
+                width: 22px;
+                height: 22px;
+                border-radius: 5px;
+                background: sug-cls-ta.has-hover ? #FFFFFF22 : transparent;
+                Image {
+                    source: @image-url("../../icons/close.svg");
+                    width: 10px;
+                    height: 10px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    colorize: #A8AEBC;
+                }
+                sug-cls-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.dismiss-sub-suggest(); }
+                }
+            }
         }
     }
 }

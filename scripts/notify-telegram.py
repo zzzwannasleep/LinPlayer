@@ -34,6 +34,7 @@ from pathlib import Path
 DEFAULT_CHANNEL_ID = "@MikudesuChannels"
 MIKUPARA_BASE = "https://www.mikupara.com/"
 MIKUPARA_API_URL = "https://api.mikupara.com/api/"
+TELEGRAPH_API_BASE = "https://api.telegra.ph"
 MAX_MESSAGE_LEN = 4096
 MAX_CAPTION_LEN = 1024
 USER_AGENT = (
@@ -107,6 +108,7 @@ def build_reply_markup(
     repo: str,
     tag: str,
     source_url: str | None = None,
+    telegraph_url: str | None = None,
 ) -> dict[str, list[list[dict[str, str]]]]:
     """扫描产物目录并生成按平台排版的 Telegram Inline Keyboard。"""
     base_url = f"https://github.com/{repo}/releases/download/{urllib.parse.quote(tag)}"
@@ -138,6 +140,9 @@ def build_reply_markup(
     rows.extend(_chunk_buttons(android_mobile, 2))
     rows.extend(_chunk_buttons(android_tv, 2))
     rows.extend(_chunk_buttons(pc_files, 2))
+
+    if telegraph_url:
+        rows.append([{"text": "📖 完整更新日志（Telegraph）", "url": telegraph_url}])
 
     bottom_row: list[dict[str, str]] = [{"text": "📋 GitHub Release", "url": release_url}]
     if source_url:
@@ -268,6 +273,257 @@ def fetch_mikupara_image() -> tuple[bytes, str, str | None] | None:
         return None
 
 
+def _inline_md_to_telegraph_nodes(text: str) -> list[str | dict]:
+    """将行内 Markdown（粗体、行内代码、链接）转为 Telegraph Node 列表。"""
+    nodes: list[str | dict] = []
+    pos = 0
+    for match in _INLINE_MD_RE.finditer(text):
+        start, end = match.span()
+        if start > pos:
+            nodes.append(text[pos:start])
+        code, link_text, link_url, bold = match.groups()
+        if code is not None:
+            nodes.append({"tag": "code", "children": [code]})
+        elif link_text is not None and link_url is not None:
+            nodes.append(
+                {
+                    "tag": "a",
+                    "attrs": {"href": link_url},
+                    "children": [link_text],
+                }
+            )
+        elif bold is not None:
+            nodes.append({"tag": "b", "children": [bold]})
+        pos = end
+    if pos < len(text):
+        nodes.append(text[pos:])
+    return nodes or [""]
+
+
+def build_telegraph_content(
+    notes_file: Path, repo: str, tag: str
+) -> list[dict]:
+    """将完整更新日志 Markdown 转为 Telegraph DOM 节点列表（全量无损）。"""
+    nodes: list[dict] = []
+    release_url = f"https://github.com/{repo}/releases/tag/{urllib.parse.quote(tag)}"
+    if not notes_file.is_file():
+        return [{"tag": "p", "children": ["暂无更新说明。"]}]
+
+    raw_lines = notes_file.read_text(encoding="utf-8", errors="replace").splitlines()
+    current_ul: dict | None = None
+    last_li: dict | None = None
+    current_sub_ul: dict | None = None
+
+    def flush_lists() -> None:
+        nonlocal current_ul, last_li, current_sub_ul
+        current_ul = None
+        last_li = None
+        current_sub_ul = None
+
+    for raw in raw_lines:
+        line = raw.rstrip()
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if _NOTES_TITLE_RE.match(stripped):
+            continue
+
+        heading_m = _HEADING_RE.match(stripped)
+        if heading_m:
+            flush_lists()
+            level = len(heading_m.group(1))
+            title = heading_m.group(2).strip()
+            tg_tag = "h3" if level <= 2 else "h4"
+            nodes.append(
+                {"tag": tg_tag, "children": _inline_md_to_telegraph_nodes(title)}
+            )
+            continue
+
+        sub_m = _SUB_ITEM_RE.match(line)
+        if sub_m:
+            content = sub_m.group(1).strip()
+            if last_li is None:
+                if current_ul is None:
+                    current_ul = {"tag": "ul", "children": []}
+                    nodes.append(current_ul)
+                li = {"tag": "li", "children": _inline_md_to_telegraph_nodes(content)}
+                current_ul["children"].append(li)
+                last_li = li
+            else:
+                if current_sub_ul is None:
+                    current_sub_ul = {"tag": "ul", "children": []}
+                    last_li["children"].append(current_sub_ul)
+                current_sub_ul["children"].append(
+                    {"tag": "li", "children": _inline_md_to_telegraph_nodes(content)}
+                )
+            continue
+
+        top_m = _TOP_ITEM_RE.match(stripped)
+        if top_m:
+            content = top_m.group(1).strip()
+            current_sub_ul = None
+            if current_ul is None:
+                current_ul = {"tag": "ul", "children": []}
+                nodes.append(current_ul)
+            mod_bold_m = _MOD_BOLD_RE.match(content)
+            mod_bracket_m = _MOD_BRACKET_RE.match(content)
+            if mod_bold_m:
+                mod, desc = mod_bold_m.group(1).strip(), mod_bold_m.group(2).strip()
+                children: list[str | dict] = [
+                    {"tag": "b", "children": [mod]},
+                    "：",
+                ] + _inline_md_to_telegraph_nodes(desc)
+            elif mod_bracket_m:
+                mod, desc = (
+                    mod_bracket_m.group(1).strip(),
+                    mod_bracket_m.group(2).strip(),
+                )
+                children = [
+                    {"tag": "b", "children": [mod]},
+                    "：",
+                ] + _inline_md_to_telegraph_nodes(desc)
+            else:
+                children = _inline_md_to_telegraph_nodes(content)
+            li = {"tag": "li", "children": children}
+            current_ul["children"].append(li)
+            last_li = li
+            continue
+
+        flush_lists()
+        if stripped.startswith(">"):
+            quote_text = stripped.lstrip(">").strip()
+            nodes.append(
+                {
+                    "tag": "blockquote",
+                    "children": _inline_md_to_telegraph_nodes(quote_text),
+                }
+            )
+        else:
+            nodes.append(
+                {"tag": "p", "children": _inline_md_to_telegraph_nodes(stripped)}
+            )
+
+    flush_lists()
+    nodes.append({"tag": "hr"})
+    nodes.append(
+        {
+            "tag": "p",
+            "children": [
+                "📦 前往 ",
+                {
+                    "tag": "a",
+                    "attrs": {"href": release_url},
+                    "children": [f"GitHub Release ({tag})"],
+                },
+                " 下载各平台安装包。",
+            ],
+        }
+    )
+    return nodes
+
+
+def _telegraph_post(method: str, payload: dict) -> dict:
+    req = urllib.request.Request(
+        f"{TELEGRAPH_API_BASE}/{method}",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    if not data.get("ok"):
+        raise RuntimeError(f"Telegraph API {method} 返回失败: {data}")
+    return data.get("result") or {}
+
+
+def publish_telegraph_page(
+    tag: str, repo: str, notes_file: Path
+) -> str | None:
+    """将完整更新日志发布到 Telegraph（支持 Telegram Instant View），返回文章 URL。"""
+    try:
+        access_token = os.environ.get("TELEGRAPH_ACCESS_TOKEN", "").strip()
+        if not access_token:
+            acc = _telegraph_post(
+                "createAccount",
+                {
+                    "short_name": "LinPlayer",
+                    "author_name": "LinPlayer",
+                    "author_url": f"https://github.com/{repo}",
+                },
+            )
+            access_token = str(acc.get("access_token") or "").strip()
+            if not access_token:
+                raise RuntimeError("Telegraph createAccount 未返回 access_token")
+
+        content = build_telegraph_content(notes_file, repo, tag)
+        page = _telegraph_post(
+            "createPage",
+            {
+                "access_token": access_token,
+                "title": f"LinPlayer {tag} 更新日志",
+                "author_name": "LinPlayer",
+                "author_url": f"https://github.com/{repo}/releases/tag/{urllib.parse.quote(tag)}",
+                "content": content,
+                "return_content": False,
+            },
+        )
+        url = str(page.get("url") or "").strip()
+        if url:
+            print(f"Telegraph 完整更新日志已发布: {url}")
+            return url
+        return None
+    except Exception as exc:
+        print(f"发布 Telegraph 页面失败，将回退为全量分条发送: {exc}", file=sys.stderr)
+        return None
+
+
+def build_telegraph_preview_message(
+    header: str,
+    note_entries: list[tuple[str, str]],
+    telegraph_url: str,
+    max_len: int = MAX_CAPTION_LEN,
+    has_buttons: bool = True,
+) -> str:
+    """当内容超出单卡上限时，在消息中展示前部摘要并附带 Telegraph 完整日志链接。"""
+    link_line = (
+        f'📖 <a href="{html.escape(telegraph_url, quote=True)}">'
+        f"查看完整更新日志（Telegraph）</a>"
+    )
+    footer = f"\n\n{link_line}"
+    if has_buttons:
+        footer += "\n<i>点击下方按钮直达各平台安装包</i>"
+
+    entries = _strip_edge_blanks(note_entries)
+    if not entries:
+        return f"{header}{footer}"
+
+    kept: list[tuple[str, str]] = []
+    for entry in entries:
+        kind, _ = entry
+        if kind == "blank" and not kept:
+            continue
+        candidate = _build_single_message(header, kept + [entry], footer)
+        if utf16_plain_len(candidate) > max_len:
+            break
+        kept.append(entry)
+
+    while kept and kept[-1][0] in ("blank", "heading"):
+        kept.pop()
+
+    return _build_single_message(header, kept, footer)
+
+
+def _strip_edge_blanks(entries: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """去掉列表首尾的空行。"""
+    start = 0
+    end = len(entries)
+    while start < end and entries[start][0] == "blank":
+        start += 1
+    while end > start and entries[end - 1][0] == "blank":
+        end -= 1
+    return entries[start:end]
+
+
 def _assemble_message(
     header: str, blockquote_lines: list[str], footer: str
 ) -> str:
@@ -277,12 +533,78 @@ def _assemble_message(
     return f"{header}\n\n<blockquote expandable>{body}</blockquote>{footer}"
 
 
-def _trim_dangling_tail(lines: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    """截断时去掉末尾悬空的空行与无内容的分组标题。"""
-    trimmed = list(lines)
-    while trimmed and trimmed[-1][0] in ("blank", "heading"):
-        trimmed.pop()
-    return trimmed
+def _build_single_message(
+    header: str, note_entries: list[tuple[str, str]], footer: str
+) -> str:
+    return _assemble_message(header, [text for _, text in note_entries], footer)
+
+
+def build_message_chunks(
+    first_header: str,
+    note_entries: list[tuple[str, str]],
+    footer: str,
+    max_len: int = MAX_MESSAGE_LEN,
+    cont_header: str = "<b>📝 更新内容（续）</b>",
+) -> list[str]:
+    """将全部更新内容完整拆分为不超过 max_len 的若干条消息，绝不省略任何条目。"""
+    entries = _strip_edge_blanks(note_entries)
+    if not entries:
+        return [f"{first_header}{footer}"]
+
+    # 先尝试单条完整发出
+    single = _build_single_message(first_header, entries, footer)
+    if utf16_plain_len(single) <= max_len:
+        return [single]
+
+    # 按行边界无损拆分，避免末尾悬空分组标题，并确保 footer 仅放在最后一条
+    chunks_entries: list[list[tuple[str, str]]] = []
+    remaining = list(entries)
+    chunk_idx = 0
+
+    while remaining:
+        remaining = _strip_edge_blanks(remaining)
+        if not remaining:
+            break
+        cur_header = first_header if chunk_idx == 0 else cont_header
+
+        # 若剩余部分加 footer 能放进本条，直接作为最后一条发出
+        if utf16_plain_len(_build_single_message(cur_header, remaining, footer)) <= max_len:
+            chunks_entries.append(remaining)
+            break
+
+        # 否则尽可能多地装入当前消息（不带 footer）
+        cur: list[tuple[str, str]] = []
+        split_at = 0
+        for i, entry in enumerate(remaining):
+            if entry[0] == "blank" and not cur:
+                split_at = i + 1
+                continue
+            candidate = _build_single_message(cur_header, cur + [entry], "")
+            if utf16_plain_len(candidate) > max_len:
+                break
+            cur.append(entry)
+            split_at = i + 1
+
+        # 如果无法再放进任何一行（极端单行超长），强制放一行防止死循环
+        if not cur:
+            cur = [remaining[0]]
+            split_at = 1
+        else:
+            # 避免把分组标题单独留在消息末尾
+            while len(cur) > 1 and cur[-1][0] in ("blank", "heading"):
+                cur.pop()
+                split_at -= 1
+
+        chunks_entries.append(_strip_edge_blanks(cur))
+        remaining = remaining[split_at:]
+        chunk_idx += 1
+
+    messages: list[str] = []
+    for idx, ch in enumerate(chunks_entries):
+        cur_header = first_header if idx == 0 else cont_header
+        cur_footer = footer if idx == len(chunks_entries) - 1 else ""
+        messages.append(_build_single_message(cur_header, ch, cur_footer))
+    return messages
 
 
 def build_message(
@@ -291,42 +613,11 @@ def build_message(
     max_len: int = MAX_MESSAGE_LEN,
     has_buttons: bool = True,
 ) -> str:
-    """构建 Telegram HTML 消息，使用可展开引用块包裹更新日志并按 UTF-16 纯文本长度控制上限。"""
+    """构建单条完整 Telegram HTML 消息（不省略内容）。"""
     header = f"<b>🚀 LinPlayer</b>  <code>{html.escape(tag)}</code>  <b>正式发布</b>"
     footer = "\n\n<i>点击下方按钮直达各平台安装包</i>" if has_buttons else ""
-    trunc_hint = "… 更多细节请点击下方「GitHub Release」查看"
-
     note_entries = parse_release_notes(notes_file)
-    if not note_entries:
-        return f"{header}{footer}"
-
-    full_text = _assemble_message(
-        header, [text for _, text in note_entries], footer
-    )
-    if utf16_plain_len(full_text) <= max_len:
-        return full_text
-
-    kept: list[tuple[str, str]] = []
-    for entry in note_entries:
-        kind, text = entry
-        if kind == "blank" and not kept:
-            continue
-        candidate_entries = kept + [entry]
-        preview_lines = [t for _, t in candidate_entries]
-        if kind not in ("blank", "heading"):
-            preview_lines.append(trunc_hint)
-        candidate = _assemble_message(header, preview_lines, footer)
-        if utf16_plain_len(candidate) > max_len:
-            break
-        kept.append(entry)
-
-    kept = _trim_dangling_tail(kept)
-    if not kept:
-        return f"{header}{footer}"
-
-    final_lines = [text for _, text in kept]
-    final_lines.append(trunc_hint)
-    return _assemble_message(header, final_lines, footer)
+    return _build_single_message(header, _strip_edge_blanks(note_entries), footer)
 
 
 def send_telegram_message(
@@ -473,34 +764,116 @@ def main() -> int:
         return 1
 
     photo = None if skip_miku else fetch_mikupara_image()
+    header = f"<b>🚀 LinPlayer</b>  <code>{html.escape(tag)}</code>  <b>正式发布</b>"
+    note_entries = parse_release_notes(notes_file)
+    telegraph_url: str | None = None
+
     if photo is not None:
         img_bytes, img_name, source_url = photo
         reply_markup = build_reply_markup(assets_dir, repo, tag, source_url=source_url)
-        message = build_message(
-            tag,
-            notes_file,
-            max_len=MAX_CAPTION_LEN,
-            has_buttons=bool(reply_markup.get("inline_keyboard")),
+        footer = (
+            "\n\n<i>点击下方按钮直达各平台安装包</i>"
+            if bool(reply_markup.get("inline_keyboard"))
+            else ""
         )
+        single_card = _build_single_message(
+            header, _strip_edge_blanks(note_entries), footer
+        )
+        if utf16_plain_len(single_card) <= MAX_CAPTION_LEN:
+            use_split_photo = False
+            photo_caption = single_card
+            text_chunks: list[str] = []
+        else:
+            if args.dry_run:
+                telegraph_url = f"https://telegra.ph/LinPlayer-{tag}-preview"
+            else:
+                telegraph_url = publish_telegraph_page(tag, repo, notes_file)
+            if telegraph_url:
+                use_split_photo = False
+                reply_markup = build_reply_markup(
+                    assets_dir,
+                    repo,
+                    tag,
+                    source_url=source_url,
+                    telegraph_url=telegraph_url,
+                )
+                photo_caption = build_telegraph_preview_message(
+                    header,
+                    note_entries,
+                    telegraph_url,
+                    max_len=MAX_CAPTION_LEN,
+                    has_buttons=bool(reply_markup.get("inline_keyboard")),
+                )
+                text_chunks = []
+            else:
+                use_split_photo = True
+                photo_caption = header
+                text_chunks = build_message_chunks(
+                    first_header="<b>📝 更新内容</b>",
+                    note_entries=note_entries,
+                    footer=footer,
+                    max_len=MAX_MESSAGE_LEN,
+                )
     else:
         img_bytes, img_name = b"", ""
         reply_markup = build_reply_markup(assets_dir, repo, tag, source_url=None)
-        message = build_message(
-            tag,
-            notes_file,
+        footer = (
+            "\n\n<i>点击下方按钮直达各平台安装包</i>"
+            if bool(reply_markup.get("inline_keyboard"))
+            else ""
+        )
+        use_split_photo = False
+        photo_caption = ""
+        text_chunks = build_message_chunks(
+            first_header=header,
+            note_entries=note_entries,
+            footer=footer,
             max_len=MAX_MESSAGE_LEN,
-            has_buttons=bool(reply_markup.get("inline_keyboard")),
         )
+        if len(text_chunks) > 1:
+            if args.dry_run:
+                telegraph_url = f"https://telegra.ph/LinPlayer-{tag}-preview"
+            else:
+                telegraph_url = publish_telegraph_page(tag, repo, notes_file)
+            if telegraph_url:
+                reply_markup = build_reply_markup(
+                    assets_dir, repo, tag, source_url=None, telegraph_url=telegraph_url
+                )
+                text_chunks = [
+                    build_telegraph_preview_message(
+                        header,
+                        note_entries,
+                        telegraph_url,
+                        max_len=MAX_MESSAGE_LEN,
+                        has_buttons=bool(reply_markup.get("inline_keyboard")),
+                    )
+                ]
 
-    plain_len = utf16_plain_len(message)
     if args.dry_run:
-        mode = f"photo={img_name} ({len(img_bytes)} bytes)" if photo else "text-only"
-        limit = MAX_CAPTION_LEN if photo else MAX_MESSAGE_LEN
-        print(
-            f"--- DRY RUN (channel={channel_id}, {mode}, "
-            f"utf16_plain_len={plain_len}/{limit}, html_len={len(message)}) ---"
-        )
-        print(message)
+        if photo is not None and not use_split_photo:
+            plain_len = utf16_plain_len(photo_caption)
+            print(
+                f"--- DRY RUN (channel={channel_id}, photo={img_name} ({len(img_bytes)} bytes), "
+                f"single-card, utf16_plain_len={plain_len}/{MAX_CAPTION_LEN}, html_len={len(photo_caption)}) ---"
+            )
+            print(photo_caption)
+        elif photo is not None and use_split_photo:
+            print(
+                f"--- DRY RUN (channel={channel_id}, photo={img_name} ({len(img_bytes)} bytes), "
+                f"split: photo + {len(text_chunks)} text msg(s)) ---"
+            )
+            print(f"[PHOTO CAPTION utf16={utf16_plain_len(photo_caption)}/{MAX_CAPTION_LEN}]")
+            print(photo_caption)
+            for idx, chunk in enumerate(text_chunks, 1):
+                print(f"[TEXT {idx}/{len(text_chunks)} utf16={utf16_plain_len(chunk)}/{MAX_MESSAGE_LEN}]")
+                print(chunk)
+        else:
+            print(
+                f"--- DRY RUN (channel={channel_id}, text-only, {len(text_chunks)} msg(s)) ---"
+            )
+            for idx, chunk in enumerate(text_chunks, 1):
+                print(f"[TEXT {idx}/{len(text_chunks)} utf16={utf16_plain_len(chunk)}/{MAX_MESSAGE_LEN}]")
+                print(chunk)
         print("--- INLINE KEYBOARD ---")
         print(json.dumps(reply_markup, ensure_ascii=False, indent=2))
         return 0
@@ -511,25 +884,50 @@ def main() -> int:
 
     if photo is not None:
         try:
-            send_telegram_photo(
-                token, channel_id, message, img_bytes, img_name, reply_markup=reply_markup
-            )
+            if not use_split_photo:
+                send_telegram_photo(
+                    token,
+                    channel_id,
+                    photo_caption,
+                    img_bytes,
+                    img_name,
+                    reply_markup=reply_markup,
+                )
+            else:
+                send_telegram_photo(
+                    token,
+                    channel_id,
+                    photo_caption,
+                    img_bytes,
+                    img_name,
+                    reply_markup=None,
+                )
+                for idx, chunk in enumerate(text_chunks):
+                    markup = reply_markup if idx == len(text_chunks) - 1 else None
+                    send_telegram_message(token, channel_id, chunk, reply_markup=markup)
             return 0
         except Exception as exc:
             print(f"带图推送失败，回退为纯文本推送: {exc}", file=sys.stderr)
             fallback_markup = build_reply_markup(assets_dir, repo, tag, source_url=None)
-            fallback_msg = build_message(
-                tag,
-                notes_file,
+            fallback_footer = (
+                "\n\n<i>点击下方按钮直达各平台安装包</i>"
+                if bool(fallback_markup.get("inline_keyboard"))
+                else ""
+            )
+            fallback_chunks = build_message_chunks(
+                first_header=header,
+                note_entries=note_entries,
+                footer=fallback_footer,
                 max_len=MAX_MESSAGE_LEN,
-                has_buttons=bool(fallback_markup.get("inline_keyboard")),
             )
-            send_telegram_message(
-                token, channel_id, fallback_msg, reply_markup=fallback_markup
-            )
+            for idx, chunk in enumerate(fallback_chunks):
+                markup = fallback_markup if idx == len(fallback_chunks) - 1 else None
+                send_telegram_message(token, channel_id, chunk, reply_markup=markup)
             return 0
 
-    send_telegram_message(token, channel_id, message, reply_markup=reply_markup)
+    for idx, chunk in enumerate(text_chunks):
+        markup = reply_markup if idx == len(text_chunks) - 1 else None
+        send_telegram_message(token, channel_id, chunk, reply_markup=markup)
     return 0
 
 

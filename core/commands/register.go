@@ -31,6 +31,7 @@ import (
 	"linplayer/core/prefs"
 	"linplayer/core/ranking"
 	"linplayer/core/sourcecmd"
+	"linplayer/core/subtitles"
 	lpsync "linplayer/core/sync"
 	"linplayer/core/system"
 	"linplayer/core/uhd"
@@ -61,6 +62,7 @@ func RegisterAll(version string) {
 	mihomo.RegisterCommands()
 	localmedia.RegisterCommands()
 	clouddrive.RegisterCommands()
+	subtitles.RegisterCommands()
 	registerCloudMediaBridges()
 	registerLocalImageRoots()
 }

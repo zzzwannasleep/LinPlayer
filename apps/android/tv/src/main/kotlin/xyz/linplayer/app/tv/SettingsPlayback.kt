@@ -336,6 +336,7 @@ internal fun SubAudioGroup(overlay: Overlay) {
         PanelItem("字号跟窗口缩放", switch = SubStyle.scaleByWindow.value, modifier = Modifier.memo("set.subwin"), onClick = {
             scope.launch { SubStyle.set(app, "scale_by_window", !SubStyle.scaleByWindow.value) }
         })
+        OnlineSubtitlesSettingsGroup(overlay)
     }
 }
 

@@ -1,6 +1,7 @@
-import { TrackItemData } from "../../tokens.slint";
+import { Theme, TrackItemData, OnlineSubHitData } from "../../tokens.slint";
 import { OsdChipBtn, OsdSectionHead, OsdSwitch, OsdSegBtn, DrawerListRow } from "osd_controls.slint";
 import { OsdSliderRow } from "osd_sliders.slint";
+import { PlayerOnlineSubPanel } from "online_sub_panel.slint";
 
 // ── 字幕面板（三段清晰分页：轨道 | 外观微调 | AI 翻译，打开即见主字幕列表）──
 export component PlayerSubtitlePanel inherits VerticalLayout {
@@ -27,9 +28,29 @@ export component PlayerSubtitlePanel inherits VerticalLayout {
     in-out property <string> asr-backend: "auto";
     in property <bool> asr-has-text-subs: true;
 
+    // 在线字幕搜索与结果
+    in-out property <string> online-sub-query: "";
+    in property <string> online-sub-source: "all";
+    in property <int> online-sub-lang-filter: 0;
+    in property <bool> online-sub-is-local: false;
+    in property <bool> online-sub-searching: false;
+    in property <bool> online-sub-busy-dl: false;
+    in property <string> online-sub-status: "";
+    in property <bool> online-sub-can-go-back: false;
+    in property <string> online-sub-back-label: "返回上级";
+    in property <[OnlineSubHitData]> online-sub-hits;
+
     callback add-external-sub();
     callback select-track(string, string);
     callback select-secondary-sub(string);
+    callback remove-online-sub(string);
+    callback online-sub-search(string, string);
+    callback online-sub-select-source(string);
+    callback online-sub-select-lang(int);
+    callback online-sub-load(string, string, bool);
+    callback online-sub-expand(string, string);
+    callback online-sub-go-back();
+    callback online-sub-open-web(string);
     callback adjust-sub-delay(float);
     callback adjust-sub-scale(float);
     callback adjust-sub-pos(int);
@@ -123,16 +144,39 @@ export component PlayerSubtitlePanel inherits VerticalLayout {
             VerticalLayout {
                 padding: 4px;
                 spacing: 2px;
-                for tr in root.subtitle-tracks: DrawerListRow {
-                    label: tr.title;
-                    badge: tr.lang;
-                    badge-pill: tr.lang != "";
-                    badge-color: #A8AEBC;
-                    icon: @image-url("../../icons/subtitles.svg");
-                    has-icon: true;
-                    active: tr.selected;
-                    clicked => { root.select-track("sub", tr.id); }
-                    hovered-move => { root.pointer-activity(); }
+                for tr in root.subtitle-tracks: HorizontalLayout {
+                    spacing: 4px;
+                    DrawerListRow {
+                        horizontal-stretch: 1;
+                        label: tr.title;
+                        badge: tr.selected && root.active-secondary-sub == tr.id
+                            ? "主+副"
+                            : (tr.selected
+                                ? "主"
+                                : (root.active-secondary-sub == tr.id
+                                    ? "副"
+                                    : tr.lang));
+                        badge-pill: tr.selected || root.active-secondary-sub == tr.id || tr.lang != "";
+                        badge-color: tr.selected
+                            ? Theme.success
+                            : (root.active-secondary-sub == tr.id ? Theme.gold : #A8AEBC);
+                        icon: @image-url("../../icons/subtitles.svg");
+                        has-icon: true;
+                        active: tr.selected;
+                        clicked => { root.select-track("sub", tr.id); }
+                        hovered-move => { root.pointer-activity(); }
+                    }
+                    if tr.online-owned: VerticalLayout {
+                        alignment: center;
+                        OsdChipBtn {
+                            label: "移除";
+                            btn-height: 26px;
+                            pad-x: 7px;
+                            danger: true;
+                            clicked => { root.remove-online-sub(tr.id); }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+                    }
                 }
             }
         }
@@ -169,6 +213,29 @@ export component PlayerSubtitlePanel inherits VerticalLayout {
                     }
                 }
             }
+        }
+
+        Rectangle { height: 1px; background: #FFFFFF12; }
+
+        PlayerOnlineSubPanel {
+            query <=> root.online-sub-query;
+            active-source: root.online-sub-source;
+            active-lang-filter: root.online-sub-lang-filter;
+            is-local-file: root.online-sub-is-local;
+            searching: root.online-sub-searching;
+            busy-downloading: root.online-sub-busy-dl;
+            status-text: root.online-sub-status;
+            can-go-back: root.online-sub-can-go-back;
+            back-label: root.online-sub-back-label;
+            hits: root.online-sub-hits;
+            search(src, q) => { root.online-sub-search(src, q); }
+            select-source(src) => { root.online-sub-select-source(src); }
+            select-lang-filter(idx) => { root.online-sub-select-lang(idx); }
+            load-sub(src, hid, sec) => { root.online-sub-load(src, hid, sec); }
+            expand-hit(src, hid) => { root.online-sub-expand(src, hid); }
+            go-back => { root.online-sub-go-back(); }
+            open-web(u) => { root.online-sub-open-web(u); }
+            pointer-activity => { root.pointer-activity(); }
         }
     }
 

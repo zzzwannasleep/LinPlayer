@@ -1,0 +1,349 @@
+import { Theme, OnlineSubHitData } from "../../tokens.slint";
+import { OsdChipBtn, OsdSectionHead, OsdSegBtn } from "osd_controls.slint";
+
+// ── 播放器字幕面板内嵌：在线字幕搜索、8 档语种筛选与主/副挂载结果列表 ────────
+export component PlayerOnlineSubPanel inherits VerticalLayout {
+    in-out property <string> query: "";
+    in property <string> active-source: "all"; // all | xunlei | assrt | opensubtitles | subhd | zimuku | shooter
+    in property <int> active-lang-filter: 0;   // 0=全部 1=双语 2=简中 3=繁中 4=英语 5=日语 6=韩语 7=其他
+    in property <bool> is-local-file: false;
+    in property <bool> searching: false;
+    in property <bool> busy-downloading: false;
+    in property <string> status-text: "";
+    in property <bool> can-go-back: false;
+    in property <string> back-label: "返回上级";
+    in property <[OnlineSubHitData]> hits;
+
+    callback search(string, string);           // (source, query)
+    callback select-source(string);
+    callback select-lang-filter(int);
+    callback load-sub(string, string, bool);   // (source, hit_id, as_secondary)
+    callback expand-hit(string, string);       // (source, hit_id)
+    callback go-back();
+    callback open-web(string);
+    callback pointer-activity();
+
+    spacing: 8px;
+
+    OsdSectionHead {
+        title: "在线字幕搜索";
+        meta: root.searching
+            ? "搜索中..."
+            : (root.hits.length > 0 ? (root.hits.length + " 条") : "支持 | 分隔别名");
+        meta-color: root.searching ? Theme.gold : #8E95A5;
+    }
+
+    // 搜索框 + 搜索按钮
+    HorizontalLayout {
+        spacing: 6px;
+        Rectangle {
+            horizontal-stretch: 1;
+            height: 30px;
+            border-radius: 7px;
+            background: #FFFFFF10;
+            border-width: 1px;
+            border-color: q-inp.has-focus ? Theme.accent-border : #FFFFFF1C;
+
+            q-inp := TextInput {
+                x: 9px;
+                y: 0px;
+                width: parent.width - 18px;
+                height: parent.height;
+                text <=> root.query;
+                color: #FFFFFF;
+                font-size: 12px;
+                vertical-alignment: center;
+                single-line: true;
+                accepted => {
+                    root.search(root.active-source, root.query);
+                }
+            }
+
+            if root.query == "": Text {
+                x: 9px;
+                y: 0px;
+                width: parent.width - 18px;
+                height: parent.height;
+                text: "输入片名或别名 (可用 | 分隔)";
+                color: #8E95A5;
+                font-size: 11.5px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        OsdChipBtn {
+            label: root.searching ? "搜索中" : "搜索";
+            primary: true;
+            btn-height: 30px;
+            pad-x: 11px;
+            clicked => {
+                if !root.searching {
+                    root.search(root.active-source, root.query);
+                }
+            }
+            hovered-move => { root.pointer-activity(); }
+        }
+    }
+
+    // 混合模式来源切换（两行紧凑分段器）
+    VerticalLayout {
+        spacing: 4px;
+        Rectangle {
+            height: 28px;
+            border-radius: 7px;
+            background: #FFFFFF0D;
+            HorizontalLayout {
+                padding: 2px;
+                spacing: 2px;
+                OsdSegBtn {
+                    label: "聚合";
+                    btn-height: 24px;
+                    active: root.active-source == "all";
+                    clicked => { root.select-source("all"); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+                OsdSegBtn {
+                    label: "迅雷";
+                    btn-height: 24px;
+                    active: root.active-source == "xunlei";
+                    clicked => { root.select-source("xunlei"); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+                OsdSegBtn {
+                    label: "伪射手";
+                    btn-height: 24px;
+                    active: root.active-source == "assrt";
+                    clicked => { root.select-source("assrt"); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+                OsdSegBtn {
+                    label: "OpenSub";
+                    btn-height: 24px;
+                    active: root.active-source == "opensubtitles";
+                    clicked => { root.select-source("opensubtitles"); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+            }
+        }
+        Rectangle {
+            height: 28px;
+            border-radius: 7px;
+            background: #FFFFFF0D;
+            HorizontalLayout {
+                padding: 2px;
+                spacing: 2px;
+                OsdSegBtn {
+                    label: "SubHD";
+                    btn-height: 24px;
+                    active: root.active-source == "subhd";
+                    clicked => { root.select-source("subhd"); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+                OsdSegBtn {
+                    label: "字幕库";
+                    btn-height: 24px;
+                    active: root.active-source == "zimuku";
+                    clicked => { root.select-source("zimuku"); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+                OsdSegBtn {
+                    label: root.is-local-file ? "射手哈希" : "射手(本地)";
+                    btn-height: 24px;
+                    active: root.active-source == "shooter";
+                    clicked => { root.select-source("shooter"); }
+                    hovered-move => { root.pointer-activity(); }
+                }
+            }
+        }
+    }
+
+    // 8 档语种本地筛选条（切换不重新联网）
+    VerticalLayout {
+        spacing: 3px;
+        Rectangle {
+            height: 26px;
+            border-radius: 6px;
+            background: #FFFFFF09;
+            HorizontalLayout {
+                padding: 2px;
+                spacing: 2px;
+                OsdSegBtn { label: "全部"; btn-height: 22px; active: root.active-lang-filter == 0; clicked => { root.select-lang-filter(0); } hovered-move => { root.pointer-activity(); } }
+                OsdSegBtn { label: "双语"; btn-height: 22px; active: root.active-lang-filter == 1; clicked => { root.select-lang-filter(1); } hovered-move => { root.pointer-activity(); } }
+                OsdSegBtn { label: "简中"; btn-height: 22px; active: root.active-lang-filter == 2; clicked => { root.select-lang-filter(2); } hovered-move => { root.pointer-activity(); } }
+                OsdSegBtn { label: "繁中"; btn-height: 22px; active: root.active-lang-filter == 3; clicked => { root.select-lang-filter(3); } hovered-move => { root.pointer-activity(); } }
+            }
+        }
+        Rectangle {
+            height: 26px;
+            border-radius: 6px;
+            background: #FFFFFF09;
+            HorizontalLayout {
+                padding: 2px;
+                spacing: 2px;
+                OsdSegBtn { label: "英语"; btn-height: 22px; active: root.active-lang-filter == 4; clicked => { root.select-lang-filter(4); } hovered-move => { root.pointer-activity(); } }
+                OsdSegBtn { label: "日语"; btn-height: 22px; active: root.active-lang-filter == 5; clicked => { root.select-lang-filter(5); } hovered-move => { root.pointer-activity(); } }
+                OsdSegBtn { label: "韩语"; btn-height: 22px; active: root.active-lang-filter == 6; clicked => { root.select-lang-filter(6); } hovered-move => { root.pointer-activity(); } }
+                OsdSegBtn { label: "其他"; btn-height: 22px; active: root.active-lang-filter == 7; clicked => { root.select-lang-filter(7); } hovered-move => { root.pointer-activity(); } }
+            }
+        }
+    }
+
+    // 展开子列表返回栏
+    if root.can-go-back: HorizontalLayout {
+        spacing: 6px;
+        OsdChipBtn {
+            label: "← " + root.back-label;
+            btn-height: 26px;
+            pad-x: 9px;
+            clicked => { root.go-back(); }
+            hovered-move => { root.pointer-activity(); }
+        }
+    }
+
+    // 状态提示
+    if root.status-text != "": Text {
+        text: root.status-text;
+        color: #A8AEBC;
+        font-size: 11px;
+        wrap: word-wrap;
+    }
+
+    // 结果列表
+    if root.hits.length > 0: VerticalLayout {
+        spacing: 5px;
+        for hit in root.hits: Rectangle {
+            border-radius: 9px;
+            background: #FFFFFF09;
+            border-width: 1px;
+            border-color: hit.exact-match ? Theme.gold-border : #FFFFFF12;
+
+            VerticalLayout {
+                padding: 8px;
+                spacing: 5px;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: space-between;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: hit.heading != "" ? hit.heading : hit.title;
+                        color: #FFFFFF;
+                        font-size: 12px;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                    }
+                    if hit.lang-label != "": VerticalLayout {
+                        alignment: start;
+                        Rectangle {
+                            height: 18px;
+                            width: hl-lbl.preferred-width + 10px;
+                            border-radius: 4px;
+                            background: hit.exact-match ? Theme.gold-soft : #FFFFFF14;
+                            hl-lbl := Text {
+                                text: hit.lang-label;
+                                color: hit.exact-match ? Theme.gold : #C7CBD4;
+                                font-size: 10px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                if hit.summary != "": Text {
+                    text: hit.summary;
+                    color: #9CA3B2;
+                    font-size: 10.5px;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: 6px;
+
+                    HorizontalLayout {
+                        spacing: 4px;
+                        alignment: start;
+                        if hit.source-label != "": Rectangle {
+                            height: 18px;
+                            width: src-lbl.preferred-width + 8px;
+                            border-radius: 4px;
+                            background: #FFFFFF10;
+                            src-lbl := Text {
+                                text: hit.source-label;
+                                color: #A8AEBC;
+                                font-size: 10px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                        if hit.ext != "": Rectangle {
+                            height: 18px;
+                            width: ext-lbl.preferred-width + 8px;
+                            border-radius: 4px;
+                            background: #FFFFFF10;
+                            ext-lbl := Text {
+                                text: hit.ext;
+                                color: #A8AEBC;
+                                font-size: 10px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 5px;
+                        alignment: end;
+
+                        if hit.action == "expand": OsdChipBtn {
+                            label: "展开";
+                            btn-height: 24px;
+                            pad-x: 9px;
+                            active: true;
+                            clicked => { root.expand-hit(hit.source, hit.id); }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+
+                        if hit.action == "web": OsdChipBtn {
+                            label: "网页";
+                            btn-height: 24px;
+                            pad-x: 9px;
+                            clicked => { root.open-web(hit.web-url); }
+                            hovered-move => { root.pointer-activity(); }
+                        }
+
+                        if hit.action != "expand" && hit.action != "web": HorizontalLayout {
+                            spacing: 5px;
+                            OsdChipBtn {
+                                label: "主字幕";
+                                btn-height: 24px;
+                                pad-x: 8px;
+                                primary: true;
+                                clicked => {
+                                    if !root.busy-downloading {
+                                        root.load-sub(hit.source, hit.id, false);
+                                    }
+                                }
+                                hovered-move => { root.pointer-activity(); }
+                            }
+                            OsdChipBtn {
+                                label: "副字幕";
+                                btn-height: 24px;
+                                pad-x: 8px;
+                                clicked => {
+                                    if !root.busy-downloading {
+                                        root.load-sub(hit.source, hit.id, true);
+                                    }
+                                }
+                                hovered-move => { root.pointer-activity(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -4,6 +4,7 @@ mod danmaku;
 mod drawers;
 mod events;
 mod helpers;
+pub(crate) mod online_sub;
 mod playback;
 mod skip;
 mod state;
@@ -24,6 +25,7 @@ use crate::{PlayerHostWindow, PlayerOverlayWindow};
 
 use super::AppCtx;
 
+#[allow(unused_imports)]
 pub use helpers::{compute_temp_boost_speed, slint_key_to_mpv_name};
 #[allow(unused_imports)]
 pub use state::{PlayTarget, PlayerLaunchSpec};
@@ -59,6 +61,12 @@ pub struct PlayerController {
     media_info_reported: Arc<AtomicBool>,
     /// 退出软件前先在 UI 线程瞬时隐藏所有窗口并暂存待上报位置，由事件循环结束后的 stop_for_exit 同步落盘
     pending_exit_stop_pos: Mutex<Option<f64>>,
+    /// 播放会话代数（每次起播/换集/停播递增，用于隔离异步在线字幕回调与防串集）
+    playback_gen: Arc<AtomicU64>,
+    /// mpv 字幕挂载/切换/移除串行锁（网络下载不持此锁，防止阻塞轨道操作）
+    mpv_sub_lock: Arc<Mutex<()>>,
+    /// 在线字幕会话状态（缓存结果、语种筛选、本次挂载的在线轨道表、自动提示）
+    online_sub: Arc<Mutex<online_sub::OnlineSubState>>,
 }
 
 impl PlayerController {
@@ -148,10 +156,14 @@ impl PlayerController {
             overlay_drop_installed: Mutex::new(false),
             media_info_reported: Arc::new(AtomicBool::new(false)),
             pending_exit_stop_pos: Mutex::new(None),
+            playback_gen: Arc::new(AtomicU64::new(0)),
+            mpv_sub_lock: Arc::new(Mutex::new(())),
+            online_sub: Arc::new(Mutex::new(online_sub::OnlineSubState::default())),
         });
 
         ctrl.wire_playback_callbacks(ctx, overlay);
         ctrl.wire_track_and_subtitle_callbacks(ctx, overlay);
+        ctrl.wire_online_sub_callbacks(ctx, overlay);
         ctrl.wire_ai_sub_callbacks(ctx, overlay);
         ctrl.wire_media_and_skip_callbacks(ctx, overlay);
         ctrl.wire_danmaku_callbacks(ctx, overlay);

@@ -18,6 +18,7 @@ import (
 	"linplayer/core/bus"
 	"linplayer/core/config"
 	"linplayer/core/httpx"
+	"linplayer/core/localmedia"
 	"linplayer/core/player"
 	"linplayer/core/source"
 	"linplayer/core/source/local"
@@ -335,8 +336,17 @@ func cmdPlay(ctx context.Context, seq int64, a map[string]any) (any, error) {
 	if title == "" {
 		title = resolved.Title
 	}
-	return player.PlaySource(resolved.URL, title, num(a, "resume_secs"),
+	res, err := player.PlaySource(resolved.URL, title, num(a, "resume_secs"),
 		playHeaders, ua, toEmbySubs(subs))
+	if err != nil {
+		return nil, err
+	}
+	if res != nil && srv != nil {
+		if meta := localmedia.LookupDanmakuMetaByEntry(srv.ID, entryID); meta != nil {
+			res["danmaku_input"] = meta
+		}
+	}
+	return res, nil
 }
 
 // cmdWatchdog 直链过期看门狗:播放层每隔一阵问一次「这条流还活着吗」。

@@ -250,6 +250,66 @@ pub(super) fn bind(main_ui: &MainWindow, ctx: &AppCtx, app_version: &'static str
     }
     {
         let c = ctx.clone();
+        main_ui.on_toggle_online_sub_source(move |src, en| {
+            settings::toggle_online_sub_source(&c, src.into(), en);
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_set_online_sub_auto_suggest(move |en| {
+            settings::set_online_sub_auto_suggest(&c, en);
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_begin_online_sub_verify(move |src| {
+            settings::begin_online_sub_verify(&c, src.into(), false);
+        });
+    }
+    {
+        main_ui.on_open_external_url(move |u| {
+            settings::open_external_url(u.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_save_online_sub_config(move |at, ok, ou, op, zm, sm| {
+            settings::save_online_sub_config(
+                &c,
+                at.into(),
+                ok.into(),
+                ou.into(),
+                op.into(),
+                zm.into(),
+                sm.into(),
+            );
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_settings_sub_challenge_submit(move |cid, code| {
+            settings::submit_online_sub_challenge(&c, cid.into(), code.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_settings_sub_challenge_refresh(move |src| {
+            settings::begin_online_sub_verify(&c, src.into(), true);
+        });
+    }
+    {
+        main_ui.on_settings_sub_challenge_open_fallback(move |u| {
+            settings::open_external_url(u.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_settings_sub_challenge_close(move || {
+            settings::close_online_sub_challenge(&c);
+        });
+    }
+    {
+        let c = ctx.clone();
         main_ui.on_toggle_cross_server_resume_pref(move |v| {
             settings::set_cross_server_resume(&c, v);
         });

@@ -440,6 +440,7 @@ func matchInputOf(a map[string]any) (*MatchInput, error) {
 	if strings.TrimSpace(in.Title) == "" {
 		return nil, bus.NewErr(bus.EInvalid, "input.title 不能为空")
 	}
+	NormalizeMatchInput(in)
 	return in, nil
 }
 

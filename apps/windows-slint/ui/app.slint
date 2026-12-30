@@ -7,7 +7,7 @@ import {
     DownloadItemData, DownloadGroupData, DownloadPickEpisodeData, ShaderLevelData, ArnetLevelData, NetworkLineRow, InterpLevelData, ShortcutRowData,
     DanmakuSourceRow, CfSpeedResultRow, WatchHistoryRow, BlockedItemRow, HomeServerToggleRow,
     PluginItemData, PluginMarketItem, PluginRepoItem, PluginTakeoverSlot,
-    PluginSettingField, PluginSurfaceNode, TrackItemData, DanmakuLineData,
+    PluginSettingField, PluginSurfaceNode, TrackItemData, OnlineSubHitData, OnlineSubSourceStatusData, DanmakuLineData,
     ChapterMarkData, DanmakuSearchHit, DanmakuEpisodeHit, ContextMenuAction,
     UhdLibraryItem, UhdSpeedLineItem, UhdWatchPartyMemberItem,
     CloudDriverItem, CloudSpaceItem, UnmatchedFileRow, TmdbCandidateRow, ScrapeRootItem
@@ -31,6 +31,7 @@ import { SettingsPage, WritebackTaskRow, RestoreCandidateRow } from "pages/setti
 import { UhdPage } from "pages/uhd.slint";
 import { PosterWallPage } from "pages/poster_wall.slint";
 import { UnmatchedPage } from "pages/unmatched.slint";
+import { SubChallengeDialog } from "pages/player/sub_challenge_dialog.slint";
 export { PlayerOverlayWindow, PlayerHostWindow } from "pages/player_overlay.slint";
 export {
     Theme, MediaItemData, HeroSlideData, HomeShelfData, LibraryViewData, LocalFileEntry,
@@ -41,7 +42,7 @@ export {
     DownloadItemData, DownloadGroupData, DownloadPickEpisodeData, ShaderLevelData, ArnetLevelData, NetworkLineRow, InterpLevelData, ShortcutRowData,
     DanmakuSourceRow, CfSpeedResultRow, WatchHistoryRow, BlockedItemRow, HomeServerToggleRow,
     PluginItemData, PluginMarketItem, PluginRepoItem, PluginTakeoverSlot,
-    PluginSettingField, PluginSurfaceNode, TrackItemData, DanmakuLineData,
+    PluginSettingField, PluginSurfaceNode, TrackItemData, OnlineSubHitData, OnlineSubSourceStatusData, DanmakuLineData,
     ChapterMarkData, DanmakuSearchHit, DanmakuEpisodeHit, ContextMenuAction,
     UhdLibraryItem, UhdSpeedLineItem, UhdWatchPartyMemberItem,
     CloudDriverItem, CloudSpaceItem, UnmatchedFileRow, TmdbCandidateRow, ScrapeRootItem,
@@ -435,6 +436,32 @@ export component MainWindow inherits Window {
     in-out property <bool> pref-sub-background: false;
     in-out property <string> pref-screenshot-dir: "";
     in-out property <string> pref-mpv-conf: "";
+
+    // 在线字幕配置 & 设置页前置验证弹窗状态
+    in-out property <[OnlineSubSourceStatusData]> pref-online-sub-sources;
+    in-out property <string> pref-online-sub-assrt-token: "";
+    in-out property <string> pref-online-sub-os-api-key: "";
+    in-out property <string> pref-online-sub-os-user: "";
+    in-out property <string> pref-online-sub-os-pass: "";
+    in-out property <string> pref-online-sub-zimuku-mirror: "";
+    in-out property <string> pref-online-sub-subhd-mirror: "";
+    in-out property <bool> pref-online-sub-auto-suggest-zh: false;
+    in-out property <bool> pref-online-sub-using-default-assrt: true;
+
+    in-out property <bool> settings-sub-challenge-open: false;
+    in-out property <string> settings-sub-challenge-id: "";
+    in-out property <string> settings-sub-challenge-source: "";
+    in-out property <string> settings-sub-challenge-kind: "";
+    in-out property <string> settings-sub-challenge-title: "";
+    in-out property <string> settings-sub-challenge-hint: "";
+    in-out property <image> settings-sub-challenge-image;
+    in-out property <bool> settings-sub-challenge-has-image: false;
+    in-out property <string> settings-sub-challenge-placeholder: "输入验证码";
+    in-out property <string> settings-sub-challenge-fallback-url: "";
+    in-out property <bool> settings-sub-challenge-can-refresh: false;
+    in-out property <bool> settings-sub-challenge-busy: false;
+    in-out property <string> settings-sub-challenge-error: "";
+    in-out property <string> settings-sub-challenge-code: "";
 
     in-out property <string> pref-ai-provider: "deepseek";
     in-out property <string> pref-ai-base-url: "https://api.deepseek.com";
@@ -957,6 +984,15 @@ export component MainWindow inherits Window {
     callback set-external-player(string);
     callback set-external-player-default(bool);
     callback save-mpv-conf(string);
+    callback toggle-online-sub-source(string, bool);
+    callback set-online-sub-auto-suggest(bool);
+    callback begin-online-sub-verify(string);
+    callback open-external-url(string);
+    callback save-online-sub-config(string, string, string, string, string, string);
+    callback settings-sub-challenge-submit(string, string);
+    callback settings-sub-challenge-refresh(string);
+    callback settings-sub-challenge-open-fallback(string);
+    callback settings-sub-challenge-close();
     callback select-interp-level(string);
     callback install-interp(string);
     callback refresh-interp();
@@ -1748,6 +1784,15 @@ export component MainWindow inherits Window {
                 sub-background: root.pref-sub-background;
                 screenshot-dir: root.pref-screenshot-dir;
                 mpv-conf <=> root.pref-mpv-conf;
+                online-sub-sources: root.pref-online-sub-sources;
+                online-sub-assrt-token <=> root.pref-online-sub-assrt-token;
+                online-sub-os-api-key <=> root.pref-online-sub-os-api-key;
+                online-sub-os-user <=> root.pref-online-sub-os-user;
+                online-sub-os-pass <=> root.pref-online-sub-os-pass;
+                online-sub-zimuku-mirror <=> root.pref-online-sub-zimuku-mirror;
+                online-sub-subhd-mirror <=> root.pref-online-sub-subhd-mirror;
+                online-sub-auto-suggest-zh: root.pref-online-sub-auto-suggest-zh;
+                online-sub-using-default-assrt: root.pref-online-sub-using-default-assrt;
                 ai-provider <=> root.pref-ai-provider;
                 ai-base-url <=> root.pref-ai-base-url;
                 ai-api-key <=> root.pref-ai-api-key;
@@ -1986,6 +2031,11 @@ export component MainWindow inherits Window {
                 set-external-player(p) => { root.set-external-player(p); }
                 set-external-player-default(v) => { root.set-external-player-default(v); }
                 save-mpv-conf(t) => { root.save-mpv-conf(t); }
+                toggle-online-sub-source(s, e) => { root.toggle-online-sub-source(s, e); }
+                set-online-sub-auto-suggest(e) => { root.set-online-sub-auto-suggest(e); }
+                begin-online-sub-verify(s) => { root.begin-online-sub-verify(s); }
+                open-external-url(u) => { root.open-external-url(u); }
+                save-online-sub-config(at, ok, ou, op, zm, sm) => { root.save-online-sub-config(at, ok, ou, op, zm, sm); }
                 select-ai-provider(p) => { root.select-ai-provider(p); }
                 save-ai-translate(p, u, k, m, tl, sp, lo, fs, bm, c, g) => { root.save-ai-translate(p, u, k, m, tl, sp, lo, fs, bm, c, g); }
                 save-ai-custom-style(of, tf, os, ts, gap, oc, oo, tc, to) => { root.save-ai-custom-style(of, tf, os, ts, gap, oc, oo, tc, to); }
@@ -3116,6 +3166,28 @@ export component MainWindow inherits Window {
                     }
                 }
             }
+        }
+
+        // ── 设置页在线字幕前置验证弹窗（SubHD 公众号二维码 / Zimuku 图形验证码）──
+        SubChallengeDialog {
+            open: root.settings-sub-challenge-open;
+            challenge-id: root.settings-sub-challenge-id;
+            source: root.settings-sub-challenge-source;
+            kind: root.settings-sub-challenge-kind;
+            title: root.settings-sub-challenge-title;
+            hint: root.settings-sub-challenge-hint;
+            challenge-image: root.settings-sub-challenge-image;
+            has-image: root.settings-sub-challenge-has-image;
+            input-placeholder: root.settings-sub-challenge-placeholder;
+            fallback-url: root.settings-sub-challenge-fallback-url;
+            can-refresh: root.settings-sub-challenge-can-refresh;
+            busy: root.settings-sub-challenge-busy;
+            error-text: root.settings-sub-challenge-error;
+            code-input <=> root.settings-sub-challenge-code;
+            submit(cid, code) => { root.settings-sub-challenge-submit(cid, code); }
+            refresh-challenge(src) => { root.settings-sub-challenge-refresh(src); }
+            open-fallback(u) => { root.settings-sub-challenge-open-fallback(u); }
+            close-dialog => { root.settings-sub-challenge-close(); }
         }
 
         // ── Shift+? 快捷键一览弹窗 ─────────────────────────────────────

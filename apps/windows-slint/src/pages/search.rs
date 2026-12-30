@@ -58,6 +58,9 @@ pub fn suggest(ctx: &AppCtx, query: String) {
         }
         let ui_weak = ctx.ui.clone();
         let _ = slint::invoke_from_event_loop(move || {
+            if SUGGEST_SEQ.load(Ordering::SeqCst) != ticket {
+                return;
+            }
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_search_suggestions(ModelRc::from(Rc::new(VecModel::from(items))));
             }
@@ -191,12 +194,15 @@ pub fn quick_search(ctx: &AppCtx, query: String) {
             if QUICK_SEQ.load(Ordering::SeqCst) != ticket {
                 return;
             }
-            let items = fetch_suggestions(&c_sug, &q_sug, 8);
+            let items = fetch_suggestions(&c_sug, &q_sug, 5);
             if QUICK_SEQ.load(Ordering::SeqCst) != ticket {
                 return;
             }
             let ui_weak = c_sug.ui.clone();
             let _ = slint::invoke_from_event_loop(move || {
+                if QUICK_SEQ.load(Ordering::SeqCst) != ticket {
+                    return;
+                }
                 if let Some(ui) = ui_weak.upgrade() {
                     ui.set_quick_search_suggestions(ModelRc::from(Rc::new(VecModel::from(items))));
                 }
@@ -228,6 +234,9 @@ pub fn quick_search(ctx: &AppCtx, query: String) {
         let (prefilled, missing) = split_prefilled_posters(items, urls, 160);
         let ui_weak = ctx.ui.clone();
         let _ = slint::invoke_from_event_loop(move || {
+            if QUICK_SEQ.load(Ordering::SeqCst) != ticket {
+                return;
+            }
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_quick_search_results(build_prefilled_model(prefilled));
             }
@@ -252,6 +261,13 @@ pub fn run(ctx: &AppCtx, query: String, filter_type: String) {
     if q.is_empty() {
         return;
     }
+    // 正式提交搜索时立即作废进行中的联想请求并收起联想列表（防止刚选完又被防抖回填）
+    SUGGEST_SEQ.fetch_add(1, Ordering::SeqCst);
+    QUICK_SEQ.fetch_add(1, Ordering::SeqCst);
+    if let Some(ui) = ctx.ui.upgrade() {
+        ui.set_search_suggestions(ModelRc::from(Rc::new(VecModel::<SharedString>::default())));
+        ui.set_quick_search_suggestions(ModelRc::from(Rc::new(VecModel::<SharedString>::default())));
+    }
     let Some(sess) = ctx.current_session() else {
         ctx.toast("请先连接 Emby 服务器", true);
         return;
@@ -274,8 +290,6 @@ pub fn run(ctx: &AppCtx, query: String, filter_type: String) {
     let ctx = ctx.clone();
     let ui_weak = ctx.ui.clone();
     let ft_ui = filter_type.clone();
-    // 正式提交搜索时作废进行中的联想请求并收起联想条
-    SUGGEST_SEQ.fetch_add(1, Ordering::SeqCst);
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = ui_weak.upgrade() {
             ui.set_search_person_mode(false);

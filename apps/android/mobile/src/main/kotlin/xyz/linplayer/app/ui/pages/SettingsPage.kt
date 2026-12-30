@@ -309,7 +309,7 @@ fun SettingsPage(nav: NavController) {
             item("p-watch") {
                 SettingsGroup(Modifier.padding(horizontal = Sp.x16)) {
                     SettingsRow(
-                        label = "播放",
+                        label = "播放与字幕",
                         icon = LpIcons.play,
                         value = engineLabel,
                         arrow = true,
@@ -432,6 +432,7 @@ fun SettingsPage(nav: NavController) {
 
 internal fun canonicalSettingsGroup(raw: String): String = when (raw) {
     "player", "mpvconf", "prefetch" -> "player"
+    "online_subtitles", "subtitles" -> "online_subtitles"
     "cf" -> "cf"
     "danmaku" -> "danmaku"
     "shot" -> "shot"
@@ -450,7 +451,8 @@ fun SettingsSubPage(nav: NavController, entry: NavBackStackEntry) {
     val list = rememberLazyListState()
 
     val title = when (group) {
-        "player" -> "播放"
+        "player" -> "播放与字幕"
+        "online_subtitles" -> "在线字幕"
         "cf" -> "CF 优选"
         "danmaku" -> "弹幕"
         "shot" -> "截屏"
@@ -474,7 +476,10 @@ fun SettingsSubPage(nav: NavController, entry: NavBackStackEntry) {
         ) {
             item("body") {
                 when (group) {
-                    "player" -> PlayerPrefsPanel()
+                    "player" -> PlayerPrefsPanel(
+                        onOpenOnlineSubtitles = { nav.navigate(Route.SettingsSub("online_subtitles")) },
+                    )
+                    "online_subtitles" -> OnlineSubtitlesSettingsPanel()
                     "cf" -> CfOptimizePanel()
                     "danmaku" -> DanmakuSettingsPanel()
                     "shot" -> ShotPanel()

@@ -1,0 +1,280 @@
+import { Theme, OnlineSubSourceStatusData } from "../../tokens.slint";
+import { CinemaToggle, CinemaInput } from "../../components.slint";
+import { SettingActionBtn, SettingsPanel, SettingRow } from "widgets.slint";
+
+// ── 设置页「播放与字幕 → 在线字幕」配置分区 ──────────────────────────────────
+export component OnlineSubSettingsSection inherits SettingsPanel {
+    in property <[OnlineSubSourceStatusData]> sources;
+    in-out property <string> assrt-token: "";
+    in-out property <string> opensubtitles-api-key: "";
+    in-out property <string> opensubtitles-user: "";
+    in-out property <string> opensubtitles-pass: "";
+    in-out property <string> zimuku-mirror: "";
+    in-out property <string> subhd-mirror: "";
+    in property <bool> auto-suggest-zh: false;
+    in property <bool> using-default-assrt-token: true;
+
+    callback toggle-source(string, bool);
+    callback set-auto-suggest-zh(bool);
+    callback begin-verify(string);
+    callback open-url(string);
+    callback save-config(string, string, string, string, string, string);
+
+    title: "在线字幕源与前置验证";
+    description: "6 大字幕源由 Go 核心层统一调度，SubHD 与字幕库可在此提前验证并持久化 Cookie，看片时免打扰直出";
+
+    SettingRow {
+        title: "无中文字幕时自动提示匹配字幕";
+        subtitle: "起播后若无中文字幕轨，静默检索免验证源并在播放页弹出轻量加载提示条";
+        VerticalLayout {
+            alignment: center;
+            CinemaToggle {
+                checked: root.auto-suggest-zh;
+                toggled(v) => { root.set-auto-suggest-zh(v); }
+            }
+        }
+    }
+
+    // 6 源开关 + 状态徽标 + 前置验证按钮
+    VerticalLayout {
+        spacing: 6px;
+        Text {
+            text: "字幕源开关与验证状态";
+            color: Theme.text-secondary;
+            font-size: 12.5px;
+            font-weight: 600;
+        }
+
+        for src in root.sources: Rectangle {
+            height: 48px;
+            border-radius: Theme.radius-sm;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.border;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 10px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    horizontal-stretch: 1;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: src.name;
+                                color: Theme.text;
+                                font-size: 13px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                            if src.verify-label != "": Rectangle {
+                                height: 20px;
+                                width: st-lbl.preferred-width + 12px;
+                                border-radius: Theme.radius-xs;
+                                background: src.verify-state == "verified"
+                                    ? Theme.success-soft
+                                    : (src.verify-state == "expired"
+                                        ? Theme.danger-soft
+                                        : (src.verify-state == "unverified"
+                                            ? Theme.gold-soft
+                                            : Theme.surface-pill));
+                                st-lbl := Text {
+                                    text: src.verify-label;
+                                    color: src.verify-state == "verified"
+                                        ? Theme.success
+                                        : (src.verify-state == "expired"
+                                            ? Theme.danger
+                                            : (src.verify-state == "unverified"
+                                                ? Theme.gold
+                                                : Theme.text-muted));
+                                    font-size: 10.5px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                        if src.message != "" || src.active-mirror != "": Text {
+                            text: src.message != "" ? src.message : ("当前镜像：" + src.active-mirror);
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: end;
+
+                    if src.source == "subhd": VerticalLayout {
+                        alignment: center;
+                        SettingActionBtn {
+                            label: "提前扫码验证";
+                            clicked => { root.begin-verify("subhd"); }
+                        }
+                    }
+                    if src.source == "zimuku": VerticalLayout {
+                        alignment: center;
+                        SettingActionBtn {
+                            label: "提前验证";
+                            clicked => { root.begin-verify("zimuku"); }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        CinemaToggle {
+                            checked: src.enabled;
+                            toggled(v) => { root.toggle-source(src.source, v); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Rectangle { height: 1px; background: Theme.border-subtle; }
+
+    // 伪射手 Assrt Token
+    VerticalLayout {
+        spacing: 6px;
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: "伪射手 (Assrt) 个人 Token";
+                    color: Theme.text;
+                    font-size: 13px;
+                    font-weight: 600;
+                }
+                Text {
+                    text: root.using-default-assrt-token
+                        ? "当前正使用内置公开兜底 Token（受公共配额限制，建议填写个人 Token）"
+                        : "已配置个人 Token";
+                    color: root.using-default-assrt-token ? Theme.gold : Theme.success;
+                    font-size: 11.5px;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                SettingActionBtn {
+                    label: "获取个人 Token";
+                    clicked => { root.open-url("https://assrt.net/usercp.php"); }
+                }
+            }
+        }
+        CinemaInput {
+            text <=> root.assrt-token;
+            placeholder: "留空使用内置公开兜底 Token";
+            input-height: 36px;
+        }
+    }
+
+    Rectangle { height: 1px; background: Theme.border-subtle; }
+
+    // OpenSubtitles REST API v1
+    VerticalLayout {
+        spacing: 6px;
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: "OpenSubtitles API 配置";
+                    color: Theme.text;
+                    font-size: 13px;
+                    font-weight: 600;
+                }
+                Text {
+                    text: "欧美/多语种主力字幕源，需填写免费 Api-Key，可选账号密码提升每日下载配额";
+                    color: Theme.text-muted;
+                    font-size: 11.5px;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                SettingActionBtn {
+                    label: "申请免费 Api-Key";
+                    clicked => { root.open-url("https://www.opensubtitles.com/en/consumers"); }
+                }
+            }
+        }
+        CinemaInput {
+            text <=> root.opensubtitles-api-key;
+            placeholder: "OpenSubtitles Api-Key";
+            input-height: 36px;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            CinemaInput {
+                horizontal-stretch: 1;
+                text <=> root.opensubtitles-user;
+                placeholder: "用户名（可选）";
+                input-height: 36px;
+            }
+            CinemaInput {
+                horizontal-stretch: 1;
+                text <=> root.opensubtitles-pass;
+                placeholder: "密码（可选）";
+                input-height: 36px;
+            }
+        }
+    }
+
+    Rectangle { height: 1px; background: Theme.border-subtle; }
+
+    // 自定义镜像地址
+    HorizontalLayout {
+        spacing: 10px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 5px;
+            Text { text: "字幕库 (Zimuku) 自定义镜像"; color: Theme.text-secondary; font-size: 12.5px; }
+            CinemaInput {
+                text <=> root.zimuku-mirror;
+                placeholder: "留空自动容灾（如 https://srtku.com）";
+                input-height: 36px;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 5px;
+            Text { text: "SubHD 自定义镜像"; color: Theme.text-secondary; font-size: 12.5px; }
+            CinemaInput {
+                text <=> root.subhd-mirror;
+                placeholder: "留空自动容灾（如 https://subhd.me）";
+                input-height: 36px;
+            }
+        }
+    }
+
+    HorizontalLayout {
+        alignment: end;
+        SettingActionBtn {
+            label: "保存在线字幕配置";
+            primary: true;
+            clicked => {
+                root.save-config(
+                    root.assrt-token,
+                    root.opensubtitles-api-key,
+                    root.opensubtitles-user,
+                    root.opensubtitles-pass,
+                    root.zimuku-mirror,
+                    root.subhd-mirror,
+                );
+            }
+        }
+    }
+}

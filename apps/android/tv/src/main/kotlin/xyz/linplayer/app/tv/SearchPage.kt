@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,10 +27,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Icon
 import kotlinx.coroutines.FlowPreview
@@ -98,7 +102,7 @@ fun SearchPage() {
     var withEps by keepState("tv.search.eps") { false }
     var history by remember { mutableStateOf<List<String>>(emptyList()) }
     var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
-    var suppressSuggestFor by remember { mutableStateOf<String?>(null) }
+    var suppressSuggestFor by remember { mutableStateOf<String?>(q.trim().takeIf { it.isNotEmpty() }) }
     var servers by remember { mutableIntStateOf(0) }
     var result by remember { mutableStateOf<Block<List<Hit>>?>(null) }
     var retry by remember { mutableIntStateOf(0) }
@@ -114,6 +118,8 @@ fun SearchPage() {
                     if (ev.submit) {
                         val w = ev.text.trim()
                         if (w.isNotEmpty()) {
+                            suppressSuggestFor = w
+                            suggestions = emptyList()
                             aggQ = w
                             scope.launch {
                                 history = runCatching { app.call("prefs.pushSearch", args("query" to w)) }
@@ -191,12 +197,23 @@ fun SearchPage() {
 
     val rail = LocalRailFocus.current
     val mem = LocalFocusMemory.current
+    val firstSuggestFocus = remember { FocusRequester() }
+    val showSuggest = q.trim().isNotEmpty() && suggestions.isNotEmpty()
     Box(Modifier.fillMaxSize()) {
         Row(Modifier.contentArea()) {
-            Column(Modifier.width(300.dp)) {
+            Column(Modifier.width(300.dp).fillMaxHeight()) {
                 TvTextField(
-                    q, { q = it }, "搜索片名 / 首字母", 300.dp,
-                    Modifier.memo("search.input", initial = true).focusProperties { if (rail != null) up = rail },
+                    q, { next ->
+                        q = next
+                        if (next.trim().isEmpty()) {
+                            suggestions = emptyList()
+                            suppressSuggestFor = null
+                        }
+                    }, "搜索片名 / 首字母", 300.dp,
+                    Modifier.memo("search.input", initial = true).focusProperties {
+                        if (rail != null) up = rail
+                        if (showSuggest) down = firstSuggestFocus
+                    },
                     icon = LpIcons.search, onSubmit = {
                         val w = it.trim()
                         suppressSuggestFor = w.takeIf { s -> s.isNotEmpty() }
@@ -206,22 +223,37 @@ fun SearchPage() {
                     },
                 )
                 Spacer(Modifier.height(TvSp.x16))
-                val showSuggest = q.trim().isNotEmpty() && suggestions.isNotEmpty()
                 if (showSuggest) {
                     TvText("搜索联想", t.meta, TvC.fg3)
                     Spacer(Modifier.height(TvSp.x6))
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(TvSp.x2)) {
-                        items(suggestions, key = { "sug:$it" }) { term ->
-                            TvListRow(Modifier.memo("search.sug.$term"), height = t.rowH, onClick = {
-                                suppressSuggestFor = term
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(TvSp.x2),
+                        contentPadding = PaddingValues(bottom = TvSp.x12),
+                    ) {
+                        itemsIndexed(suggestions, key = { _, term -> "sug:$term" }) { idx, term ->
+                            val rowMod = if (idx == 0) {
+                                Modifier.focusRequester(firstSuggestFocus).memo("search.sug.$term")
+                            } else {
+                                Modifier.memo("search.sug.$term")
+                            }
+                            TvListRow(rowMod, height = t.rowH, onClick = {
+                                val picked = term.trim()
+                                suppressSuggestFor = picked
                                 suggestions = emptyList()
-                                q = term
-                                remember(term)
-                                if (aggregate) aggQ = term
+                                q = picked
+                                remember(picked)
+                                if (aggregate) aggQ = picked
+                                // 联想列表卸载后当前持焦行会从树上移除，归还焦点给搜索框防止遥控器失焦
+                                mem.key = "search.input"
+                                scope.launch {
+                                    withFrameNanos { }
+                                    mem.restore("search.input")
+                                }
                             }) {
                                 Icon(LpIcons.search, null, Modifier.size(t.iconS))
                                 Spacer(Modifier.width(TvSp.x8))
-                                RowText(term, t.body)
+                                Box(Modifier.weight(1f)) { RowText(term, t.body) }
                             }
                         }
                     }
@@ -241,17 +273,22 @@ fun SearchPage() {
                         })
                     }
                     Spacer(Modifier.height(TvSp.x6))
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(TvSp.x2)) {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(TvSp.x2),
+                        contentPadding = PaddingValues(bottom = TvSp.x12),
+                    ) {
                         items(history, key = { it }) { term ->
                             TvListRow(Modifier.memo("search.h.$term"), height = t.rowH, onClick = {
-                                suppressSuggestFor = term.trim()
+                                val picked = term.trim()
+                                suppressSuggestFor = picked
                                 suggestions = emptyList()
-                                q = term
-                                if (aggregate) aggQ = term.trim()
+                                q = picked
+                                if (aggregate) aggQ = picked
                             }) {
                                 Icon(LpIcons.search, null, Modifier.size(t.iconS))
                                 Spacer(Modifier.width(TvSp.x8))
-                                RowText(term, t.body)
+                                Box(Modifier.weight(1f)) { RowText(term, t.body) }
                             }
                         }
                     }

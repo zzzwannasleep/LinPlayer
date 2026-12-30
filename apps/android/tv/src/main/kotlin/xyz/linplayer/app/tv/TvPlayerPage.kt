@@ -153,7 +153,41 @@ internal class PlayerUi {
     var skipOutroPref by mutableStateOf<Boolean?>(null)
     var shaderName by mutableStateOf<String?>(null)
     var lineName by mutableStateOf<String?>(null)
+    var onlineSubSessionId by mutableStateOf("")
+    var onlineSubs by mutableStateOf<List<LoadedOnlineSub>>(emptyList())
+    var suggestedZhHit by mutableStateOf<SubtitleHitUi?>(null)
+    var suggestedZhLoading by mutableStateOf(false)
+    var itemOriginalTitle by mutableStateOf("")
+    var itemFileName by mutableStateOf("")
+    var itemLocalPath by mutableStateOf("")
+    var itemTmdbId by mutableStateOf("")
+    var itemImdbId by mutableStateOf("")
+    var itemIsMovie by mutableStateOf(true)
+    var itemSeason by mutableIntStateOf(0)
+    var itemEpisode by mutableIntStateOf(0)
+    var sourceDanmakuInput by mutableStateOf<JsonObject?>(null)
     val hasEpisodes get() = seasonId != null || seriesId != null
+
+    fun onlineSubMediaContext(target: TvRoute.Player): OnlineSubMediaContext {
+        val baseTitle = title.substringBefore(" · ").trim().ifBlank { target.title.substringBefore(" · ").trim() }
+        val aliases = listOf(baseTitle, itemOriginalTitle, target.title)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        return OnlineSubMediaContext(
+            query = baseTitle.ifBlank { target.title },
+            aliases = aliases,
+            fileName = itemFileName.ifBlank { target.title },
+            localPath = itemLocalPath,
+            tmdbId = itemTmdbId,
+            imdbId = itemImdbId,
+            isMovie = itemIsMovie,
+            season = itemSeason,
+            episode = itemEpisode,
+            durationMs = (duration * 1000.0).toLong().coerceAtLeast(0L),
+            sessionId = onlineSubSessionId.ifBlank { "tv-${target.itemId}" },
+        )
+    }
 
     /** 当前片源实际可用的层栈:无版本/无分集/无季度时自动跳过对应层,不留空抽屉。 */
     fun decks(): List<PlayerDeck> = buildList {
@@ -257,7 +291,14 @@ fun TvPlayerPage(r: TvRoute.Player) {
         switching = true
         try {
             cancelPreview()
+            val prevSessionId = ui.onlineSubSessionId
             ui.tracks = emptyList()
+            ui.onlineSubs = emptyList()
+            ui.suggestedZhHit = null
+            ui.suggestedZhLoading = false
+            if (prevSessionId.isNotBlank()) {
+                app.bg.launch { callSubtitlesCleanup(app, prevSessionId) }
+            }
             runCatching { app.call("player.stopPlayback", args("pos" to ui.position)) }
             overlay.close()
             target = next
@@ -289,14 +330,36 @@ fun TvPlayerPage(r: TvRoute.Player) {
         ui.everMoved = false; ui.buffering = true; ui.position = 0.0; ui.duration = 0.0
         ui.failed = null; ui.noVideo = null; ui.nextCard = false; ui.skipWhat = null; ui.osd = true
         ui.title = target.title
+        ui.onlineSubSessionId = "tv-${target.itemId}-${System.currentTimeMillis()}"
+        ui.onlineSubs = emptyList()
+        ui.suggestedZhHit = null
+        ui.suggestedZhLoading = false
+        ui.itemOriginalTitle = ""
+        ui.itemFileName = target.title
+        ui.itemLocalPath = ""
+        ui.itemTmdbId = ""
+        ui.itemImdbId = ""
+        ui.itemIsMovie = true
+        ui.itemSeason = 0
+        ui.itemEpisode = 0
+        ui.sourceDanmakuInput = null
         Libass.reset()
         runCatching {
             when {
-                target.download -> app.call("player.playLocal", args("id" to target.itemId))
+                target.download -> {
+                    val r = app.call("player.playLocal", args("id" to target.itemId)).obj()
+                    val lp = r.str("local_path") ?: r.str("path") ?: ""
+                    if (lp.isNotBlank()) ui.itemLocalPath = lp
+                }
                 // 数据源:取流、解析、请求头都在核心层(source.playItem)
                 target.src != null -> app.call("source.playItem", kotlinx.serialization.json.Json.parseToJsonElement(target.src!!) as kotlinx.serialization.json.JsonObject)
-                target.localEntry -> app.call("source.play", args("entry_id" to target.itemId, "entry_name" to target.title,
-                    "resume_secs" to (target.resumeAt ?: 0.0)))
+                target.localEntry -> {
+                    val r = app.call("source.play", args("entry_id" to target.itemId, "entry_name" to target.title,
+                        "resume_secs" to (target.resumeAt ?: 0.0))).obj()
+                    val lp = r.str("local_path") ?: r.str("path") ?: ""
+                    if (lp.isNotBlank()) ui.itemLocalPath = lp
+                    ui.sourceDanmakuInput = r?.get("danmaku_input").obj()
+                }
                 else -> {
                     // 没按过版本确认就不传 media_source_id(§11.2):否则核心层的版本正则整个被跳过
                     val a = buildMap<String, Any> {
@@ -327,7 +390,14 @@ fun TvPlayerPage(r: TvRoute.Player) {
             ui.failed = e.message ?: "起播失败"
         }
         runCatching { app.call("companion.setNowPlaying", args("title" to target.title)) }
-        if (!target.localEntry && !target.download && target.src == null) launch { startDanmakuFor(app, target.itemId) }
+        launch {
+            startDanmakuFor(
+                app,
+                target.itemId,
+                fallbackTitle = target.title,
+                danmakuInputOverride = ui.sourceDanmakuInput,
+            )
+        }
     }
 
     // 剧集上下文、季度列表、规格行、杂项当前值、章节 / 片头片尾
@@ -352,6 +422,18 @@ fun TvPlayerPage(r: TvRoute.Player) {
         if (target.localEntry || target.download) return@LaunchedEffect
         val d = runCatching { app.call("emby.itemDetail", args("item_id" to target.itemId)) }.getOrNull().obj()
         if (d != null) {
+            ui.itemOriginalTitle = d.str("original_title").orEmpty()
+            ui.itemFileName = d.str("file_name")?.takeIf { it.isNotBlank() }
+                ?: d.str("path")?.substringAfterLast('/')?.substringAfterLast('\\')?.takeIf { it.isNotBlank() }
+                ?: d.str("name").orEmpty()
+            val providers = d["provider_ids"].obj()
+            ui.itemTmdbId = d.str("tmdb_id")?.takeIf { it.isNotBlank() }
+                ?: providers.str("Tmdb") ?: providers.str("tmdb") ?: ""
+            ui.itemImdbId = d.str("imdb_id")?.takeIf { it.isNotBlank() }
+                ?: providers.str("Imdb") ?: providers.str("imdb") ?: ""
+            ui.itemIsMovie = d.str("type_") != "Episode"
+            ui.itemSeason = d.long("season_no")?.toInt() ?: 0
+            ui.itemEpisode = d.long("episode_no")?.toInt() ?: 0
             exoBridge?.updateMeta(
                 ExoMediaMeta(
                     itemId = target.itemId,
@@ -614,6 +696,63 @@ fun TvPlayerPage(r: TvRoute.Player) {
             app.bg.launch { runCatching { app.call("localmedia.reportMediaInfo", payload) } }
         }
     }
+    // 无中文字幕时静默自动匹配推荐字幕（auto_suggest_zh，换集自动取消）
+    var suggestChecked by remember(target) { mutableStateOf(false) }
+    LaunchedEffect(target, ui.everMoved, ui.tracks.size, ui.exoTrackTick) {
+        if (suggestChecked || !ui.everMoved) return@LaunchedEffect
+        if (exo == null && ui.tracks.isEmpty()) return@LaunchedEffect
+        delay(2200)
+        if (suggestChecked) return@LaunchedEffect
+        suggestChecked = true
+        val cfg = runCatching { callSubtitlesGetConfig(app) }.getOrNull() ?: return@LaunchedEffect
+        if (!cfg.autoSuggestZh) return@LaunchedEffect
+        if (hasChineseSubtitleTrack(ui.tracks, exo)) return@LaunchedEffect
+        val suggested = runCatching {
+            callSubtitlesSuggestZh(app, ui.onlineSubMediaContext(target))
+        }.getOrNull() ?: return@LaunchedEffect
+        if (suggested.found && suggested.hit != null && ui.onlineSubs.isEmpty()) {
+            ui.suggestedZhHit = suggested.hit
+        }
+    }
+
+    fun acceptSuggestedZh() {
+        val hit = ui.suggestedZhHit ?: return
+        if (ui.suggestedZhLoading) return
+        ui.suggestedZhLoading = true
+        val sid = ui.onlineSubSessionId
+        scope.launch {
+            runCatching { callSubtitlesDownload(app, hit.source, hit.id, sid) }
+                .onSuccess { dl ->
+                    ui.suggestedZhLoading = false
+                    if (dl.localPath.isNotBlank()) {
+                        val mounted = runCatching {
+                            mountOnlineSubtitle(
+                                app = app,
+                                ui = ui,
+                                exo = exo,
+                                localPath = dl.localPath,
+                                title = dl.title.ifBlank { hit.displayTitle },
+                                ext = dl.ext.ifBlank { hit.ext },
+                                secondary = false,
+                            )
+                        }.onFailure { app.report(it) }.getOrNull()
+                        ui.suggestedZhHit = null
+                        if (mounted != null) {
+                            app.toast("已加载匹配中文字幕：${mounted.title}", xyz.linplayer.app.data.ToastKind.Ok)
+                        }
+                    } else {
+                        ui.suggestedZhHit = null
+                        app.toast(dl.message.ifBlank { "加载匹配字幕失败" }, xyz.linplayer.app.data.ToastKind.Error)
+                    }
+                }
+                .onFailure { err ->
+                    ui.suggestedZhLoading = false
+                    ui.suggestedZhHit = null
+                    app.report(err)
+                }
+        }
+    }
+
     // 进度上报:播放中每 10s 一次
     LaunchedEffect(target) {
         if (target.localEntry || target.download) return@LaunchedEffect
@@ -801,7 +940,9 @@ fun TvPlayerPage(r: TvRoute.Player) {
             Libass.reset()
             // ★ 收尾走 app.bg:页面的协程作用域正被取消,挂在它上面的上报一件都不跑。**落库失败也要离页**
             val pos = if (ui.duration > 0 && ui.position >= ui.duration - 2) ui.duration else ui.position
+            val sid = ui.onlineSubSessionId
             app.bg.launch {
+                if (sid.isNotBlank()) callSubtitlesCleanup(app, sid)
                 runCatching { app.call("player.stopPlayback", args("pos" to pos)) }
                 runCatching { app.call("companion.setNowPlaying", args("title" to "")) }
             }
@@ -815,6 +956,9 @@ fun TvPlayerPage(r: TvRoute.Player) {
         val now = android.os.SystemClock.uptimeMillis()
         when {
             ui.preview != null -> cancelPreview()
+            ui.suggestedZhHit != null && !ui.osd -> {
+                ui.suggestedZhHit = null
+            }
             ui.osd -> {
                 ui.lastDeckDir = -1
                 ui.deckIndex = -1
@@ -939,6 +1083,8 @@ fun TvPlayerPage(r: TvRoute.Player) {
                 if (ui.hold) { ui.hold = false; doSpeed(ui.speed); return true }
                 if (ui.skipWhat != null) {
                     skipNow(ui, target, ::doSeek)
+                } else if (ui.suggestedZhHit != null) {
+                    acceptSuggestedZh()
                 } else {
                     val wantPause = !ui.paused
                     doPause(wantPause)
@@ -1212,6 +1358,16 @@ fun TvPlayerPage(r: TvRoute.Player) {
                 onSkip = { skipNow(ui, target, ::doSeek) },
             )
             if (ui.skipWhat != null && !ui.osd && !overlay.isOpen) SkipButton(ui) { skipNow(ui, target, ::doSeek) }
+            else ui.suggestedZhHit?.let { hit ->
+                if (!ui.osd && !overlay.isOpen && !ui.nextCard) {
+                    TvOnlineSubSuggestBanner(
+                        hit = hit,
+                        loading = ui.suggestedZhLoading,
+                        onAccept = { acceptSuggestedZh() },
+                        onDismiss = { ui.suggestedZhHit = null },
+                    )
+                }
+            }
             ui.noVideo?.let { NoVideoCard(ui, it) }
             if (ui.nextCard) ui.next(target.itemId)?.let { n ->
                 NextCard(n, if (UiPrefs.tvAutoNext.value) ui.countdown else null) {

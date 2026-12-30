@@ -176,6 +176,17 @@ pub(super) struct ActivePlayItem {
     pub(super) season_id: String,
     pub(super) local_path: String,
     pub(super) sibling_ids: Vec<String>,
+    pub(super) title: String,
+    pub(super) aliases: Vec<String>,
+    pub(super) file_name: String,
+    pub(super) tmdb_id: String,
+    pub(super) imdb_id: String,
+    pub(super) is_movie: bool,
+    pub(super) season: i32,
+    pub(super) episode: i32,
+    pub(super) is_local_file: bool,
+    pub(super) genres: Vec<String>,
+    pub(super) bgm_id: Option<i64>,
 }
 
 impl ActivePlayItem {

@@ -114,6 +114,8 @@ export component QuickSearchOverlay inherits Rectangle {
     callback open-item(string);
     callback dismissed();
 
+    private property <int> max-suggestions: root.quick-results.length > 0 ? 4 : 5;
+
     width: 100%;
     height: 100%;
     visible: root.open;
@@ -129,7 +131,8 @@ export component QuickSearchOverlay inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: 88px;
         width: min(620px, parent.width - 48px);
-        height: min(500px, card-col.preferred-height + 24px);
+        height: min(min(540px, max(220px, parent.height - 140px)), card-col.preferred-height + 24px);
+        clip: true;
         border-radius: Theme.radius-lg;
         background: Theme.surface-card;
         border-width: 1px;
@@ -144,7 +147,9 @@ export component QuickSearchOverlay inherits Rectangle {
             x: 16px;
             y: 12px;
             width: parent.width - 32px;
-            spacing: 12px;
+            height: parent.height - 24px;
+            alignment: start;
+            spacing: 10px;
 
             HorizontalLayout {
                 height: 44px;
@@ -191,145 +196,176 @@ export component QuickSearchOverlay inherits Rectangle {
 
             Rectangle { height: 1px; background: Theme.border; }
 
-            if root.query != "" && root.suggestions.length > 0: VerticalLayout {
-                spacing: 6px;
-                Text {
-                    text: "搜索联想";
-                    color: Theme.text-muted;
-                    font-size: 11px;
-                    font-weight: 600;
-                }
-                Flickable {
-                    height: 30px;
-                    width: 100%;
-                    interactive: true;
-                    content-height: 30px;
-                    content-width: qs-sug-row.preferred-width;
-                    qs-sug-row := HorizontalLayout {
-                        spacing: 8px;
+            if (root.query != "" && root.suggestions.length > 0)
+                || (root.query == "" && root.history.length > 0)
+                || root.quick-results.length > 0: Flickable {
+                vertical-stretch: 1;
+                min-height: 0px;
+                preferred-height: middle-col.preferred-height;
+                content-width: self.width;
+                content-height: middle-col.preferred-height;
+                interactive: true;
+
+                middle-col := VerticalLayout {
+                    width: parent.width;
+                    alignment: start;
+                    spacing: 10px;
+
+                    if root.query != "" && root.suggestions.length > 0: VerticalLayout {
                         alignment: start;
-                        for term in root.suggestions: Rectangle {
-                            height: 28px;
-                            width: self.preferred-width;
-                            border-radius: Theme.radius-pill;
-                            background: qs-sug-ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill;
-                            border-width: 1px;
-                            border-color: Theme.border;
+                        spacing: 4px;
+                        Text {
+                            text: "搜索联想";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            font-weight: 600;
+                        }
+                        VerticalLayout {
+                            alignment: start;
+                            spacing: 2px;
+                            for term[idx] in root.suggestions: Rectangle {
+                                visible: idx < root.max-suggestions;
+                                height: idx < root.max-suggestions ? 34px : 0px;
+                                clip: true;
+                                border-radius: Theme.radius-sm;
+                                background: qs-sug-ta.has-hover ? Theme.surface-hover : transparent;
+                                animate background { duration: 100ms; }
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 12px;
+                                    spacing: 10px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Image {
+                                            source: @image-url("../icons/search.svg");
+                                            width: 14px;
+                                            height: 14px;
+                                            colorize: Theme.text-muted;
+                                        }
+                                    }
+                                    Text {
+                                        text: term;
+                                        color: Theme.text;
+                                        font-size: 13px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+                                qs-sug-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.query = term;
+                                        root.submit-search(term);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.query != "" && root.suggestions.length > 0 && root.quick-results.length > 0: Rectangle {
+                        height: 1px;
+                        background: Theme.border;
+                    }
+
+                    if root.query == "" && root.history.length > 0: VerticalLayout {
+                        alignment: start;
+                        spacing: 8px;
+                        Text {
+                            text: "最近搜索";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            font-weight: 600;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            for h in root.history: Rectangle {
+                                height: 28px;
+                                width: self.preferred-width;
+                                border-radius: Theme.radius-pill;
+                                background: h-ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill;
+                                border-width: 1px;
+                                border-color: Theme.border;
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    Text {
+                                        text: h;
+                                        color: Theme.text;
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                h-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.query = h;
+                                        root.submit-search(h);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.quick-results.length > 0: VerticalLayout {
+                        alignment: start;
+                        spacing: 4px;
+                        for it[idx] in root.quick-results: Rectangle {
+                            visible: idx < 6;
+                            height: idx < 6 ? 48px : 0px;
+                            clip: true;
+                            border-radius: Theme.radius-sm;
+                            background: qr-ta.has-hover ? Theme.surface-hover : transparent;
                             HorizontalLayout {
-                                padding-left: 12px;
+                                padding-left: 10px;
                                 padding-right: 12px;
-                                Text {
-                                    text: term;
-                                    color: Theme.text;
-                                    font-size: 12px;
+                                spacing: 12px;
+                                Rectangle {
+                                    width: 28px;
+                                    height: 38px;
+                                    y: 5px;
+                                    border-radius: 4px;
+                                    clip: true;
+                                    background: Theme.placeholder-bg;
+                                    if it.has-poster: Image {
+                                        source: it.poster;
+                                        width: 100%;
+                                        height: 100%;
+                                        image-fit: cover;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    spacing: 2px;
+                                    Text {
+                                        text: it.title;
+                                        color: Theme.text;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: it.subtitle != "" ? it.subtitle : it.year;
+                                        color: Theme.text-muted;
+                                        font-size: 11px;
+                                        overflow: elide;
+                                    }
+                                }
+                                if it.rating != "": Text {
+                                    text: "★ " + it.rating;
+                                    color: Theme.gold;
+                                    font-size: 11px;
+                                    font-weight: 700;
                                     vertical-alignment: center;
                                 }
                             }
-                            qs-sug-ta := TouchArea {
+                            qr-ta := TouchArea {
                                 mouse-cursor: pointer;
-                                clicked => {
-                                    root.query = term;
-                                    root.submit-search(term);
-                                }
+                                clicked => { root.open-item(it.id); }
                             }
                         }
-                    }
-                }
-            }
-
-            if root.query == "" && root.history.length > 0: VerticalLayout {
-                spacing: 8px;
-                Text {
-                    text: "最近搜索";
-                    color: Theme.text-muted;
-                    font-size: 11px;
-                    font-weight: 600;
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    for h in root.history: Rectangle {
-                        height: 28px;
-                        width: self.preferred-width;
-                        border-radius: Theme.radius-pill;
-                        background: h-ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill;
-                        border-width: 1px;
-                        border-color: Theme.border;
-                        HorizontalLayout {
-                            padding-left: 12px;
-                            padding-right: 12px;
-                            Text {
-                                text: h;
-                                color: Theme.text;
-                                font-size: 12px;
-                                vertical-alignment: center;
-                            }
-                        }
-                        h-ta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                root.query = h;
-                                root.submit-search(h);
-                            }
-                        }
-                    }
-                }
-            }
-
-            if root.quick-results.length > 0: VerticalLayout {
-                spacing: 4px;
-                for it[idx] in root.quick-results: Rectangle {
-                    visible: idx < 6;
-                    height: idx < 6 ? 48px : 0px;
-                    border-radius: Theme.radius-sm;
-                    background: qr-ta.has-hover ? Theme.surface-hover : transparent;
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 12px;
-                        spacing: 12px;
-                        Rectangle {
-                            width: 28px;
-                            height: 38px;
-                            y: 5px;
-                            border-radius: 4px;
-                            clip: true;
-                            background: Theme.placeholder-bg;
-                            if it.has-poster: Image {
-                                source: it.poster;
-                                width: 100%;
-                                height: 100%;
-                                image-fit: cover;
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            horizontal-stretch: 1;
-                            spacing: 2px;
-                            Text {
-                                text: it.title;
-                                color: Theme.text;
-                                font-size: 13px;
-                                font-weight: 600;
-                                overflow: elide;
-                            }
-                            Text {
-                                text: it.subtitle != "" ? it.subtitle : it.year;
-                                color: Theme.text-muted;
-                                font-size: 11px;
-                                overflow: elide;
-                            }
-                        }
-                        if it.rating != "": Text {
-                            text: "★ " + it.rating;
-                            color: Theme.gold;
-                            font-size: 11px;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                        }
-                    }
-                    qr-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.open-item(it.id); }
                     }
                 }
             }
@@ -341,18 +377,20 @@ export component QuickSearchOverlay inherits Rectangle {
                 HorizontalLayout {
                     padding-left: 12px;
                     padding-right: 12px;
-                    alignment: space-between;
+                    spacing: 10px;
                     Text {
                         text: "在完整搜索页中查看 “" + root.query + "” 的全部结果（支持跨服聚合 / 含分集）";
                         color: Theme.text-secondary;
                         font-size: 12px;
                         vertical-alignment: center;
                         overflow: elide;
+                        horizontal-stretch: 1;
                     }
                     Text {
-                        text: "回车 ↵";
+                        text: "Enter";
                         color: Theme.text-muted;
                         font-size: 11px;
+                        font-weight: 600;
                         vertical-alignment: center;
                     }
                 }

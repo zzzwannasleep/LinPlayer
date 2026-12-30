@@ -440,6 +440,15 @@ object LinPlayerCommandNames {
         "clouddrive.loginToken",
         "clouddrive.listSpaces",
         "clouddrive.setSpace",
+        "subtitles.search",
+        "subtitles.expand",
+        "subtitles.download",
+        "subtitles.beginVerify",
+        "subtitles.verifyChallenge",
+        "subtitles.getConfig",
+        "subtitles.setConfig",
+        "subtitles.cleanup",
+        "subtitles.suggestZh",
     )
 }
 
@@ -1294,3 +1303,23 @@ suspend fun LinPlayerCommands.clouddriveListSpaces(args: Map<String, Any?>? = nu
     call("clouddrive.listSpaces", args)
 suspend fun LinPlayerCommands.clouddriveSetSpace(args: Map<String, Any?>? = null): JsonElement =
     call("clouddrive.setSpace", args)
+
+// ---- 在线字幕 · subtitles.* (9 条) ----
+suspend fun LinPlayerCommands.subtitlesSearch(args: Map<String, Any?>? = null): JsonElement =
+    call("subtitles.search", args)
+suspend fun LinPlayerCommands.subtitlesExpand(args: Map<String, Any?>? = null): JsonElement =
+    call("subtitles.expand", args)
+suspend fun LinPlayerCommands.subtitlesDownload(args: Map<String, Any?>? = null): JsonElement =
+    call("subtitles.download", args)
+suspend fun LinPlayerCommands.subtitlesBeginVerify(args: Map<String, Any?>? = null): JsonElement =
+    call("subtitles.beginVerify", args)
+suspend fun LinPlayerCommands.subtitlesVerifyChallenge(args: Map<String, Any?>? = null): JsonElement =
+    call("subtitles.verifyChallenge", args)
+suspend fun LinPlayerCommands.subtitlesGetConfig(args: Map<String, Any?>? = null): JsonElement =
+    call("subtitles.getConfig", args)
+suspend fun LinPlayerCommands.subtitlesSetConfig(args: Map<String, Any?>? = null): JsonElement =
+    call("subtitles.setConfig", args)
+suspend fun LinPlayerCommands.subtitlesCleanup(args: Map<String, Any?>? = null): JsonElement =
+    call("subtitles.cleanup", args)
+suspend fun LinPlayerCommands.subtitlesSuggestZh(args: Map<String, Any?>? = null): JsonElement =
+    call("subtitles.suggestZh", args)

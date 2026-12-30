@@ -501,6 +501,34 @@ export struct TrackItemData {
     title: string,
     lang: string,
     selected: bool,
+    online-owned: bool,
+}
+
+export struct OnlineSubHitData {
+    id: string,
+    source: string,
+    source-label: string,
+    title: string,
+    heading: string,
+    summary: string,
+    lang-label: string,
+    action: string,          // "download" | "expand" | "web"
+    web-url: string,
+    exact-match: bool,
+    duration-unknown: bool,
+    ext: string,
+}
+
+export struct OnlineSubSourceStatusData {
+    source: string,
+    name: string,
+    enabled: bool,
+    requires-verify: bool,
+    verify-state: string,    // "none" | "verified" | "unverified" | "expired"
+    verify-label: string,
+    configured: bool,
+    active-mirror: string,
+    message: string,
 }
 
 export struct DanmakuLineData {

@@ -10,6 +10,7 @@ use crate::pages::{AppCtx, str_field};
 use crate::win_chrome;
 
 use super::helpers::{apply_aspect_ratio, load_persisted_aspect};
+use super::online_sub::build_default_search_query;
 use super::state::{PlayTarget, PlayerLaunchSpec, spawn_player_window};
 use super::PlayerController;
 
@@ -131,6 +132,7 @@ impl PlayerController {
         let ctx_bg = ctx.clone();
         let ctrl_bg = Arc::clone(self);
         self.media_info_reported.store(false, Ordering::Release);
+        let play_gen = self.reset_online_sub_session(ctx, false);
 
         std::thread::spawn(move || {
             {
@@ -138,6 +140,17 @@ impl PlayerController {
                 act.item_id = item_id.clone();
                 act.server = sess.server.clone();
                 act.local_path.clear();
+                act.title.clear();
+                act.aliases.clear();
+                act.file_name.clear();
+                act.tmdb_id.clear();
+                act.imdb_id.clear();
+                act.is_movie = false;
+                act.season = 0;
+                act.episode = 0;
+                act.is_local_file = false;
+                act.genres.clear();
+                act.bgm_id = None;
             }
 
             // 1) 并行拉取元数据（标题/剧集/章节/选集/弹幕），绝不阻塞 player_play 首帧起播！
@@ -208,13 +221,39 @@ impl PlayerController {
                         series
                     };
 
+                    let tmdb_id = detail
+                        .get("tmdb_id")
+                        .and_then(|v| {
+                            v.as_str()
+                                .map(String::from)
+                                .or_else(|| v.as_i64().filter(|n| *n > 0).map(|n| n.to_string()))
+                        })
+                        .unwrap_or_default();
+                    let imdb_id = str_field(&detail, "imdb_id");
+                    let is_movie = raw_type == "Movie"
+                        || (raw_type != "Episode" && series_id.is_empty() && sub.is_empty());
+
                     {
                         let mut act = ctrl_meta.active_item.write().unwrap();
                         if act.item_id == item_id_meta {
                             act.series_id = series_id.clone();
                             act.season_id = season_id.clone();
+                            act.title = dm_title.clone();
+                            act.aliases = dm_alt_titles.clone();
+                            act.file_name = dm_file_name.clone();
+                            act.tmdb_id = tmdb_id;
+                            act.imdb_id = imdb_id;
+                            act.is_movie = is_movie;
+                            act.season = dm_season_no.unwrap_or(0) as i32;
+                            act.episode = dm_episode_no.unwrap_or(0) as i32;
+                            act.is_local_file = false;
+                            act.genres = dm_genres.clone();
+                            act.bgm_id = dm_bgm_id;
                         }
                     }
+
+                    let sub_query_default = build_default_search_query(&dm_title, &dm_alt_titles);
+                    ctrl_meta.prefill_online_sub_query(sub_query_default, false);
 
                     let ov_weak = ctrl_meta.overlay.clone();
                     let host_weak = ctrl_meta.host_ui.clone();
@@ -345,6 +384,9 @@ impl PlayerController {
             }
 
             std::thread::sleep(Duration::from_millis(180));
+            if ctrl_bg.playback_gen.load(Ordering::Acquire) != play_gen {
+                return;
+            }
             ctrl_bg.refresh_tracks(&ctx_bg);
             if let Some(aid) = pre_audio {
                 let _ = ctx_bg.core.player_set_track(json!({ "kind": "audio", "id": aid }));
@@ -357,6 +399,12 @@ impl PlayerController {
                 // 若未在详情页显式覆写，则自动还原该季/剧记住的手动音轨/主字幕/第二字幕选择
                 ctrl_bg.apply_remembered_season_tracks(&ctx_bg);
             }
+            let current_tracks = ctrl_bg
+                .last_tracks
+                .read()
+                .map(|v| v.clone())
+                .unwrap_or_default();
+            ctrl_bg.maybe_trigger_auto_suggest_zh(&ctx_bg, &current_tracks);
             let _ = parent_hwnd;
         });
     }
@@ -377,6 +425,7 @@ impl PlayerController {
         let ctx_bg = ctx.clone();
         let ctrl_bg = Arc::clone(self);
         self.media_info_reported.store(false, Ordering::Release);
+        let play_gen = self.reset_online_sub_session(ctx, false);
         std::thread::spawn(move || {
             if let Err(e) = ctx_bg.core.player_play_local(json!({
                 "id": download_id,
@@ -389,6 +438,9 @@ impl PlayerController {
                 return;
             }
             std::thread::sleep(Duration::from_millis(400));
+            if ctrl_bg.playback_gen.load(Ordering::Acquire) != play_gen {
+                return;
+            }
             ctrl_bg.refresh_tracks(&ctx_bg);
         });
     }
@@ -486,6 +538,7 @@ impl PlayerController {
             .map(|s| s.server_name)
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "网盘直连播放".to_string());
+        let play_gen = self.reset_online_sub_session(ctx, false);
         {
             let mut act = self.active_item.write().unwrap();
             act.item_id.clear();
@@ -494,7 +547,19 @@ impl PlayerController {
             act.season_id.clear();
             act.sibling_ids.clear();
             act.local_path = entry_id.clone();
+            act.title = stem.clone();
+            act.aliases.clear();
+            act.file_name = display_name.clone();
+            act.tmdb_id.clear();
+            act.imdb_id.clear();
+            act.is_movie = false;
+            act.season = 0;
+            act.episode = 0;
+            act.is_local_file = false;
+            act.genres.clear();
+            act.bgm_id = None;
         }
+        self.prefill_online_sub_query(stem.clone(), false);
         let ov_weak = self.overlay.clone();
         let host_weak = self.host_ui.clone();
         let title_ui = display_name.clone();
@@ -523,19 +588,85 @@ impl PlayerController {
             if !server_id.is_empty() {
                 payload["server_id"] = json!(server_id);
             }
-            if let Err(e) = ctx_bg.core.source_play(payload) {
-                ctx_bg.toast(e.advice(), true);
-                let c2 = ctx_bg.clone();
-                let ctrl2 = Arc::clone(&ctrl_bg);
-                let _ = slint::invoke_from_event_loop(move || ctrl2.stop(&c2));
-                return;
+            let play_res = match ctx_bg.core.source_play(payload) {
+                Ok(v) => v,
+                Err(e) => {
+                    ctx_bg.toast(e.advice(), true);
+                    let c2 = ctx_bg.clone();
+                    let ctrl2 = Arc::clone(&ctrl_bg);
+                    let _ = slint::invoke_from_event_loop(move || ctrl2.stop(&c2));
+                    return;
+                }
+            };
+            // 若该网盘/本地文件已刮削，消费 source.play 附带的 danmaku_input 精准元数据
+            let scraped_dm = play_res
+                .get("danmaku_input")
+                .filter(|v| v.is_object())
+                .cloned();
+            let dm_in = if let Some(mut meta) = scraped_dm {
+                if let Some(obj) = meta.as_object_mut() {
+                    if obj.get("file_name").and_then(Value::as_str).unwrap_or("").is_empty() {
+                        obj.insert("file_name".into(), json!(display_name));
+                    }
+                    let scraped_title = obj
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let scraped_alts: Vec<String> = obj
+                        .get("alt_titles")
+                        .and_then(Value::as_array)
+                        .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+                        .unwrap_or_default();
+                    let scraped_genres: Vec<String> = obj
+                        .get("genres")
+                        .and_then(Value::as_array)
+                        .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+                        .unwrap_or_default();
+                    let scraped_s = obj.get("season_no").and_then(Value::as_i64).unwrap_or(0) as i32;
+                    let scraped_e = obj.get("episode_no").and_then(Value::as_i64).unwrap_or(0) as i32;
+                    if !scraped_title.is_empty() {
+                        if let Ok(mut act) = ctrl_bg.active_item.write() {
+                            act.title = scraped_title.clone();
+                            act.aliases = scraped_alts;
+                            act.genres = scraped_genres;
+                            act.season = scraped_s;
+                            act.episode = scraped_e;
+                        }
+                        let ov_w = ctrl_bg.overlay.clone();
+                        let q = scraped_title;
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ov) = ov_w.upgrade() {
+                                ov.set_dm_search_input(q.into());
+                            }
+                        });
+                    }
+                }
+                meta
+            } else {
+                json!({ "title": stem, "file_name": display_name })
+            };
+            // 并行自动匹配弹幕，不阻塞音轨/字幕刷新
+            {
+                let c_dm = ctx_bg.clone();
+                let ctrl_dm = Arc::clone(&ctrl_bg);
+                std::thread::spawn(move || {
+                    if let Ok(items) = c_dm.core.danmaku_auto_load(json!({ "input": dm_in })) {
+                        ctrl_dm.apply_danmaku_items(&c_dm, items);
+                    }
+                });
             }
             std::thread::sleep(Duration::from_millis(400));
-            ctrl_bg.refresh_tracks(&ctx_bg);
-            let dm_in = json!({ "title": stem, "file_name": display_name });
-            if let Ok(items) = ctx_bg.core.danmaku_auto_load(json!({ "input": dm_in })) {
-                ctrl_bg.apply_danmaku_items(&ctx_bg, items);
+            if ctrl_bg.playback_gen.load(Ordering::Acquire) != play_gen {
+                return;
             }
+            ctrl_bg.refresh_tracks(&ctx_bg);
+            let current_tracks = ctrl_bg
+                .last_tracks
+                .read()
+                .map(|v| v.clone())
+                .unwrap_or_default();
+            ctrl_bg.maybe_trigger_auto_suggest_zh(&ctx_bg, &current_tracks);
         });
     }
 
@@ -567,6 +698,7 @@ impl PlayerController {
             .unwrap_or(&file_name)
             .to_string();
         let saved_resume = ctx.get_local_progress(&path);
+        let play_gen = self.reset_online_sub_session(ctx, true);
         {
             let mut act = self.active_item.write().unwrap();
             act.item_id.clear();
@@ -575,7 +707,19 @@ impl PlayerController {
             act.season_id.clear();
             act.sibling_ids.clear();
             act.local_path = path.clone();
+            act.title = stem.clone();
+            act.aliases.clear();
+            act.file_name = file_name.clone();
+            act.tmdb_id.clear();
+            act.imdb_id.clear();
+            act.is_movie = false;
+            act.season = 0;
+            act.episode = 0;
+            act.is_local_file = true;
+            act.genres.clear();
+            act.bgm_id = None;
         }
+        self.prefill_online_sub_query(stem.clone(), true);
         let ov_weak = self.overlay.clone();
         let host_weak = self.host_ui.clone();
         let title_ui = file_name.clone();
@@ -611,7 +755,16 @@ impl PlayerController {
                 ctrl_bg.show_resume_prompt(saved_resume);
             }
             std::thread::sleep(Duration::from_millis(400));
+            if ctrl_bg.playback_gen.load(Ordering::Acquire) != play_gen {
+                return;
+            }
             ctrl_bg.refresh_tracks(&ctx_bg);
+            let current_tracks = ctrl_bg
+                .last_tracks
+                .read()
+                .map(|v| v.clone())
+                .unwrap_or_default();
+            ctrl_bg.maybe_trigger_auto_suggest_zh(&ctx_bg, &current_tracks);
             // 本地视频也自动按文件名 + 文件大小尝试匹配弹幕
             let mut dm_in = json!({ "title": stem, "file_name": file_name });
             if let Ok(meta) = std::fs::metadata(&path) {

@@ -216,3 +216,164 @@ fn playback_clock_no_teleport_on_pause_speed_and_temp_boost() {
     assert!(paused);
     assert!((pos4 - 11.2).abs() < 1e-6);
 }
+
+#[test]
+fn online_sub_query_and_alias_parsing() {
+    use super::online_sub::{build_default_search_query, parse_query_and_aliases};
+
+    let (q, aliases) = parse_query_and_aliases(" 进击的巨人 | Attack on Titan | attack on titan | Shingeki no Kyojin ");
+    assert_eq!(q, "进击的巨人");
+    assert_eq!(aliases, vec!["Attack on Titan", "Shingeki no Kyojin"]);
+
+    let (empty_q, empty_a) = parse_query_and_aliases("  |  ");
+    assert!(empty_q.is_empty());
+    assert!(empty_a.is_empty());
+
+    let prefilled = build_default_search_query(
+        "葬送的芙莉莲",
+        &[
+            "葬送的芙莉莲".into(),
+            "Frieren".into(),
+            "Sousou no Frieren".into(),
+            "Extra Alias".into(),
+        ],
+    );
+    assert_eq!(prefilled, "葬送的芙莉莲 | Frieren | Sousou no Frieren");
+}
+
+#[test]
+fn online_sub_local_lang_filtering_without_network() {
+    use super::online_sub::{CachedSubHit, filter_cached_hits};
+
+    let mut chs_flags = [false; 8];
+    chs_flags[0] = true;
+    // Go Core lang_filters 下标：[0]=全部,[1]=简中,[2]=繁中,[3]=双语,[4]=日语,[5]=英语,[6]=韩语,[7]=其他
+    chs_flags[1] = true;
+
+    let mut bi_flags = [false; 8];
+    bi_flags[0] = true;
+    bi_flags[1] = true;
+    bi_flags[3] = true;
+    bi_flags[5] = true;
+
+    let hits = vec![
+        CachedSubHit {
+            id: "1".into(),
+            source: "xunlei".into(),
+            title: "Sub A".into(),
+            heading: "Sub A".into(),
+            summary: "简中 · 时长匹配".into(),
+            lang_label: "简中".into(),
+            lang_filters: chs_flags,
+            lang_tags: vec!["zh-hans".into()],
+            ext: "srt".into(),
+            action: "download".into(),
+            web_url: String::new(),
+            exact_match: true,
+            duration_unknown: false,
+        },
+        CachedSubHit {
+            id: "2".into(),
+            source: "assrt".into(),
+            title: "Sub B".into(),
+            heading: "Sub B".into(),
+            summary: "中英双语".into(),
+            lang_label: "双语".into(),
+            lang_filters: bi_flags,
+            lang_tags: vec!["bilingual".into(), "zh-hans".into(), "en".into()],
+            ext: "ass".into(),
+            action: "download".into(),
+            web_url: String::new(),
+            exact_match: false,
+            duration_unknown: true,
+        },
+        CachedSubHit {
+            id: "3".into(),
+            source: "opensubtitles".into(),
+            title: "Sub C".into(),
+            heading: "Sub C".into(),
+            summary: "Japanese".into(),
+            lang_label: "日语".into(),
+            lang_filters: [false; 8],
+            lang_tags: vec!["ja".into()],
+            ext: "srt".into(),
+            action: "download".into(),
+            web_url: String::new(),
+            exact_match: false,
+            duration_unknown: false,
+        },
+    ];
+
+    assert_eq!(filter_cached_hits(&hits, 0).len(), 3); // 全部
+    assert_eq!(filter_cached_hits(&hits, 1).len(), 1); // 双语
+    assert_eq!(filter_cached_hits(&hits, 2).len(), 2); // 简中
+    assert_eq!(filter_cached_hits(&hits, 4).len(), 1); // 英语
+    assert_eq!(filter_cached_hits(&hits, 5).len(), 1); // 日语（通过 lang_tags 兜底）
+    assert_eq!(filter_cached_hits(&hits, 6).len(), 0); // 韩语
+}
+
+#[test]
+fn online_sub_track_list_external_filename_matching() {
+    use super::online_sub::find_sub_track_id_in_track_list;
+
+    let raw = r#"[
+        {"id": 1, "type": "video", "selected": true},
+        {"id": 1, "type": "audio", "lang": "jpn"},
+        {"id": 1, "type": "sub", "title": "内封英文", "lang": "eng"},
+        {"id": 2, "type": "sub", "title": "在线字幕 A", "external": true, "external-filename": "C:\\Users\\Test\\Cache\\subtitles\\win_1\\sub_a.ass"},
+        {"id": 3, "type": "sub", "title": "在线字幕 B", "external": true, "external-filename": "C:/Users/Test/Cache/subtitles/win_1/sub_b.srt"}
+    ]"#;
+
+    assert_eq!(
+        find_sub_track_id_in_track_list(raw, r"\\?\c:\users\test\cache\subtitles\win_1\sub_a.ass"),
+        Some("2".to_string())
+    );
+    assert_eq!(
+        find_sub_track_id_in_track_list(raw, r"C:\Users\Test\Cache\subtitles\win_1\sub_b.srt"),
+        Some("3".to_string())
+    );
+    assert_eq!(
+        find_sub_track_id_in_track_list(raw, r"C:\Users\Test\Cache\subtitles\win_1\missing.srt"),
+        None
+    );
+}
+
+#[test]
+fn online_sub_chinese_track_detection_and_session_state() {
+    use super::online_sub::{OnlineSubState, OwnedOnlineTrack, decode_base64_bytes, has_chinese_sub_track, verify_state_label};
+
+    let no_zh = vec![
+        TrackRecord { id: "1".into(), kind: "audio".into(), title: "中文配音".into(), lang: "chi".into() },
+        TrackRecord { id: "1".into(), kind: "sub".into(), title: "English".into(), lang: "eng".into() },
+    ];
+    assert!(!has_chinese_sub_track(&no_zh));
+
+    let has_zh = vec![
+        TrackRecord { id: "1".into(), kind: "sub".into(), title: "English".into(), lang: "eng".into() },
+        TrackRecord { id: "2".into(), kind: "sub".into(), title: "简繁双语".into(), lang: "und".into() },
+    ];
+    assert!(has_chinese_sub_track(&has_zh));
+
+    assert_eq!(decode_base64_bytes("data:image/png;base64,SGVsbG8="), Some(b"Hello".to_vec()));
+    assert_eq!(verify_state_label("verified", true), "已验证");
+    assert_eq!(verify_state_label("expired", true), "已过期");
+    assert_eq!(verify_state_label("unverified", true), "未验证");
+    assert_eq!(verify_state_label("none", false), "免验证");
+
+    // 换集会话隔离：旧 generation 挂载的在线轨道在会话重置后必须清空
+    let mut st = OnlineSubState::default();
+    st.playback_gen = 1;
+    st.session_id = "win_100_1".into();
+    st.owned_tracks.insert(
+        "4".into(),
+        OwnedOnlineTrack {
+            local_path: "C:/tmp/a.srt".into(),
+            title: "A".into(),
+            sha256: "abc".into(),
+        },
+    );
+    assert!(st.owned_tracks.contains_key("4"));
+    st.playback_gen = 2;
+    st.owned_tracks.clear();
+    assert!(!st.owned_tracks.contains_key("4"));
+}

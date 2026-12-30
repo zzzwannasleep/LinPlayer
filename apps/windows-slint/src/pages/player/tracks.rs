@@ -1,5 +1,6 @@
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use linplayer_core::LinPlayerCommands;
@@ -20,17 +21,26 @@ impl PlayerController {
         overlay: &PlayerOverlayWindow,
     ) {
         let ctrl = self;
-        // 切音轨 / 主字幕 / 副字幕 / 外挂字幕 / 延迟调节（同步写入按季轨道记忆）
+        // 切音轨 / 主字幕 / 副字幕 / 外挂字幕 / 延迟调节（同步写入按季轨道记忆，持 mpv_sub_lock 串行保护）
         {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_select_track(move |kind, id| {
                 let k = kind.to_string();
                 let tid = id.to_string();
+                let expected_gen = ctrl_c.playback_gen.load(Ordering::Acquire);
                 ctrl_c.remember_manual_track(&k, &tid);
                 let c = ctx.clone();
                 let ctrl_bg = Arc::clone(&ctrl_c);
                 std::thread::spawn(move || {
+                    let _guard = if k == "sub" {
+                        Some(ctrl_bg.mpv_sub_lock.lock().unwrap_or_else(|e| e.into_inner()))
+                    } else {
+                        None
+                    };
+                    if ctrl_bg.playback_gen.load(Ordering::Acquire) != expected_gen {
+                        return;
+                    }
                     let _ = c.core.player_set_track(json!({ "kind": k, "id": tid }));
                     ctrl_bg.refresh_tracks(&c);
                 });
@@ -42,12 +52,18 @@ impl PlayerController {
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_select_secondary_sub(move |id| {
                 let sid = id.to_string();
+                let expected_gen = ctrl_c.playback_gen.load(Ordering::Acquire);
                 ctrl_c.remember_manual_track("secondary_sub", &sid);
                 if let Some(ov) = ov_weak.upgrade() {
                     ov.set_active_secondary_sub(sid.clone().into());
                 }
                 let c = ctx.clone();
+                let ctrl_bg = Arc::clone(&ctrl_c);
                 std::thread::spawn(move || {
+                    let _guard = ctrl_bg.mpv_sub_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if ctrl_bg.playback_gen.load(Ordering::Acquire) != expected_gen {
+                        return;
+                    }
                     let _ = c.core.player_set_secondary_sub(json!({ "id": sid }));
                 });
             });
@@ -399,12 +415,14 @@ impl PlayerController {
                 title: title.clone(),
                 lang: lang.clone(),
             });
+            let online_owned = kind == "sub" && self.is_online_owned_track(&id);
             let item = TrackItemData {
                 id: SharedString::from(id),
                 kind: SharedString::from(kind.as_str()),
                 title: SharedString::from(title),
                 lang: SharedString::from(lang),
                 selected,
+                online_owned,
             };
             if kind == "audio" {
                 audio.push(item);

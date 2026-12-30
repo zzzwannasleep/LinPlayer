@@ -11,7 +11,7 @@
 | [../AGENTS.md](../AGENTS.md) | AI 编程助手入口导航、构建命令与硬性红线 |
 | [../core/README.md](../core/README.md) | Go Core 41 个包的 4 层依赖分层与命名约定 |
 | [ARCHITECTURE-REFACTOR-SPEC.md](ARCHITECTURE-REFACTOR-SPEC.md) | 全仓库架构分层与 AI 可读性重构规范 |
-| [COMMANDS.md](COMMANDS.md) | 跨端命令契约真源（驱动 `scripts/gen-bindings.py`） |
+| [go-migration/COMMANDS.md](go-migration/COMMANDS.md) | 跨端命令契约真源（驱动 `scripts/gen-bindings.py`） |
 | [SPEC.md](SPEC.md) | 核心架构总规格书 |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | 本地开发环境与工具链搭建指南 |
 | [BUILD-SECRETS.md](BUILD-SECRETS.md) | 编译期凭据与 CI Secret 守门全表 |
@@ -24,6 +24,7 @@
 
 | 文档 | 覆盖领域 |
 |---|---|
+| [ONLINE-SUBTITLES-SPEC.md](ONLINE-SUBTITLES-SPEC.md) | 跨端在线字幕搜索、6 大字幕源适配、合规验证交互与主副挂轨规格 |
 | [LOCAL-SCRAPER-SPEC.md](LOCAL-SCRAPER-SPEC.md) | 本地目录与网盘统一刮削引擎、MoviePilot 识别词、AI 兜底与海报墙 |
 | [CLOUD-DRIVE-SPEC.md](CLOUD-DRIVE-SPEC.md) | 13 家网盘直连驱动、认证流、只读风控与 TV 伴侣页重设计 |
 | [AI-TRANSLATION-SPEC.md](AI-TRANSLATION-SPEC.md) | AI 字幕翻译配置、服务商预设与并发管线 |

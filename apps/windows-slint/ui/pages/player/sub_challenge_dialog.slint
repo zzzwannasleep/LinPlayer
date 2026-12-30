@@ -1,0 +1,284 @@
+import { Theme } from "../../tokens.slint";
+
+// ── 统一在线字幕人机验证弹窗（SubHD 公众号二维码 & Zimuku 图形验证码）──────────
+// 复用于播放浮层 (PlayerOverlayWindow) 与设置页 (MainWindow)，配色严格走 Theme tokens。
+export component SubChallengeDialog inherits Rectangle {
+    in property <bool> open: false;
+    in property <string> challenge-id: "";
+    in property <string> source: "";
+    in property <string> kind: ""; // "wechat_qr_code" | "image_captcha"
+    in property <string> title: "在线字幕验证";
+    in property <string> hint: "";
+    in property <image> challenge-image;
+    in property <bool> has-image: false;
+    in property <string> input-placeholder: "输入验证码";
+    in property <string> fallback-url: "";
+    in property <bool> can-refresh: false;
+    in property <bool> busy: false;
+    in property <string> error-text: "";
+    in-out property <string> code-input: "";
+
+    callback submit(string, string);
+    callback refresh-challenge(string);
+    callback open-fallback(string);
+    callback close-dialog();
+    callback pointer-activity();
+
+    visible: root.open;
+    width: 100%;
+    height: 100%;
+    background: #00000099;
+
+    // 拦截背景点击
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            if !root.busy {
+                root.close-dialog();
+            }
+        }
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.move { root.pointer-activity(); }
+        }
+    }
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: min(400px, parent.width - 32px);
+        height: card-col.preferred-height;
+        border-radius: Theme.radius-md;
+        background: Theme.surface-card;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 28px;
+        drop-shadow-color: Theme.shadow-card;
+
+        TouchArea {
+            width: 100%;
+            height: 100%;
+            pointer-event(ev) => {
+                if ev.kind == PointerEventKind.move { root.pointer-activity(); }
+            }
+        }
+
+        card-col := VerticalLayout {
+            padding: 18px;
+            spacing: 12px;
+
+            // 标题栏
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 8px;
+                Text {
+                    text: root.title != "" ? root.title : "在线字幕验证";
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    border-radius: Theme.radius-xs;
+                    background: close-ta.has-hover ? Theme.surface-hover : transparent;
+                    Image {
+                        source: @image-url("../../icons/close.svg");
+                        width: 12px;
+                        height: 12px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        colorize: Theme.text-secondary;
+                    }
+                    close-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.close-dialog(); }
+                    }
+                }
+            }
+
+            if root.hint != "": Text {
+                text: root.hint;
+                color: Theme.text-secondary;
+                font-size: 12.5px;
+                wrap: word-wrap;
+            }
+
+            // 二维码 / 图形验证码展示框（浅底高对比，确保微信扫码与字符清晰可读）
+            Rectangle {
+                height: root.kind == "wechat_qr_code" ? 204px : 92px;
+                border-radius: Theme.radius-sm;
+                background: #FFFFFF;
+                border-width: 1px;
+                border-color: Theme.border;
+
+                if root.has-image: Image {
+                    source: root.challenge-image;
+                    width: parent.width - 16px;
+                    height: parent.height - 16px;
+                    x: 8px;
+                    y: 8px;
+                    image-fit: contain;
+                }
+                if !root.has-image: Text {
+                    text: root.busy ? "正在加载验证图片..." : "暂无验证图片，可点击下方在浏览器中打开";
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+
+            // 验证码输入框（仅图形验证码模式需要输入）+ 换一张 / 刷新数字
+            if root.kind != "wechat_qr_code" || root.can-refresh: HorizontalLayout {
+                spacing: 8px;
+                if root.kind != "wechat_qr_code": Rectangle {
+                    horizontal-stretch: 1;
+                    height: 36px;
+                    border-radius: Theme.radius-xs;
+                    background: Theme.input-bg;
+                    border-width: 1px;
+                    border-color: code-inp.has-focus ? Theme.accent-border : Theme.border-strong;
+
+                    code-inp := TextInput {
+                        x: 10px;
+                        y: 0px;
+                        width: parent.width - 20px;
+                        height: parent.height;
+                        text <=> root.code-input;
+                        color: Theme.text;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        single-line: true;
+                        accepted => {
+                            if !root.busy && root.code-input != "" {
+                                root.submit(root.challenge-id, root.code-input);
+                            }
+                        }
+                    }
+
+                    if root.code-input == "": Text {
+                        x: 10px;
+                        y: 0px;
+                        width: parent.width - 20px;
+                        height: parent.height;
+                        text: root.input-placeholder != "" ? root.input-placeholder : "输入验证码";
+                        color: Theme.text-muted;
+                        font-size: 12.5px;
+                        vertical-alignment: center;
+                    }
+                }
+                if root.kind == "wechat_qr_code": Rectangle {
+                    horizontal-stretch: 1;
+                    background: transparent;
+                }
+
+                if root.can-refresh: Rectangle {
+                    height: 36px;
+                    width: ref-lbl.preferred-width + 20px;
+                    border-radius: Theme.radius-xs;
+                    background: ref-ta.has-hover ? Theme.surface-hover : Theme.surface-pill;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    ref-lbl := Text {
+                        text: root.kind == "wechat_qr_code" ? "刷新数字" : "换一张";
+                        color: Theme.text;
+                        font-size: 12px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    ref-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        enabled: !root.busy;
+                        clicked => { root.refresh-challenge(root.source); }
+                    }
+                }
+            }
+
+            if root.error-text != "": Text {
+                text: root.error-text;
+                color: Theme.danger;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+
+            // 底部操作栏：浏览器打开兜底 + 取消 + 提交验证
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 8px;
+
+                if root.fallback-url != "": Rectangle {
+                    height: 34px;
+                    width: fb-lbl.preferred-width + 18px;
+                    border-radius: Theme.radius-xs;
+                    background: fb-ta.has-hover ? Theme.surface-hover : Theme.surface-pill;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    fb-lbl := Text {
+                        text: "浏览器打开";
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        font-weight: 500;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    fb-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open-fallback(root.fallback-url); }
+                    }
+                }
+                if root.fallback-url == "": Rectangle { horizontal-stretch: 1; background: transparent; }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        height: 34px;
+                        width: 64px;
+                        border-radius: Theme.radius-xs;
+                        background: cancel-ta.has-hover ? Theme.surface-hover : Theme.surface-pill;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        Text {
+                            text: "取消";
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        cancel-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.close-dialog(); }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 34px;
+                        width: sub-lbl.preferred-width + 24px;
+                        border-radius: Theme.radius-xs;
+                        background: root.busy
+                            ? Theme.surface-pill
+                            : (sub-ta.has-hover ? Theme.primary-hover : Theme.primary-bg);
+                        sub-lbl := Text {
+                            text: root.busy ? "验证中..." : (root.kind == "wechat_qr_code" ? "我已发送，立即验证" : "提交验证");
+                            color: root.busy ? Theme.text-muted : Theme.primary-text;
+                            font-size: 12.5px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        sub-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            enabled: !root.busy && (root.kind == "wechat_qr_code" || root.code-input != "");
+                            clicked => { root.submit(root.challenge-id, root.code-input); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

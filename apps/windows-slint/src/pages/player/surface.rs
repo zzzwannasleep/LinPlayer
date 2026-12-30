@@ -503,6 +503,7 @@ impl PlayerController {
             w
         };
         win_chrome::set_keep_awake_on_current_thread(false);
+        self.reset_online_sub_session(ctx, false);
 
         if was_playing {
             let (final_pos, final_dur) = {
@@ -564,6 +565,7 @@ impl PlayerController {
         };
         // #67: 停播立即释放防待机状态，恢复系统电源休眠策略
         win_chrome::set_keep_awake_on_current_thread(false);
+        self.reset_online_sub_session(ctx, false);
 
         let (final_pos, final_dur) = {
             let ck = self.clock.lock().unwrap();

@@ -450,6 +450,15 @@ public static class LinPlayerCommandNames
         "clouddrive.loginToken",
         "clouddrive.listSpaces",
         "clouddrive.setSpace",
+        "subtitles.search",
+        "subtitles.expand",
+        "subtitles.download",
+        "subtitles.beginVerify",
+        "subtitles.verifyChallenge",
+        "subtitles.getConfig",
+        "subtitles.setConfig",
+        "subtitles.cleanup",
+        "subtitles.suggestZh",
     ];
 }
 
@@ -1306,4 +1315,24 @@ public static class LinPlayerCommandsExtensions
         => c.CallAsync("clouddrive.listSpaces", args, ct);
     public static Task<JsonElement> ClouddriveSetSpace(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("clouddrive.setSpace", args, ct);
+
+    // ---- 在线字幕 · subtitles.* (9 条) ----
+    public static Task<JsonElement> SubtitlesSearch(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("subtitles.search", args, ct);
+    public static Task<JsonElement> SubtitlesExpand(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("subtitles.expand", args, ct);
+    public static Task<JsonElement> SubtitlesDownload(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("subtitles.download", args, ct);
+    public static Task<JsonElement> SubtitlesBeginVerify(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("subtitles.beginVerify", args, ct);
+    public static Task<JsonElement> SubtitlesVerifyChallenge(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("subtitles.verifyChallenge", args, ct);
+    public static Task<JsonElement> SubtitlesGetConfig(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("subtitles.getConfig", args, ct);
+    public static Task<JsonElement> SubtitlesSetConfig(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("subtitles.setConfig", args, ct);
+    public static Task<JsonElement> SubtitlesCleanup(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("subtitles.cleanup", args, ct);
+    public static Task<JsonElement> SubtitlesSuggestZh(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("subtitles.suggestZh", args, ct);
 }

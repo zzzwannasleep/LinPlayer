@@ -59,7 +59,9 @@ import xyz.linplayer.app.ui.theme.Sp
 // ---------------------------------------------------------------- 播放（内核解码 + 跳过片头尾 + 网络加载 + mpv 配置）
 
 @Composable
-internal fun PlayerPrefsPanel() {
+internal fun PlayerPrefsPanel(
+    onOpenOnlineSubtitles: () -> Unit = {},
+) {
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
@@ -195,6 +197,8 @@ internal fun PlayerPrefsPanel() {
                 onSwitch = { flip("dolby_auto_sw", it) },
             )
         }
+
+        OnlineSubtitlesSettingsEntryCard(onClick = onOpenOnlineSubtitles)
 
         ArnetSettingsSection()
 

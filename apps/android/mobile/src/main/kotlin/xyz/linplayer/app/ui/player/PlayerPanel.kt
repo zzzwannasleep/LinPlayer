@@ -1,6 +1,8 @@
 package xyz.linplayer.app.ui.player
 
 import android.content.res.Configuration
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -58,6 +60,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -140,6 +143,10 @@ fun PlayerPanel(
     visible: Boolean,
     kind: String?,
     itemId: String,
+    activeTitle: String = "",
+    duration: Double = 0.0,
+    subtitleSessionId: String = "",
+    loadedOnlineSubs: List<LoadedOnlineSubtitle> = emptyList(),
     exo: androidx.media3.exoplayer.ExoPlayer? = null,
     fit: VideoFit = VideoFit.Source,
     position: Double = 0.0,
@@ -148,6 +155,8 @@ fun PlayerPanel(
     onOpen: (String) -> Unit = {},
     onFit: (VideoFit) -> Unit = {},
     onSwitchItem: (itemId: String, title: String?, mediaSourceId: String?, serverId: String?, resumeSecs: Double?) -> Unit = { _, _, _, _, _ -> },
+    onOnlineSubAttached: (LoadedOnlineSubtitle) -> Unit = {},
+    onOnlineSubRemoved: (LoadedOnlineSubtitle) -> Unit = {},
     onSearch: () -> Unit = {},
     onClose: () -> Unit,
 ) {
@@ -198,6 +207,10 @@ fun PlayerPanel(
                 DrawerContent(
                     kind = activeKind,
                     itemId = itemId,
+                    activeTitle = activeTitle,
+                    duration = duration,
+                    subtitleSessionId = subtitleSessionId,
+                    loadedOnlineSubs = loadedOnlineSubs,
                     exo = exo,
                     fit = fit,
                     position = position,
@@ -214,6 +227,8 @@ fun PlayerPanel(
                     onOpen = onOpen,
                     onFit = onFit,
                     onSwitchItem = onSwitchItem,
+                    onOnlineSubAttached = onOnlineSubAttached,
+                    onOnlineSubRemoved = onOnlineSubRemoved,
                     onSearch = onSearch,
                     onClose = onClose,
                 )
@@ -226,6 +241,10 @@ fun PlayerPanel(
 private fun DrawerContent(
     kind: String,
     itemId: String,
+    activeTitle: String,
+    duration: Double,
+    subtitleSessionId: String,
+    loadedOnlineSubs: List<LoadedOnlineSubtitle>,
     exo: androidx.media3.exoplayer.ExoPlayer?,
     fit: VideoFit,
     position: Double,
@@ -235,6 +254,8 @@ private fun DrawerContent(
     onOpen: (String) -> Unit,
     onFit: (VideoFit) -> Unit,
     onSwitchItem: (String, String?, String?, String?, Double?) -> Unit,
+    onOnlineSubAttached: (LoadedOnlineSubtitle) -> Unit,
+    onOnlineSubRemoved: (LoadedOnlineSubtitle) -> Unit,
     onSearch: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -325,11 +346,17 @@ private fun DrawerContent(
                 modifier = Modifier.fillMaxWidth().weight(1f),
             )
             kind == "subtitle" || kind == "substyle" -> SubtitleDrawer(
-                initialTab = if (kind == "substyle") 1 else 0,
+                initialTab = if (kind == "substyle") 2 else 0,
                 itemId = itemId,
+                activeTitle = activeTitle,
+                duration = duration,
+                subtitleSessionId = subtitleSessionId,
+                loadedOnlineSubs = loadedOnlineSubs,
                 exo = exo,
                 app = app,
                 scope = scope,
+                onOnlineSubAttached = onOnlineSubAttached,
+                onOnlineSubRemoved = onOnlineSubRemoved,
                 onClose = onClose,
                 modifier = Modifier.fillMaxWidth().weight(1f),
             )
@@ -337,6 +364,7 @@ private fun DrawerContent(
                 app = app,
                 scope = scope,
                 itemId = itemId,
+                fallbackTitle = activeTitle,
                 onSearch = { onClose(); onSearch() },
                 modifier = Modifier.fillMaxWidth().weight(1f),
             )
@@ -403,6 +431,7 @@ private fun TrackPanel(
     app: xyz.linplayer.app.data.AppState,
     scope: kotlinx.coroutines.CoroutineScope,
     onClose: () -> Unit,
+    refreshKey: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     var options by remember(kind, itemId) { mutableStateOf<List<Triple<String, String?, String>>>(emptyList()) }
@@ -410,7 +439,7 @@ private fun TrackPanel(
     var loading by remember(kind, itemId) { mutableStateOf(true) }
     val list = rememberLazyListState()
 
-    LaunchedEffect(kind, itemId, exo) {
+    LaunchedEffect(kind, itemId, exo, refreshKey) {
         loading = true
         if (exo != null) {
             options = exoTracks(exo, kind)
@@ -471,122 +500,233 @@ private fun TrackPanel(
     }
 }
 
-/* ── 字幕（轨道 + 样式与偏移） ──────────────────────────────────────────────── */
+/* ── 字幕（轨道 + 在线搜索 + 样式与偏移） ─────────────────────────────────── */
 
 @Composable
 private fun SubtitleDrawer(
     initialTab: Int,
     itemId: String,
+    activeTitle: String,
+    duration: Double,
+    subtitleSessionId: String,
+    loadedOnlineSubs: List<LoadedOnlineSubtitle>,
     exo: androidx.media3.exoplayer.ExoPlayer?,
     app: xyz.linplayer.app.data.AppState,
     scope: kotlinx.coroutines.CoroutineScope,
+    onOnlineSubAttached: (LoadedOnlineSubtitle) -> Unit,
+    onOnlineSubRemoved: (LoadedOnlineSubtitle) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val ctx = LocalContext.current
     var tab by remember(initialTab) { mutableIntStateOf(initialTab) }
     var subDelay by remember(itemId) { mutableDoubleStateOf(0.0) }
+    var trackRefreshTick by remember(itemId) { mutableIntStateOf(0) }
 
     LaunchedEffect(tab) {
-        if (tab == 1 && !SubStyle.loaded.value) SubStyle.load(app)
+        if (tab == 2 && !SubStyle.loaded.value) SubStyle.load(app)
+    }
+
+    val pickLocalSub = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val copied = copyLocalSubtitleToCache(ctx, uri, subtitleSessionId.ifBlank { itemId })
+            if (copied == null) {
+                app.toast("无法读取字幕文件（或文件超过 5 MB）", ToastKind.Error)
+                return@launch
+            }
+            val (localPath, title) = copied
+            attachSubtitleToPlayer(
+                app = app,
+                exo = exo,
+                localPath = localPath,
+                title = title,
+                lang = "",
+                source = "local",
+                asSecondary = false,
+            ).onSuccess { loaded ->
+                onOnlineSubAttached(loaded)
+                trackRefreshTick++
+                app.toast("已导入本地字幕：${loaded.title}", ToastKind.Ok)
+            }.onFailure { err ->
+                app.toast(err.message ?: "导入本地字幕失败", ToastKind.Error)
+            }
+        }
     }
 
     Column(modifier) {
         DrawerSegmentBar(
-            tabs = listOf("字幕轨", "样式与偏移"),
+            tabs = listOf("字幕轨", "在线搜索", "样式与偏移"),
             selected = tab,
             onSelect = { tab = it },
         )
         Spacer(Modifier.height(Sp.x10))
-        if (tab == 0) {
-            TrackPanel(
-                kind = "subtitle",
-                itemId = itemId,
-                exo = exo,
-                app = app,
-                scope = scope,
-                onClose = onClose,
-                modifier = Modifier.fillMaxWidth().weight(1f),
-            )
-        } else {
-            LazyColumn(
-                Modifier.fillMaxWidth().weight(1f),
-                verticalArrangement = Arrangement.spacedBy(Sp.x4),
-            ) {
-                if (exo == null) {
-                    item("delay") {
-                        val sign = if (subDelay >= 0) "+" else ""
-                        DrawerStepRow(
-                            label = "字幕偏移",
-                            readout = "$sign${"%.1f".format(Locale.US, subDelay)}s",
-                            onStep = { up ->
-                                val next = kotlin.math.round((subDelay + if (up) 0.1 else -0.1) * 10) / 10.0
-                                subDelay = next
-                                scope.launch {
-                                    runCatching { app.call("player.setSubDelay", args("secs" to next)) }
-                                        .onFailure { app.report(it) }
+        when (tab) {
+            0 -> {
+                Column(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(Sp.x8)) {
+                    DrawerRow(
+                        label = "导入本地字幕…",
+                        selected = false,
+                        trailingChevron = true,
+                        onClick = { pickLocalSub.launch(arrayOf("*/*")) },
+                    )
+                    if (loadedOnlineSubs.isNotEmpty()) {
+                        DrawerSectionTitle("已加载在线/外挂字幕")
+                        Column(verticalArrangement = Arrangement.spacedBy(Sp.x4)) {
+                            loadedOnlineSubs.forEach { entry ->
+                                val badge = buildList {
+                                    add(if (entry.source == "local") "本地" else "在线")
+                                    add(if (entry.isSecondary) "副字幕" else "主字幕")
+                                }.joinToString(" · ")
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(LpRadius.card))
+                                        .background(DrawerSurface)
+                                        .padding(horizontal = Sp.x10, vertical = Sp.x8),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            entry.title,
+                                            color = DrawerFg,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            badge,
+                                            color = DrawerFg2,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    WpActionPill(
+                                        label = "移除",
+                                        danger = true,
+                                        onClick = {
+                                            scope.launch {
+                                                removeLoadedSubtitle(app, exo, entry)
+                                                onOnlineSubRemoved(entry)
+                                                trackRefreshTick++
+                                                app.toast("已移除字幕：${entry.title}")
+                                            }
+                                        },
+                                    )
                                 }
-                            },
-                        )
+                            }
+                        }
                     }
-                    if (kotlin.math.abs(subDelay) >= 0.05) {
-                        item("delay_reset") {
-                            DrawerRow(
-                                label = "重置偏移为 0.0s",
-                                selected = false,
-                                onClick = {
-                                    subDelay = 0.0
+                    TrackPanel(
+                        kind = "subtitle",
+                        itemId = itemId,
+                        exo = exo,
+                        app = app,
+                        scope = scope,
+                        onClose = onClose,
+                        refreshKey = trackRefreshTick + loadedOnlineSubs.size,
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                    )
+                }
+            }
+            1 -> {
+                OnlineSubtitlesTab(
+                    itemId = itemId,
+                    activeTitle = activeTitle,
+                    durationSecs = duration,
+                    sessionId = subtitleSessionId,
+                    exo = exo,
+                    app = app,
+                    onSubtitleAttached = { loaded ->
+                        onOnlineSubAttached(loaded)
+                        trackRefreshTick++
+                    },
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                )
+            }
+            else -> {
+                LazyColumn(
+                    Modifier.fillMaxWidth().weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(Sp.x4),
+                ) {
+                    if (exo == null) {
+                        item("delay") {
+                            val sign = if (subDelay >= 0) "+" else ""
+                            DrawerStepRow(
+                                label = "字幕偏移",
+                                readout = "$sign${"%.1f".format(Locale.US, subDelay)}s",
+                                onStep = { up ->
+                                    val next = kotlin.math.round((subDelay + if (up) 0.1 else -0.1) * 10) / 10.0
+                                    subDelay = next
                                     scope.launch {
-                                        runCatching { app.call("player.setSubDelay", args("secs" to 0.0)) }
+                                        runCatching { app.call("player.setSubDelay", args("secs" to next)) }
+                                            .onFailure { app.report(it) }
                                     }
                                 },
                             )
                         }
-                    }
-                }
-                item("scale") {
-                    DrawerStepRow("字幕大小", "%.2f×".format(Locale.US, SubStyle.scale.doubleValue)) { up ->
-                        scope.launch {
-                            SubStyle.set(app, "scale", SubStyle.stepScale(SubStyle.scale.doubleValue, up))
+                        if (kotlin.math.abs(subDelay) >= 0.05) {
+                            item("delay_reset") {
+                                DrawerRow(
+                                    label = "重置偏移为 0.0s",
+                                    selected = false,
+                                    onClick = {
+                                        subDelay = 0.0
+                                        scope.launch {
+                                            runCatching { app.call("player.setSubDelay", args("secs" to 0.0)) }
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
-                }
-                item("pos") {
-                    DrawerStepRow("字幕位置", SubStyle.position.intValue.toString()) { up ->
-                        scope.launch {
-                            SubStyle.set(app, "position", SubStyle.stepPos(SubStyle.position.intValue, up))
+                    item("scale") {
+                        DrawerStepRow("字幕大小", "%.2f×".format(Locale.US, SubStyle.scale.doubleValue)) { up ->
+                            scope.launch {
+                                SubStyle.set(app, "scale", SubStyle.stepScale(SubStyle.scale.doubleValue, up))
+                            }
                         }
                     }
-                }
-                item("border") {
-                    DrawerStepRow("字幕描边", "%.1f".format(Locale.US, SubStyle.border.doubleValue)) { up ->
-                        scope.launch {
-                            SubStyle.set(app, "border_size", SubStyle.stepBorder(SubStyle.border.doubleValue, up))
+                    item("pos") {
+                        DrawerStepRow("字幕位置", SubStyle.position.intValue.toString()) { up ->
+                            scope.launch {
+                                SubStyle.set(app, "position", SubStyle.stepPos(SubStyle.position.intValue, up))
+                            }
                         }
                     }
-                }
-                item("bold") {
-                    DrawerRow(
-                        label = "粗体",
-                        selected = SubStyle.bold.value,
-                        onClick = { scope.launch { SubStyle.set(app, "bold", !SubStyle.bold.value) } },
-                    )
-                }
-                item("bywin") {
-                    DrawerRow(
-                        label = "字号跟窗口缩放",
-                        selected = SubStyle.scaleByWindow.value,
-                        onClick = {
-                            scope.launch { SubStyle.set(app, "scale_by_window", !SubStyle.scaleByWindow.value) }
-                        },
-                    )
-                }
-                item("note") {
-                    Text(
-                        "100 = 画面下沿。描边和粗体对 ASS 特效字幕不生效 —— 那种字幕自带样式。",
-                        Modifier.padding(top = Sp.x6),
-                        color = DrawerFg3,
-                        style = Lp.type.meta,
-                    )
+                    item("border") {
+                        DrawerStepRow("字幕描边", "%.1f".format(Locale.US, SubStyle.border.doubleValue)) { up ->
+                            scope.launch {
+                                SubStyle.set(app, "border_size", SubStyle.stepBorder(SubStyle.border.doubleValue, up))
+                            }
+                        }
+                    }
+                    item("bold") {
+                        DrawerRow(
+                            label = "粗体",
+                            selected = SubStyle.bold.value,
+                            onClick = { scope.launch { SubStyle.set(app, "bold", !SubStyle.bold.value) } },
+                        )
+                    }
+                    item("bywin") {
+                        DrawerRow(
+                            label = "字号跟窗口缩放",
+                            selected = SubStyle.scaleByWindow.value,
+                            onClick = {
+                                scope.launch { SubStyle.set(app, "scale_by_window", !SubStyle.scaleByWindow.value) }
+                            },
+                        )
+                    }
+                    item("note") {
+                        Text(
+                            "100 = 画面下沿。描边和粗体对 ASS 特效字幕不生效 —— 那种字幕自带样式。",
+                            Modifier.padding(top = Sp.x6),
+                            color = DrawerFg3,
+                            style = Lp.type.meta,
+                        )
+                    }
                 }
             }
         }
@@ -600,6 +740,7 @@ private fun DanmakuPanel(
     app: xyz.linplayer.app.data.AppState,
     scope: kotlinx.coroutines.CoroutineScope,
     itemId: String,
+    fallbackTitle: String,
     onSearch: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -614,7 +755,7 @@ private fun DanmakuPanel(
                 label = "显示弹幕",
                 selected = DanmakuStyle.enabled.value,
                 onClick = {
-                    scope.launch { toggleDanmaku(app, itemId, !DanmakuStyle.enabled.value) }
+                    scope.launch { toggleDanmaku(app, itemId, !DanmakuStyle.enabled.value, fallbackTitle = fallbackTitle) }
                 },
             )
         }
@@ -623,7 +764,7 @@ private fun DanmakuPanel(
         }
         item("again") {
             DrawerRow("重新匹配这一集", selected = false, onClick = {
-                scope.launch { loadDanmakuFor(app, itemId, loud = true) }
+                scope.launch { loadDanmakuFor(app, itemId, loud = true, fallbackTitle = fallbackTitle) }
             })
         }
         item("area") {

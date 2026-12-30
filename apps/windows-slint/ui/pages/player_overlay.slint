@@ -1,5 +1,5 @@
 import {
-    Theme, TrackItemData, DanmakuLineData, ChapterMarkData, EpisodeItemData,
+    Theme, TrackItemData, OnlineSubHitData, DanmakuLineData, ChapterMarkData, EpisodeItemData,
     StreamChoiceData, ServerLineItem, InterpLevelData, ShaderLevelData, DanmakuSearchHit, DanmakuEpisodeHit
 } from "../tokens.slint";
 import { SmoothScroll } from "../components.slint";
@@ -8,6 +8,7 @@ import { PlayerOsdToasts } from "player/osd_toasts.slint";
 import { PlayerTopBar } from "player/top_bar.slint";
 import { PlayerEpisodesPanel } from "player/episodes_panel.slint";
 import { PlayerSubtitlePanel } from "player/subtitle_panel.slint";
+import { SubChallengeDialog } from "player/sub_challenge_dialog.slint";
 import { PlayerDanmakuPanel } from "player/danmaku_panel.slint";
 import { PlayerQualityPanel } from "player/quality_panel.slint";
 import { PlayerMorePanel, PlayerShortcutsPanel } from "player/more_panel.slint";
@@ -83,6 +84,34 @@ export component PlayerOverlayWindow inherits Window {
     in-out property <string> outro-start-text: "00:00";
     in-out property <string> outro-end-text: "00:00";
     in-out property <string> resume-prompt-text: "";
+    in-out property <string> sub-suggest-text: "";
+
+    // 在线字幕搜索与统一验证弹窗状态
+    in-out property <string> online-sub-query: "";
+    in-out property <string> online-sub-source: "all";
+    in-out property <int> online-sub-lang-filter: 0;
+    in-out property <bool> online-sub-is-local: false;
+    in-out property <bool> online-sub-searching: false;
+    in-out property <bool> online-sub-busy-dl: false;
+    in-out property <string> online-sub-status: "";
+    in-out property <bool> online-sub-can-go-back: false;
+    in-out property <string> online-sub-back-label: "返回上级";
+    in-out property <[OnlineSubHitData]> online-sub-hits;
+
+    in-out property <bool> sub-challenge-open: false;
+    in-out property <string> sub-challenge-id: "";
+    in-out property <string> sub-challenge-source: "";
+    in-out property <string> sub-challenge-kind: "";
+    in-out property <string> sub-challenge-title: "";
+    in-out property <string> sub-challenge-hint: "";
+    in-out property <image> sub-challenge-image;
+    in-out property <bool> sub-challenge-has-image: false;
+    in-out property <string> sub-challenge-placeholder: "输入验证码";
+    in-out property <string> sub-challenge-fallback-url: "";
+    in-out property <bool> sub-challenge-can-refresh: false;
+    in-out property <bool> sub-challenge-busy: false;
+    in-out property <string> sub-challenge-error: "";
+    in-out property <string> sub-challenge-code: "";
     in-out property <bool> top-bar-visible: false;
     in-out property <bool> bottom-bar-visible: false;
     in-out property <string> drawer-tab: ""; // "" | episodes | versions | lines | audio | subtitle | danmaku | quality | more | keys | speed
@@ -172,6 +201,20 @@ export component PlayerOverlayWindow inherits Window {
     callback select-track(string, string);
     callback select-secondary-sub(string);
     callback add-external-sub();
+    callback remove-online-sub(string);
+    callback online-sub-search(string, string);
+    callback online-sub-select-source(string);
+    callback online-sub-select-lang(int);
+    callback online-sub-load(string, string, bool);
+    callback online-sub-expand(string, string);
+    callback online-sub-go-back();
+    callback online-sub-open-web(string);
+    callback sub-challenge-submit(string, string);
+    callback sub-challenge-refresh(string);
+    callback sub-challenge-open-fallback(string);
+    callback sub-challenge-close();
+    callback accept-sub-suggest();
+    callback dismiss-sub-suggest();
     callback start-ai-translate();
     callback cancel-ai-translate();
     callback start-asr-translate(string, string, string);
@@ -365,13 +408,14 @@ export component PlayerOverlayWindow inherits Window {
             }
         }
 
-        // ── 悬浮提示层（长按倍速 / 断点续播 / 音量 OSD / 跳过片头片尾）──
+        // ── 悬浮提示层（长按倍速 / 断点续播 / 音量 OSD / 跳过片头片尾 / 自动字幕提示）──
         PlayerOsdToasts {
             boost-active: root.boost-active;
             boost-speed-text: root.boost-speed-text;
             top-bar-visible: root.top-bar-visible;
             bottom-bar-visible: root.bottom-bar-visible;
             resume-prompt-text: root.resume-prompt-text;
+            sub-suggest-text: root.sub-suggest-text;
             volume-osd-visible: root.volume-osd-visible;
             muted: root.muted;
             volume: root.volume;
@@ -382,6 +426,8 @@ export component PlayerOverlayWindow inherits Window {
             shown-bottom-tab: root.shown-bottom-tab;
             restart-from-beginning => { root.restart-from-beginning(); }
             trigger-skip-prompt => { root.trigger-skip-prompt(); }
+            accept-sub-suggest => { root.accept-sub-suggest(); }
+            dismiss-sub-suggest => { root.dismiss-sub-suggest(); }
         }
 
         // ── 顶部纯无框边缘渐变栏 ──
@@ -584,9 +630,27 @@ export component PlayerOverlayWindow inherits Window {
                         asr-language <=> root.asr-language;
                         asr-backend <=> root.asr-backend;
                         asr-has-text-subs: root.asr-has-text-subs;
+                        online-sub-query <=> root.online-sub-query;
+                        online-sub-source: root.online-sub-source;
+                        online-sub-lang-filter: root.online-sub-lang-filter;
+                        online-sub-is-local: root.online-sub-is-local;
+                        online-sub-searching: root.online-sub-searching;
+                        online-sub-busy-dl: root.online-sub-busy-dl;
+                        online-sub-status: root.online-sub-status;
+                        online-sub-can-go-back: root.online-sub-can-go-back;
+                        online-sub-back-label: root.online-sub-back-label;
+                        online-sub-hits: root.online-sub-hits;
                         add-external-sub => { root.add-external-sub(); }
                         select-track(k, id) => { root.select-track(k, id); }
                         select-secondary-sub(id) => { root.select-secondary-sub(id); }
+                        remove-online-sub(id) => { root.remove-online-sub(id); }
+                        online-sub-search(src, q) => { root.online-sub-search(src, q); }
+                        online-sub-select-source(src) => { root.online-sub-select-source(src); }
+                        online-sub-select-lang(idx) => { root.online-sub-select-lang(idx); }
+                        online-sub-load(src, hid, sec) => { root.online-sub-load(src, hid, sec); }
+                        online-sub-expand(src, hid) => { root.online-sub-expand(src, hid); }
+                        online-sub-go-back => { root.online-sub-go-back(); }
+                        online-sub-open-web(u) => { root.online-sub-open-web(u); }
                         adjust-sub-delay(d) => { root.adjust-sub-delay(d); }
                         adjust-sub-scale(v) => { root.adjust-sub-scale(v); }
                         adjust-sub-pos(p) => { root.adjust-sub-pos(p); }
@@ -731,6 +795,29 @@ export component PlayerOverlayWindow inherits Window {
             open-drawer(t) => { root.open-drawer(t); }
             pointer-activity => { root.pointer-activity(); }
             format-seek-preview(s) => { root.format-seek-preview(s) }
+        }
+
+        // ── 统一在线字幕人机验证弹窗（SubHD 公众号二维码 / Zimuku 图形验证码）──
+        SubChallengeDialog {
+            open: root.sub-challenge-open;
+            challenge-id: root.sub-challenge-id;
+            source: root.sub-challenge-source;
+            kind: root.sub-challenge-kind;
+            title: root.sub-challenge-title;
+            hint: root.sub-challenge-hint;
+            challenge-image: root.sub-challenge-image;
+            has-image: root.sub-challenge-has-image;
+            input-placeholder: root.sub-challenge-placeholder;
+            fallback-url: root.sub-challenge-fallback-url;
+            can-refresh: root.sub-challenge-can-refresh;
+            busy: root.sub-challenge-busy;
+            error-text: root.sub-challenge-error;
+            code-input <=> root.sub-challenge-code;
+            submit(cid, code) => { root.sub-challenge-submit(cid, code); }
+            refresh-challenge(src) => { root.sub-challenge-refresh(src); }
+            open-fallback(u) => { root.sub-challenge-open-fallback(u); }
+            close-dialog => { root.sub-challenge-close(); }
+            pointer-activity => { root.pointer-activity(); }
         }
     }
 }

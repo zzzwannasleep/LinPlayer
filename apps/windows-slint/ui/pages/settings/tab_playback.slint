@@ -1,6 +1,7 @@
-import { Theme } from "../../tokens.slint";
+import { Theme, OnlineSubSourceStatusData } from "../../tokens.slint";
 import { CinemaToggle, CinemaSlider, CinemaInput, SegmentedControl } from "../../components.slint";
 import { SettingActionBtn, SettingsPanel, SettingRow, MultilineCodeBox } from "widgets.slint";
+import { OnlineSubSettingsSection } from "online_sub_section.slint";
 
 // ════════════════════════════════════════════════════════════════════════════════
 // Tab 1: 播放与字幕
@@ -32,6 +33,17 @@ export component SettingsTabPlayback inherits VerticalLayout {
     in property <string> screenshot-dir: "";
     in-out property <string> mpv-conf: "";
 
+    // 在线字幕配置
+    in property <[OnlineSubSourceStatusData]> online-sub-sources;
+    in-out property <string> online-sub-assrt-token: "";
+    in-out property <string> online-sub-os-api-key: "";
+    in-out property <string> online-sub-os-user: "";
+    in-out property <string> online-sub-os-pass: "";
+    in-out property <string> online-sub-zimuku-mirror: "";
+    in-out property <string> online-sub-subhd-mirror: "";
+    in property <bool> online-sub-auto-suggest-zh: false;
+    in property <bool> online-sub-using-default-assrt: true;
+
     callback select-hwdec(string);
     callback select-default-speed(string);
     callback set-watched-threshold(int);
@@ -44,6 +56,11 @@ export component SettingsTabPlayback inherits VerticalLayout {
     callback set-external-player(string);
     callback set-external-player-default(bool);
     callback save-mpv-conf(string);
+    callback toggle-online-sub-source(string, bool);
+    callback set-online-sub-auto-suggest(bool);
+    callback begin-online-sub-verify(string);
+    callback open-external-url(string);
+    callback save-online-sub-config(string, string, string, string, string, string);
 
     spacing: 16px;
     alignment: start;
@@ -327,6 +344,23 @@ export component SettingsTabPlayback inherits VerticalLayout {
                     }
                 }
             }
+        }
+
+        OnlineSubSettingsSection {
+            sources: root.online-sub-sources;
+            assrt-token <=> root.online-sub-assrt-token;
+            opensubtitles-api-key <=> root.online-sub-os-api-key;
+            opensubtitles-user <=> root.online-sub-os-user;
+            opensubtitles-pass <=> root.online-sub-os-pass;
+            zimuku-mirror <=> root.online-sub-zimuku-mirror;
+            subhd-mirror <=> root.online-sub-subhd-mirror;
+            auto-suggest-zh: root.online-sub-auto-suggest-zh;
+            using-default-assrt-token: root.online-sub-using-default-assrt;
+            toggle-source(src, en) => { root.toggle-online-sub-source(src, en); }
+            set-auto-suggest-zh(en) => { root.set-online-sub-auto-suggest(en); }
+            begin-verify(src) => { root.begin-online-sub-verify(src); }
+            open-url(u) => { root.open-external-url(u); }
+            save-config(at, ok, ou, op, zm, sm) => { root.save-online-sub-config(at, ok, ou, op, zm, sm); }
         }
 
         SettingsPanel {

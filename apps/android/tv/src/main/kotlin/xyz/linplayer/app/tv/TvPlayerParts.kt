@@ -415,8 +415,8 @@ internal fun openPanel(
             return@open
         }
         when (which) {
-            "sub" -> TrackPanel("sub", app, scope, overlay, ui, exo)
-            "audio" -> TrackPanel("audio", app, scope, overlay, ui, exo)
+            "sub" -> TrackPanel("sub", app, scope, overlay, ui, target, exo)
+            "audio" -> TrackPanel("audio", app, scope, overlay, ui, target, exo)
             "danmaku" -> DanmakuPanel(app, scope, overlay, target)
             "episodes" -> EpisodesPanel(app, overlay, ui, target, ctl)
             "speed" -> SpeedPanel(overlay, ui, ctl, back = null)
@@ -445,7 +445,15 @@ private suspend fun refreshTracks(app: AppState, ui: PlayerUi) {
 }
 
 @Composable
-private fun BoxScope.TrackPanel(kind: String, app: AppState, scope: CoroutineScope, overlay: Overlay, ui: PlayerUi, exo: ExoPlayer?) {
+private fun BoxScope.TrackPanel(
+    kind: String,
+    app: AppState,
+    scope: CoroutineScope,
+    overlay: Overlay,
+    ui: PlayerUi,
+    target: TvRoute.Player,
+    exo: ExoPlayer?,
+) {
     val isSub = kind == "sub"
     var level by remember { mutableIntStateOf(0) }
     var delaySecs by remember { mutableStateOf<Double?>(null) }
@@ -454,6 +462,17 @@ private fun BoxScope.TrackPanel(kind: String, app: AppState, scope: CoroutineSco
         if (isSub && !SubStyle.loaded.value) SubStyle.load(app)
     }
     val t = tvType
+    if (isSub && level == 2) {
+        TvOnlineSubtitlesPanel(
+            app = app,
+            ui = ui,
+            exo = exo,
+            media = ui.onlineSubMediaContext(target),
+            onBack = { level = 0 },
+            onCloseAll = { overlay.close() },
+        )
+        return
+    }
     if (level == 1) {
         TvSidePanel("字幕样式", { overlay.close() }, back = { level = 0 }) {
             PanelItem("字号", value = "%.1fx".format(SubStyle.scale.doubleValue), step = true, focused = true,
@@ -517,6 +536,26 @@ private fun BoxScope.TrackPanel(kind: String, app: AppState, scope: CoroutineSco
             })
         }
         if (isSub) {
+            PanelGroup("在线字幕")
+            PanelItem(
+                "搜索在线字幕",
+                sub = "聚合 / 迅雷 / 伪射手 / OpenSubtitles / SubHD / 字幕库",
+                chevron = true,
+                onClick = { level = 2 },
+            )
+            ui.onlineSubs.forEach { loaded ->
+                PanelItem(
+                    label = "移除：${loaded.title}",
+                    sub = if (loaded.secondary) "在线副字幕 · 确认移除并清理缓存" else "在线主字幕 · 确认移除并清理缓存",
+                    danger = true,
+                    onClick = {
+                        scope.launch {
+                            removeOnlineSubtitle(app, ui, exo, loaded, ui.onlineSubSessionId)
+                            app.toast("已移除在线字幕", ToastKind.Ok)
+                        }
+                    },
+                )
+            }
             PanelGroup("样式")
             PanelItem("字号", value = "%.1fx".format(SubStyle.scale.doubleValue), chevron = true, onClick = { level = 1 })
         }
@@ -639,7 +678,9 @@ private fun BoxScope.DanmakuPanel(app: AppState, scope: CoroutineScope, overlay:
                     saveSources(sources + entry)
                     srcName = ""; srcUrl = "https://"
                     app.toast("已添加弹幕源", ToastKind.Ok)
-                    if (DanmakuStyle.enabled.value) loadDanmakuFor(app, target.itemId, loud = true)
+                    if (DanmakuStyle.enabled.value) {
+                        loadDanmakuFor(app, target.itemId, loud = true, fallbackTitle = target.title)
+                    }
                 }
             })
         }
@@ -648,9 +689,9 @@ private fun BoxScope.DanmakuPanel(app: AppState, scope: CoroutineScope, overlay:
             val totalSources = sources.size + if (officialOn) 1 else 0
             PanelItem("显示弹幕", sub = if (loadedCount > 0) "已加载 $loadedCount 条" else if (totalSources == 0) "尚未配置弹幕源" else null,
                 switch = DanmakuStyle.enabled.value, focused = true, onClick = {
-                scope.launch { toggleDanmaku(app, target.itemId, !DanmakuStyle.enabled.value) }
+                scope.launch { toggleDanmaku(app, target.itemId, !DanmakuStyle.enabled.value, fallbackTitle = target.title) }
             })
-            PanelItem("重新匹配", onClick = { scope.launch { loadDanmakuFor(app, target.itemId, loud = true) } })
+            PanelItem("重新匹配", onClick = { scope.launch { loadDanmakuFor(app, target.itemId, loud = true, fallbackTitle = target.title) } })
             PanelItem("搜索弹幕", chevron = true, onClick = { level = 1 })
             PanelItem("弹幕源", value = if (totalSources > 0) "$totalSources 个" else "未配置", chevron = true, onClick = { level = 3 })
             PanelGroup("样式")

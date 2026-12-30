@@ -1,6 +1,7 @@
 import {
     Theme, ArnetLevelData, NetworkLineRow, InterpLevelData, ShortcutRowData,
-    DanmakuSourceRow, CfSpeedResultRow, WatchHistoryRow, BlockedItemRow, HomeServerToggleRow
+    DanmakuSourceRow, CfSpeedResultRow, WatchHistoryRow, BlockedItemRow, HomeServerToggleRow,
+    OnlineSubSourceStatusData
 } from "../tokens.slint";
 import { CinemaInput, SmoothScroll } from "../components.slint";
 import {
@@ -64,6 +65,17 @@ export component SettingsPage inherits Rectangle {
     in property <bool> sub-background: false;
     in property <string> screenshot-dir: "";
     in-out property <string> mpv-conf: "";
+
+    // 1b: 在线字幕配置
+    in property <[OnlineSubSourceStatusData]> online-sub-sources;
+    in-out property <string> online-sub-assrt-token: "";
+    in-out property <string> online-sub-os-api-key: "";
+    in-out property <string> online-sub-os-user: "";
+    in-out property <string> online-sub-os-pass: "";
+    in-out property <string> online-sub-zimuku-mirror: "";
+    in-out property <string> online-sub-subhd-mirror: "";
+    in property <bool> online-sub-auto-suggest-zh: false;
+    in property <bool> online-sub-using-default-assrt: true;
 
     // 1.5: AI 字幕翻译（独立面板 active-tab == 8）
     in-out property <string> ai-provider: "deepseek";
@@ -357,6 +369,11 @@ export component SettingsPage inherits Rectangle {
     callback set-external-player(string);
     callback set-external-player-default(bool);
     callback save-mpv-conf(string);
+    callback toggle-online-sub-source(string, bool);
+    callback set-online-sub-auto-suggest(bool);
+    callback begin-online-sub-verify(string);
+    callback open-external-url(string);
+    callback save-online-sub-config(string, string, string, string, string, string);
     callback select-ai-provider(string);
     callback save-ai-translate(string, string, string, string, string, int, string, bool, string, int, string);
     callback save-ai-custom-style(string, string, int, int, int, string, string, string, string);
@@ -714,6 +731,15 @@ export component SettingsPage inherits Rectangle {
                         sub-background: root.sub-background;
                         screenshot-dir: root.screenshot-dir;
                         mpv-conf <=> root.mpv-conf;
+                        online-sub-sources: root.online-sub-sources;
+                        online-sub-assrt-token <=> root.online-sub-assrt-token;
+                        online-sub-os-api-key <=> root.online-sub-os-api-key;
+                        online-sub-os-user <=> root.online-sub-os-user;
+                        online-sub-os-pass <=> root.online-sub-os-pass;
+                        online-sub-zimuku-mirror <=> root.online-sub-zimuku-mirror;
+                        online-sub-subhd-mirror <=> root.online-sub-subhd-mirror;
+                        online-sub-auto-suggest-zh: root.online-sub-auto-suggest-zh;
+                        online-sub-using-default-assrt: root.online-sub-using-default-assrt;
                         select-hwdec(v) => { root.select-hwdec(v); }
                         select-default-speed(v) => { root.select-default-speed(v); }
                         set-watched-threshold(v) => { root.set-watched-threshold(v); }
@@ -726,6 +752,11 @@ export component SettingsPage inherits Rectangle {
                         set-external-player(v) => { root.set-external-player(v); }
                         set-external-player-default(v) => { root.set-external-player-default(v); }
                         save-mpv-conf(v) => { root.save-mpv-conf(v); }
+                        toggle-online-sub-source(s, e) => { root.toggle-online-sub-source(s, e); }
+                        set-online-sub-auto-suggest(e) => { root.set-online-sub-auto-suggest(e); }
+                        begin-online-sub-verify(s) => { root.begin-online-sub-verify(s); }
+                        open-external-url(u) => { root.open-external-url(u); }
+                        save-online-sub-config(at, ok, ou, op, zm, sm) => { root.save-online-sub-config(at, ok, ou, op, zm, sm); }
                     }
 
                     if root.active-tab == 8: SettingsTabAi {
