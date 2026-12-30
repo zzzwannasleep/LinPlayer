@@ -138,10 +138,10 @@ for abi in "${ABIS[@]}"; do
   else
     badging="$("$AAPT2" dump badging "$OUT/$base" 2>&1 || true)"
     pkg_line="$(grep -m1 '^package:' <<< "$badging" || true)"
-    sdk_line="$(grep -m1 '^sdkVersion:' <<< "$badging" || true)"
+    sdk_line="$(grep -m1 -E '^(minSdkVersion|sdkVersion):' <<< "$badging" || true)"
     apk_ver_name="$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<< "$pkg_line")"
     apk_ver_code="$(sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" <<< "$pkg_line")"
-    apk_min_sdk="$(sed -n "s/.*sdkVersion:'\([^']*\)'.*/\1/p" <<< "$sdk_line")"
+    apk_min_sdk="$(sed -n "s/.*'\([^']*\)'.*/\1/p" <<< "$sdk_line")"
     echo "  APK versionName=$apk_ver_name versionCode=$apk_ver_code minSdk=$apk_min_sdk"
     if [ "$apk_ver_name" != "$LP_VER" ]; then
       bad "APK versionName ($apk_ver_name) 与 LP_VERSION ($LP_VER) 不一致"
