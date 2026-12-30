@@ -325,7 +325,7 @@ class LinesFragment : BaseTvFragment() {
             val item = data[position]
             val active = item.index == activeIdx
             holder.tvName.text = if (active) "${item.name}  [当前使用]" else item.name
-            holder.tvName.setTextColor(if (active) Color.parseColor("#4DA3FF") else Color.parseColor("#F2F5F8"))
+            holder.tvName.setTextColor(if (active) Color.parseColor("#D9AE5F") else Color.parseColor("#F5F5F7"))
             holder.tvUrl.text = item.url
 
             val ms = latencies[item.index]

@@ -285,3 +285,39 @@ func TestSeasonStart(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactURLSecrets(t *testing.T) {
+	raw := `Get "https://api.themoviedb.org/3/movie/popular?language=zh-CN&api_key=abc123secret&token=tok999&key=myKey42": dial tcp: i/o timeout`
+	got := redactURLSecrets(raw)
+	for _, secret := range []string{"abc123secret", "tok999", "myKey42"} {
+		if strings.Contains(got, secret) {
+			t.Fatalf("打码后仍泄露密钥 %q: %s", secret, got)
+		}
+	}
+	for _, want := range []string{"api_key=***", "token=***", "key=***", "language=zh-CN"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("打码结果缺少 %q: %s", want, got)
+		}
+	}
+}
+
+func TestFetchTMDB网络错误不泄露密钥(t *testing.T) {
+	fresh(t)
+	// 启动一个临时服务后立刻关闭，使 httpx.GetJSON 返回带完整 URL 的 *url.Error
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	closedURL := up.URL
+	up.Close()
+	defer setBasesForTest("", closedURL)()
+
+	const secretKey = "deadbeef0123456789abcdef01234567"
+	_, err := fetchTMDBWithKey(context.Background(), byID("movie_popular"), secretKey)
+	if err == nil {
+		t.Fatal("已关闭的上游应当返回网络错误")
+	}
+	if strings.Contains(err.Error(), secretKey) {
+		t.Fatalf("TMDB 网络错误泄露了 api_key: %v", err)
+	}
+	if !strings.Contains(err.Error(), "api_key=***") {
+		t.Fatalf("TMDB 网络错误应保留打码标记 api_key=***: %v", err)
+	}
+}

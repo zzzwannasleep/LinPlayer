@@ -5,14 +5,11 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
-import android.widget.ImageView
 import android.widget.TextView
 import androidx.leanback.widget.VerticalGridView
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import xyz.linplayer.tvlegacy.R
@@ -33,8 +30,6 @@ import xyz.linplayer.tvlegacy.ui.common.LandscapeCardModel
 import xyz.linplayer.tvlegacy.ui.common.PosterCardModel
 import xyz.linplayer.tvlegacy.ui.common.SectionRowModel
 import xyz.linplayer.tvlegacy.ui.common.TvDialogs
-import xyz.linplayer.tvlegacy.ui.common.clearGlide
-import xyz.linplayer.tvlegacy.ui.common.loadBackdrop
 
 class HomeFragment : BaseTvFragment() {
 
@@ -42,10 +37,6 @@ class HomeFragment : BaseTvFragment() {
         fun newInstance(): HomeFragment = HomeFragment()
     }
 
-    private lateinit var heroBackdrop: ImageView
-    private lateinit var heroTitle: TextView
-    private lateinit var heroMeta: TextView
-    private lateinit var heroOverview: TextView
     private lateinit var shelvesGrid: VerticalGridView
     private lateinit var stateContainer: View
     private lateinit var stateMessage: TextView
@@ -53,9 +44,9 @@ class HomeFragment : BaseTvFragment() {
 
     private lateinit var rowAdapter: HorizontalRowAdapter
 
-    private var heroDebounceJob: Job? = null
-    private var lastBackdropUrl: String? = null
     private var loadJob: Job? = null
+    private var userFocusedCard = false
+    private var initialFocusRequested = false
 
     private var resumeItems: List<Item> = emptyList()
     private var viewsList: List<MediaView> = emptyList()
@@ -70,10 +61,6 @@ class HomeFragment : BaseTvFragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        heroBackdrop = view.findViewById(R.id.heroBackdrop)
-        heroTitle = view.findViewById(R.id.heroTitle)
-        heroMeta = view.findViewById(R.id.heroMeta)
-        heroOverview = view.findViewById(R.id.heroOverview)
         shelvesGrid = view.findViewById(R.id.homeShelves)
         stateContainer = view.findViewById(R.id.stateContainer)
         stateMessage = view.findViewById(R.id.stateMessage)
@@ -82,14 +69,15 @@ class HomeFragment : BaseTvFragment() {
         rowAdapter = HorizontalRowAdapter(
             onPosterClick = { _, card -> handlePosterClick(card) },
             onPosterLongClick = { _, card -> (card.payload as? Item)?.let { showItemMenu(it) } },
-            onPosterFocus = { _, card -> updateHeroFromPayload(card.payload, card.title, card.subtitle, card.imageUrl) },
+            onPosterFocus = { _, _ -> userFocusedCard = true },
             onLandscapeClick = { _, card -> handleLandscapeClick(card) },
             onLandscapeLongClick = { _, card -> (card.payload as? Item)?.let { showItemMenu(it) } },
-            onLandscapeFocus = { _, card -> updateHeroFromPayload(card.payload, card.title, card.subtitle, card.imageUrl) },
+            onLandscapeFocus = { _, _ -> userFocusedCard = true },
         )
 
         shelvesGrid.itemAnimator = null
         shelvesGrid.setNumColumns(1)
+        shelvesGrid.setVerticalSpacing(resources.getDimensionPixelSize(R.dimen.tv_row_gap))
         shelvesGrid.adapter = rowAdapter
 
         stateAction.setOnClickListener { loadHome() }
@@ -101,19 +89,47 @@ class HomeFragment : BaseTvFragment() {
                 }
             }
         }
+        viewLifecycleOwner.lifecycleScope.launch {
+            var lastSessionKey: String? = sessionKey()
+            appState.session.collect {
+                val curKey = sessionKey()
+                if (curKey != null && curKey != lastSessionKey) {
+                    lastSessionKey = curKey
+                    loadHome()
+                } else {
+                    lastSessionKey = curKey
+                }
+            }
+        }
 
-        loadHome()
+        if (appState.loggedIn.value == null) {
+            showState("正在连接服务器…", showButton = false)
+        } else {
+            loadHome()
+        }
     }
 
     override fun onDestroyView() {
-        heroDebounceJob?.cancel()
         loadJob?.cancel()
-        heroBackdrop.clearGlide()
         super.onDestroyView()
+    }
+
+    private fun sessionKey(): String? {
+        val s = appState.session.value
+        val src = appState.activeSource.value
+        return when {
+            src != null -> "src:${src.server}"
+            s != null -> "emby:${s.server}|${s.userId}"
+            else -> null
+        }
     }
 
     private fun loadHome() {
         loadJob?.cancel()
+        if (!shelvesGrid.hasFocus()) {
+            userFocusedCard = false
+            initialFocusRequested = false
+        }
         val activeSource = appState.activeSource.value
         if (activeSource != null) {
             loadPluginSourceHome(activeSource)
@@ -268,19 +284,7 @@ class HomeFragment : BaseTvFragment() {
 
         hideState()
         rowAdapter.submitRows(rows)
-
-        if (heroTitle.text.isNullOrBlank()) {
-            val firstItem = resumeItems.firstOrNull()
-                ?: latestByView.values.firstOrNull()?.firstOrNull()
-                ?: collections.firstOrNull()
-            if (firstItem != null) {
-                updateHeroFromItem(firstItem, immediate = true)
-            } else {
-                heroTitle.text = appState.activeAccount.value?.name ?: "LinPlayer"
-                heroMeta.text = "媒体库共 ${viewsList.size} 个"
-                heroOverview.text = ""
-            }
-        }
+        requestInitialShelfFocus()
     }
 
     private fun loadPluginSourceHome(account: Account) {
@@ -362,10 +366,6 @@ class HomeFragment : BaseTvFragment() {
                 )
             }
 
-            heroTitle.text = account.name
-            heroMeta.text = "扩展数据源"
-            heroOverview.text = if (rows.isEmpty()) "该数据源暂无首页内容，可使用搜索查找影视。" else ""
-
             if (rows.isEmpty()) {
                 showState("这个数据源没有首页，去搜索页查找内容", showButton = true, buttonText = "去搜索") {
                     host?.nav?.rail(TvRoute.Search)
@@ -373,6 +373,7 @@ class HomeFragment : BaseTvFragment() {
             } else {
                 hideState()
                 rowAdapter.submitRows(rows)
+                requestInitialShelfFocus()
             }
         }
     }
@@ -404,44 +405,26 @@ class HomeFragment : BaseTvFragment() {
         host?.navigate(route)
     }
 
-    private fun updateHeroFromPayload(payload: Any?, fallbackTitle: String, fallbackSub: String?, fallbackImg: String?) {
-        if (payload is Item) {
-            updateHeroFromItem(payload, immediate = false)
-            return
-        }
-        heroTitle.text = fallbackTitle
-        heroMeta.text = fallbackSub.orEmpty()
-        heroOverview.text = ""
-        scheduleHeroBackdrop(fallbackImg, immediate = false)
-    }
-
-    private fun updateHeroFromItem(item: Item, immediate: Boolean) {
-        heroTitle.text = item.cardTitle
-        val metaBits = buildList {
-            item.year?.let { add(it.toString()) }
-            item.rating?.takeIf { it > 0 }?.let { add("★ %.1f".format(it)) }
-            item.cardSub?.takeIf { it != item.year?.toString() }?.let { add(it) }
-            if (item.genres.isNotEmpty()) add(item.genres.take(3).joinToString(" / "))
-        }
-        heroMeta.text = metaBits.joinToString("  ·  ")
-        heroOverview.text = item.overview.orEmpty()
-        val url = appState.itemImageUrl(item, "Backdrop", 540)
-            ?: appState.itemImageUrl(item, "Primary", 540)
-        scheduleHeroBackdrop(url, immediate)
-    }
-
-    private fun scheduleHeroBackdrop(url: String?, immediate: Boolean) {
-        if (url == lastBackdropUrl) return
-        heroDebounceJob?.cancel()
-        if (immediate) {
-            lastBackdropUrl = url
-            heroBackdrop.loadBackdrop(url, 960, 540)
-            return
-        }
-        heroDebounceJob = viewLifecycleOwner.lifecycleScope.launch {
-            delay(300L)
-            lastBackdropUrl = url
-            heroBackdrop.loadBackdrop(url, 960, 540)
+    private fun requestInitialShelfFocus() {
+        if (initialFocusRequested || userFocusedCard) return
+        initialFocusRequested = true
+        shelvesGrid.post {
+            if (!isAdded || userFocusedCard || shelvesGrid.hasFocus()) return@post
+            val rowHolder = shelvesGrid.findViewHolderForAdapterPosition(0)
+            val rowList = rowHolder?.itemView?.findViewById<ViewGroup>(R.id.rowList)
+            if (rowList != null) {
+                val firstCard = rowList.getChildAt(0)
+                if (firstCard != null) {
+                    firstCard.requestFocus()
+                } else {
+                    rowList.post {
+                        if (!isAdded || userFocusedCard || shelvesGrid.hasFocus()) return@post
+                        rowList.getChildAt(0)?.requestFocus() ?: shelvesGrid.requestFocus()
+                    }
+                }
+            } else {
+                shelvesGrid.requestFocus()
+            }
         }
     }
 

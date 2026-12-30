@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:color="@color/tv_light_accent" android:state_focused="true" />
+    <item android:color="@color/tv_light_text_primary" android:state_activated="true" />
+    <item android:color="@color/tv_light_text_primary" android:state_selected="true" />
+    <item android:color="@color/tv_light_text_secondary" />
+</selector>

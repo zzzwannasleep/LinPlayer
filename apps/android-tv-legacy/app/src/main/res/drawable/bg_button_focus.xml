@@ -2,25 +2,37 @@
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_pressed="true">
         <shape android:shape="rectangle">
-            <solid android:color="@color/tv_accent_pressed" />
+            <solid android:color="?attr/lpFocusFill" />
+            <stroke
+                android:width="@dimen/tv_focus_stroke_width"
+                android:color="?attr/lpFocusStroke" />
             <corners android:radius="@dimen/tv_radius_sm" />
         </shape>
     </item>
     <item android:state_focused="true">
         <shape android:shape="rectangle">
-            <solid android:color="@color/tv_bg_surface_elevated" />
+            <solid android:color="?attr/lpFocusFill" />
             <stroke
                 android:width="@dimen/tv_focus_stroke_width"
-                android:color="@color/tv_accent" />
+                android:color="?attr/lpFocusStroke" />
+            <corners android:radius="@dimen/tv_radius_sm" />
+        </shape>
+    </item>
+    <item android:state_selected="true">
+        <shape android:shape="rectangle">
+            <solid android:color="?attr/lpBgSurfaceElevated" />
+            <stroke
+                android:width="1.5dp"
+                android:color="?attr/lpFocusStroke" />
             <corners android:radius="@dimen/tv_radius_sm" />
         </shape>
     </item>
     <item>
         <shape android:shape="rectangle">
-            <solid android:color="@color/tv_bg_surface" />
+            <solid android:color="?attr/lpBgSurface" />
             <stroke
                 android:width="1dp"
-                android:color="@color/tv_stroke_subtle" />
+                android:color="?attr/lpStrokeSubtle" />
             <corners android:radius="@dimen/tv_radius_sm" />
         </shape>
     </item>

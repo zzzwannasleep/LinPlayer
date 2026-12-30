@@ -1,13 +1,12 @@
 package xyz.linplayer.tvlegacy.ui.collections
 
 import android.app.AlertDialog
-import android.graphics.Color
+import android.graphics.Rect
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.lifecycle.lifecycleScope
@@ -26,8 +25,8 @@ import xyz.linplayer.tvlegacy.data.str
 import xyz.linplayer.tvlegacy.nav.TvRoute
 import xyz.linplayer.tvlegacy.ui.common.BaseTvFragment
 import xyz.linplayer.tvlegacy.ui.common.FocusEffects
-import xyz.linplayer.tvlegacy.ui.common.clearGlide
-import xyz.linplayer.tvlegacy.ui.common.loadPoster
+import xyz.linplayer.tvlegacy.ui.common.PosterCardAdapter
+import xyz.linplayer.tvlegacy.ui.common.PosterCardModel
 
 class FavoritesFragment : BaseTvFragment() {
 
@@ -52,7 +51,7 @@ class FavoritesFragment : BaseTvFragment() {
     private var tvEmpty: TextView? = null
     private var rvList: RecyclerView? = null
     private var btnSort: Button? = null
-    private lateinit var adapter: FavAdapter
+    private lateinit var adapter: PosterCardAdapter
     private var sortIdx: Int = 0
 
     override fun onCreateView(
@@ -75,14 +74,43 @@ class FavoritesFragment : BaseTvFragment() {
         actions.addView(btnSort)
         actions.addView(btnRefresh)
 
-        adapter = FavAdapter(
-            onClick = { card -> openCard(card) },
-            onLongClick = { card -> confirmUnfavorite(card) },
+        adapter = PosterCardAdapter(
+            onClick = { card, _ ->
+                val fav = card.payload as? FavCard ?: return@PosterCardAdapter
+                openCard(fav)
+            },
+            onLongClick = { card, _ ->
+                val fav = card.payload as? FavCard ?: return@PosterCardAdapter
+                confirmUnfavorite(fav)
+            },
         )
+        val gapPx = resources.getDimensionPixelSize(R.dimen.tv_card_gap)
+        val gridLm = GridLayoutManager(requireContext(), 6)
         rvList = view.findViewById<RecyclerView>(R.id.rvList).apply {
-            layoutManager = GridLayoutManager(requireContext(), 5)
+            layoutManager = gridLm
             itemAnimator = null
+            addItemDecoration(object : RecyclerView.ItemDecoration() {
+                override fun getItemOffsets(
+                    outRect: Rect,
+                    itemView: View,
+                    parent: RecyclerView,
+                    state: RecyclerView.State,
+                ) {
+                    outRect.bottom = gapPx
+                }
+            })
             adapter = this@FavoritesFragment.adapter
+            post {
+                if (!isAdded) return@post
+                val availWidth = width - paddingLeft - paddingRight
+                val cardWidthPx = resources.getDimensionPixelSize(R.dimen.tv_poster_width)
+                if (availWidth > 0 && cardWidthPx > 0) {
+                    val cols = ((availWidth + gapPx) / (cardWidthPx + gapPx)).coerceIn(5, 7)
+                    if (gridLm.spanCount != cols) {
+                        gridLm.spanCount = cols
+                    }
+                }
+            }
         }
 
         loadFavorites()
@@ -133,7 +161,17 @@ class FavoritesFragment : BaseTvFragment() {
             tvCount?.text = "${cards.size} 项"
             tvEmpty?.visibility = if (cards.isEmpty()) View.VISIBLE else View.GONE
             tvEmpty?.text = "还没有收藏内容，在详情页点击收藏后会显示在这里"
-            adapter.submit(cards)
+            adapter.submitList(
+                cards.map { c ->
+                    PosterCardModel(
+                        id = "${c.sourceServerId ?: "emby"}:${c.id}",
+                        title = c.title,
+                        subtitle = c.sub.takeIf { it.isNotBlank() },
+                        imageUrl = c.posterUrl,
+                        payload = c,
+                    )
+                }
+            )
         }
     }
 
@@ -191,11 +229,13 @@ class FavoritesFragment : BaseTvFragment() {
     private fun makeActionButton(label: String, onClick: () -> Unit): Button =
         Button(requireContext(), null, 0, R.style.TvButton).apply {
             text = label
+            isFocusable = true
+            isClickable = true
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 resources.getDimensionPixelSize(R.dimen.tv_control_height),
             ).apply { leftMargin = 10 }
-            FocusEffects.bind(this)
+            FocusEffects.bind(this, scale = 1.0f)
             setOnClickListener { onClick() }
         }
 
@@ -206,73 +246,6 @@ class FavoritesFragment : BaseTvFragment() {
         rvList = null
         btnSort = null
         super.onDestroyView()
-    }
-
-    private class FavAdapter(
-        private val onClick: (FavCard) -> Unit,
-        private val onLongClick: (FavCard) -> Unit,
-    ) : RecyclerView.Adapter<FavAdapter.VH>() {
-
-        private var items: List<FavCard> = emptyList()
-
-        fun submit(list: List<FavCard>) {
-            items = list
-            notifyDataSetChanged()
-        }
-
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
-            val ctx = parent.context
-            val card = LinearLayout(ctx).apply {
-                orientation = LinearLayout.VERTICAL
-                setBackgroundResource(R.drawable.bg_card_focus)
-                setPadding(6, 6, 6, 8)
-                layoutParams = RecyclerView.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { setMargins(6, 6, 6, 10) }
-            }
-            val iv = ImageView(ctx).apply {
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                setBackgroundResource(R.drawable.bg_placeholder)
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 210)
-            }
-            val tvTitle = TextView(ctx).apply {
-                setTextColor(Color.parseColor("#F2F5F8"))
-                textSize = 13f
-                maxLines = 1
-                setPadding(4, 6, 4, 0)
-            }
-            val tvSub = TextView(ctx).apply {
-                setTextColor(Color.parseColor("#9AA6B8"))
-                textSize = 11f
-                maxLines = 1
-                setPadding(4, 2, 4, 0)
-            }
-            card.addView(iv)
-            card.addView(tvTitle)
-            card.addView(tvSub)
-            FocusEffects.bind(card, scale = 1.04f)
-            return VH(card, iv, tvTitle, tvSub)
-        }
-
-        override fun onBindViewHolder(holder: VH, position: Int) {
-            val item = items[position]
-            holder.tvTitle.text = item.title
-            holder.tvSub.text = item.sub
-            holder.iv.loadPoster(item.posterUrl, 220, 330)
-            holder.itemView.setOnClickListener { onClick(item) }
-            holder.itemView.setOnLongClickListener { onLongClick(item); true }
-        }
-
-        override fun onViewRecycled(holder: VH) {
-            holder.iv.clearGlide()
-            super.onViewRecycled(holder)
-        }
-
-        override fun getItemCount(): Int = items.size
-
-        class VH(root: View, val iv: ImageView, val tvTitle: TextView, val tvSub: TextView) :
-            RecyclerView.ViewHolder(root)
     }
 
     companion object {

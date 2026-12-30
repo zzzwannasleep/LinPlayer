@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Semantic surfaces -->
+    <attr name="lpBgCanvas" format="color" />
+    <attr name="lpBgNav" format="color" />
+    <attr name="lpBgSurface" format="color" />
+    <attr name="lpBgSurfaceElevated" format="color" />
+    <attr name="lpBgDialog" format="color" />
+    <attr name="lpBgPlaceholder" format="color" />
+    <attr name="lpBgOverlay" format="color" />
+
+    <!-- Dividers & strokes -->
+    <attr name="lpDivider" format="color" />
+    <attr name="lpStrokeSubtle" format="color" />
+
+    <!-- Focus & active states -->
+    <attr name="lpFocusStroke" format="color" />
+    <attr name="lpFocusFill" format="color" />
+    <attr name="lpFocusText" format="color" />
+    <attr name="lpActiveFill" format="color" />
+    <attr name="lpNavFocusFill" format="color" />
+
+    <!-- Text hierarchy -->
+    <attr name="lpTextPrimary" format="color" />
+    <attr name="lpTextSecondary" format="color" />
+    <attr name="lpTextMuted" format="color" />
+
+    <!-- Stateful text ColorStateLists -->
+    <attr name="lpButtonTextColor" format="reference|color" />
+    <attr name="lpNavItemTextColor" format="reference|color" />
+
+    <!-- Accent & semantic status -->
+    <attr name="lpAccent" format="color" />
+    <attr name="lpStatusOk" format="color" />
+    <attr name="lpStatusWarn" format="color" />
+    <attr name="lpStatusError" format="color" />
+    <attr name="lpRatingGold" format="color" />
+
+    <!-- Hero gradient stops -->
+    <attr name="lpHeroGradStart" format="color" />
+    <attr name="lpHeroGradCenter" format="color" />
+    <attr name="lpHeroGradEnd" format="color" />
+</resources>

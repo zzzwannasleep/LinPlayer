@@ -1,7 +1,6 @@
 package xyz.linplayer.tvlegacy.ui.library
 
 import android.os.Bundle
-import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -27,6 +26,7 @@ import xyz.linplayer.tvlegacy.data.str
 import xyz.linplayer.tvlegacy.data.strList
 import xyz.linplayer.tvlegacy.nav.TvRoute
 import xyz.linplayer.tvlegacy.ui.common.BaseTvFragment
+import xyz.linplayer.tvlegacy.ui.common.FocusEffects
 import xyz.linplayer.tvlegacy.ui.common.LandscapeCardAdapter
 import xyz.linplayer.tvlegacy.ui.common.LandscapeCardModel
 import xyz.linplayer.tvlegacy.ui.common.PosterCardAdapter
@@ -90,6 +90,7 @@ class LibraryFragment : BaseTvFragment() {
     private val loadedItems = ArrayList<Item>()
     private var totalCount: Long? = null
     private var isLoadingMore = false
+    private var initialFocusRequested = false
     private var fetchJob: Job? = null
 
     override fun onCreateView(
@@ -143,8 +144,15 @@ class LibraryFragment : BaseTvFragment() {
                 val isBlocked = card.rightBadge == "已屏蔽"
                 confirmToggleBlockLibrary(v, isBlocked)
             },
+            cardWidthDp = 212,
+            cardHeightDp = 119,
         )
-        gridView.setNumColumns(4)
+        updateGridColumns(
+            cardWidthPx = (212 * resources.displayMetrics.density).toInt(),
+            minCols = 3,
+            maxCols = 4,
+            fallbackCols = 4,
+        )
         gridView.adapter = pickerAdapter
         loadLibraries()
     }
@@ -184,6 +192,7 @@ class LibraryFragment : BaseTvFragment() {
                                 )
                             }
                         )
+                        requestInitialGridFocus()
                     }
                 }
                 else -> Unit
@@ -237,7 +246,12 @@ class LibraryFragment : BaseTvFragment() {
                 }
             },
         )
-        gridView.setNumColumns(6)
+        updateGridColumns(
+            cardWidthPx = resources.getDimensionPixelSize(R.dimen.tv_poster_width),
+            minCols = 5,
+            maxCols = 7,
+            fallbackCols = 6,
+        )
         gridView.adapter = posterAdapter
 
         rebuildFilterBar(parentId)
@@ -267,8 +281,11 @@ class LibraryFragment : BaseTvFragment() {
         val gap = resources.getDimensionPixelSize(R.dimen.tv_card_gap)
 
         fun addFilterBtn(text: String, onClick: () -> Unit) {
-            val btn = Button(ContextThemeWrapper(ctx, R.style.TvButton), null, 0).apply {
+            val btn = Button(ctx, null, 0, R.style.TvButton).apply {
                 this.text = text
+                isFocusable = true
+                isClickable = true
+                FocusEffects.bind(this)
                 setOnClickListener { onClick() }
             }
             val lp = LinearLayout.LayoutParams(
@@ -411,12 +428,45 @@ class LibraryFragment : BaseTvFragment() {
                     loadedItems.clear()
                     loadedItems.addAll(page.items)
                     posterAdapter?.submitList(cards)
+                    requestInitialGridFocus()
                 } else {
                     loadedItems.addAll(page.items)
                     posterAdapter?.appendList(cards)
                 }
             }
             else -> Unit
+        }
+    }
+
+    private fun updateGridColumns(
+        cardWidthPx: Int,
+        minCols: Int,
+        maxCols: Int,
+        fallbackCols: Int,
+    ) {
+        gridView.setNumColumns(fallbackCols)
+        gridView.post {
+            if (!isAdded) return@post
+            val availWidth = gridView.width - gridView.paddingLeft - gridView.paddingRight
+            if (availWidth <= 0) return@post
+            val gapPx = resources.getDimensionPixelSize(R.dimen.tv_card_gap)
+            if (cardWidthPx <= 0) return@post
+            val cols = ((availWidth + gapPx) / (cardWidthPx + gapPx)).coerceIn(minCols, maxCols)
+            gridView.setNumColumns(cols)
+        }
+    }
+
+    private fun requestInitialGridFocus() {
+        if (initialFocusRequested) return
+        initialFocusRequested = true
+        gridView.post {
+            if (!isAdded || gridView.hasFocus()) return@post
+            val firstCard = gridView.getChildAt(0)
+            if (firstCard != null) {
+                firstCard.requestFocus()
+            } else {
+                gridView.requestFocus()
+            }
         }
     }
 

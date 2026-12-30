@@ -2,22 +2,22 @@
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_focused="true">
         <shape android:shape="rectangle">
-            <solid android:color="@color/tv_accent_dim" />
+            <solid android:color="?attr/lpNavFocusFill" />
             <stroke
                 android:width="@dimen/tv_focus_stroke_width"
-                android:color="@color/tv_accent" />
+                android:color="?attr/lpFocusStroke" />
             <corners android:radius="@dimen/tv_radius_sm" />
         </shape>
     </item>
     <item android:state_activated="true">
         <shape android:shape="rectangle">
-            <solid android:color="@color/tv_bg_surface" />
+            <solid android:color="?attr/lpActiveFill" />
             <corners android:radius="@dimen/tv_radius_sm" />
         </shape>
     </item>
     <item android:state_selected="true">
         <shape android:shape="rectangle">
-            <solid android:color="@color/tv_bg_surface" />
+            <solid android:color="?attr/lpActiveFill" />
             <corners android:radius="@dimen/tv_radius_sm" />
         </shape>
     </item>

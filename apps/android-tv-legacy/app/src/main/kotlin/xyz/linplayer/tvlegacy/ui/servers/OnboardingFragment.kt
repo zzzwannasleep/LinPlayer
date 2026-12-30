@@ -39,6 +39,7 @@ import xyz.linplayer.tvlegacy.ui.common.QrCodeHelper
 
 class OnboardingFragment : BaseTvFragment() {
 
+    private var qrBox: View? = null
     private var ivQr: ImageView? = null
     private var tvQrUrl: TextView? = null
     private var tvQrStatus: TextView? = null
@@ -54,6 +55,7 @@ class OnboardingFragment : BaseTvFragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        qrBox = view.findViewById(R.id.qrBox)
         ivQr = view.findViewById(R.id.ivQr)
         tvQrUrl = view.findViewById(R.id.tvQrUrl)
         tvQrStatus = view.findViewById(R.id.tvQrStatus)
@@ -111,31 +113,40 @@ class OnboardingFragment : BaseTvFragment() {
         val statusTv = tvQrStatus ?: return
         val urlTv = tvQrUrl ?: return
         val qrIv = ivQr ?: return
+        fun hideQr(message: String) {
+            qrBox?.visibility = View.GONE
+            qrIv.setImageDrawable(null)
+            lastQrUrl = null
+            urlTv.text = ""
+            urlTv.visibility = View.GONE
+            statusTv.text = message
+        }
         if (s == null) {
-            statusTv.text = "正在获取伴侣地址…"
+            hideQr("正在获取伴侣地址…")
             return
         }
         if (!s.bool("enabled")) {
-            urlTv.text = ""
-            qrIv.setImageDrawable(null)
-            statusTv.text = "手机遥控已关闭（设置 → 通用开启）"
+            hideQr("手机遥控已关闭（设置 → 通用开启）")
             return
         }
         val err = s.str("error")
         if (!err.isNullOrBlank()) {
-            urlTv.text = ""
-            qrIv.setImageDrawable(null)
-            statusTv.text = "伴侣服务未启动：$err"
+            hideQr("伴侣服务未启动：$err")
             return
         }
         val url = s.str("url")
         if (url.isNullOrBlank()) {
             val port = s.long("port") ?: 0L
-            urlTv.text = ""
-            qrIv.setImageDrawable(null)
-            statusTv.text = "未获取到局域网 IP，可访问 http://电视IP:$port"
+            val msg = if (port > 0L) {
+                "未获取到局域网 IP，可访问 http://电视IP:$port"
+            } else {
+                "正在启动手机伴侣服务…"
+            }
+            hideQr(msg)
             return
         }
+        qrBox?.visibility = View.VISIBLE
+        urlTv.visibility = View.VISIBLE
         urlTv.text = url
         if (url != lastQrUrl) {
             lastQrUrl = url
@@ -343,6 +354,7 @@ class OnboardingFragment : BaseTvFragment() {
 
     override fun onDestroyView() {
         qrPollJob?.cancel()
+        qrBox = null
         ivQr = null
         tvQrUrl = null
         tvQrStatus = null

@@ -3,7 +3,7 @@
     android:id="@+id/playerRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#000000"
+    android:background="@android:color/transparent"
     android:focusable="true"
     android:focusableInTouchMode="true">
 
@@ -13,11 +13,10 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent">
 
-        <SurfaceView
-            android:id="@+id/playerSurface"
+        <FrameLayout
+            android:id="@+id/surfaceHost"
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:layout_gravity="center" />
+            android:layout_height="match_parent" />
 
         <xyz.linplayer.tvlegacy.player.LibassOverlayView
             android:id="@+id/libassOverlay"
@@ -188,7 +187,7 @@
             android:paddingTop="4dp"
             android:paddingRight="10dp"
             android:paddingBottom="4dp"
-            android:textColor="@color/tv_accent" />
+            android:textColor="@color/tv_text_primary" />
     </LinearLayout>
 
     <!-- 7. 底部播控 OSD 栏（进度条 + 常用动作按钮） -->
@@ -234,7 +233,8 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:focusable="true"
-                android:max="1000" />
+                android:max="1000"
+                android:nextFocusDown="@id/btnPlayPause" />
 
             <TextView
                 android:id="@+id/tvDurTime"

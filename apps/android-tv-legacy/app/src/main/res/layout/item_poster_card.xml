@@ -13,7 +13,8 @@
         android:id="@+id/cardFrame"
         android:layout_width="match_parent"
         android:layout_height="@dimen/tv_poster_height"
-        android:background="@color/tv_bg_placeholder"
+        android:background="@drawable/bg_placeholder"
+        android:duplicateParentState="true"
         android:foreground="@drawable/bg_card_focus">
 
         <ImageView
@@ -76,9 +77,12 @@
         style="@style/TvTextBody"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="8dp"
         android:ellipsize="end"
-        android:maxLines="1" />
+        android:maxLines="1"
+        android:minLines="1"
+        android:paddingLeft="2dp"
+        android:paddingRight="2dp" />
 
     <TextView
         android:id="@+id/cardSubtitle"
@@ -88,5 +92,7 @@
         android:layout_marginTop="2dp"
         android:ellipsize="end"
         android:maxLines="1"
+        android:paddingLeft="2dp"
+        android:paddingRight="2dp"
         android:visibility="gone" />
 </LinearLayout>

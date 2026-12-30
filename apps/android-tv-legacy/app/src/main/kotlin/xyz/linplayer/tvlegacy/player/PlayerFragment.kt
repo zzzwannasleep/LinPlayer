@@ -3,11 +3,14 @@ package xyz.linplayer.tvlegacy.player
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.LayoutInflater
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.SeekBar
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -112,7 +115,9 @@ class PlayerFragment : BaseTvFragment(), PlayerMenuBuilder.Host {
     private var mpvEventsJob: Job? = null
     private var progressJob: Job? = null
     private var danmakuCollectJob: Job? = null
+    private var switching = false
     private var leaving = false
+    private var autoFallbackItemId: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -204,7 +209,10 @@ class PlayerFragment : BaseTvFragment(), PlayerMenuBuilder.Host {
         }
         ui.btnMenu.setOnClickListener { hideOsd(); menuBuilder.openRoot(this) }
         ui.btnSkipSegment.setOnClickListener { performSkipSegment() }
-        ui.btnErrorRetry.setOnClickListener { startPlayback(target.copy(resumeAt = currentPosSecs().takeIf { it > 1.0 })) }
+        ui.btnErrorRetry.setOnClickListener {
+            val resume = currentPosSecs().takeIf { it > 1.0 } ?: target.resumeAt
+            startPlayback(target.copy(resumeAt = resume, fromStart = if (resume != null) false else target.fromStart))
+        }
         ui.btnErrorSwitchEngine.setOnClickListener {
             onSwitchEngine(if (activeEngine == UiPrefs.ENGINE_EXO) UiPrefs.ENGINE_MPV else UiPrefs.ENGINE_EXO)
         }
@@ -224,8 +232,28 @@ class PlayerFragment : BaseTvFragment(), PlayerMenuBuilder.Host {
         ui.rvQuickEpisodes.layoutManager = LinearLayoutManager(requireContext(), LinearLayoutManager.HORIZONTAL, false)
     }
 
+    private fun cancelPlaybackJobs() {
+        playJob?.cancel(); playJob = null
+        pollJob?.cancel(); pollJob = null
+        mpvEventsJob?.cancel(); mpvEventsJob = null
+        progressJob?.cancel(); progressJob = null
+    }
+
+    private fun createExclusiveSurfaceView(): SurfaceView {
+        val sv = SurfaceView(requireContext())
+        ui.surfaceHost.addView(
+            sv,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER,
+            ),
+        )
+        return sv
+    }
+
     private fun startPlayback(route: TvRoute.Player) {
-        playJob?.cancel(); pollJob?.cancel(); mpvEventsJob?.cancel(); progressJob?.cancel()
+        cancelPlaybackJobs()
         target = route
         posSecs = route.resumeAt ?: 0.0; durSecs = 0.0; paused = false; buffering = true; everMoved = false
         skippedIntro = false; skippedOutro = false; activeSkipKind = null; introRange = null; outroRange = null
@@ -247,18 +275,21 @@ class PlayerFragment : BaseTvFragment(), PlayerMenuBuilder.Host {
         ui.tvEngineBadge.text = if (chosen == UiPrefs.ENGINE_EXO) "ExoPlayer" else "libmpv"
         releaseEngines()
 
+        val surfaceView = createExclusiveSurfaceView()
         if (chosen == UiPrefs.ENGINE_EXO) {
             ui.subtitle.visibility = View.VISIBLE; ui.libass.visibility = View.VISIBLE
             exoCtrl = ExoPlayerController(
-                requireContext(), appState, ui.surface, ui.libass, ui.subtitle,
-                viewLifecycleOwner.lifecycleScope, { showError(it) }, { handlePlaybackEnded() }, {},
+                requireContext(), appState, surfaceView, ui.libass, ui.subtitle,
+                viewLifecycleOwner.lifecycleScope, { handleExoError(it) }, { handlePlaybackEnded() }, {},
             ).also {
                 it.setVideoFit(videoFit)
                 it.attachMeta(ExoMediaMeta(itemId = route.itemId, title = route.title))
             }
         } else {
             ui.subtitle.visibility = View.GONE; ui.libass.visibility = View.GONE
-            mpvCtrl = MpvSurfaceController(core, ui.surface).also { it.bind() }
+            mpvCtrl = MpvSurfaceController(core, surfaceView).also { it.bind() }
+            // 先订阅核心层事件再起播，防止漏接 player.fileLoaded / player.error / 首帧 player.status
+            startMpvEventsLoop()
         }
 
         playJob = viewLifecycleOwner.lifecycleScope.launch {
@@ -266,7 +297,14 @@ class PlayerFragment : BaseTvFragment(), PlayerMenuBuilder.Host {
             val prefs = runCatching { appState.call("prefs.getPrefs") }.getOrNull().obj()
             val subDisabled = route.subOff || prefs.boolOrNull("sub_enabled") == false
             exoCtrl?.configureSubtitlePrefs(prefs.str("sub_lang") ?: "", subDisabled)
-            mpvCtrl?.applyLegacyDefaults(appState)
+
+            if (activeEngine == UiPrefs.ENGINE_MPV) {
+                val ready = mpvCtrl?.awaitSurfaceReady() == true
+                if (!ready) {
+                    showError("视频渲染通道未就绪")
+                    return@launch
+                }
+            }
 
             val started = runCatching { PlayerSession.startCorePlay(appState, route, activeEngine) }
                 .onFailure { showError((it as? CoreException)?.advice ?: it.message ?: "起播失败") }
@@ -279,9 +317,13 @@ class PlayerFragment : BaseTvFragment(), PlayerMenuBuilder.Host {
             if (activeEngine == UiPrefs.ENGINE_EXO) {
                 if (currentPlayUrl.isBlank()) { showError("未获取到播放地址"); return@launch }
                 exoCtrl?.load(currentPlayUrl, started.resumeSecs, currentHeaders, if (subDisabled) null else started.externalSubs)
+                startExoPollLoop()
+            } else {
+                // 在 player.play 成功后覆盖低版本 TV 专项 mpv 参数（避免早于 ensureMpv 或被 applyPlaybackDefaults 覆盖）
+                mpvCtrl?.applyLegacyDefaults(appState)
             }
 
-            startStatusLoops()
+            startProgressLoop()
             launch { loadMetadataAndSegments(route) }
             launch {
                 DanmakuStyle.startForItem(appState, route.itemId, route.title, sourceDanmakuInput)
@@ -293,59 +335,84 @@ class PlayerFragment : BaseTvFragment(), PlayerMenuBuilder.Host {
     private fun releaseEngines() {
         exoCtrl?.release(); exoCtrl = null
         mpvCtrl?.release(); mpvCtrl = null
+        ui.surfaceHost.removeAllViews()
     }
 
-    private fun startStatusLoops() {
-        if (activeEngine == UiPrefs.ENGINE_EXO) {
-            pollJob = viewLifecycleOwner.lifecycleScope.launch {
-                while (isActive) {
-                    val p = exoCtrl?.player ?: break
-                    val cur = p.currentPosition / 1000.0
-                    if (advancedNaturally(posSecs, cur)) everMoved = true
-                    posSecs = cur
-                    if (p.duration > 0L) durSecs = p.duration / 1000.0
-                    paused = !p.playWhenReady
-                    buffering = p.playbackState == androidx.media3.common.Player.STATE_BUFFERING
-                    onPlaybackTick()
-                    delay(250)
-                }
+    private fun startExoPollLoop() {
+        pollJob?.cancel()
+        pollJob = viewLifecycleOwner.lifecycleScope.launch {
+            while (isActive) {
+                val p = exoCtrl?.player ?: break
+                val cur = p.currentPosition / 1000.0
+                if (advancedNaturally(posSecs, cur)) everMoved = true
+                posSecs = cur
+                if (p.duration > 0L) durSecs = p.duration / 1000.0
+                paused = !p.playWhenReady
+                buffering = p.playbackState == androidx.media3.common.Player.STATE_BUFFERING
+                onPlaybackTick()
+                delay(250)
             }
-        } else {
-            mpvEventsJob = viewLifecycleOwner.lifecycleScope.launch {
-                core.events.collect { ev ->
-                    when (ev.name) {
-                        "player.fileLoaded" -> refreshMpvTracks()
-                        "player.error" -> showError(ev.data.obj().str("message") ?: "libmpv 播放出错")
-                        "player.status" -> {
-                            val o = ev.data.obj() ?: return@collect
-                            val p = o.dbl("position") ?: 0.0
-                            if (advancedNaturally(posSecs, p)) everMoved = true
-                            posSecs = p
-                            o.dbl("duration")?.takeIf { it > 0.0 }?.let { durSecs = it }
-                            paused = o.bool("paused"); buffering = o.bool("buffering")
-                            onPlaybackTick()
-                            if (o.bool("eof") && everMoved) handlePlaybackEnded()
+        }
+    }
+
+    private fun startMpvEventsLoop() {
+        mpvEventsJob?.cancel()
+        mpvEventsJob = viewLifecycleOwner.lifecycleScope.launch {
+            core.events.collect { ev ->
+                when (ev.name) {
+                    "player.fileLoaded" -> launch { refreshMpvTracks() }
+                    "player.error" -> showError(ev.data.obj().str("message")?.takeIf { it.isNotBlank() } ?: "libmpv 播放出错")
+                    "player.status" -> {
+                        val o = ev.data.obj() ?: return@collect
+                        val p = o.dbl("position") ?: 0.0
+                        if (advancedNaturally(posSecs, p)) everMoved = true
+                        posSecs = p
+                        o.dbl("duration")?.takeIf { it > 0.0 }?.let { durSecs = it }
+                        paused = o.bool("paused"); buffering = o.bool("buffering")
+                        onPlaybackTick()
+                        if (o.bool("eof")) {
+                            if (everMoved) handlePlaybackEnded()
+                            else if (ui.errorOverlay.visibility != View.VISIBLE) showError("libmpv 播放未出帧即结束")
                         }
                     }
                 }
             }
         }
-        if (canSwitchEngine) {
-            progressJob = viewLifecycleOwner.lifecycleScope.launch {
-                while (isActive) {
-                    delay(10_000)
-                    if (!paused && posSecs > 0.0) {
-                        runCatching {
-                            appState.call("emby.reportProgress", JsonObject(mapOf("pos" to JsonPrimitive(posSecs), "paused" to JsonPrimitive(paused))))
-                        }
+    }
+
+    private fun startProgressLoop() {
+        progressJob?.cancel()
+        if (!canSwitchEngine) return
+        progressJob = viewLifecycleOwner.lifecycleScope.launch {
+            while (isActive) {
+                delay(10_000)
+                if (!paused && posSecs > 0.0) {
+                    runCatching {
+                        appState.call("emby.reportProgress", JsonObject(mapOf("pos" to JsonPrimitive(posSecs), "paused" to JsonPrimitive(paused))))
                     }
                 }
             }
         }
+    }
+
+    private fun handleExoError(detail: String) {
+        val isDecodeUnsupported = detail.contains("ERROR_CODE_DECODING_FAILED") ||
+            detail.contains("ERROR_CODE_DECODER_INIT_FAILED") ||
+            detail.contains("NO_EXCEEDS_CAPABILITIES") ||
+            detail.contains("MediaCodecVideoRenderer")
+        if (isDecodeUnsupported && canSwitchEngine && autoFallbackItemId != target.itemId) {
+            autoFallbackItemId = target.itemId
+            Logs.w(TAG, "ExoPlayer decode unsupported, auto-falling back to libmpv: $detail")
+            host?.showToast("硬件解码不支持该格式，自动切换至 libmpv…")
+            onSwitchEngine(UiPrefs.ENGINE_MPV)
+            return
+        }
+        showError(detail)
     }
 
     private fun onPlaybackTick() {
-        showBuffering(buffering, "正在缓冲…")
+        val stillLoading = buffering || !everMoved
+        showBuffering(stillLoading, if (!everMoved) "正在解码首帧…" else "正在缓冲…")
         ui.btnPlayPause.text = if (paused) "播放" else "暂停"
         if (pendingSeekTarget == null && durSecs > 0.0) {
             ui.tvPosTime.text = formatTime(posSecs)
@@ -453,12 +520,22 @@ class PlayerFragment : BaseTvFragment(), PlayerMenuBuilder.Host {
     }
 
     override fun onSwitchEngine(nextEngine: String) {
-        if (nextEngine == activeEngine) return
-        val resume = currentPosSecs()
+        if (nextEngine == activeEngine || switching) return
+        switching = true
+        val resume = currentPosSecs().takeIf { it > 1.0 } ?: target.resumeAt
+        val stopPos = resume ?: 0.0
+        cancelPlaybackJobs()
+        releaseEngines()
+        showBuffering(true, "正在切换内核…")
         viewLifecycleOwner.lifecycleScope.launch {
-            runCatching { appState.call("player.stopPlayback", JsonObject(mapOf("pos" to JsonPrimitive(resume)))) }
-            startPlayback(target.copy(engine = nextEngine, resumeAt = resume))
-            host?.showToast("已切换至 ${if (nextEngine == UiPrefs.ENGINE_EXO) "ExoPlayer" else "libmpv"}")
+            try {
+                runCatching { appState.call("player.stopPlayback", JsonObject(mapOf("pos" to JsonPrimitive(stopPos)))) }
+                if (leaving) return@launch
+                startPlayback(target.copy(engine = nextEngine, resumeAt = resume, fromStart = if (resume != null) false else target.fromStart))
+                host?.showToast("已切换至 ${if (nextEngine == UiPrefs.ENGINE_EXO) "ExoPlayer" else "libmpv"}")
+            } finally {
+                switching = false
+            }
         }
     }
 
@@ -491,14 +568,17 @@ class PlayerFragment : BaseTvFragment(), PlayerMenuBuilder.Host {
         else viewLifecycleOwner.lifecycleScope.launch { PlayerSession.applyMpvVideoFit(appState, fit) }
     }
 
-    override fun onVersionSelected(versionId: String) =
-        startPlayback(target.copy(versionId = versionId, resumeAt = currentPosSecs()))
+    override fun onVersionSelected(versionId: String) {
+        val resume = currentPosSecs().takeIf { it > 1.0 } ?: target.resumeAt
+        startPlayback(target.copy(versionId = versionId, resumeAt = resume, fromStart = if (resume != null) false else target.fromStart))
+    }
 
     override fun onLineSelected(index: Int) {
+        val resume = currentPosSecs().takeIf { it > 1.0 } ?: target.resumeAt
         viewLifecycleOwner.lifecycleScope.launch {
             runCatching { appState.call("account.switchLine", JsonObject(mapOf("index" to JsonPrimitive(index)))) }
             activeLineIdx = index
-            startPlayback(target.copy(resumeAt = currentPosSecs()))
+            startPlayback(target.copy(resumeAt = resume, fromStart = if (resume != null) false else target.fromStart))
         }
     }
 
@@ -570,8 +650,22 @@ class PlayerFragment : BaseTvFragment(), PlayerMenuBuilder.Host {
     private fun setPaused(wantPaused: Boolean) {
         paused = wantPaused; ui.btnPlayPause.text = if (wantPaused) "播放" else "暂停"
         exoCtrl?.player?.playWhenReady = !wantPaused
-        if (exoCtrl == null) viewLifecycleOwner.lifecycleScope.launch {
-            runCatching { appState.call("player.setPause", JsonObject(mapOf("paused" to JsonPrimitive(wantPaused)))) }
+        if (exoCtrl == null) {
+            viewLifecycleOwner.lifecycleScope.launch {
+                runCatching { appState.call("player.setPause", JsonObject(mapOf("paused" to JsonPrimitive(wantPaused)))) }
+            }
+        } else if (wantPaused && canSwitchEngine) {
+            val reportPos = currentPosSecs()
+            if (reportPos > 1.0) {
+                appState.bg.launch {
+                    runCatching {
+                        appState.call(
+                            "emby.reportProgress",
+                            JsonObject(mapOf("pos" to JsonPrimitive(reportPos), "paused" to JsonPrimitive(true))),
+                        )
+                    }
+                }
+            }
         }
         uiHandler.removeCallbacks(clearScreenOnTask)
         if (wantPaused) uiHandler.postDelayed(clearScreenOnTask, PAUSE_SCREEN_OFF_MS) else setKeepScreenOn(true)
@@ -580,8 +674,20 @@ class PlayerFragment : BaseTvFragment(), PlayerMenuBuilder.Host {
     private fun seekTo(targetSecs: Double) {
         val clamped = targetSecs.coerceIn(0.0, if (durSecs > 0.0) durSecs else Double.MAX_VALUE)
         posSecs = clamped; seekEpoch++
-        if (exoCtrl != null) exoCtrl?.player?.seekTo((clamped * 1000.0).toLong())
-        else viewLifecycleOwner.lifecycleScope.launch {
+        if (exoCtrl != null) {
+            exoCtrl?.seekTo((clamped * 1000.0).toLong())
+            if (clamped > 1.0 && canSwitchEngine) {
+                val isPaused = paused
+                appState.bg.launch {
+                    runCatching {
+                        appState.call(
+                            "emby.reportProgress",
+                            JsonObject(mapOf("pos" to JsonPrimitive(clamped), "paused" to JsonPrimitive(isPaused))),
+                        )
+                    }
+                }
+            }
+        } else viewLifecycleOwner.lifecycleScope.launch {
             runCatching { appState.call("player.seek", JsonObject(mapOf("pos" to JsonPrimitive(clamped)))) }
         }
     }

@@ -287,7 +287,7 @@ class DownloadsFragment : BaseTvFragment() {
                 "completed" -> "离线播放" to "#3DD68C"
                 "failed" -> "重试" to "#F26464"
                 "paused", "queued", "canceled" -> "${(tk.progress * 100).toInt()}%" to "#9AA6B8"
-                else -> "${(tk.progress * 100).toInt()}%" to "#4DA3FF"
+                else -> "${(tk.progress * 100).toInt()}%" to "#D9AE5F"
             }
             holder.tvState.text = stateTxt
             holder.tvState.setTextColor(Color.parseColor(color))

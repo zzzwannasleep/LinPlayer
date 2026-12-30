@@ -550,7 +550,7 @@ class ServersFragment : BaseTvFragment() {
             holder.tvState.text = stateText
             holder.tvState.setTextColor(
                 when {
-                    active -> Color.parseColor("#4DA3FF")
+                    active -> Color.parseColor("#D9AE5F")
                     ok == true -> Color.parseColor("#3DD68C")
                     ok == false -> Color.parseColor("#F26464")
                     else -> Color.parseColor("#6E7B8F")

@@ -8,8 +8,8 @@ import com.bumptech.glide.Glide
 import com.bumptech.glide.GlideBuilder
 import com.bumptech.glide.integration.okhttp3.OkHttpUrlLoader
 import com.bumptech.glide.load.DecodeFormat
+import com.bumptech.glide.load.engine.DiskCacheStrategy
 import com.bumptech.glide.load.engine.bitmap_recycle.LruBitmapPool
-import com.bumptech.glide.load.engine.cache.InternalCacheDiskCacheFactory
 import com.bumptech.glide.load.engine.cache.LruResourceCache
 import com.bumptech.glide.load.model.GlideUrl
 import com.bumptech.glide.request.RequestOptions
@@ -67,9 +67,6 @@ class TvLegacyApp : Application() {
         UiPrefs.load(this)
         KeystoreMasterKeyHelper.init(this)
 
-        httpClient = buildHttpClient(trustAllSsl = UiPrefs.trustAllSsl.value)
-        initGlide()
-
         val versionName = runCatching {
             packageManager.getPackageInfo(packageName, 0).versionName
         }.getOrNull() ?: "0.0.0"
@@ -79,6 +76,8 @@ class TvLegacyApp : Application() {
             version = versionName,
             variant = "tv-legacy",
         )
+        httpClient = buildHttpClient(trustAllSsl = UiPrefs.trustAllSsl.value)
+        initGlide()
         appState = AppState(core, appScope).apply {
             val androidId = runCatching {
                 Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)
@@ -115,7 +114,6 @@ class TvLegacyApp : Application() {
         val maxMemory = Runtime.getRuntime().maxMemory().coerceAtLeast(32L * 1024L * 1024L)
         val memCacheBytes = (maxMemory * 0.15).toLong().coerceAtLeast(4L * 1024L * 1024L)
         val bitmapPoolBytes = (maxMemory * 0.10).toLong().coerceAtLeast(4L * 1024L * 1024L)
-        val diskCacheBytes = 150L * 1024L * 1024L
 
         val decodeFormat = if (UiPrefs.lowMemRgb565.value || UiPrefs.isLowRamDevice) {
             DecodeFormat.PREFER_RGB_565
@@ -125,12 +123,12 @@ class TvLegacyApp : Application() {
 
         val defaultOptions = RequestOptions()
             .format(decodeFormat)
+            .diskCacheStrategy(DiskCacheStrategy.NONE)
             .disallowHardwareConfig()
 
         val builder = GlideBuilder()
             .setMemoryCache(LruResourceCache(memCacheBytes))
             .setBitmapPool(LruBitmapPool(bitmapPoolBytes))
-            .setDiskCache(InternalCacheDiskCacheFactory(this, "image_cache", diskCacheBytes))
             .setDefaultRequestOptions(defaultOptions)
 
         Glide.init(this, builder)
@@ -146,13 +144,24 @@ class TvLegacyApp : Application() {
         Logs.i(
             TAG,
             "Glide initialized: format=$decodeFormat, memCache=${memCacheBytes / (1024 * 1024)}MB, " +
-                "bitmapPool=${bitmapPoolBytes / (1024 * 1024)}MB, diskCache=150MB",
+                "bitmapPool=${bitmapPoolBytes / (1024 * 1024)}MB, diskCache=NONE (Go imgcache)",
         )
     }
 
     private fun buildHttpClient(trustAllSsl: Boolean): OkHttpClient {
         val builder = OkHttpClient.Builder()
             .proxySelector(AppProxyBridge.proxySelector)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val isLocal = req.url.host == "127.0.0.1" || req.url.host == "localhost"
+                chain.proceed(
+                    if (isLocal && ::core.isInitialized && core.localToken.isNotEmpty()) {
+                        req.newBuilder().header("X-LP-Token", core.localToken).build()
+                    } else {
+                        req
+                    },
+                )
+            }
             .connectionSpecs(
                 listOf(
                     ConnectionSpec.MODERN_TLS,

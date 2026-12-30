@@ -3,6 +3,7 @@ package xyz.linplayer.tvlegacy.ui.settings
 import android.content.Context
 import android.graphics.Bitmap
 import android.text.InputType
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.LayoutInflater
@@ -12,6 +13,8 @@ import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.annotation.AttrRes
+import androidx.annotation.ColorRes
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
@@ -91,7 +94,7 @@ class SettingsRowsAdapter(
                 )
                 setPadding(dp(parent.context, 12), dp(parent.context, 14), dp(parent.context, 12), dp(parent.context, 6))
                 textSize = 12f
-                setTextColor(ContextCompat.getColor(parent.context, R.color.tv_text_muted))
+                setTextColor(resolveAttrColor(parent.context, R.attr.lpTextMuted, R.color.tv_text_muted))
                 isFocusable = false
             }
             return HeaderVH(tv)
@@ -118,7 +121,7 @@ class SettingsRowsAdapter(
         private val valueView: TextView = itemView.findViewById(R.id.tvRowValue)
 
         init {
-            FocusEffects.bind(itemView, scale = 1.02f)
+            FocusEffects.bind(itemView)
             itemView.setOnKeyListener { _, keyCode, event ->
                 if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
                     onLeftEdge()
@@ -131,11 +134,11 @@ class SettingsRowsAdapter(
 
         fun bind(row: SettingRow) {
             val ctx = itemView.context
-            val primaryColor = ContextCompat.getColor(ctx, R.color.tv_text_primary)
-            val secondaryColor = ContextCompat.getColor(ctx, R.color.tv_text_secondary)
-            val mutedColor = ContextCompat.getColor(ctx, R.color.tv_text_muted)
-            val okColor = ContextCompat.getColor(ctx, R.color.tv_status_ok)
-            val dangerColor = ContextCompat.getColor(ctx, R.color.tv_status_error)
+            val primaryColor = resolveAttrColor(ctx, R.attr.lpTextPrimary, R.color.tv_text_primary)
+            val secondaryColor = resolveAttrColor(ctx, R.attr.lpTextSecondary, R.color.tv_text_secondary)
+            val mutedColor = resolveAttrColor(ctx, R.attr.lpTextMuted, R.color.tv_text_muted)
+            val okColor = resolveAttrColor(ctx, R.attr.lpStatusOk, R.color.tv_status_ok)
+            val dangerColor = resolveAttrColor(ctx, R.attr.lpStatusError, R.color.tv_status_error)
 
             itemView.setBackgroundResource(R.drawable.bg_nav_item)
             itemView.alpha = 1f
@@ -248,12 +251,6 @@ internal class SettingsCategoryAdapter(
         val tv = holder.tv
         tv.text = categories[position]
         tv.isActivated = position == selectedIndex
-        tv.setTextColor(
-            ContextCompat.getColor(
-                tv.context,
-                if (position == selectedIndex) R.color.tv_accent else R.color.tv_text_primary,
-            )
-        )
         tv.setOnClickListener {
             selectedIndex = position
             onSelect(position)
@@ -283,7 +280,7 @@ internal class SettingsCategoryAdapter(
 
     class CatVH(val tv: TextView) : RecyclerView.ViewHolder(tv) {
         init {
-            FocusEffects.bind(tv, scale = 1.03f)
+            FocusEffects.bind(tv)
         }
     }
 }
@@ -297,7 +294,7 @@ internal fun showChoiceDialog(
 ) {
     val labels = options.map { it.first }.toTypedArray()
     val checkedIdx = options.indexOfFirst { it.second == currentValue }.coerceAtLeast(0)
-    AlertDialog.Builder(ctx, R.style.TvDialogTheme)
+    AlertDialog.Builder(ctx)
         .setTitle(title)
         .setSingleChoiceItems(labels, checkedIdx) { dlg, which ->
             dlg.dismiss()
@@ -318,9 +315,9 @@ internal fun showTextInputDialog(
     val input = EditText(ctx).apply {
         setText(initial)
         setHint(hint)
-        setTextColor(ContextCompat.getColor(ctx, R.color.tv_text_primary))
-        setHintTextColor(ContextCompat.getColor(ctx, R.color.tv_text_muted))
-        setBackgroundColor(ContextCompat.getColor(ctx, R.color.tv_bg_surface))
+        setTextColor(resolveAttrColor(ctx, R.attr.lpTextPrimary, R.color.tv_text_primary))
+        setHintTextColor(resolveAttrColor(ctx, R.attr.lpTextMuted, R.color.tv_text_muted))
+        setBackgroundColor(resolveAttrColor(ctx, R.attr.lpBgSurface, R.color.tv_bg_surface))
         val p = dp(ctx, 12)
         setPadding(p, p, p, p)
         if (password) {
@@ -333,7 +330,7 @@ internal fun showTextInputDialog(
         setPadding(p, dp(ctx, 8), p, dp(ctx, 8))
         addView(input)
     }
-    AlertDialog.Builder(ctx, R.style.TvDialogTheme)
+    AlertDialog.Builder(ctx)
         .setTitle(title)
         .setView(box)
         .setPositiveButton("保存") { _, _ -> onSave(input.text?.toString().orEmpty()) }
@@ -364,15 +361,28 @@ internal fun showQrInfoDialog(
             text = message
             textSize = 14f
             gravity = Gravity.CENTER
-            setTextColor(ContextCompat.getColor(ctx, R.color.tv_text_secondary))
+            setTextColor(resolveAttrColor(ctx, R.attr.lpTextSecondary, R.color.tv_text_secondary))
         })
     }
-    AlertDialog.Builder(ctx, R.style.TvDialogTheme)
+    AlertDialog.Builder(ctx)
         .setTitle(title)
         .setView(container)
         .setPositiveButton("关闭", null)
         .setOnDismissListener { onDismiss?.invoke() }
         .show()
+}
+
+internal fun resolveAttrColor(ctx: Context, @AttrRes attr: Int, @ColorRes fallback: Int): Int {
+    val tv = TypedValue()
+    if (ctx.theme.resolveAttribute(attr, tv, true)) {
+        if (tv.resourceId != 0) {
+            return ContextCompat.getColor(ctx, tv.resourceId)
+        }
+        if (tv.type in TypedValue.TYPE_FIRST_COLOR_INT..TypedValue.TYPE_LAST_COLOR_INT) {
+            return tv.data
+        }
+    }
+    return ContextCompat.getColor(ctx, fallback)
 }
 
 internal fun dp(ctx: Context, value: Int): Int =

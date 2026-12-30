@@ -1,7 +1,6 @@
 package xyz.linplayer.tvlegacy.ui.library
 
 import android.os.Bundle
-import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -28,6 +27,7 @@ import xyz.linplayer.tvlegacy.data.obj
 import xyz.linplayer.tvlegacy.data.str
 import xyz.linplayer.tvlegacy.nav.TvRoute
 import xyz.linplayer.tvlegacy.ui.common.BaseTvFragment
+import xyz.linplayer.tvlegacy.ui.common.FocusEffects
 import xyz.linplayer.tvlegacy.ui.common.PosterCardAdapter
 import xyz.linplayer.tvlegacy.ui.common.PosterCardModel
 import xyz.linplayer.tvlegacy.ui.common.TvDialogs
@@ -41,6 +41,9 @@ class DiscoverFragment : BaseTvFragment() {
 
     companion object {
         private val WEEKDAYS = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+        private val SECRET_QUERY_REGEX = Regex("""(?i)\b(api_key|token|key)=([^&\s"']+)""")
+        private const val TMDB_NET_HINT =
+            "\n提示：若国内网络直连 TMDB 超时，可在「设置 → 网络与代理」开启代理，或切换至「放送表」/「Bangumi 排名」"
         fun newInstance(): DiscoverFragment = DiscoverFragment()
     }
 
@@ -90,6 +93,9 @@ class DiscoverFragment : BaseTvFragment() {
 
         pageTitle.text = "发现"
         filterScroll.visibility = View.VISIBLE
+        stateAction.isFocusable = true
+        stateAction.isClickable = true
+        FocusEffects.bind(stateAction)
 
         posterAdapter = PosterCardAdapter(
             onClick = { card, _ ->
@@ -117,8 +123,12 @@ class DiscoverFragment : BaseTvFragment() {
         val gap = resources.getDimensionPixelSize(R.dimen.tv_card_gap)
 
         fun addBtn(label: String, selected: Boolean = false, onClick: () -> Unit) {
-            val btn = Button(ContextThemeWrapper(ctx, R.style.TvButton), null, 0).apply {
+            val btn = Button(ctx, null, 0, R.style.TvButton).apply {
+                id = View.generateViewId()
                 text = if (selected) "● $label" else label
+                isFocusable = true
+                isClickable = true
+                FocusEffects.bind(this)
                 setOnClickListener { onClick() }
             }
             val lp = LinearLayout.LayoutParams(
@@ -191,6 +201,19 @@ class DiscoverFragment : BaseTvFragment() {
                 }
             }
         }
+        syncFilterFocusLinks()
+    }
+
+    private fun syncFilterFocusLinks() {
+        val showRetry = stateContainer.visibility == View.VISIBLE && stateAction.visibility == View.VISIBLE
+        val downTargetId = if (showRetry) R.id.stateAction else R.id.gridView
+        val firstBtnId = filterBar.getChildAt(0)?.id ?: View.NO_ID
+        for (i in 0 until filterBar.childCount) {
+            val child = filterBar.getChildAt(i)
+            child.nextFocusUpId = View.NO_ID
+            child.nextFocusDownId = downTargetId
+        }
+        stateAction.nextFocusUpId = firstBtnId
     }
 
     private fun loadRankingCategoriesAndContent() {
@@ -403,13 +426,26 @@ class DiscoverFragment : BaseTvFragment() {
     }
 
     private fun showState(msg: String, showButton: Boolean, onClick: (() -> Unit)? = null) {
+        val sanitized = SECRET_QUERY_REGEX.replace(msg, "$1=***")
+        val lower = sanitized.lowercase(Locale.ROOT)
+        val finalMsg = if (
+            lower.contains("timeout") ||
+            lower.contains("eof") ||
+            lower.contains("connection")
+        ) {
+            sanitized + TMDB_NET_HINT
+        } else {
+            sanitized
+        }
         stateContainer.visibility = View.VISIBLE
-        stateMessage.text = msg
+        stateMessage.text = finalMsg
         stateAction.visibility = if (showButton) View.VISIBLE else View.GONE
         stateAction.setOnClickListener { onClick?.invoke() }
+        syncFilterFocusLinks()
     }
 
     private fun hideState() {
         stateContainer.visibility = View.GONE
+        syncFilterFocusLinks()
     }
 }

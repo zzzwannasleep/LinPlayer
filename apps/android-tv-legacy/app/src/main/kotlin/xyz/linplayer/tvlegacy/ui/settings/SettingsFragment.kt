@@ -507,7 +507,27 @@ class SettingsFragment : BaseTvFragment() {
 
     private fun buildUiPerfRows(): List<SettingRow> {
         val ctx = requireContext()
+        val theme = UiPrefs.theme.value
         return listOf(
+            SettingRow.Header("h.ui.theme", "外观与主题"),
+            SettingRow.Choice(
+                "ui.theme",
+                "界面主题",
+                "纯黑深色 / 纯白浅色高对比模式",
+                if (theme == "light") "纯白浅色" else "纯黑深色",
+            ) {
+                showChoiceDialog(
+                    ctx,
+                    "界面主题",
+                    listOf("纯黑深色（默认）" to "dark", "纯白浅色" to "light"),
+                    theme,
+                ) { selected ->
+                    if (selected != UiPrefs.theme.value) {
+                        UiPrefs.setTheme(ctx, selected)
+                        activity?.recreate()
+                    }
+                }
+            },
             SettingRow.Header("h.ui.perf", "老盒子低开销优化"),
             SettingRow.Toggle("ui.noanim", "关闭所有过渡动画", "焦点缩放与浮层淡入时长置为 0ms", UiPrefs.disableAnimations.value) {
                 UiPrefs.setDisableAnimations(ctx, it); renderActiveCategory()

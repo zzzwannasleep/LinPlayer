@@ -3,35 +3,35 @@
     <!-- Text styles -->
     <style name="TvTextDisplay">
         <item name="android:textSize">@dimen/tv_text_display</item>
-        <item name="android:textColor">@color/tv_text_primary</item>
+        <item name="android:textColor">?attr/lpTextPrimary</item>
         <item name="android:textStyle">bold</item>
     </style>
 
     <style name="TvTextHeadline">
         <item name="android:textSize">@dimen/tv_text_headline</item>
-        <item name="android:textColor">@color/tv_text_primary</item>
+        <item name="android:textColor">?attr/lpTextPrimary</item>
         <item name="android:textStyle">bold</item>
     </style>
 
     <style name="TvTextTitle">
         <item name="android:textSize">@dimen/tv_text_title</item>
-        <item name="android:textColor">@color/tv_text_primary</item>
+        <item name="android:textColor">?attr/lpTextPrimary</item>
         <item name="android:textStyle">bold</item>
     </style>
 
     <style name="TvTextBody">
         <item name="android:textSize">@dimen/tv_text_body</item>
-        <item name="android:textColor">@color/tv_text_primary</item>
+        <item name="android:textColor">?attr/lpTextPrimary</item>
     </style>
 
     <style name="TvTextMeta">
         <item name="android:textSize">@dimen/tv_text_meta</item>
-        <item name="android:textColor">@color/tv_text_secondary</item>
+        <item name="android:textColor">?attr/lpTextSecondary</item>
     </style>
 
     <style name="TvTextNumeral">
         <item name="android:textSize">@dimen/tv_text_numeral</item>
-        <item name="android:textColor">@color/tv_text_primary</item>
+        <item name="android:textColor">?attr/lpTextPrimary</item>
         <item name="android:textStyle">bold</item>
     </style>
 
@@ -44,7 +44,7 @@
         <item name="android:paddingTop">6dp</item>
         <item name="android:paddingBottom">6dp</item>
         <item name="android:background">@drawable/bg_button_focus</item>
-        <item name="android:textColor">@color/tv_text_primary</item>
+        <item name="android:textColor">?attr/lpButtonTextColor</item>
         <item name="android:textSize">@dimen/tv_text_body</item>
         <item name="android:textAllCaps">false</item>
         <item name="android:focusable">true</item>
@@ -58,7 +58,7 @@
         <item name="android:paddingLeft">16dp</item>
         <item name="android:paddingRight">16dp</item>
         <item name="android:background">@drawable/bg_nav_item</item>
-        <item name="android:textColor">@color/tv_text_primary</item>
+        <item name="android:textColor">?attr/lpNavItemTextColor</item>
         <item name="android:textSize">@dimen/tv_text_body</item>
         <item name="android:gravity">center_vertical|start</item>
         <item name="android:focusable">true</item>
@@ -75,12 +75,75 @@
         <item name="android:clickable">true</item>
     </style>
 
-    <!-- Dialog theme -->
+    <!-- Dialog theme (dark) -->
     <style name="TvDialogTheme" parent="Theme.AppCompat.Dialog">
         <item name="android:windowBackground">@drawable/bg_panel</item>
         <item name="android:windowNoTitle">true</item>
         <item name="android:backgroundDimEnabled">true</item>
-        <item name="android:backgroundDimAmount">0.65</item>
+        <item name="android:backgroundDimAmount">0.70</item>
         <item name="colorAccent">@color/tv_accent</item>
+        <item name="android:textColorPrimary">@color/tv_text_primary</item>
+        <item name="android:textColorSecondary">@color/tv_text_secondary</item>
+
+        <item name="lpBgCanvas">@color/tv_bg_canvas</item>
+        <item name="lpBgNav">@color/tv_bg_nav</item>
+        <item name="lpBgSurface">@color/tv_bg_surface</item>
+        <item name="lpBgSurfaceElevated">@color/tv_bg_surface_elevated</item>
+        <item name="lpBgDialog">@color/tv_bg_dialog</item>
+        <item name="lpBgPlaceholder">@color/tv_bg_placeholder</item>
+        <item name="lpBgOverlay">@color/tv_bg_overlay</item>
+        <item name="lpDivider">@color/tv_divider</item>
+        <item name="lpStrokeSubtle">@color/tv_stroke_subtle</item>
+        <item name="lpFocusStroke">@color/tv_accent</item>
+        <item name="lpFocusFill">@color/tv_accent</item>
+        <item name="lpFocusText">@color/tv_text_on_accent</item>
+        <item name="lpActiveFill">@color/tv_active_fill</item>
+        <item name="lpNavFocusFill">@color/tv_accent_dim</item>
+        <item name="lpTextPrimary">@color/tv_text_primary</item>
+        <item name="lpTextSecondary">@color/tv_text_secondary</item>
+        <item name="lpTextMuted">@color/tv_text_muted</item>
+        <item name="lpButtonTextColor">@color/tv_button_text_dark</item>
+        <item name="lpNavItemTextColor">@color/tv_nav_item_text_dark</item>
+        <item name="lpAccent">@color/tv_accent</item>
+        <item name="lpStatusOk">@color/tv_status_ok</item>
+        <item name="lpStatusWarn">@color/tv_status_warn</item>
+        <item name="lpStatusError">@color/tv_status_error</item>
+        <item name="lpRatingGold">@color/tv_rating_gold</item>
+    </style>
+
+    <!-- Dialog theme (light) -->
+    <style name="TvDialogTheme.Light" parent="Theme.AppCompat.Light.Dialog">
+        <item name="android:windowBackground">@drawable/bg_panel</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.50</item>
+        <item name="colorAccent">@color/tv_light_accent</item>
+        <item name="android:textColorPrimary">@color/tv_light_text_primary</item>
+        <item name="android:textColorSecondary">@color/tv_light_text_secondary</item>
+
+        <item name="lpBgCanvas">@color/tv_light_bg_canvas</item>
+        <item name="lpBgNav">@color/tv_light_bg_nav</item>
+        <item name="lpBgSurface">@color/tv_light_bg_surface</item>
+        <item name="lpBgSurfaceElevated">@color/tv_light_bg_surface_elevated</item>
+        <item name="lpBgDialog">@color/tv_light_bg_dialog</item>
+        <item name="lpBgPlaceholder">@color/tv_light_bg_placeholder</item>
+        <item name="lpBgOverlay">@color/tv_light_bg_overlay</item>
+        <item name="lpDivider">@color/tv_light_divider</item>
+        <item name="lpStrokeSubtle">@color/tv_light_stroke_subtle</item>
+        <item name="lpFocusStroke">@color/tv_light_accent</item>
+        <item name="lpFocusFill">@color/tv_light_focus_fill</item>
+        <item name="lpFocusText">@color/tv_light_focus_text</item>
+        <item name="lpActiveFill">@color/tv_light_active_fill</item>
+        <item name="lpNavFocusFill">@color/tv_light_nav_focus_fill</item>
+        <item name="lpTextPrimary">@color/tv_light_text_primary</item>
+        <item name="lpTextSecondary">@color/tv_light_text_secondary</item>
+        <item name="lpTextMuted">@color/tv_light_text_muted</item>
+        <item name="lpButtonTextColor">@color/tv_button_text_light</item>
+        <item name="lpNavItemTextColor">@color/tv_nav_item_text_light</item>
+        <item name="lpAccent">@color/tv_light_accent</item>
+        <item name="lpStatusOk">@color/tv_light_status_ok</item>
+        <item name="lpStatusWarn">@color/tv_light_status_warn</item>
+        <item name="lpStatusError">@color/tv_light_status_error</item>
+        <item name="lpRatingGold">@color/tv_light_rating_gold</item>
     </style>
 </resources>

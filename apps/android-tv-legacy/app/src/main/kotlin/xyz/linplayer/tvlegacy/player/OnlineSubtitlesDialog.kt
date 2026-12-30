@@ -176,7 +176,7 @@ class OnlineSubtitlesDialog(
                 minimumWidth = 0
                 setPadding(20, 6, 20, 6)
                 isSelected = (id == selectedSource)
-                setTextColor(if (id == selectedSource) Color.parseColor("#4DA3FF") else Color.parseColor("#F2F5F8"))
+                setTextColor(if (id == selectedSource) Color.parseColor("#D9AE5F") else Color.parseColor("#F5F5F7"))
                 setOnClickListener {
                     selectedSource = id
                     buildSourceChips()

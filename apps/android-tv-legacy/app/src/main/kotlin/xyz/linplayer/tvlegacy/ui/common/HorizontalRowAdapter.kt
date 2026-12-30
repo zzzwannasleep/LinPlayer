@@ -104,12 +104,15 @@ class HorizontalRowAdapter(
         fun bind(row: SectionRowModel) {
             currentRow = row
             val click = row.onTitleClick
-            titleView.text = if (click != null) "${row.title}  ›" else row.title
+            titleView.text = row.title
             titleView.isFocusable = click != null
+            titleView.isFocusableInTouchMode = false
             titleView.isClickable = click != null
             if (click != null) {
+                titleView.setBackgroundResource(R.drawable.bg_nav_item)
                 titleView.setOnClickListener { click() }
             } else {
+                titleView.background = null
                 titleView.setOnClickListener(null)
             }
 
@@ -119,6 +122,20 @@ class HorizontalRowAdapter(
                 metaView.visibility = View.VISIBLE
                 metaView.text = row.meta
             }
+
+            val res = itemView.resources
+            val cardHeightPx = res.getDimensionPixelSize(
+                if (row.isLandscape) R.dimen.tv_landscape_card_height else R.dimen.tv_poster_height
+            )
+            val extraContentPx = (74f * res.displayMetrics.density + 0.5f).toInt()
+            val rowHeightPx = cardHeightPx + extraContentPx
+            val targetHeightPx = rowHeightPx + grid.paddingTop + grid.paddingBottom
+            val lp = grid.layoutParams
+            if (lp != null && lp.height != targetHeightPx) {
+                lp.height = targetHeightPx
+                grid.layoutParams = lp
+            }
+            grid.setRowHeight(rowHeightPx)
 
             if (row.isLandscape) {
                 if (grid.adapter !== landscapeAdapter) {

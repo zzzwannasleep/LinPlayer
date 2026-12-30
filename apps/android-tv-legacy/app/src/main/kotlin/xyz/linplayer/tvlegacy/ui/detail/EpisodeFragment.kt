@@ -115,7 +115,7 @@ class EpisodeFragment : BaseTvFragment() {
         inflater: LayoutInflater,
         container: ViewGroup?,
         savedInstanceState: Bundle?,
-    ): View = inflater.inflate(R.layout.fragment_detail, container, false)
+    ): View = inflater.inflate(R.layout.fragment_episode, container, false)
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
@@ -390,6 +390,10 @@ class EpisodeFragment : BaseTvFragment() {
         val grid = rowView.findViewById<HorizontalGridView>(R.id.rowList)
         grid.itemAnimator = null
         grid.setNumRows(1)
+        val rowHeightPx = resources.getDimensionPixelSize(R.dimen.tv_landscape_card_height) +
+            (58 * resources.displayMetrics.density).toInt()
+        grid.setRowHeight(rowHeightPx)
+        grid.layoutParams = grid.layoutParams.apply { height = rowHeightPx + (12 * resources.displayMetrics.density).toInt() }
         grid.setHorizontalSpacing(resources.getDimensionPixelSize(R.dimen.tv_card_gap))
 
         val adapter = LandscapeCardAdapter(

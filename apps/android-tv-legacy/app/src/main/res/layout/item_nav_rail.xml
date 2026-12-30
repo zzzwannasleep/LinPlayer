@@ -13,5 +13,5 @@
     android:maxLines="1"
     android:paddingStart="14dp"
     android:paddingEnd="10dp"
-    android:textColor="@color/tv_text_primary"
+    android:textColor="?attr/lpNavItemTextColor"
     android:textSize="14sp" />

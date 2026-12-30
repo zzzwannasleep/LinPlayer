@@ -52,7 +52,7 @@ import kotlin.math.roundToInt
 enum class VideoFit(val label: String, val mpvRatio: String) {
     Source("适应", "-1"),
     Cover("填充", "cover"),
-    Stretch("拉伸", "stretch"),
+    Stretch("拉伸", "-2"),
     R16x9("16:9", "1.7778"),
     R4x3("4:3", "1.3333");
 
@@ -99,6 +99,7 @@ class ExoPlayerController(
     private var videoFit = VideoFit.Source
     private var subOff = false
     private var released = false
+    private var pendingInitialSeekMs: Long = C.TIME_UNSET
 
     private val listener = object : Player.Listener {
         override fun onVideoSizeChanged(size: VideoSize) {
@@ -136,7 +137,13 @@ class ExoPlayerController(
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
-            if (playbackState == Player.STATE_ENDED) {
+            if (playbackState == Player.STATE_READY) {
+                val target = pendingInitialSeekMs
+                pendingInitialSeekMs = C.TIME_UNSET
+                if (target > 1000L && player.currentPosition < target - 2000L) {
+                    player.seekTo(target)
+                }
+            } else if (playbackState == Player.STATE_ENDED) {
                 onEnded()
             }
         }
@@ -249,21 +256,31 @@ class ExoPlayerController(
             }
         }
 
+        val startPosMs = if (startSecs > 0.5) (startSecs * 1000.0).toLong() else C.TIME_UNSET
+        pendingInitialSeekMs = startPosMs
+        Logs.d(TAG, "Exo load startSecs=$startSecs startPosMs=$startPosMs")
+
         val item = MediaItem.Builder()
             .setUri(url)
             .setSubtitleConfigurations(subCfgs)
             .build()
-        player.setMediaItem(item)
-        player.prepare()
-        if (startSecs > 0.0) {
-            player.seekTo((startSecs * 1000.0).toLong())
+        if (startPosMs != C.TIME_UNSET) {
+            player.setMediaItem(item, startPosMs)
+        } else {
+            player.setMediaItem(item)
         }
+        player.prepare()
         player.playWhenReady = true
 
         if (!subOff && externalSubs != null) {
             scope.launch { loadExternalAss(externalSubs) }
         }
         scope.launch { loadEmbeddedFonts(url) }
+    }
+
+    fun seekTo(posMs: Long) {
+        pendingInitialSeekMs = C.TIME_UNSET
+        player.seekTo(posMs)
     }
 
     fun setVideoFit(fit: VideoFit) {
@@ -412,6 +429,7 @@ class ExoPlayerController(
             .setSubtitleConfigurations(existing + newCfg)
             .build()
         subOff = false
+        pendingInitialSeekMs = C.TIME_UNSET
         player.setMediaItem(updated, pos)
         player.prepare()
         player.playWhenReady = play
@@ -421,11 +439,13 @@ class ExoPlayerController(
     fun release() {
         if (released) return
         released = true
+        pendingInitialSeekMs = C.TIME_UNSET
         libassView.stop(recycleBitmap = true)
         Libass.deactivate()
         subtitleView.setCues(emptyList())
         bridge.detach()
         runCatching { player.removeListener(listener) }
+        runCatching { player.stop() }
         runCatching { player.clearVideoSurfaceView(surfaceView) }
         runCatching { player.release() }
     }

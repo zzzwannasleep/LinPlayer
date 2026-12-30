@@ -1,6 +1,7 @@
 package xyz.linplayer.app.core
 
 import android.graphics.Bitmap
+import android.os.Build
 import android.util.Log
 import android.view.Surface
 
@@ -36,11 +37,13 @@ internal object Native {
     )
 
     init {
-        for (lib in BOTTOM_UP_PRELOAD_LIBS) {
-            try {
-                System.loadLibrary(lib)
-            } catch (e: UnsatisfiedLinkError) {
-                Log.d(TAG, "Optional native library '$lib' not loaded: ${e.message}")
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            for (lib in BOTTOM_UP_PRELOAD_LIBS) {
+                try {
+                    System.loadLibrary(lib)
+                } catch (e: UnsatisfiedLinkError) {
+                    Log.d(TAG, "Optional native library '$lib' not loaded: ${e.message}")
+                }
             }
         }
         loadRequiredLibrary("mpv")

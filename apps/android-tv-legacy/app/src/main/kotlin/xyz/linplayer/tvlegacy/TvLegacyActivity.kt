@@ -1,20 +1,23 @@
 package xyz.linplayer.tvlegacy
 
+import android.graphics.Typeface
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.KeyEvent
-import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.content.res.AppCompatResources
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
-import androidx.recyclerview.widget.LinearLayoutManager
-import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import xyz.linplayer.tvlegacy.data.UiPrefs
 import xyz.linplayer.tvlegacy.nav.TvNavStack
 import xyz.linplayer.tvlegacy.nav.TvRoute
 import xyz.linplayer.tvlegacy.nav.railRoute
@@ -50,34 +53,37 @@ class TvLegacyActivity : AppCompatActivity(), TvHost {
 
     override val nav: TvNavStack = TvNavStack(TvRoute.Home)
 
-    private lateinit var navRailPanel: View
-    private lateinit var navRailDivider: View
-    private lateinit var navRailList: RecyclerView
+    private lateinit var topNavBar: View
+    private lateinit var topNavDivider: View
+    private lateinit var topNavPrimary: LinearLayout
+    private lateinit var topNavUtility: LinearLayout
     private lateinit var activeServerBadge: TextView
-    private lateinit var navAdapter: NavRailAdapter
+
+    private val navTabs = LinkedHashMap<Int, TextView>()
+    private var showingUhdTab: Boolean? = null
 
     private var lastBackAtMs: Long = 0L
     private var currentToast: Toast? = null
     private var booted: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        setTheme(
+            if (UiPrefs.theme.value == "light") {
+                R.style.Theme_LinPlayerTvLegacy_Light
+            } else {
+                R.style.Theme_LinPlayerTvLegacy
+            },
+        )
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_tv_legacy)
 
-        navRailPanel = findViewById(R.id.navRailPanel)
-        navRailDivider = findViewById(R.id.navRailDivider)
-        navRailList = findViewById(R.id.navRailList)
+        topNavBar = findViewById(R.id.topNavBar)
+        topNavDivider = findViewById(R.id.topNavDivider)
+        topNavPrimary = findViewById(R.id.topNavPrimary)
+        topNavUtility = findViewById(R.id.topNavUtility)
         activeServerBadge = findViewById(R.id.tvActiveServerBadge)
 
-        navAdapter = NavRailAdapter(
-            items = buildNavItems(showUhd = false),
-            onSelected = { item ->
-                nav.rail(railRoute(item.railIndex))
-            },
-        )
-        navRailList.layoutManager = LinearLayoutManager(this)
-        navRailList.itemAnimator = null
-        navRailList.adapter = navAdapter
+        rebuildTopNavTabs(showUhd = false)
 
         nav.onChanged = TvNavStack.OnStackChangedListener { entry, _, _ ->
             renderRoute(entry)
@@ -91,7 +97,9 @@ class TvLegacyActivity : AppCompatActivity(), TvHost {
 
         lifecycleScope.launch {
             TvLegacyApp.appState.boot()
+            runCatching { TvLegacyApp.appState.call("companion.start") }
             booted = true
+            updateTopNavVisibility()
             if (!TvLegacyApp.appState.hasAnyAccount.value && nav.top.route == TvRoute.Home) {
                 nav.resetTo(TvRoute.Onboarding)
             }
@@ -107,7 +115,7 @@ class TvLegacyActivity : AppCompatActivity(), TvHost {
         }
         lifecycleScope.launch {
             state.isUhdFlow.collectLatest { isUhd ->
-                navAdapter.updateItems(buildNavItems(showUhd = isUhd), nav.top.route.rail)
+                rebuildTopNavTabs(showUhd = isUhd)
             }
         }
         lifecycleScope.launch {
@@ -117,6 +125,7 @@ class TvLegacyActivity : AppCompatActivity(), TvHost {
         }
         lifecycleScope.launch {
             state.hasAnyAccount.collectLatest { hasAny ->
+                updateTopNavVisibility()
                 if (booted && hasAny && nav.top.route == TvRoute.Onboarding) {
                     nav.resetTo(TvRoute.Home)
                 }
@@ -124,33 +133,111 @@ class TvLegacyActivity : AppCompatActivity(), TvHost {
         }
     }
 
-    private fun buildNavItems(showUhd: Boolean): List<NavItem> {
+    private fun buildPrimaryNavItems(showUhd: Boolean): List<NavItem> {
         val list = mutableListOf(
-            NavItem(0, getString(R.string.nav_search)),
             NavItem(1, getString(R.string.nav_home)),
             NavItem(2, getString(R.string.nav_library)),
             NavItem(3, getString(R.string.nav_favorites)),
             NavItem(4, getString(R.string.nav_discover)),
+            NavItem(5, getString(R.string.nav_downloads)),
         )
         if (showUhd) {
             list += NavItem(8, getString(R.string.nav_uhd))
         }
-        list += listOf(
-            NavItem(5, getString(R.string.nav_downloads)),
-            NavItem(6, getString(R.string.nav_servers)),
-            NavItem(7, getString(R.string.nav_settings)),
-        )
         return list
+    }
+
+    private fun buildUtilityNavItems(): List<NavItem> = listOf(
+        NavItem(0, getString(R.string.nav_search)),
+        NavItem(6, getString(R.string.nav_servers)),
+        NavItem(7, getString(R.string.nav_settings)),
+    )
+
+    private fun rebuildTopNavTabs(showUhd: Boolean) {
+        if (showingUhdTab == showUhd && navTabs.isNotEmpty()) {
+            updateActiveTab(nav.top.route.rail)
+            return
+        }
+        showingUhdTab = showUhd
+
+        val focusedRail = navTabs.entries.firstOrNull { it.value.isFocused }?.key
+
+        topNavPrimary.removeAllViews()
+        topNavUtility.removeAllViews()
+        navTabs.clear()
+
+        val density = resources.displayMetrics.density
+        val tabHeight = (34 * density).toInt()
+        val padH = (14 * density).toInt()
+        val tabGap = (4 * density).toInt()
+        val textColors = AppCompatResources.getColorStateList(this, R.color.tv_nav_item_text)
+
+        fun addTabs(container: LinearLayout, items: List<NavItem>) {
+            items.forEachIndexed { index, item ->
+                val tab = TextView(this).apply {
+                    id = View.generateViewId()
+                    text = item.label
+                    gravity = Gravity.CENTER
+                    maxLines = 1
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    setPadding(padH, 0, padH, 0)
+                    isFocusable = true
+                    isClickable = true
+                    isFocusableInTouchMode = false
+                    background = AppCompatResources.getDrawable(this@TvLegacyActivity, R.drawable.bg_top_nav_item)
+                    if (textColors != null) {
+                        setTextColor(textColors)
+                    }
+                    setOnClickListener {
+                        nav.rail(railRoute(item.railIndex))
+                    }
+                }
+                val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, tabHeight).apply {
+                    if (index > 0) marginStart = tabGap
+                }
+                container.addView(tab, lp)
+                navTabs[item.railIndex] = tab
+            }
+        }
+
+        addTabs(topNavPrimary, buildPrimaryNavItems(showUhd))
+        addTabs(topNavUtility, buildUtilityNavItems())
+
+        val orderedTabs = navTabs.values.toList()
+        orderedTabs.forEachIndexed { i, tab ->
+            tab.nextFocusLeftId = if (i > 0) orderedTabs[i - 1].id else tab.id
+            tab.nextFocusRightId = if (i < orderedTabs.lastIndex) orderedTabs[i + 1].id else tab.id
+            tab.nextFocusUpId = tab.id
+            tab.nextFocusDownId = R.id.fragmentContainer
+        }
+
+        updateActiveTab(nav.top.route.rail)
+
+        if (focusedRail != null) {
+            (navTabs[focusedRail] ?: navTabs[nav.top.route.rail])?.requestFocus()
+        }
+    }
+
+    private fun updateActiveTab(activeRail: Int) {
+        navTabs.forEach { (railIndex, tab) ->
+            val isActive = railIndex == activeRail
+            tab.isActivated = isActive
+            tab.setTypeface(null, if (isActive) Typeface.BOLD else Typeface.NORMAL)
+        }
+    }
+
+    private fun updateTopNavVisibility(route: TvRoute = nav.top.route) {
+        val showNav = route.rail >= 0 && TvLegacyApp.appState.hasAnyAccount.value
+        topNavBar.visibility = if (showNav) View.VISIBLE else View.GONE
+        topNavDivider.visibility = if (showNav) View.VISIBLE else View.GONE
+        if (showNav) {
+            updateActiveTab(route.rail)
+        }
     }
 
     private fun renderRoute(entry: TvNavStack.Entry) {
         val route = entry.route
-        val showRail = route.rail >= 0
-        navRailPanel.visibility = if (showRail) View.VISIBLE else View.GONE
-        navRailDivider.visibility = if (showRail) View.VISIBLE else View.GONE
-        if (showRail) {
-            navAdapter.setActiveRail(route.rail)
-        }
+        updateTopNavVisibility(route)
 
         val tag = "route_${entry.id}"
         val fragment = createFragment(route)
@@ -158,7 +245,7 @@ class TvLegacyActivity : AppCompatActivity(), TvHost {
             .replace(R.id.fragmentContainer, fragment, tag)
             .commitAllowingStateLoss()
 
-        navRailList.post {
+        topNavBar.post {
             val contentRoot = findViewById<View>(R.id.fragmentContainer)
             if (entry.focusMemory.hasSavedFocus) {
                 entry.focusMemory.restoreView(contentRoot)
@@ -207,16 +294,9 @@ class TvLegacyActivity : AppCompatActivity(), TvHost {
     }
 
     override fun requestNavRailFocus() {
-        if (navRailPanel.visibility != View.VISIBLE) return
-        val pos = navAdapter.activeAdapterPosition()
-        if (pos >= 0) {
-            navRailList.scrollToPosition(pos)
-            navRailList.post {
-                navRailList.findViewHolderForAdapterPosition(pos)?.itemView?.requestFocus()
-            }
-        } else {
-            navRailList.requestFocus()
-        }
+        if (topNavBar.visibility != View.VISIBLE) return
+        val target = navTabs[nav.top.route.rail] ?: navTabs.values.firstOrNull()
+        target?.requestFocus()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -255,52 +335,4 @@ class TvLegacyActivity : AppCompatActivity(), TvHost {
     }
 
     private data class NavItem(val railIndex: Int, val label: String)
-
-    private class NavRailAdapter(
-        private var items: List<NavItem>,
-        private val onSelected: (NavItem) -> Unit,
-    ) : RecyclerView.Adapter<NavRailAdapter.VH>() {
-
-        private var activeRail: Int = 1
-
-        fun updateItems(newItems: List<NavItem>, active: Int) {
-            items = newItems
-            activeRail = active
-            notifyDataSetChanged()
-        }
-
-        fun setActiveRail(rail: Int) {
-            if (activeRail == rail) return
-            activeRail = rail
-            notifyDataSetChanged()
-        }
-
-        fun activeAdapterPosition(): Int = items.indexOfFirst { it.railIndex == activeRail }
-
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
-            val view = LayoutInflater.from(parent.context)
-                .inflate(R.layout.item_nav_rail, parent, false) as TextView
-            return VH(view)
-        }
-
-        override fun getItemCount(): Int = items.size
-
-        override fun onBindViewHolder(holder: VH, position: Int) {
-            val item = items[position]
-            holder.label.text = item.label
-            val isActive = item.railIndex == activeRail
-            holder.label.isActivated = isActive
-            holder.label.setTextColor(
-                holder.label.context.getColorCompat(
-                    if (isActive) R.color.tv_accent else R.color.tv_text_primary,
-                ),
-            )
-            holder.label.setOnClickListener { onSelected(item) }
-        }
-
-        class VH(val label: TextView) : RecyclerView.ViewHolder(label)
-    }
 }
-
-private fun android.content.Context.getColorCompat(resId: Int): Int =
-    androidx.core.content.ContextCompat.getColor(this, resId)

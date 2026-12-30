@@ -1,11 +1,13 @@
 package xyz.linplayer.tvlegacy.ui.common
 
+import android.graphics.Typeface
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
 import xyz.linplayer.tvlegacy.R
 
@@ -25,6 +27,8 @@ class LandscapeCardAdapter(
     private val onClick: (LandscapeCardModel, Int) -> Unit,
     private val onLongClick: ((LandscapeCardModel, Int) -> Unit)? = null,
     private val onFocus: ((LandscapeCardModel, Int) -> Unit)? = null,
+    private val cardWidthDp: Int? = null,
+    private val cardHeightDp: Int? = null,
 ) : RecyclerView.Adapter<LandscapeCardAdapter.Holder>() {
 
     companion object {
@@ -48,6 +52,21 @@ class LandscapeCardAdapter(
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
         val view = LayoutInflater.from(parent.context)
             .inflate(R.layout.item_landscape_card, parent, false)
+        val density = parent.resources.displayMetrics.density
+        if (cardWidthDp != null) {
+            val widthPx = (cardWidthDp * density).toInt()
+            val lp = view.layoutParams ?: ViewGroup.LayoutParams(widthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.width = widthPx
+            view.layoutParams = lp
+        }
+        if (cardHeightDp != null) {
+            val heightPx = (cardHeightDp * density).toInt()
+            val frame = view.findViewById<View>(R.id.cardFrame)
+            frame?.layoutParams?.let { flp ->
+                flp.height = heightPx
+                frame.layoutParams = flp
+            }
+        }
         return Holder(view)
     }
 
@@ -71,7 +90,8 @@ class LandscapeCardAdapter(
         private var boundItem: LandscapeCardModel? = null
 
         init {
-            FocusEffects.bind(itemView, scale = 1.05f) { hasFocus ->
+            FocusEffects.bind(itemView, scale = 1.0f) { hasFocus ->
+                applyFocusStyle(hasFocus)
                 if (hasFocus) {
                     val pos = bindingAdapterPosition
                     val cur = boundItem
@@ -99,10 +119,21 @@ class LandscapeCardAdapter(
             }
         }
 
+        private fun applyFocusStyle(hasFocus: Boolean) {
+            title.setTypeface(null, if (hasFocus) Typeface.BOLD else Typeface.NORMAL)
+            title.setTextColor(
+                ContextCompat.getColor(
+                    itemView.context,
+                    if (hasFocus) R.color.tv_text_primary else R.color.tv_text_secondary,
+                )
+            )
+        }
+
         fun bind(item: LandscapeCardModel) {
             boundItem = item
             itemView.alpha = if (item.dimmed) 0.72f else 1f
             title.text = item.title
+            applyFocusStyle(itemView.hasFocus())
 
             if (item.subtitle.isNullOrBlank()) {
                 subtitle.visibility = View.GONE

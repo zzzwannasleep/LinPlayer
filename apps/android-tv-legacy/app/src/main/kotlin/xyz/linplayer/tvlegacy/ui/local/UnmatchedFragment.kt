@@ -253,7 +253,7 @@ class UnmatchedFragment : BaseTvFragment() {
             left.addView(tvPath)
             val tvAction = TextView(ctx).apply {
                 text = "重新识别"
-                setTextColor(Color.parseColor("#4DA3FF"))
+                setTextColor(Color.parseColor("#D9AE5F"))
                 textSize = 13f
                 setPadding(16, 0, 0, 0)
             }

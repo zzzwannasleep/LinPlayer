@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -190,6 +191,13 @@ func fetchDandanWithCreds(ctx context.Context, cat *Category, appID, secret stri
 	return out, nil
 }
 
+var urlSecretPattern = regexp.MustCompile(`(?i)\b(api_key|token|key)=([^&\s"']+)`)
+
+// redactURLSecrets 把错误消息里 URL 查询参数中的密钥打码，避免 *url.Error 暴露 api_key/token/key。
+func redactURLSecrets(msg string) string {
+	return urlSecretPattern.ReplaceAllString(msg, "$1=***")
+}
+
 // fetchTMDBWithKey 密钥由调用方给(理由同 fetchDandanWithCreds)。
 func fetchTMDBWithKey(ctx context.Context, cat *Category, key string) ([]Entry, error) {
 	if cat.TMDBPath == nil {
@@ -209,7 +217,7 @@ func fetchTMDBWithKey(ctx context.Context, cat *Category, key string) ([]Entry, 
 	}
 	body, status, err := httpx.GetJSON(ctx, httpx.Client(), u, hdr)
 	if err != nil {
-		return nil, fmt.Errorf("请求 TMDB 失败: %w", err)
+		return nil, fmt.Errorf("请求 TMDB 失败: %s", redactURLSecrets(err.Error()))
 	}
 	var j struct {
 		Results *[]struct {

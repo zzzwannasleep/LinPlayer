@@ -1,33 +1,70 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Core surfaces (zero-blur high-contrast dark palette) -->
-    <color name="tv_bg_canvas">#0E1116</color>
-    <color name="tv_bg_nav">#141820</color>
-    <color name="tv_bg_surface">#1B212C</color>
-    <color name="tv_bg_surface_elevated">#222A38</color>
-    <color name="tv_bg_dialog">#161B24</color>
-    <color name="tv_bg_placeholder">#1E2530</color>
-    <color name="tv_bg_overlay">#CC0E1116</color>
+    <!-- Dark palette (pure-black gallery aesthetic, compatible with legacy @color/tv_* refs) -->
+    <color name="tv_bg_canvas">#000000</color>
+    <color name="tv_bg_nav">#0A0A0A</color>
+    <color name="tv_bg_surface">#141414</color>
+    <color name="tv_bg_surface_elevated">#1F1F22</color>
+    <color name="tv_bg_dialog">#121214</color>
+    <color name="tv_bg_placeholder">#1C1C1E</color>
+    <color name="tv_bg_overlay">#CC000000</color>
     <color name="tv_bg_scrim">#99000000</color>
 
-    <!-- Dividers & strokes -->
-    <color name="tv_divider">#232A36</color>
-    <color name="tv_stroke_subtle">#2D3646</color>
+    <!-- Dividers & strokes (dark) -->
+    <color name="tv_divider">#24FFFFFF</color>
+    <color name="tv_stroke_subtle">#33FFFFFF</color>
 
-    <!-- Accent & focus -->
-    <color name="tv_accent">#4DA3FF</color>
-    <color name="tv_accent_dim">#334DA3FF</color>
-    <color name="tv_accent_pressed">#2E7FD6</color>
+    <!-- Focus & active states (dark) -->
+    <color name="tv_accent">#FFFFFF</color>
+    <color name="tv_accent_dim">#26FFFFFF</color>
+    <color name="tv_accent_pressed">#D1D1D6</color>
+    <color name="tv_active_fill">#1FFFFFFF</color>
 
-    <!-- Text hierarchy -->
-    <color name="tv_text_primary">#F2F5F8</color>
-    <color name="tv_text_secondary">#9AA6B8</color>
-    <color name="tv_text_muted">#6E7B8F</color>
-    <color name="tv_text_on_accent">#0E1116</color>
+    <!-- Text hierarchy (dark) -->
+    <color name="tv_text_primary">#F5F5F7</color>
+    <color name="tv_text_secondary">#A1A1A6</color>
+    <color name="tv_text_muted">#6E6E73</color>
+    <color name="tv_text_on_accent">#000000</color>
 
-    <!-- Status colors -->
-    <color name="tv_status_ok">#3DD68C</color>
-    <color name="tv_status_warn">#F5B942</color>
-    <color name="tv_status_error">#F26464</color>
-    <color name="tv_rating_gold">#F5C451</color>
+    <!-- Semantic status colors (dark) -->
+    <color name="tv_status_ok">#30D158</color>
+    <color name="tv_status_warn">#FF9F0A</color>
+    <color name="tv_status_error">#FF453A</color>
+    <color name="tv_rating_gold">#D9AE5F</color>
+
+    <!-- Hero gradient stops (dark) -->
+    <color name="tv_hero_grad_start">#FF000000</color>
+    <color name="tv_hero_grad_center">#B3000000</color>
+    <color name="tv_hero_grad_end">#00000000</color>
+
+    <!-- Light palette (pure-white high-contrast) -->
+    <color name="tv_light_bg_canvas">#FFFFFF</color>
+    <color name="tv_light_bg_nav">#F5F5F7</color>
+    <color name="tv_light_bg_surface">#EFEFF4</color>
+    <color name="tv_light_bg_surface_elevated">#E5E5EA</color>
+    <color name="tv_light_bg_dialog">#FFFFFF</color>
+    <color name="tv_light_bg_placeholder">#E5E5EA</color>
+    <color name="tv_light_bg_overlay">#CCFFFFFF</color>
+
+    <color name="tv_light_divider">#1F000000</color>
+    <color name="tv_light_stroke_subtle">#2E000000</color>
+
+    <color name="tv_light_accent">#000000</color>
+    <color name="tv_light_focus_fill">#000000</color>
+    <color name="tv_light_focus_text">#FFFFFF</color>
+    <color name="tv_light_active_fill">#14000000</color>
+    <color name="tv_light_nav_focus_fill">#1F000000</color>
+
+    <color name="tv_light_text_primary">#000000</color>
+    <color name="tv_light_text_secondary">#55555A</color>
+    <color name="tv_light_text_muted">#8E8E93</color>
+
+    <color name="tv_light_status_ok">#248A3D</color>
+    <color name="tv_light_status_warn">#C97A00</color>
+    <color name="tv_light_status_error">#D70015</color>
+    <color name="tv_light_rating_gold">#B8860B</color>
+
+    <color name="tv_light_hero_grad_start">#FFFFFFFF</color>
+    <color name="tv_light_hero_grad_center">#B3FFFFFF</color>
+    <color name="tv_light_hero_grad_end">#00FFFFFF</color>
 </resources>

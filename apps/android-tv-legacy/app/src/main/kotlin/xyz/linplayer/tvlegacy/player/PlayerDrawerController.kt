@@ -143,7 +143,7 @@ internal class PlayerDrawerController(
             val e = items[position]
             holder.title.text = if (e.selected) "● ${e.title}" else e.title
             holder.title.setTextColor(
-                if (e.selected) Color.parseColor("#4DA3FF") else Color.parseColor("#F2F5F8")
+                if (e.selected) Color.parseColor("#D9AE5F") else Color.parseColor("#F5F5F7")
             )
             holder.value.text = e.value
             holder.value.visibility = if (e.value.isBlank()) View.GONE else View.VISIBLE

@@ -91,7 +91,7 @@ internal class QuickEpisodeAdapter(
         val no = ep.episodeNo?.let { "E$it" } ?: "${position + 1}"
         holder.btn.text = "$no ${ep.name}".take(18)
         holder.btn.setTextColor(
-            if (ep.id == activeId) Color.parseColor("#4DA3FF") else Color.parseColor("#F2F5F8")
+            if (ep.id == activeId) Color.parseColor("#D9AE5F") else Color.parseColor("#F5F5F7")
         )
         holder.btn.setOnClickListener { onPick(ep) }
     }

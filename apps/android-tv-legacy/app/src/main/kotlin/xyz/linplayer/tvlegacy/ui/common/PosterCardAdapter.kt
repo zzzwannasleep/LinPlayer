@@ -1,10 +1,12 @@
 package xyz.linplayer.tvlegacy.ui.common
 
+import android.graphics.Typeface
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
 import xyz.linplayer.tvlegacy.R
 
@@ -77,7 +79,8 @@ class PosterCardAdapter(
         private var boundItem: PosterCardModel? = null
 
         init {
-            FocusEffects.bind(itemView, scale = 1.05f) { hasFocus ->
+            FocusEffects.bind(itemView, scale = 1.0f) { hasFocus ->
+                applyFocusStyle(hasFocus)
                 if (hasFocus) {
                     val pos = bindingAdapterPosition
                     val cur = boundItem
@@ -105,9 +108,20 @@ class PosterCardAdapter(
             }
         }
 
+        private fun applyFocusStyle(hasFocus: Boolean) {
+            title.setTypeface(null, if (hasFocus) Typeface.BOLD else Typeface.NORMAL)
+            title.setTextColor(
+                ContextCompat.getColor(
+                    itemView.context,
+                    if (hasFocus) R.color.tv_text_primary else R.color.tv_text_secondary,
+                )
+            )
+        }
+
         fun bind(item: PosterCardModel) {
             boundItem = item
             title.text = item.title
+            applyFocusStyle(itemView.hasFocus())
             if (item.subtitle.isNullOrBlank()) {
                 subtitle.visibility = View.GONE
             } else {

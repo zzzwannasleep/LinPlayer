@@ -4,8 +4,8 @@
         <shape android:shape="rectangle">
             <solid android:color="@android:color/transparent" />
             <stroke
-                android:width="@dimen/tv_focus_stroke_width"
-                android:color="@color/tv_accent" />
+                android:width="3dp"
+                android:color="?attr/lpFocusStroke" />
             <corners android:radius="@dimen/tv_radius_md" />
         </shape>
     </item>
@@ -13,17 +13,14 @@
         <shape android:shape="rectangle">
             <solid android:color="@android:color/transparent" />
             <stroke
-                android:width="@dimen/tv_focus_stroke_width"
-                android:color="@color/tv_accent" />
+                android:width="3dp"
+                android:color="?attr/lpFocusStroke" />
             <corners android:radius="@dimen/tv_radius_md" />
         </shape>
     </item>
     <item>
         <shape android:shape="rectangle">
             <solid android:color="@android:color/transparent" />
-            <stroke
-                android:width="1dp"
-                android:color="@color/tv_divider" />
             <corners android:radius="@dimen/tv_radius_md" />
         </shape>
     </item>

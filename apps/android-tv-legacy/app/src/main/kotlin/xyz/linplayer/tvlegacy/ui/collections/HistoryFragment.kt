@@ -289,7 +289,7 @@ class HistoryFragment : BaseTvFragment() {
             left.addView(tvTitle)
             left.addView(tvSub)
             val tvProgress = TextView(ctx).apply {
-                setTextColor(Color.parseColor("#4DA3FF"))
+                setTextColor(Color.parseColor("#D9AE5F"))
                 textSize = 13f
                 setPadding(16, 0, 0, 0)
             }

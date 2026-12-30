@@ -1,16 +1,15 @@
 package xyz.linplayer.tvlegacy.player
 
 import android.os.Bundle
-import android.view.SurfaceView
 import android.view.View
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.ProgressBar
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.media3.ui.SubtitleView
 import androidx.recyclerview.widget.RecyclerView
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -29,7 +28,7 @@ import java.util.Locale
 
 internal class PlayerViews(v: View) {
     val root: View = v.findViewById(R.id.playerRoot)
-    val surface: SurfaceView = v.findViewById(R.id.playerSurface)
+    val surfaceHost: FrameLayout = v.findViewById(R.id.surfaceHost)
     val libass: LibassOverlayView = v.findViewById(R.id.libassOverlay)
     val subtitle: SubtitleView = v.findViewById(R.id.exoSubtitleView)
     val danmaku: DanmakuOverlayView = v.findViewById(R.id.danmakuOverlay)
@@ -194,7 +193,7 @@ internal object PlayerSession {
             }
             val res = appState.call("player.play", JsonObject(argsMap)).obj()
             val headers = (res?.get("headers") as? JsonObject)
-                ?.mapValues { it.value.toString().trim('"') }
+                ?.mapValues { (it.value as? JsonPrimitive)?.content ?: it.value.toString().trim('"') }
                 ?: emptyMap()
             StartPlayResult(
                 playUrl = res.str("play_url").orEmpty(),
@@ -281,13 +280,11 @@ internal object PlayerSession {
     }
 
     suspend fun applyMpvVideoFit(appState: AppState, fit: VideoFit) {
-        val cmdArgs = when (fit) {
-            VideoFit.Cover -> listOf("set", "panscan", "1.0")
-            VideoFit.Stretch -> listOf("set", "keepaspect", "no")
-            else -> listOf("set", "video-aspect-override", fit.mpvRatio)
-        }
         runCatching {
-            appState.call("player.mpvCommand", JsonObject(mapOf("args" to JsonArray(cmdArgs.map { JsonPrimitive(it) }))))
+            appState.call(
+                "player.setAspectRatio",
+                JsonObject(mapOf("ratio" to JsonPrimitive(fit.mpvRatio))),
+            )
         }
     }
 

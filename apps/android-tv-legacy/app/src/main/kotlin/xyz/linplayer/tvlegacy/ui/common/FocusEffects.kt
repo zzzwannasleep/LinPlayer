@@ -11,24 +11,25 @@ import xyz.linplayer.tvlegacy.data.UiPrefs
 object FocusEffects {
     private val interpolator = DecelerateInterpolator()
 
-    fun bind(view: View, scale: Float = 1.05f, onFocused: ((Boolean) -> Unit)? = null) {
+    fun bind(view: View, scale: Float = 1.0f, onFocused: ((Boolean) -> Unit)? = null) {
         view.isFocusable = true
         view.isFocusableInTouchMode = false
         view.setOnFocusChangeListener { v, hasFocus ->
-            val target = if (hasFocus) scale else 1.0f
-            if (hasFocus) v.bringToFront()
-            val duration = if (UiPrefs.disableAnimations.value) 0L else 100L
-            v.animate().cancel()
-            if (duration == 0L) {
-                v.scaleX = target
-                v.scaleY = target
-            } else {
-                v.animate()
-                    .scaleX(target)
-                    .scaleY(target)
-                    .setDuration(duration)
-                    .setInterpolator(interpolator)
-                    .start()
+            if (scale != 1.0f) {
+                val target = if (hasFocus) scale else 1.0f
+                val duration = if (UiPrefs.disableAnimations.value) 0L else 100L
+                v.animate().cancel()
+                if (duration == 0L) {
+                    v.scaleX = target
+                    v.scaleY = target
+                } else {
+                    v.animate()
+                        .scaleX(target)
+                        .scaleY(target)
+                        .setDuration(duration)
+                        .setInterpolator(interpolator)
+                        .start()
+                }
             }
             onFocused?.invoke(hasFocus)
         }
@@ -75,7 +76,7 @@ fun ImageView.loadPoster(url: String?, widthPx: Int = 240, heightPx: Int = 360) 
         .override(widthPx, heightPx)
         .centerCrop()
         .dontAnimate()
-        .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+        .diskCacheStrategy(DiskCacheStrategy.NONE)
         .placeholder(R.drawable.bg_placeholder)
         .error(R.drawable.bg_placeholder)
         .into(this)
@@ -92,7 +93,7 @@ fun ImageView.loadBackdrop(url: String?, widthPx: Int = 640, heightPx: Int = 360
         .override(widthPx, heightPx)
         .centerCrop()
         .dontAnimate()
-        .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+        .diskCacheStrategy(DiskCacheStrategy.NONE)
         .placeholder(R.drawable.bg_placeholder)
         .error(R.drawable.bg_placeholder)
         .into(this)

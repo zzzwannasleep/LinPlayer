@@ -2,7 +2,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/tv_bg_canvas"
+    android:background="?attr/lpBgCanvas"
     android:orientation="horizontal"
     android:paddingLeft="@dimen/tv_content_padding_h"
     android:paddingTop="@dimen/tv_content_padding_v"
@@ -70,15 +70,15 @@
                 android:layout_width="match_parent"
                 android:layout_height="@dimen/tv_control_height"
                 android:layout_marginTop="4dp"
-                android:background="@drawable/bg_button_focus"
+                android:background="@drawable/bg_input_focus"
                 android:hint="留空则使用服务器默认名称"
                 android:imeOptions="actionNext"
                 android:inputType="text"
                 android:paddingLeft="12dp"
                 android:paddingRight="12dp"
                 android:singleLine="true"
-                android:textColor="@color/tv_text_primary"
-                android:textColorHint="@color/tv_text_muted"
+                android:textColor="?attr/lpTextPrimary"
+                android:textColorHint="?attr/lpTextMuted"
                 android:textSize="@dimen/tv_text_body" />
 
             <TextView
@@ -93,15 +93,15 @@
                 android:layout_width="match_parent"
                 android:layout_height="@dimen/tv_control_height"
                 android:layout_marginTop="4dp"
-                android:background="@drawable/bg_button_focus"
+                android:background="@drawable/bg_input_focus"
                 android:hint="https://example.com:8096"
                 android:imeOptions="actionNext"
                 android:inputType="textUri"
                 android:paddingLeft="12dp"
                 android:paddingRight="12dp"
                 android:singleLine="true"
-                android:textColor="@color/tv_text_primary"
-                android:textColorHint="@color/tv_text_muted"
+                android:textColor="?attr/lpTextPrimary"
+                android:textColorHint="?attr/lpTextMuted"
                 android:textSize="@dimen/tv_text_body" />
 
             <TextView
@@ -117,15 +117,15 @@
                 android:layout_width="match_parent"
                 android:layout_height="@dimen/tv_control_height"
                 android:layout_marginTop="4dp"
-                android:background="@drawable/bg_button_focus"
+                android:background="@drawable/bg_input_focus"
                 android:hint="/emby（可留空）"
                 android:imeOptions="actionNext"
                 android:inputType="textUri"
                 android:paddingLeft="12dp"
                 android:paddingRight="12dp"
                 android:singleLine="true"
-                android:textColor="@color/tv_text_primary"
-                android:textColorHint="@color/tv_text_muted"
+                android:textColor="?attr/lpTextPrimary"
+                android:textColorHint="?attr/lpTextMuted"
                 android:textSize="@dimen/tv_text_body" />
 
             <TextView
@@ -140,15 +140,15 @@
                 android:layout_width="match_parent"
                 android:layout_height="@dimen/tv_control_height"
                 android:layout_marginTop="4dp"
-                android:background="@drawable/bg_button_focus"
+                android:background="@drawable/bg_input_focus"
                 android:hint="输入用户名"
                 android:imeOptions="actionNext"
                 android:inputType="text"
                 android:paddingLeft="12dp"
                 android:paddingRight="12dp"
                 android:singleLine="true"
-                android:textColor="@color/tv_text_primary"
-                android:textColorHint="@color/tv_text_muted"
+                android:textColor="?attr/lpTextPrimary"
+                android:textColorHint="?attr/lpTextMuted"
                 android:textSize="@dimen/tv_text_body" />
 
             <TextView
@@ -163,15 +163,15 @@
                 android:layout_width="match_parent"
                 android:layout_height="@dimen/tv_control_height"
                 android:layout_marginTop="4dp"
-                android:background="@drawable/bg_button_focus"
+                android:background="@drawable/bg_input_focus"
                 android:hint="输入密码（可留空）"
                 android:imeOptions="actionDone"
                 android:inputType="textPassword"
                 android:paddingLeft="12dp"
                 android:paddingRight="12dp"
                 android:singleLine="true"
-                android:textColor="@color/tv_text_primary"
-                android:textColorHint="@color/tv_text_muted"
+                android:textColor="?attr/lpTextPrimary"
+                android:textColorHint="?attr/lpTextMuted"
                 android:textSize="@dimen/tv_text_body" />
 
             <LinearLayout
@@ -203,7 +203,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:maxLines="3"
-                android:textColor="@color/tv_status_error"
+                android:textColor="?attr/lpStatusError"
                 android:visibility="gone" />
         </LinearLayout>
     </ScrollView>
@@ -218,10 +218,12 @@
         android:padding="18dp">
 
         <FrameLayout
+            android:id="@+id/qrBox"
             android:layout_width="172dp"
             android:layout_height="172dp"
             android:background="#FFFFFF"
-            android:padding="6dp">
+            android:padding="6dp"
+            android:visibility="gone">
 
             <ImageView
                 android:id="@+id/ivQr"
@@ -247,7 +249,8 @@
             android:layout_marginTop="4dp"
             android:gravity="center"
             android:maxLines="2"
-            android:typeface="monospace" />
+            android:typeface="monospace"
+            android:visibility="gone" />
 
         <TextView
             android:id="@+id/tvQrStatus"
@@ -257,7 +260,7 @@
             android:layout_marginTop="6dp"
             android:gravity="center"
             android:maxLines="3"
-            android:text="等待手机连接…"
-            android:textColor="@color/tv_accent" />
+            android:text="正在获取伴侣地址…"
+            android:textColor="?attr/lpTextSecondary" />
     </LinearLayout>
 </LinearLayout>

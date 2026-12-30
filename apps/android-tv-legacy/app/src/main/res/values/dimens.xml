@@ -24,14 +24,14 @@
     <dimen name="tv_radius_sm">6dp</dimen>
     <dimen name="tv_radius_md">8dp</dimen>
     <dimen name="tv_radius_lg">12dp</dimen>
-    <dimen name="tv_focus_stroke_width">2dp</dimen>
+    <dimen name="tv_focus_stroke_width">2.5dp</dimen>
     <dimen name="tv_divider_width">1dp</dimen>
 
-    <!-- Poster & landscape card sizes -->
-    <dimen name="tv_poster_width">120dp</dimen>
-    <dimen name="tv_poster_height">180dp</dimen>
-    <dimen name="tv_landscape_card_width">216dp</dimen>
-    <dimen name="tv_landscape_card_height">122dp</dimen>
+    <!-- Poster & landscape card sizes (aligned with TvDim for 960dp TV screens) -->
+    <dimen name="tv_poster_width">110dp</dimen>
+    <dimen name="tv_poster_height">165dp</dimen>
+    <dimen name="tv_landscape_card_width">180dp</dimen>
+    <dimen name="tv_landscape_card_height">101dp</dimen>
     <dimen name="tv_card_gap">14dp</dimen>
     <dimen name="tv_row_gap">20dp</dimen>
 </resources>

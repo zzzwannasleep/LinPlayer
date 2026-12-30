@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Pure-black dark theme (default, gallery aesthetic aligned with TvTheme.kt) -->
     <style name="Theme.LinPlayerTvLegacy" parent="Theme.AppCompat.NoActionBar">
         <item name="android:windowBackground">@color/tv_bg_canvas</item>
         <item name="android:colorBackground">@color/tv_bg_canvas</item>
@@ -11,5 +12,77 @@
         <item name="android:windowOverscan">true</item>
         <item name="android:windowIsTranslucent">false</item>
         <item name="android:windowContentOverlay">@null</item>
+        <item name="alertDialogTheme">@style/TvDialogTheme</item>
+
+        <item name="lpBgCanvas">@color/tv_bg_canvas</item>
+        <item name="lpBgNav">@color/tv_bg_nav</item>
+        <item name="lpBgSurface">@color/tv_bg_surface</item>
+        <item name="lpBgSurfaceElevated">@color/tv_bg_surface_elevated</item>
+        <item name="lpBgDialog">@color/tv_bg_dialog</item>
+        <item name="lpBgPlaceholder">@color/tv_bg_placeholder</item>
+        <item name="lpBgOverlay">@color/tv_bg_overlay</item>
+        <item name="lpDivider">@color/tv_divider</item>
+        <item name="lpStrokeSubtle">@color/tv_stroke_subtle</item>
+        <item name="lpFocusStroke">@color/tv_accent</item>
+        <item name="lpFocusFill">@color/tv_accent</item>
+        <item name="lpFocusText">@color/tv_text_on_accent</item>
+        <item name="lpActiveFill">@color/tv_active_fill</item>
+        <item name="lpNavFocusFill">@color/tv_accent_dim</item>
+        <item name="lpTextPrimary">@color/tv_text_primary</item>
+        <item name="lpTextSecondary">@color/tv_text_secondary</item>
+        <item name="lpTextMuted">@color/tv_text_muted</item>
+        <item name="lpButtonTextColor">@color/tv_button_text_dark</item>
+        <item name="lpNavItemTextColor">@color/tv_nav_item_text_dark</item>
+        <item name="lpAccent">@color/tv_accent</item>
+        <item name="lpStatusOk">@color/tv_status_ok</item>
+        <item name="lpStatusWarn">@color/tv_status_warn</item>
+        <item name="lpStatusError">@color/tv_status_error</item>
+        <item name="lpRatingGold">@color/tv_rating_gold</item>
+        <item name="lpHeroGradStart">@color/tv_hero_grad_start</item>
+        <item name="lpHeroGradCenter">@color/tv_hero_grad_center</item>
+        <item name="lpHeroGradEnd">@color/tv_hero_grad_end</item>
+    </style>
+
+    <!-- Pure-white high-contrast light theme -->
+    <style name="Theme.LinPlayerTvLegacy.Light" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="android:windowBackground">@color/tv_light_bg_canvas</item>
+        <item name="android:colorBackground">@color/tv_light_bg_canvas</item>
+        <item name="colorPrimary">@color/tv_light_accent</item>
+        <item name="colorPrimaryDark">@color/tv_light_bg_canvas</item>
+        <item name="colorAccent">@color/tv_light_accent</item>
+        <item name="android:textColorPrimary">@color/tv_light_text_primary</item>
+        <item name="android:textColorSecondary">@color/tv_light_text_secondary</item>
+        <item name="android:windowOverscan">true</item>
+        <item name="android:windowIsTranslucent">false</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="alertDialogTheme">@style/TvDialogTheme.Light</item>
+
+        <item name="lpBgCanvas">@color/tv_light_bg_canvas</item>
+        <item name="lpBgNav">@color/tv_light_bg_nav</item>
+        <item name="lpBgSurface">@color/tv_light_bg_surface</item>
+        <item name="lpBgSurfaceElevated">@color/tv_light_bg_surface_elevated</item>
+        <item name="lpBgDialog">@color/tv_light_bg_dialog</item>
+        <item name="lpBgPlaceholder">@color/tv_light_bg_placeholder</item>
+        <item name="lpBgOverlay">@color/tv_light_bg_overlay</item>
+        <item name="lpDivider">@color/tv_light_divider</item>
+        <item name="lpStrokeSubtle">@color/tv_light_stroke_subtle</item>
+        <item name="lpFocusStroke">@color/tv_light_accent</item>
+        <item name="lpFocusFill">@color/tv_light_focus_fill</item>
+        <item name="lpFocusText">@color/tv_light_focus_text</item>
+        <item name="lpActiveFill">@color/tv_light_active_fill</item>
+        <item name="lpNavFocusFill">@color/tv_light_nav_focus_fill</item>
+        <item name="lpTextPrimary">@color/tv_light_text_primary</item>
+        <item name="lpTextSecondary">@color/tv_light_text_secondary</item>
+        <item name="lpTextMuted">@color/tv_light_text_muted</item>
+        <item name="lpButtonTextColor">@color/tv_button_text_light</item>
+        <item name="lpNavItemTextColor">@color/tv_nav_item_text_light</item>
+        <item name="lpAccent">@color/tv_light_accent</item>
+        <item name="lpStatusOk">@color/tv_light_status_ok</item>
+        <item name="lpStatusWarn">@color/tv_light_status_warn</item>
+        <item name="lpStatusError">@color/tv_light_status_error</item>
+        <item name="lpRatingGold">@color/tv_light_rating_gold</item>
+        <item name="lpHeroGradStart">@color/tv_light_hero_grad_start</item>
+        <item name="lpHeroGradCenter">@color/tv_light_hero_grad_center</item>
+        <item name="lpHeroGradEnd">@color/tv_light_hero_grad_end</item>
     </style>
 </resources>

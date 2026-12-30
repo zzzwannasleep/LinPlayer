@@ -41,6 +41,7 @@ class AddServerFragment : BaseTvFragment() {
     private var btnTest: Button? = null
     private var btnKindEmby: Button? = null
     private var btnKindUhd: Button? = null
+    private var qrBox: View? = null
     private var ivQr: ImageView? = null
     private var tvQrUrl: TextView? = null
     private var tvQrStatus: TextView? = null
@@ -69,6 +70,7 @@ class AddServerFragment : BaseTvFragment() {
         btnTest = view.findViewById(R.id.btnTest)
         btnKindEmby = view.findViewById(R.id.btnKindEmby)
         btnKindUhd = view.findViewById(R.id.btnKindUhd)
+        qrBox = view.findViewById(R.id.qrBox)
         ivQr = view.findViewById(R.id.ivQr)
         tvQrUrl = view.findViewById(R.id.tvQrUrl)
         tvQrStatus = view.findViewById(R.id.tvQrStatus)
@@ -144,24 +146,35 @@ class AddServerFragment : BaseTvFragment() {
         val statusTv = tvQrStatus ?: return
         val urlTv = tvQrUrl ?: return
         val qrIv = ivQr ?: return
-        if (s == null) return
-        if (!s.bool("enabled")) {
-            statusTv.text = "手机伴侣已关闭"
-            urlTv.text = ""
+        fun hideQr(message: String) {
+            qrBox?.visibility = View.GONE
             qrIv.setImageDrawable(null)
+            lastQrUrl = null
+            urlTv.text = ""
+            urlTv.visibility = View.GONE
+            statusTv.text = message
+        }
+        if (s == null) {
+            hideQr("正在获取伴侣地址…")
+            return
+        }
+        if (!s.bool("enabled")) {
+            hideQr("手机伴侣已关闭")
             return
         }
         val err = s.str("error")
         if (!err.isNullOrBlank()) {
-            statusTv.text = err
+            hideQr("伴侣服务未启动：$err")
             return
         }
         val url = s.str("url")
         if (url.isNullOrBlank()) {
             val port = s.long("port") ?: 0L
-            statusTv.text = "端口 $port（未获取到局域网 IP）"
+            hideQr(if (port > 0L) "未获取到局域网 IP（端口 $port）" else "正在启动手机伴侣服务…")
             return
         }
+        qrBox?.visibility = View.VISIBLE
+        urlTv.visibility = View.VISIBLE
         urlTv.text = url
         if (url != lastQrUrl) {
             lastQrUrl = url
@@ -225,8 +238,15 @@ class AddServerFragment : BaseTvFragment() {
                     appState.toast("已添加服务器", ToastKind.Ok)
                 }
                 appState.refreshSession()
-                if (host?.goBack() != true) {
-                    host?.nav?.resetTo(TvRoute.Home)
+                val nav = host?.nav
+                val fromOnboarding = nav != null && (
+                    nav.entries.any { it.route == TvRoute.Onboarding } ||
+                        (nav.size <= 2 && nav.entries.firstOrNull()?.route != TvRoute.Home)
+                )
+                if (fromOnboarding) {
+                    nav?.resetTo(TvRoute.Home)
+                } else if (host?.goBack() != true) {
+                    nav?.resetTo(TvRoute.Home)
                 }
             } catch (e: CoreException) {
                 showHint(e.advice)
@@ -326,6 +346,7 @@ class AddServerFragment : BaseTvFragment() {
         btnTest = null
         btnKindEmby = null
         btnKindUhd = null
+        qrBox = null
         ivQr = null
         tvQrUrl = null
         tvQrStatus = null
